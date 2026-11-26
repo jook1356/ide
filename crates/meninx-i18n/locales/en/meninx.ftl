@@ -74,6 +74,13 @@ tab-web = Web
 web-back = Back
 web-forward = Forward
 web-reload = Reload
+devtools-toggle = Developer tools (F12)
+devtools-place = Where developer tools open
+devtools-title = Developer tools
+devtools-dock-bottom = Dock below
+devtools-dock-right = Dock right
+devtools-dock-window = Open in a separate window
+devtools-close = Close developer tools
 url-placeholder = Enter a URL
 no-session = No session
 
@@ -175,7 +182,6 @@ new-scope-global-hint = Opens without a session. Stays when you switch or delete
 new-web = Web
 new-web-open = Open web page
 new-widgets = Widgets
-widget-devtools = Developer tools
 widget-grant-note = Its page can then call them by itself. A widget written by the agent runs with your permissions in Meninx.
 new-web-placeholder = Address or search (e.g. localhost:5173)
 uterm-in-home = Home folder
@@ -1590,7 +1596,6 @@ auto-answer-trust-added-dir-note = The agent asks before it uses a folder added 
 
 ## Previews (docs/previews.md)
 preview-tip = A preview from the session's agent
-preview-devtools = Developer tools
 err-preview = Preview: { $detail }
 
 ## Terminals (agent terminal tools: approvals_ui.rs)

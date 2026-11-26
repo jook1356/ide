@@ -370,6 +370,8 @@ impl App {
     pub fn view_window(&self, window: window::Id) -> El<'_> {
         if Some(window) == self.detail_window {
             self.detail_window_view()
+        } else if self.devtools_window_tab(window).is_some() {
+            self.devtools_window_view(window)
         } else {
             self.view()
         }

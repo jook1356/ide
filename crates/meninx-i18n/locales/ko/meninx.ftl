@@ -70,6 +70,13 @@ tab-web = 웹
 web-back = 뒤로
 web-forward = 앞으로
 web-reload = 새로고침
+devtools-toggle = 개발자 도구 (F12)
+devtools-place = 개발자 도구 위치
+devtools-title = 개발자 도구
+devtools-dock-bottom = 아래에 붙이기
+devtools-dock-right = 오른쪽에 붙이기
+devtools-dock-window = 별도 창으로 열기
+devtools-close = 개발자 도구 닫기
 url-placeholder = URL 입력
 no-session = 세션 없음
 
@@ -162,7 +169,6 @@ new-scope-global-hint = 세션 없이 열려요. 세션을 바꾸거나 지워�
 new-web = 웹
 new-web-open = 웹 페이지 열기
 new-widgets = 위젯
-widget-devtools = 개발자 도구
 widget-grant-note = 허용하면 위젯 페이지가 이 기능을 직접 호출할 수 있어요. 에이전트가 만든 위젯은 Meninx 안에서 사용자 권한으로 실행돼요.
 new-web-placeholder = 주소 또는 검색어 (예: localhost:5173)
 uterm-in-home = 홈 폴더
@@ -1351,7 +1357,6 @@ auto-answer-trust-added-dir-note = 레포지토리의 git 폴더처럼 세션에
 
 ## Previews (docs/previews.md)
 preview-tip = 세션의 에이전트가 보여 주는 미리보기예요
-preview-devtools = 개발자 도구
 err-preview = 미리보기: { $detail }
 
 ## Terminals (agent terminal tools: approvals_ui.rs)

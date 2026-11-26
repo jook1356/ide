@@ -40,6 +40,8 @@ pub struct Browser {
     pub preview: Option<crate::previews_ui::PreviewTab>,
     /// The page's icon, once loaded; dropped when the tab goes to another site.
     pub favicon: Option<image::Handle>,
+    /// Open 개발자 도구 (`devtools_ui.rs`).
+    pub devtools: Option<crate::devtools_ui::DevToolsOpen>,
 }
 
 impl Browser {
@@ -56,6 +58,7 @@ impl Browser {
             widget: None,
             preview: None,
             favicon: None,
+            devtools: None,
         }
     }
 
@@ -214,6 +217,9 @@ impl App {
             if let Some(v) = &b.view {
                 v.set_hidden(Some(b.id) != shown);
             }
+            if let Some(d) = &b.devtools {
+                d.view.set_hidden(d.hidden(Some(b.id) == shown));
+            }
         }
     }
 
@@ -285,10 +291,16 @@ impl App {
                 .find_map(|l| take(&mut l.browsers))
         });
         let widget = gone.as_ref().and_then(|b| b.widget.clone());
-        if let Some(b) = gone
-            && let Some(v) = b.view
-        {
-            v.close();
+        if let Some(b) = gone {
+            if let Some(d) = b.devtools {
+                d.view.close();
+            }
+            if let Some(v) = b.view {
+                v.close();
+            }
+        }
+        if self.devtools_drag == Some(id) {
+            self.devtools_drag = None;
         }
         for l in &mut self.sessions {
             if l.detail.active == ItemKey::Browser(id) {
@@ -508,6 +520,7 @@ impl App {
                 .style(style::input)
                 .width(Fill),
             self.bookmark_star(&b.url_input, &b.title),
+            self.devtools_buttons(b),
         ]
         .spacing(4)
         .align_y(Alignment::Center)
@@ -517,11 +530,14 @@ impl App {
     /// The pane's body for a browser tab.
     pub(crate) fn browser_body<'a>(&'a self, live: &'a Live, id: u32) -> El<'a> {
         match self.browser(live, id) {
-            Some(Browser { view: Some(v), .. }) => WebViewWidget::new(v)
-                .width(Fill)
-                .height(Fill)
-                .dimmed(self.web_covered())
-                .boxed(),
+            Some(b @ Browser { view: Some(v), .. }) => self.with_devtools(
+                b,
+                WebViewWidget::new(v)
+                    .width(Fill)
+                    .height(Fill)
+                    .dimmed(self.web_covered())
+                    .boxed(),
+            ),
             Some(Browser { error: Some(e), .. }) => {
                 container(text(e.clone()).size(12)).center(Fill).boxed()
             }

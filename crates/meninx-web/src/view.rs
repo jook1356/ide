@@ -1010,12 +1010,18 @@ impl WebView {
         crate::DevTools(self.shared().clone())
     }
 
-    /// Opens Chrome DevTools in a separate native window.
-    pub fn show_dev_tools(&self) {
-        if let Some(host) = self.shared().host() {
-            let info = WindowInfo::default();
-            host.show_dev_tools(Some(&info), None, None, None);
-        }
+    /// Opens DevTools of this page in a view of their own (show it with
+    /// [`crate::WebViewWidget`]: docked beside the page, in a window of the app;
+    /// `inspector.rs`). Closing or dropping that view disconnects them. CEF's own DevTools
+    /// window (`BrowserHost::show_dev_tools`) is not used: next to accelerated off-screen
+    /// rendering its GPU process kept crashing until CEF ended the app.
+    pub fn open_dev_tools_view(
+        runtime: &crate::WebRuntime,
+        page: &WebView,
+        options: ViewOptions,
+    ) -> anyhow::Result<WebView> {
+        let url = crate::inspector::front_end_url(page.shared())?;
+        Self::with_options(runtime, &url, options)
     }
 
     /// Closes the browser now ([`crate::WebEvent::Closed`] follows).
