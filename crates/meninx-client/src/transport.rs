@@ -144,10 +144,10 @@ impl Transport for LocalChild {
     }
 }
 
-/// The remote command of an SSH server without one: `~/.meninx/bin/meninx-server` (where
+/// The remote command of a server without one (SSH or [`Exec`]): `~/.meninx/bin/meninx-server` (where
 /// [`crate::remote_install`] puts it), else `meninx-server` on `PATH`. Run by `sh` so it does not
 /// depend on the login shell.
-pub const DEFAULT_SSH_COMMAND: &str =
+pub const DEFAULT_REMOTE_COMMAND: &str =
     "sh -c 'b=\"$HOME/.meninx/bin/meninx-server\"; [ -x \"$b\" ] || b=meninx-server; exec \"$b\" --stdio'";
 
 /// Runs `ssh <host> meninx-server --stdio` with the system OpenSSH client. Authentication is
@@ -156,7 +156,7 @@ pub const DEFAULT_SSH_COMMAND: &str =
 pub struct Ssh {
     /// `host` or `user@host` (or an alias from `~/.ssh/config`).
     pub host: String,
-    /// Remote command (default [`DEFAULT_SSH_COMMAND`]: the installed server, else `meninx-server` on
+    /// Remote command (default [`DEFAULT_REMOTE_COMMAND`]: the installed server, else `meninx-server` on
     /// `PATH`).
     pub server_command: String,
     /// The ssh binary (default `ssh`).
@@ -170,7 +170,7 @@ impl Ssh {
     pub fn new(host: impl Into<String>) -> Self {
         Ssh {
             host: host.into(),
-            server_command: DEFAULT_SSH_COMMAND.into(),
+            server_command: DEFAULT_REMOTE_COMMAND.into(),
             ssh_program: PathBuf::from("ssh"),
             extra_args: Vec::new(),
         }
@@ -207,6 +207,99 @@ impl Transport for Ssh {
 
     fn describe(&self) -> String {
         format!("ssh {}", self.host)
+    }
+}
+
+/// Runs a shell command line on a remote host (a connection that execs, `docs/connections.md`):
+/// the server ([`Transport`]) and the install steps ([`crate::remote_install`]) use it alike.
+pub trait RemoteExec {
+    /// The program and its arguments that run `remote` (a shell command line) on the host,
+    /// with stdin / stdout connected to it.
+    fn argv(&self, remote: &str) -> (PathBuf, Vec<String>);
+}
+
+impl RemoteExec for Ssh {
+    fn argv(&self, remote: &str) -> (PathBuf, Vec<String>) {
+        (self.ssh_program.clone(), self.command_args(remote))
+    }
+}
+
+/// A connection defined by a command template (`docs/connections.md`): `run` is the program
+/// and its arguments, with `{host}` (the target: a machine, distribution, container, ...) and
+/// `{command}` (a shell command line, which the template hands to a shell) replaced. E.g.
+/// `tailscale ssh {host} {command}` or `wsl.exe -d {host} --exec sh -c {command}`.
+#[derive(Debug, Clone)]
+pub struct Exec {
+    /// Shown in [`Transport::describe`] before the host (`tailscale`, `wsl`, ...).
+    pub label: String,
+    pub run: Vec<String>,
+    pub host: String,
+    /// Remote command (default [`DEFAULT_REMOTE_COMMAND`]).
+    pub server_command: String,
+}
+
+impl Exec {
+    pub fn new(label: impl Into<String>, run: Vec<String>, host: impl Into<String>) -> Self {
+        Exec {
+            label: label.into(),
+            run,
+            host: host.into(),
+            server_command: DEFAULT_REMOTE_COMMAND.into(),
+        }
+    }
+}
+
+impl RemoteExec for Exec {
+    fn argv(&self, remote: &str) -> (PathBuf, Vec<String>) {
+        let fill = |a: &String| a.replace("{host}", &self.host).replace("{command}", remote);
+        let mut it = self.run.iter().map(fill);
+        let program = PathBuf::from(it.next().unwrap_or_default());
+        (program, it.collect())
+    }
+}
+
+impl Transport for Exec {
+    fn connect(&self) -> ConnectFuture {
+        let (program, args) = self.argv(&self.server_command);
+        let mut cmd = tokio::process::Command::new(program);
+        cmd.args(args);
+        Box::pin(async move { spawn_stdio(cmd) })
+    }
+
+    fn describe(&self) -> String {
+        format!("{} {}", self.label, self.host)
+    }
+}
+
+/// A remote server's connection: SSH, or a command template.
+#[derive(Debug, Clone)]
+pub enum Remote {
+    Ssh(Ssh),
+    Exec(Exec),
+}
+
+impl RemoteExec for Remote {
+    fn argv(&self, remote: &str) -> (PathBuf, Vec<String>) {
+        match self {
+            Remote::Ssh(s) => s.argv(remote),
+            Remote::Exec(e) => e.argv(remote),
+        }
+    }
+}
+
+impl Transport for Remote {
+    fn connect(&self) -> ConnectFuture {
+        match self {
+            Remote::Ssh(s) => s.connect(),
+            Remote::Exec(e) => e.connect(),
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Remote::Ssh(s) => s.describe(),
+            Remote::Exec(e) => e.describe(),
+        }
     }
 }
 
@@ -302,9 +395,22 @@ mod tests {
                 "2222",
                 "--",
                 "me@devbox",
-                DEFAULT_SSH_COMMAND
+                DEFAULT_REMOTE_COMMAND
             ]
         );
         assert_eq!(s.describe(), "ssh me@devbox");
+    }
+
+    #[test]
+    fn exec_template() {
+        let run = ["wsl.exe", "-d", "{host}", "--exec", "sh", "-c", "{command}"].map(String::from).to_vec();
+        let e = Exec::new("wsl", run, "Ubuntu");
+        let (program, args) = e.argv("echo hi");
+        assert_eq!(program, PathBuf::from("wsl.exe"));
+        assert_eq!(args, ["-d", "Ubuntu", "--exec", "sh", "-c", "echo hi"]);
+        assert_eq!(e.argv(&e.server_command).1.last().unwrap(), DEFAULT_REMOTE_COMMAND);
+        assert_eq!(e.describe(), "wsl Ubuntu");
+        let r = Remote::Exec(e);
+        assert_eq!(r.describe(), "wsl Ubuntu");
     }
 }

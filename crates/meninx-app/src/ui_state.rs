@@ -134,8 +134,16 @@ pub enum ServerPref {
     /// `meninx-server --stdio` next to `meninx.exe` (attaches to or starts the local daemon).
     #[default]
     Local,
-    /// `ssh <host> <command>` (command empty = `meninx_client::transport::DEFAULT_SSH_COMMAND`: the installed server, else `meninx-server` on `PATH`).
+    /// `ssh <host> <command>` (command empty = `meninx_client::transport::DEFAULT_REMOTE_COMMAND`: the installed server, else `meninx-server` on `PATH`).
     Ssh {
+        host: String,
+        #[serde(default)]
+        command: String,
+    },
+    /// A connection of `connections.rs` (`via`: `tailscale`, `wsl`, `docker` or one of
+    /// `<data>/connections/*.toml`) to `host`; `command` as for SSH.
+    Exec {
+        via: String,
         host: String,
         #[serde(default)]
         command: String,

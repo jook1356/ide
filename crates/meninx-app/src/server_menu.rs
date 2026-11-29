@@ -124,6 +124,8 @@ impl App {
                 }
             }
             Message::ServerEdit(Some(id)) => {
+                // Connection files may have changed since the start.
+                crate::connections::reload();
                 let entry = self.ui.servers.iter().find(|e| e.id == id);
                 self.modal = Some(Modal::Server(ServerForm::new(id.clone(), entry)));
                 return iced::widget::operation::focus(SSH_HOST_ID);
@@ -168,6 +170,11 @@ impl App {
             }
             Message::SettingsSshCommand(v) => {
                 f.command = v;
+                f.test = ServerTest::Idle;
+            }
+            Message::ServerFormVia(v) => {
+                f.via = v;
+                f.error = None;
                 f.test = ServerTest::Idle;
             }
             Message::ServerFormAdvanced => f.advanced = !f.advanced,
@@ -393,7 +400,7 @@ impl App {
                 .boxed();
         }
         for e in &self.ui.servers {
-            let ServerPref::Ssh { host, .. } = &e.pref else { continue };
+            let detail = crate::connections::describe(&e.pref);
             let actions = row![
                 button(text(tr::server_auto_connect()).size(12))
                     .padding([4, 10])
@@ -404,7 +411,7 @@ impl App {
             ]
             .spacing(6)
             .boxed();
-            c = c.push(entry_row(&e.id, e.name.clone(), format!("ssh {host}"), actions));
+            c = c.push(entry_row(&e.id, e.name.clone(), detail, actions));
         }
         c = c.push(
             row![
@@ -441,7 +448,33 @@ impl App {
                 .style(style::input)
         };
         let new = f.id.is_empty();
-        let host_placeholder = tr::ssh_host_placeholder();
+        let conns = crate::connections::all();
+        let conn = conns.iter().find(|c| c.id == f.via).cloned().unwrap_or_else(|| conns[0].clone());
+        let host_placeholder = if conn.id == crate::connections::SSH {
+            tr::ssh_host_placeholder()
+        } else {
+            String::new()
+        };
+        // 연결 방식: SSH, Tailscale SSH, WSL, Docker and the files' (`connections.rs`).
+        let vias = conns.iter().fold(row![].spacing(6), |r, c| {
+            r.push(
+                button(text(c.name.clone()).size(12))
+                    .padding([4, 10])
+                    .style(style::choice(c.id == conn.id))
+                    .on_press(Message::ServerFormVia(c.id.clone()))
+                    .boxed(),
+            )
+        });
+        let mut via_col = column![text(tr::server_via_label()).size(12).color(style::DIM), vias.wrap()].spacing(4);
+        for (file, why) in crate::connections::errors() {
+            via_col = via_col.push(
+                text(tr::conn_file_error(&file, &why))
+                    .size(11)
+                    .color(style::AMBER)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .boxed(),
+            );
+        }
         let name_placeholder = match f.host.trim() {
             "" => tr::server_name_placeholder(),
             h => h.to_owned(),
@@ -454,12 +487,13 @@ impl App {
                 text(tr::server_dialog_sub()).size(12).color(style::DIM),
             ]
             .spacing(2),
+            via_col.boxed(),
             field(
-                tr::server_host_label(),
+                conn.host_label(),
                 input(host_placeholder, &f.host, Message::SettingsSshHost)
                     .id(SSH_HOST_ID)
                     .boxed(),
-                Some(tr::server_host_hint()),
+                Some(conn.host_hint()).filter(|h| !h.is_empty()),
             ),
             field(
                 tr::server_name_label(),
@@ -580,6 +614,8 @@ impl App {
 pub struct ServerForm {
     /// The entry edited (`""` = a new one).
     pub id: String,
+    /// The connection (`connections.rs`; `ssh` = `ServerPref::Ssh`).
+    pub via: String,
     pub name: String,
     pub host: String,
     pub command: String,
@@ -640,10 +676,14 @@ pub fn bundled_server(platform: &str) -> Option<std::path::PathBuf> {
 /// app can talk to it.
 async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> ServerTest {
     use meninx_client::remote_install as ri;
-    let ServerPref::Ssh { host, command } = &pref else {
-        return ServerTest::Failed(String::new());
+    let command = match &pref {
+        ServerPref::Ssh { command, .. } | ServerPref::Exec { command, .. } => command.clone(),
+        ServerPref::Local => String::new(),
     };
-    let ssh = crate::app::ssh_for(host, command);
+    let ssh = match crate::connections::remote_for(&pref) {
+        Ok(r) => r,
+        Err(e) => return ServerTest::Failed(e),
+    };
     if let Some((platform, restart)) = install {
         let Some(path) = bundled_server(&platform) else {
             return ServerTest::Failed(tr::server_no_build(&platform));
@@ -712,17 +752,20 @@ impl ServerForm {
     fn new(id: String, entry: Option<&ServerEntry>) -> Self {
         let mut f = ServerForm {
             id,
+            via: crate::connections::SSH.to_owned(),
             auto_connect: true,
             ..Default::default()
         };
         if let Some(e) = entry {
             f.name = e.name.clone();
             f.auto_connect = e.auto_connect;
-            if let ServerPref::Ssh { host, command } = &e.pref {
-                f.host = host.clone();
-                f.command = command.clone();
-                f.advanced = !command.is_empty();
-            }
+            let (via, host, command) = match &e.pref {
+                ServerPref::Ssh { host, command } => (crate::connections::SSH, host, command),
+                ServerPref::Exec { via, host, command } => (via.as_str(), host, command),
+                ServerPref::Local => (crate::connections::SSH, &f.host, &f.command),
+            };
+            (f.via, f.host, f.command) = (via.to_owned(), host.clone(), command.clone());
+            f.advanced = !f.command.is_empty();
         }
         f
     }
@@ -730,12 +773,22 @@ impl ServerForm {
     /// The edited server (`Err` = localized validation message).
     fn pref(&self) -> Result<ServerPref, String> {
         let host = self.host.trim();
+        let ssh = self.via == crate::connections::SSH;
         if host.is_empty() || host.starts_with('-') || host.contains(char::is_whitespace) {
-            return Err(tr::err_ssh_host());
+            return Err(match (ssh, crate::connections::find(&self.via)) {
+                (false, Some(c)) => tr::err_server_host(&c.host_label()),
+                _ => tr::err_ssh_host(),
+            });
         }
-        Ok(ServerPref::Ssh {
-            host: host.to_owned(),
-            command: self.command.trim().to_owned(),
+        let (host, command) = (host.to_owned(), self.command.trim().to_owned());
+        Ok(if ssh {
+            ServerPref::Ssh { host, command }
+        } else {
+            ServerPref::Exec {
+                via: self.via.clone(),
+                host,
+                command,
+            }
         })
     }
 }

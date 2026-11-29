@@ -2517,6 +2517,7 @@ dependencies = [
  "similar",
  "time",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
 ]

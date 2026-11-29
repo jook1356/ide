@@ -19,7 +19,8 @@ another server is a later addition.
 ## Model
 
 - **Server list** (`ui.json` `servers`): Local (always, first, not stored) and SSH entries
-  `{id, name, kind: "ssh", host, command, auto_connect}`. `current_server` = the shown one's id
+  `{id, name, kind: "ssh", host, command, auto_connect}` or `{..., kind: "exec", via, host, command}`
+  (another connection: Tailscale SSH, WSL, Docker or a file's, `docs/connections.md`). `current_server` = the shown one's id
   (`local` = Local). An old `server: {kind: "ssh", ...}` becomes one entry, shown.
   `MENINX_REMOTE=ssh:<host>` replaces the list with that server alone (tests, scripts).
 - **One `App` per server** (`shell.rs` `Shell`): the existing `App` is already per server
@@ -55,7 +56,8 @@ another server is a later addition.
  (the settings page). A dot on the button when another server has a session waiting for the
   user or a new answer.
 - **Settings -> 서버**: the list (Local first, then SSH servers): auto-connect, edit, remove, and
-  서버 추가. Adding and editing open a dialog: SSH host and name with hints, the server command
+  서버 추가. Adding and editing open a dialog: the connection (`docs/connections.md`), its target and a
+  name with hints, the server command
   under 고급, auto-connect, 연결 테스트 (a throwaway client: the server version or why not). A change rebuilds that server's `App`
   (its sessions keep running on the server).
 - Every other page shows the current server's data, as before (repos, accounts, profiles,

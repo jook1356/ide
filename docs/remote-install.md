@@ -1,6 +1,6 @@
-# Installing the server on an SSH host
+# Installing the server on a remote server
 
-Status: implemented (2026-11-28; checked against sshd in WSL Ubuntu 22.04, x86_64: app script `MENINX_APP_SCRIPT_ONLY=servers` with `MENINX_APP_TEST_SSH`). Code: `meninx-client/src/remote_install.rs` (probe, install,
+Status: implemented (2026-11-28; checked against sshd in WSL Ubuntu 22.04, x86_64: app script `MENINX_APP_SCRIPT_ONLY=servers` with `MENINX_APP_TEST_REMOTE`; 2026-11-29 also over the WSL connection). Code: `meninx-client/src/remote_install.rs` (probe, install,
 restart, POSIX `cksum`), `meninx-app/src/server_menu.rs` (the server dialog's check and
 설치 / 업데이트), `crates/xtask` (the bundled builds). See
 `docs/multi-server.md` for the server list.
@@ -19,9 +19,9 @@ restart, POSIX `cksum`), `meninx-app/src/server_menu.rs` (the server dialog's ch
 ## On the host
 
 - Installed to `~/.meninx/bin/meninx-server` (no root, no `PATH` change). The default SSH
-  command (`meninx_client::transport::DEFAULT_SSH_COMMAND`, used when an entry has no server
+  command (`meninx_client::transport::DEFAULT_REMOTE_COMMAND`, used when an entry has no server
   command) runs it through `sh`, else `meninx-server` on `PATH`.
-- Everything runs over the entry's own `ssh` (`Ssh::command_args`: same options, `BatchMode`;
+- Everything runs over the entry's own connection (`RemoteExec`, `docs/connections.md`; for SSH the same options, `BatchMode`;
   `MENINX_SSH_CONFIG=<file>` adds `-F <file>`), as `sh -c '...'` so the login shell does not
   matter:
   - **probe**: `uname -sm`; the installed server's `--version` and `cksum` (POSIX, present
