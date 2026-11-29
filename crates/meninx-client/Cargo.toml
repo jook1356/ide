@@ -13,7 +13,7 @@ meninx-proto.workspace = true
 bytes.workspace = true
 futures = { workspace = true, optional = true }
 tracing.workspace = true
-tokio = { workspace = true, features = ["rt", "macros", "io-util", "process", "sync", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "io-util", "process", "sync", "time", "net"] }
 sha2 = "0.10"
 iced = { workspace = true, optional = true, features = ["tokio"] }
 

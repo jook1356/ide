@@ -295,6 +295,8 @@ async fn run(target: &impl RemoteExec, remote: &str, input: Option<Vec<u8>>, lim
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    // ssh may ask the user (`crate::askpass`): that wait does not count against `limit`.
+    let askpass = target.prepare(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| Failure::Spawn(e.to_string()))?;
     let feed = match (input, child.stdin.take()) {
         (Some(bytes), Some(mut stdin)) => Some(tokio::spawn(async move {
@@ -304,10 +306,11 @@ async fn run(target: &impl RemoteExec, remote: &str, input: Option<Vec<u8>>, lim
         })),
         _ => None,
     };
-    let out = tokio::time::timeout(limit, child.wait_with_output())
+    let out = crate::askpass::limit(askpass.as_ref(), limit, child.wait_with_output())
         .await
         .map_err(|_| Failure::Timeout)?
         .map_err(|e| Failure::Spawn(e.to_string()))?;
+    drop(askpass);
     if let Some(f) = feed {
         let _ = f.await;
     }
