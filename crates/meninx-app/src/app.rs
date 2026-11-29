@@ -784,7 +784,7 @@ pub enum Message {
     /// The server dialog's 연결 테스트, 설치 / 업데이트, and the result of check `n`.
     ServerTest,
     ServerInstall,
-    ServerTested(u64, crate::server_menu::ServerTest),
+    ServerTested(u64, crate::server_menu::ServerTest, Option<String>),
     SettingsSshName(String),
     SettingsSshHost(String),
     SettingsSshCommand(String),
