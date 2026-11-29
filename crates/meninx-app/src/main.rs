@@ -50,6 +50,7 @@ mod scripts_view;
 mod session_edit;
 mod list_edit;
 mod new_session_repos;
+mod connections;
 mod session_menu;
 mod server_menu;
 mod shell;

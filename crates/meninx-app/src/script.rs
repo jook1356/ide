@@ -225,12 +225,12 @@ enum Step {
     WaitDaemonGone(u64),
     Retry,
     /// Settings page: start adding a server with this host; does not save.
-    SettingsServer(&'static str),
+    SettingsServer(&'static str, &'static str),
     /// The server dialog's check ended as `failed` / `missing` / `differs` / `ok`.
     WaitServerTest(&'static str, u64),
     /// The server menu shows this server connected.
     WaitServerUp(&'static str, u64),
-    /// Run a command on the `MENINX_APP_TEST_SSH` host (`ssh -F $MENINX_SSH_CONFIG`), not waited for.
+    /// Run a command on the `MENINX_APP_TEST_REMOTE` server (through its connection), not waited for.
     RemoteShell(&'static str),
     ApplyServer,
     /// Show this server (through the shell, like the title bar's menu).
@@ -1099,7 +1099,7 @@ fn server_list_steps() -> Vec<Step> {
     vec![
         Log("--- server list: an SSH server on an unreachable host (Local stays connected)"),
         App(Message::Page(Page::Settings)),
-        SettingsServer(UNREACHABLE),
+        SettingsServer("ssh", UNREACHABLE),
         Wait(300),
         Shot("22_settings_ssh"),
         Pause("settings_ssh"),
@@ -1130,18 +1130,28 @@ fn server_list_steps() -> Vec<Step> {
     ]
 }
 
-/// Installing the server on a real SSH host (`docs/remote-install.md`; `MENINX_APP_TEST_SSH=<host>`,
-/// with `MENINX_SSH_CONFIG` for its key): nothing there -> install -> connected and shown; another
+/// Installing the server on a real remote server (`docs/remote-install.md`, `docs/connections.md`;
+/// `MENINX_APP_TEST_REMOTE=<connection>:<target>`, e.g. `wsl:Ubuntu`, or `ssh:<host>` with
+/// `MENINX_SSH_CONFIG` for its key): nothing there -> install -> connected and shown; another
 /// build -> update; then the entry, the daemon and `~/.meninx` are removed again.
-fn remote_install_steps(host: &'static str) -> Vec<Step> {
+/// `MENINX_APP_TEST_REMOTE=<connection>:<target>` (e.g. `wsl:Ubuntu`, `ssh:meninx-wsl`).
+fn test_remote() -> Option<(&'static str, &'static str)> {
+    let v = std::env::var("MENINX_APP_TEST_REMOTE").ok()?;
+    let (via, host) = v.split_once(':')?;
+    (!via.is_empty() && !host.is_empty()).then(|| -> (&'static str, &'static str) {
+        (Box::leak(via.to_owned().into_boxed_str()), Box::leak(host.to_owned().into_boxed_str()))
+    })
+}
+
+fn remote_install_steps(via: &'static str, host: &'static str) -> Vec<Step> {
     use Step::*;
     let id: &'static str = Box::leak(crate::ui_state::new_server_id(host, &[]).into_boxed_str());
     vec![
-        Log("--- remote install over SSH"),
+        Log("--- remote install (MENINX_APP_TEST_REMOTE)"),
         RemoteShell("rm -rf ~/.meninx"),
         Wait(3000),
         App(Message::Page(Page::Settings)),
-        SettingsServer(host),
+        SettingsServer(via, host),
         App(Message::ServerTest),
         WaitServerTest("missing", 60_000),
         Shot("30_remote_missing"),
@@ -1184,8 +1194,8 @@ fn steps_servers_only() -> Vec<Step> {
         MarkDaemon,
     ];
     s.extend(server_list_steps());
-    if let Some(host) = std::env::var("MENINX_APP_TEST_SSH").ok().filter(|v| !v.is_empty()) {
-        s.extend(remote_install_steps(Box::leak(host.into_boxed_str())));
+    if let Some((via, host)) = test_remote() {
+        s.extend(remote_install_steps(via, host));
     }
     s.extend([
         GoPage(Page::Settings),
@@ -3896,8 +3906,9 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                     next = false;
                 }
             }
-            Step::SettingsServer(host) => {
+            Step::SettingsServer(via, host) => {
                 tasks.push(app.update(Message::ServerEdit(Some(String::new()))));
+                tasks.push(app.update(Message::ServerFormVia(via.into())));
                 tasks.push(app.update(Message::SettingsSshHost(host.into())));
             }
             Step::ApplyServer => tasks.push(app.update(Message::SettingsApplyServer)),
@@ -3933,16 +3944,25 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 }
             }
             Step::RemoteShell(cmd) => {
-                let host = std::env::var("MENINX_APP_TEST_SSH").unwrap_or_default();
-                let config = std::env::var("MENINX_SSH_CONFIG").unwrap_or_default();
                 log(&format!("remote: {cmd}"));
-                std::thread::spawn(move || {
-                    let mut c = command("ssh");
-                    if !config.is_empty() {
-                        c.args(["-F", &config]);
-                    }
-                    let _ = c.args(["-o", "BatchMode=yes", "--", &host, cmd]).output();
+                let remote = test_remote().map(|(via, host)| {
+                    let pref = if via == crate::connections::SSH {
+                        crate::ui_state::ServerPref::Ssh { host: host.into(), command: String::new() }
+                    } else {
+                        crate::ui_state::ServerPref::Exec { via: via.into(), host: host.into(), command: String::new() }
+                    };
+                    crate::connections::remote_for(&pref)
                 });
+                match remote {
+                    Some(Ok(r)) => {
+                        use meninx_client::RemoteExec as _;
+                        let (program, args) = r.argv(cmd);
+                        std::thread::spawn(move || {
+                            let _ = command(&program.to_string_lossy()).args(args).output();
+                        });
+                    }
+                    other => sc.check(false, &format!("no test remote: {other:?}")),
+                }
             }
             Step::ShowServer(id) => tasks.push(Task::done(Message::PickServer(id.into()))),
             Step::ExpectShown(id) => {

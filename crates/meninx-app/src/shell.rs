@@ -82,6 +82,7 @@ impl Shell {
         crate::self_update::confirm_started(&data_dir);
         let ui = UiState::load(&data_dir);
         meninx_i18n::apply(ui.language);
+        crate::connections::init(&data_dir);
         let mut shell = Self {
             data_dir,
             runtime,

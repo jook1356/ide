@@ -17,7 +17,7 @@ use meninx_client::{
     AccountInfo, AccountState, AgentActivity, BrowseListing, Client, ClientEvent, ClientOptions,
     ConfigurationInfo, DefTarget, FileMatch, LocalChild, McpServerInfo, NewSession, Notify,
     ProtoError, ProviderInfo, RepoFailureInfo, RepoInfo, SessionInfo, SessionKind, SessionState,
-    Ssh, Switchable, Transport, Welcome,
+    Switchable, Transport, Welcome,
 };
 use meninx_i18n::LanguagePref;
 use meninx_term::{TermConfig, TermModel, ViewEvent};
@@ -776,6 +776,8 @@ pub enum Message {
     /// Settings -> servers: the server dialog for a new server (`Some("")`) or entry `id`;
     /// `None` closes it.
     ServerEdit(Option<String>),
+    /// The server dialog's 연결 방식 (a `connections.rs` id).
+    ServerFormVia(String),
     /// The server dialog's 고급 (server command) unfolded / folded.
     ServerFormAdvanced,
     ServerFormAuto(bool),
@@ -1031,32 +1033,26 @@ pub struct Target {
     pub remote: String,
 }
 
-/// The `ssh` of a server entry (`command` empty = the default, `DEFAULT_SSH_COMMAND`).
-/// `MENINX_SSH_CONFIG=<file>` adds `-F <file>` (tests: a scratch ssh config).
-pub fn ssh_for(host: &str, command: &str) -> Ssh {
-    let mut s = Ssh::new(host);
-    if !command.is_empty() {
-        s.server_command = command.to_owned();
-    }
-    if let Some(f) = std::env::var_os("MENINX_SSH_CONFIG").filter(|v| !v.is_empty()) {
-        s.extra_args = vec!["-F".into(), f.to_string_lossy().into_owned()];
-    }
-    s
-}
-
 /// `MENINX_REMOTE=ssh:<host>` (tests, scripts) overrides the server setting.
 pub fn build_target(pref: &ServerPref, remote_override: Option<&str>) -> Target {
-    let ssh = |host: &str, command: &str| {
-        let s = ssh_for(host, command);
-        Target {
-            remote: s.describe(),
-            transport: Ok(Arc::new(s) as Arc<dyn Transport>),
+    let reach = |pref: &ServerPref| match crate::connections::remote_for(pref) {
+        Ok(r) => Target {
+            remote: r.describe(),
+            transport: Ok(Arc::new(r) as Arc<dyn Transport>),
             local: false,
-        }
+        },
+        Err(e) => Target {
+            remote: crate::connections::describe(pref),
+            transport: Err(e),
+            local: false,
+        },
     };
     if let Some(remote) = remote_override {
         return match remote.strip_prefix("ssh:") {
-            Some(host) if !host.is_empty() => ssh(host, ""),
+            Some(host) if !host.is_empty() => reach(&ServerPref::Ssh {
+                host: host.to_owned(),
+                command: String::new(),
+            }),
             _ => Target {
                 transport: Err(format!("MENINX_REMOTE={remote:?} (expected ssh:<host>)")),
                 local: false,
@@ -1065,7 +1061,7 @@ pub fn build_target(pref: &ServerPref, remote_override: Option<&str>) -> Target 
         };
     }
     match pref {
-        ServerPref::Ssh { host, command } => ssh(host, command),
+        ServerPref::Ssh { .. } | ServerPref::Exec { .. } => reach(pref),
         ServerPref::Local => {
             let transport = LocalChild::find()
                 .map(|mut l| {
@@ -4012,6 +4008,7 @@ impl App {
             | Message::SettingsSshCommand(_)
             | Message::SettingsApplyServer
             | Message::ServerRemove(_)
+            | Message::ServerFormVia(_)
             | Message::ServerFormAdvanced
             | Message::ServerFormAuto(_)
             | Message::ServerTest
