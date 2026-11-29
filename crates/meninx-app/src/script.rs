@@ -228,6 +228,9 @@ enum Step {
     SettingsServer(&'static str, &'static str),
     /// The server dialog's check ended as `failed` / `missing` / `differs` / `ok`.
     WaitServerTest(&'static str, u64),
+    /// Press the server dialog's 설치 / 업데이트 unless it would restart the daemon (an
+    /// incompatible server: its sessions would stop; a host's own Meninx may run them).
+    InstallIfSafe,
     /// The server menu shows this server connected.
     WaitServerUp(&'static str, u64),
     /// Run a command on the `MENINX_APP_TEST_REMOTE` server (through its connection), not waited for.
@@ -1146,16 +1149,32 @@ fn test_remote() -> Option<(&'static str, &'static str)> {
 fn remote_install_steps(via: &'static str, host: &'static str) -> Vec<Step> {
     use Step::*;
     let id: &'static str = Box::leak(crate::ui_state::new_server_id(host, &[]).into_boxed_str());
+    // `MENINX_APP_TEST_REMOTE_WINDOWS=1`: a Windows host (OpenSSH, cmd.exe). Its daemon and data
+    // are left for a person to look at (the host's own Meninx may share them).
+    let windows = std::env::var("MENINX_APP_TEST_REMOTE_WINDOWS").is_ok_and(|v| v == "1");
+    let (reset, other_build, cleanup) = if windows {
+        (
+            r#"powershell -NoProfile -Command "Remove-Item -Recurse -Force (Join-Path $env:USERPROFILE '.meninx') -ErrorAction SilentlyContinue""#,
+            r#"powershell -NoProfile -Command "$b = Join-Path $env:USERPROFILE '.meninx\bin\meninx-server.exe'; Copy-Item $b ($b + '.tmp'); Add-Content -Path ($b + '.tmp') -Value x -NoNewline; Move-Item $b ($b + '.test.old') -Force; Move-Item ($b + '.tmp') $b -Force""#,
+            "ver",
+        )
+    } else {
+        (
+            "rm -rf ~/.meninx",
+            "b=~/.meninx/bin/meninx-server; cp $b $b.tmp && printf x >> $b.tmp && mv -f $b.tmp $b",
+            "p=${XDG_DATA_HOME:-$HOME/.local/share}/meninx; [ -f $p/meninx-server.pid ] && kill $(cat $p/meninx-server.pid); sleep 1; rm -rf ~/.meninx $p",
+        )
+    };
     vec![
         Log("--- remote install (MENINX_APP_TEST_REMOTE)"),
-        RemoteShell("rm -rf ~/.meninx"),
+        RemoteShell(reset),
         Wait(3000),
         App(Message::Page(Page::Settings)),
         SettingsServer(via, host),
         App(Message::ServerTest),
         WaitServerTest("missing", 60_000),
         Shot("30_remote_missing"),
-        App(Message::ServerInstall),
+        InstallIfSafe,
         WaitServerTest("ok", 300_000),
         Shot("31_remote_installed"),
         ApplyServer,
@@ -1167,19 +1186,17 @@ fn remote_install_steps(via: &'static str, host: &'static str) -> Vec<Step> {
         ShowServer(LOCAL_SERVER),
         Wait(500),
         Log("--- another build installed: update"),
-        RemoteShell("b=~/.meninx/bin/meninx-server; cp $b $b.tmp && printf x >> $b.tmp && mv -f $b.tmp $b"),
+        RemoteShell(other_build),
         Wait(3000),
         App(Message::ServerEdit(Some(id.into()))),
         App(Message::ServerTest),
         WaitServerTest("differs", 60_000),
         Shot("33_remote_differs"),
-        App(Message::ServerInstall),
+        InstallIfSafe,
         WaitServerTest("ok", 300_000),
         App(Message::ServerEdit(None)),
         App(Message::ServerRemove(id.into())),
-        RemoteShell(
-            "p=${XDG_DATA_HOME:-$HOME/.local/share}/meninx; [ -f $p/meninx-server.pid ] && kill $(cat $p/meninx-server.pid); sleep 1; rm -rf ~/.meninx $p",
-        ),
+        RemoteShell(cleanup),
         Wait(3000),
     ]
 }
@@ -3931,6 +3948,19 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                     sc.check(false, &format!("server check {test:?}, expected {kind}"));
                 } else {
                     next = false;
+                }
+            }
+            Step::InstallIfSafe => {
+                use crate::server_menu::ServerTest as T;
+                let test = match &app.modal {
+                    Some(Modal::Server(f)) => Some(f.test.clone()),
+                    _ => None,
+                };
+                match test {
+                    Some(T::Missing { .. } | T::Differs { incompatible: false, .. }) => {
+                        tasks.push(app.update(Message::ServerInstall));
+                    }
+                    t => sc.check(false, &format!("not installing (would restart or nothing to do): {t:?}")),
                 }
             }
             Step::WaitServerUp(id, ms) => {

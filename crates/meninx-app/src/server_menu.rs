@@ -144,11 +144,18 @@ impl App {
                 }
                 self.save_ui();
             }
-            Message::ServerTested(n, t) => {
+            Message::ServerTested(n, t, command) => {
                 if let Some(Modal::Server(f)) = &mut self.modal
                     && f.test.run() == Some(n)
                 {
                     f.test = t;
+                    // A Windows host: its server command, shown under 고급 and saved with the entry.
+                    if let Some(c) = command
+                        && f.command.trim().is_empty()
+                    {
+                        f.command = c;
+                        f.advanced = true;
+                    }
                 }
             }
             m => return self.on_server_form(m),
@@ -197,7 +204,7 @@ impl App {
                     _ => None,
                 };
                 f.test = if install.is_some() { ServerTest::Installing(n) } else { ServerTest::Running(n) };
-                return Task::perform(check_server(pref, install), move |t| Message::ServerTested(n, t));
+                return Task::perform(check_server(pref, install), move |(t, c)| Message::ServerTested(n, t, c));
             }
             Message::SettingsApplyServer => {
                 let pref = match f.pref() {
@@ -660,58 +667,80 @@ impl ServerTest {
     }
 }
 
-/// The app's Linux build of the server for `platform` (`linux-x86_64`, ...):
-/// `<app folder>/remote/<platform>/meninx-server`, or under `MENINX_REMOTE_SERVERS`.
+/// The app's build of the server for `platform`: `<app folder>/remote/<platform>/meninx-server`
+/// (Linux, `cargo app`), the app's own `meninx-server.exe` for a Windows host of its
+/// architecture; `MENINX_REMOTE_SERVERS=<dir>` replaces `<app folder>/remote` (its
+/// `windows-<arch>/meninx-server.exe` first for Windows).
 pub fn bundled_server(platform: &str) -> Option<std::path::PathBuf> {
-    let base = match std::env::var_os("MENINX_REMOTE_SERVERS").filter(|v| !v.is_empty()) {
-        Some(d) => std::path::PathBuf::from(d),
-        None => std::env::current_exe().ok()?.parent()?.join("remote"),
+    let override_dir = std::env::var_os("MENINX_REMOTE_SERVERS").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    let app_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let p = if meninx_client::remote_install::is_windows(platform) {
+        let mine = format!("windows-{}", std::env::consts::ARCH);
+        match override_dir {
+            Some(d) => d.join(platform).join("meninx-server.exe"),
+            None if cfg!(windows) && platform == mine => app_dir.join("meninx-server.exe"),
+            None => return None,
+        }
+    } else {
+        override_dir.unwrap_or_else(|| app_dir.join("remote")).join(platform).join("meninx-server")
     };
-    let p = base.join(platform).join("meninx-server");
     p.is_file().then_some(p)
 }
 
 /// Check server `pref` (installing first when `install` names the platform, restarting the
-/// daemon too when the installed one was incompatible): what is installed, and whether this
-/// app can talk to it.
-async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> ServerTest {
+/// daemon too when the installed one was incompatible): what is installed, whether this app
+/// can talk to it, and the server command to use when the form has none and the host needs
+/// another than the default (a Windows host: `WINDOWS_SERVER_COMMAND`).
+async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (ServerTest, Option<String>) {
     use meninx_client::remote_install as ri;
+    let failed = |e: String| (ServerTest::Failed(e), None);
     let command = match &pref {
         ServerPref::Ssh { command, .. } | ServerPref::Exec { command, .. } => command.clone(),
         ServerPref::Local => String::new(),
     };
-    let ssh = match crate::connections::remote_for(&pref) {
+    let remote = match crate::connections::remote_for(&pref) {
         Ok(r) => r,
-        Err(e) => return ServerTest::Failed(e),
+        Err(e) => return failed(e),
     };
     if let Some((platform, restart)) = install {
         let Some(path) = bundled_server(&platform) else {
-            return ServerTest::Failed(tr::server_no_build(&platform));
+            return failed(tr::server_no_build(&platform));
         };
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
-            Err(e) => return ServerTest::Failed(format!("{}: {e}", path.display())),
+            Err(e) => return failed(format!("{}: {e}", path.display())),
         };
-        if let Err(e) = ri::install(&ssh, bytes).await {
-            return ServerTest::Failed(e.to_string());
+        if let Err(e) = ri::install(&remote, &platform, bytes).await {
+            return failed(e.to_string());
         }
-        if restart && let Err(e) = ri::restart(&ssh).await {
-            return ServerTest::Failed(e.to_string());
+        if restart && let Err(e) = ri::restart(&remote, &platform).await {
+            return failed(e.to_string());
         }
     }
     // A custom server command is the user's: only the connection is checked.
-    let probe = if command.is_empty() {
-        match ri::probe(&ssh).await {
+    let probe = if command.is_empty() || command == ri::WINDOWS_SERVER_COMMAND {
+        match ri::probe(&remote).await {
             Ok(p) => Some(p),
-            Err(e) => return ServerTest::Failed(e.to_string()),
+            Err(e) => return failed(e.to_string()),
         }
     } else {
         None
     };
+    let suggest = probe
+        .as_ref()
+        .filter(|p| p.windows() && command.is_empty())
+        .map(|_| ri::WINDOWS_SERVER_COMMAND.to_owned());
+    let remote = match &suggest {
+        Some(c) => match crate::connections::remote_for(&with_command(&pref, c)) {
+            Ok(r) => r,
+            Err(e) => return failed(e),
+        },
+        None => remote,
+    };
     let same_build = |p: &ri::Probe| {
         let Some(i) = &p.installed else { return true };
         match bundled_server(&p.platform).and_then(|b| std::fs::read(b).ok()) {
-            Some(bytes) => ri::cksum(&bytes) == i.cksum,
+            Some(bytes) => i.fingerprint.matches(&bytes),
             // No build to compare with: nothing to offer.
             None => true,
         }
@@ -721,10 +750,10 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> Serv
         ..meninx_client::ClientOptions::default()
     };
     // Dropped right after: the check keeps no connection.
-    let connected = meninx_client::Client::connect(meninx_client::Switchable::new(ssh.clone()), opts)
+    let connected = meninx_client::Client::connect(meninx_client::Switchable::new(remote), opts)
         .await
         .map(|c| c.welcome().map(|w| w.server_version).unwrap_or_default());
-    match (probe, connected) {
+    let test = match (probe, connected) {
         (Some(p), Ok(v)) if !same_build(&p) => ServerTest::Differs {
             platform: p.platform,
             version: v,
@@ -745,7 +774,17 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> Serv
             incompatible: true,
         },
         (_, Err(e)) => ServerTest::Failed(crate::i18n::proto_error(&e)),
+    };
+    (test, suggest)
+}
+
+/// `pref` with server command `command`.
+fn with_command(pref: &ServerPref, command: &str) -> ServerPref {
+    let mut p = pref.clone();
+    if let ServerPref::Ssh { command: c, .. } | ServerPref::Exec { command: c, .. } = &mut p {
+        *c = command.to_owned();
     }
+    p
 }
 
 impl ServerForm {

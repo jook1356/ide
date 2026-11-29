@@ -31,6 +31,28 @@ restart, POSIX `cksum`), `meninx-app/src/server_menu.rs` (the server dialog's ch
   - **restart**: `kill` the pid in `${XDG_DATA_HOME:-~/.local/share}/meninx/meninx-server.pid`
     (the daemon's default data dir); the next connection starts the installed server.
 
+## Windows hosts (OpenSSH)
+
+- Found when the POSIX probe fails (no `sh`; or a MinGW / MSYS / Cygwin `sh`): a PowerShell probe
+  (`-EncodedCommand`, so neither `cmd.exe` nor a PowerShell login shell touches the quotes):
+  `PROCESSOR_ARCHITECTURE`, the installed server's `--version` and SHA-256 (`Get-FileHash`).
+- The build is the app's own `meninx-server.exe` (same build as the app; `windows-<arch>` of the
+  app only), installed to `%USERPROFILE%.meninxinmeninx-server.exe`: sent as base64 lines
+  to `findstr "^" > %TEMP%meninx-server.b64` (PowerShell, given a large stdin over Windows
+  OpenSSH, never sees its end: 64 KiB already hung, 2026-11-30), then decoded by PowerShell to a
+  `.<ticks>.new` file; the old exe is renamed aside (a running exe cannot be replaced).
+- Server command: `WINDOWS_SERVER_COMMAND` (`%USERPROFILE%.meninxinmeninx-server.exe --stdio`,
+  for `cmd.exe`, OpenSSH's default shell): the dialog fills it in under 고급 when a Windows host
+  is found and the field is empty; the entry keeps it. A host whose login shell is PowerShell
+  needs its own command.
+- Restart: `Stop-Process` of the pid in `%APPDATA%meninxmeninxdatameninx-server.pid`.
+- The server shares the host's data dir with a Meninx app there: one daemon per data dir, so a
+  daemon the host's own app started serves the connection (same protocol required; 업데이트 of
+  an incompatible one restarts it and stops its sessions).
+- Checked 2026-11-30 against a Windows 11 PC over Tailscale (`사용자@jh-pc`), whose own Meninx
+  daemon (protocol 23) was running: install, connect, show, update (`MENINX_APP_TEST_REMOTE_WINDOWS=1`).
+  Not checked: a daemon started through SSH (whether it outlives the SSH session).
+
 ## The dialog's check (연결 테스트)
 
 Probe, then a throwaway connection:
@@ -48,5 +70,5 @@ Install / update run the check again at the end.
 
 ## Not done
 
-- macOS hosts (no build); Windows hosts over SSH.
+- macOS hosts (no build); Windows on ARM hosts (no build unless the app is one).
 - Agent CLIs on the host (`claude`, `codex`, `git`): not checked yet.
