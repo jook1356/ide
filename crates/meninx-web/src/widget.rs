@@ -332,6 +332,8 @@ impl WebViewWidget {
                 {
                     h.set_focus(1);
                 }
+                // The IME is (re)enabled at the next redraw: don't wait for the page to paint.
+                shell.request_redraw();
             }
             Event::Window(window::Event::Unfocused) => {
                 state.window_focused = false;
@@ -406,6 +408,11 @@ impl WebViewWidget {
                     return;
                 };
                 state.last_pos = p;
+                // A click only reaches a focused window: a missed `Focused` event must not
+                // leave the IME off (Korean typed as Latin letters) and CEF unfocused (no
+                // caret) until the window is switched away and back.
+                let was_focused = sh.input.lock().unwrap().focused;
+                state.window_focused = true;
                 {
                     // A click during composition commits it where it is (Chrome behaviour) and
                     // resets the OS IME; its late commit of the same text is dropped.
@@ -419,6 +426,11 @@ impl WebViewWidget {
                     }
                 }
                 set_focus(sh, true);
+                if was_focused && let Some(h) = sh.host() {
+                    // `set_focus` skips CEF when the page already counts as focused.
+                    h.set_focus(1);
+                }
+                shell.request_redraw();
                 let now = Instant::now();
                 let count = match state.last_click {
                     Some((t, lp, lb, c))
@@ -516,6 +528,15 @@ impl WebViewWidget {
                     return;
                 }
                 drop(input);
+                if !state.window_focused {
+                    // Keys only reach a focused window (see the click above): turn the IME
+                    // and CEF's focus back on.
+                    state.window_focused = true;
+                    if let Some(h) = sh.host() {
+                        h.set_focus(1);
+                    }
+                    shell.request_redraw();
+                }
                 if let keyboard::Event::KeyPressed { modifiers, .. } = ev {
                     state.modifiers = *modifiers;
                 }
