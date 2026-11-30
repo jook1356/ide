@@ -52,9 +52,11 @@ another server is a later addition.
 
 - **Title bar**: the server menu beside the brand: the current server's name and a dot for
   its connection; open: every server with its state (connected / connecting / not connected)
-  and counts (working, waiting for the user), a retry for a disconnected one, and 서버 관리
- (the settings page). A dot on the button when another server has a session waiting for the
-  user or a new answer.
+  and its non-zero counts (working; waiting for the user in amber; new answers in green), chips on
+  the right for waiting and new answers, a retry for a disconnected one, and 서버 관리 (the
+  settings page). A count badge on the button for the other connected servers: amber with the
+  sessions waiting for the user, else green with the new answers ("9+" over nine; the tooltip
+  gives both). A new answer clears when its session is opened (`App::new_answers`).
 - **Settings -> 서버**: the list (Local first, then SSH servers): auto-connect, edit, remove, and
   서버 추가. Adding and editing open a dialog: the connection (`docs/connections.md`), its target and a
   name with hints, the server command

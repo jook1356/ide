@@ -274,7 +274,10 @@ ssh-command-placeholder = 비우면 자동: 호스트의 최신 Meninx 서버 (L
 server-env-override = MENINX_REMOTE={ $value } 환경 변수가 서버 목록을 대신해요.
 conn-off = 연결 안 됨 (자동 연결 꺼짐)
 server-state-off = 연결 안 됨
-server-counts = 작업 { $working } · 대기 { $waiting } · 새 답변 { $fresh }
+server-count-working = 작업 { $n }
+server-count-waiting = 대기 { $n }
+server-count-fresh = 새 답변 { $n }
+server-badge-tip = 다른 서버: 대기 { $waiting } · 새 답변 { $fresh }
 server-manage = 서버 관리…
 server-add = 서버 추가
 server-edit = 편집
