@@ -750,11 +750,10 @@ impl App {
                 .padding([4, 6])
                 .boxed(),
             );
-            // The session's widgets (`widgets_ui.rs`).
-            if !global {
-                for r in self.widget_menu_rows(sid) {
-                    col = col.push(r);
-                }
+            // Widgets (`widgets_ui.rs`): 공용 lists the global ones (their one 공용 tab),
+            // 이 세션 the session / family ones.
+            for r in self.widget_menu_rows(sid, global) {
+                col = col.push(r);
             }
             container(col)
                 .padding(6)
