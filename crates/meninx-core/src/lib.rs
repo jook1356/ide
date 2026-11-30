@@ -54,6 +54,7 @@ pub mod profile_history;
 pub mod prompts;
 pub mod registry;
 pub mod repo;
+pub mod secrets;
 pub mod session;
 pub mod skill;
 pub mod slug;

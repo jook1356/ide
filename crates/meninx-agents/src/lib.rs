@@ -588,6 +588,9 @@ pub struct SessionInput<'a> {
     /// the provider takes one ([`AgentProvider::first_prompt_args`], see
     /// [`Assembled::prompt_in_args`]).
     pub first_prompt: Option<&'a str>,
+    /// The profile's secrets (`meninx_core::secrets`): set in the agent's environment, only
+    /// their names in its instructions.
+    pub secrets: Vec<(String, String)>,
 }
 
 impl<'a> SessionInput<'a> {
@@ -641,12 +644,19 @@ impl<'a> SessionInput<'a> {
             conversation: session.conversation.as_deref(),
             bridge: None,
             first_prompt: None,
+            secrets: Vec::new(),
         }
     }
 
     /// The same input with the agent bridge.
     pub fn with_bridge(mut self, bridge: Option<Bridge>) -> Self {
         self.bridge = bridge;
+        self
+    }
+
+    /// The same input with the profile's secrets.
+    pub fn with_secrets(mut self, secrets: Vec<(String, String)>) -> Self {
+        self.secrets = secrets;
         self
     }
 
@@ -709,6 +719,10 @@ pub fn assemble(
         None => None,
     };
     provider.begin(&mut plan, account.as_ref());
+    // The profile's secrets, before Meninx's own variables (which win; the names are checked).
+    for (k, v) in &input.secrets {
+        plan.set_env(k, v.clone());
+    }
     let mut resumed = false;
     if provider.capabilities().resume {
         let continued = input
@@ -764,6 +778,12 @@ pub fn assemble(
         }
         text.push_str(&m);
     }
+    if let Some(n) = secrets_text(&input.secrets) {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&n);
+    }
     if let Some(b) = bridge_text.filter(|t| !t.trim().is_empty()) {
         if !text.is_empty() {
             text.push_str("
@@ -813,6 +833,24 @@ pub fn assemble(
         conversation,
         prompt_in_args,
     })
+}
+
+/// The secrets part of the instructions: the names only (`None`: no secrets).
+fn secrets_text(secrets: &[(String, String)]) -> Option<String> {
+    if secrets.is_empty() {
+        return None;
+    }
+    let mut names: Vec<&str> = secrets.iter().map(|(k, _)| k.as_str()).collect();
+    names.sort_unstable();
+    let list = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+    Some(format!(
+        "## Profile secrets\n\
+         The profile's secret store sets these environment variables in this session: {list}. \
+         Use them by name (`$NAME`, `$env:NAME`, `%NAME%`) in commands and configs; never print, \
+         echo or log their values, and never write them into files, commits, messages or memory. \
+         Add or change one with `meninx_profile_secret` (prefer `import` from the file where the \
+         user keeps it, so the value never passes through you); sessions get it when they start next."
+    ))
 }
 
 /// The spec runs a batch file through `cmd.exe` ([`meninx_core::wrap_batch_file`]).

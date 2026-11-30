@@ -15,6 +15,7 @@ configurations/<slug>/              one folder per profile, a git repository of 
   mcp/<name>.json                   one MCP server: {"command": "...", "args": [...], "env": [["K", "v"]]}
   skills/<name>/SKILL.md ...        one skill (`skill.rs`)
   memory/<name>.md                  one memory topic (`memory.rs`, see "Memory")
+secrets/<slug>.env                  the profile's secrets (`secrets.rs`, see "Secrets"): not in its folder
 ```
 
 - One file per item, so edits of different items never touch the same file. MCP servers are
@@ -34,7 +35,8 @@ configurations/<slug>/              one folder per profile, a git repository of 
   version; files added since are removed), committed as a new change (`restore`). The store
   then reads the profile again.
 - MCP `env` values are committed with the rest. The repositories are local only (no remote);
-  they hold what `configurations.json` held before. A separate secret store is a to-do.
+  they hold what `configurations.json` held before. Secrets a session needs go in the secret
+  store instead (see "Secrets").
 
 ## Agent tools (`meninx-server/src/service/profile.rs`)
 
@@ -100,8 +102,8 @@ history and undo, and the copies in session folders never become a second source
   memory is keyed to the project, and a session folder is a new non-git folder each time: an
   agent asked to remember a server's login wrote it there, and no later session saw it
   (2026-11-30). The bridge instructions name the profile's memory as the only one.
-- **No secret values.** The bridge instructions say to save where a secret is kept and the
-  variable's name, never its value (the files are committed). A secret store is a to-do.
+- **No secret values.** The files are committed: a secret goes into the secret store and
+  memory names its variable (bridge instructions).
 - **After a memory-only edit** no session folder is regenerated (nothing there holds memory)
   and the app's notice is quiet (세션이 “…” 프로필 메모리에 기록했어요: in the list, no toast,
   no badge).
@@ -111,6 +113,37 @@ Patterns taken from other agents: a small index always loaded and topic files re
 `MEMORY.md` / `USER.md` caps), memory curated by the agent through a narrow edit tool
 (Hermes's `memory` add / patch / remove) and frozen for the session (Hermes), one home folder per
 agent profile (`HERMES_HOME`, `CODEX_HOME`), secrets in a separate `.env` (Hermes, OpenClaw).
+
+### Secrets (`meninx-core/src/secrets.rs`)
+
+Passwords, tokens and keys the profile's sessions need: `<data>/secrets/<slug>.env`
+(`NAME=value` lines, written by Meninx only, through a temporary file), outside the profile's
+folder, so they are never committed, restored, copied into a session folder or shown by
+`meninx_profile_get`. Deleting the profile deletes the file.
+
+- **Into sessions**: `meninx_agents::assemble` sets every secret in the agent's environment,
+  for every provider including plain shells (`SessionInput::with_secrets`, read by the server
+  at each launch), and only their names go into the instructions ("## Profile secrets": use
+  `$NAME`, never print the value or write it anywhere). Meninx's own variables are set later
+  and win; names it uses are refused anyway.
+- **Names**: an environment variable every shell can use (`[A-Za-z_][A-Za-z0-9_]*`, at most
+  128), not `PATH`, `HOME`, `TERM`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, ... nor `MENINX_*` /
+  `CLAUDE_CODE_*`. Values: one line, at most 32 KiB; at most 200 per profile.
+- **`meninx_profile_secret {action, ...}`** (`service/profile.rs`; values never returned):
+
+  | `action` | fields | does |
+  |---|---|---|
+  | `list` (default) | | the names |
+  | `import` | `file` (absolute), `keys: [{key, name?}]` | copies values from the user's env file (`KEY=value`, `export`, quotes, `#` comments; the last of a repeated key) without the agent reading them; `name` renames a key that is no valid name (`249_PASSWORD` -> `SERVER_249_PASSWORD`). All keys or none |
+  | `set` | `name`, `value` | for a value the user typed to the agent anyway |
+  | `delete` | `name` | |
+
+  Every change is audited with the names only (`profile.secret <slug>: ...`) and shown to the
+  user (`Notify::ConfigurationEdited`, no files). Writers are serialized by the configuration
+  store's lock. Running sessions get a change on their next start.
+- Why an import: an agent that read the user's `.env` to remember a server's login printed a
+  password whose name starts with a digit, which its own masking regex missed (2026-11-30).
+  With the import the value goes from the file to the store inside Meninx.
 
 ### Concurrency
 
@@ -167,7 +200,7 @@ picked profile changes and on every configuration change.
   proposals were discussed and left out; history + undo is the safety net.
 - Item locks (`lock` a skill or instruction against agent edits).
 - Diff view of a change in the history (only the changed file names are shown).
-- Secrets of MCP servers outside the committed files; a profile `.env` given to sessions as
-  environment variables, so agents need not read the user's own `.env` files (memory then
-  names the variable only).
+- MCP `env` values from the secret store (an MCP server's env is still a committed file).
+- A secrets section on the profiles page (names, set a value, import, delete): today only the
+  agent tool changes them.
 - A memory view on the profiles page (memory files show up in the history only).

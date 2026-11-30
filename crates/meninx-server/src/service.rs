@@ -3420,7 +3420,8 @@ impl UserCtx {
             guidance,
         )
         .with_bridge(self.bridge.for_session(s.id.as_str()))
-        .with_first_prompt(first_prompt);
+        .with_first_prompt(first_prompt)
+        .with_secrets(self.profile_secrets(&s.configuration));
         drop(repos);
         let built = meninx_agents::assemble(p, &input, &self.launch_env).map_err(core)?;
         for n in &built.notes {

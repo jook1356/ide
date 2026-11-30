@@ -676,6 +676,12 @@ impl ConfigurationStore {
         if dir.exists() && let Err(e) = std::fs::remove_dir_all(&dir) {
             tracing::warn!(dir = %dir.display(), "configuration files not removed: {e}");
         }
+        let secrets = self.paths.configuration_secrets_file(slug);
+        match std::fs::remove_file(&secrets) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(file = %secrets.display(), "profile secrets not removed: {e}"),
+        }
         self.save()?;
         Ok(c)
     }

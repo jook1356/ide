@@ -125,6 +125,7 @@ fn input<'a>(
         conversation: None,
         bridge: None,
         first_prompt: None,
+        secrets: Vec::new(),
     }
 }
 
@@ -1046,6 +1047,27 @@ fn memory_index_in_instructions() {
     assert!(text.contains("- `memory/deploy.md`: how the docs site is deployed"), "{text}");
     let out = assemble(&Claude, &inp, &f.env).unwrap();
     assert_eq!(env_of(&out.spec, "CLAUDE_CODE_DISABLE_AUTO_MEMORY"), Some("1"));
+}
+
+/// The profile's secrets: in the environment of every provider, only their names in the
+/// instructions.
+#[test]
+fn secrets_in_env_names_in_instructions() {
+    let f = fixture("agents-secrets");
+    let cfg = Configuration::empty("team", "Team");
+    let inp = input(&f, None, &cfg).with_secrets(vec![
+        ("DEPLOY_PASSWORD".into(), "s3cr=t".into()),
+        ("API_TOKEN".into(), "tok".into()),
+    ]);
+    let out = assemble(&Claude, &inp, &f.env).unwrap();
+    assert_eq!(env_of(&out.spec, "DEPLOY_PASSWORD"), Some("s3cr=t"));
+    assert_eq!(env_of(&out.spec, "API_TOKEN"), Some("tok"));
+    let text = std::fs::read_to_string(inp.ctx.scratch.join("instructions.md")).unwrap();
+    assert!(text.contains("## Profile secrets"), "{text}");
+    assert!(text.contains("`API_TOKEN`, `DEPLOY_PASSWORD`"), "{text}");
+    assert!(!text.contains("s3cr=t") && !text.contains("tok\n"), "{text}");
+    let out = assemble(&Shell, &inp, &f.env).unwrap();
+    assert_eq!(env_of(&out.spec, "DEPLOY_PASSWORD"), Some("s3cr=t"));
 }
 
 /// Claude hooks: `--settings <scratch>/settings.json` with exec-form entries (the hook program

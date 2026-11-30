@@ -11,7 +11,7 @@ use meninx_core::{ChangeNote, ChangeSource, HistoryEntry};
 use meninx_proto::{AgentToolResult, ConfigurationChange, Notify, ProtoError};
 
 use super::UserCtx;
-use crate::bridge::{TOOL_PROFILE_EDIT, TOOL_PROFILE_GET};
+use crate::bridge::{TOOL_PROFILE_EDIT, TOOL_PROFILE_GET, TOOL_PROFILE_SECRET};
 
 /// Most operations in one `meninx_profile_edit` call.
 const MAX_OPS: usize = 50;
@@ -100,7 +100,7 @@ impl UserCtx {
         tool: &str,
         args: &str,
     ) -> Option<AgentToolResult> {
-        if tool != TOOL_PROFILE_GET && tool != TOOL_PROFILE_EDIT {
+        if tool != TOOL_PROFILE_GET && tool != TOOL_PROFILE_EDIT && tool != TOOL_PROFILE_SECRET {
             return None;
         }
         let args: serde_json::Value =
@@ -113,6 +113,8 @@ impl UserCtx {
         let r = tokio::task::spawn_blocking(move || {
             if tool == TOOL_PROFILE_GET {
                 me.profile_get(&session, &args)
+            } else if tool == TOOL_PROFILE_SECRET {
+                me.profile_secret(&session, &args)
             } else {
                 me.profile_edit(&session, &args)
             }
@@ -241,6 +243,113 @@ impl UserCtx {
             "profile": name,
             "changed": out,
             "note": "Saved. Sessions using this profile get it when they start next; the user can undo it in the profile's history.",
+        }))
+    }
+
+    /// The secrets of profile `slug` for a session's environment (none when unreadable: logged).
+    pub(crate) fn profile_secrets(&self, slug: &str) -> Vec<(String, String)> {
+        let file = self.paths.configuration_secrets_file(slug);
+        meninx_core::secrets::load(&file).unwrap_or_else(|e| {
+            tracing::warn!("profile {slug}: secrets not read: {e}");
+            Vec::new()
+        })
+    }
+
+    /// `meninx_profile_secret`: list the names, set, import from a file, delete. Values are
+    /// never returned.
+    fn profile_secret(&self, session: &str, args: &serde_json::Value) -> AgentToolResult {
+        use meninx_core::secrets;
+        let s = match self.resolve_session(session) {
+            Ok(s) => s,
+            Err(e) => return err(format!("session not available: {e}")),
+        };
+        let slug = s.configuration.clone();
+        // The store's lock serializes the secret file's writers too.
+        let store = self.configs.lock().unwrap();
+        let Some(profile) = store.get(&slug).map(|c| c.name.clone()) else {
+            return err(format!("this session's profile `{slug}` no longer exists"));
+        };
+        let file = self.paths.configuration_secrets_file(&slug);
+        let names = |file: &std::path::Path| secrets::names(file).unwrap_or_default();
+        let action = str_arg(args, "action").unwrap_or("list");
+        let summary = match action {
+            "list" => {
+                return ok(serde_json::json!({
+                    "profile": profile,
+                    "names": names(&file),
+                    "note": "Values are never shown. Sessions of this profile have them as environment variables (from their next start).",
+                }));
+            }
+            "set" => {
+                let (Some(name), Some(value)) = (str_arg(args, "name"), str_arg(args, "value")) else {
+                    return err("set: `name` and `value` are required");
+                };
+                if let Err(e) = secrets::set(&file, &[(name.to_owned(), value.to_owned())]) {
+                    return err(format!("Nothing was changed. {e}"));
+                }
+                format!("Saved secret {name}")
+            }
+            "import" => {
+                let Some(src) = str_arg(args, "file").filter(|f| !f.trim().is_empty()) else {
+                    return err("import: `file` (absolute path of the user's env file) is required");
+                };
+                let Some(keys) = args.get("keys").and_then(|k| k.as_array()).filter(|k| !k.is_empty()) else {
+                    return err("import: `keys` is required: [{key, name?}]");
+                };
+                let src = std::path::Path::new(src.trim());
+                if !src.is_absolute() {
+                    return err("import: `file` must be an absolute path");
+                }
+                let text = match std::fs::read_to_string(src) {
+                    Ok(t) => t,
+                    Err(e) => return err(format!("import: `{}` not read: {e}", src.display())),
+                };
+                let entries = secrets::parse_env_file(&text);
+                let mut pairs = Vec::new();
+                for k in keys {
+                    let Some(key) = str_arg(k, "key") else {
+                        return err("import: every entry of `keys` needs `key`");
+                    };
+                    let name = str_arg(k, "name").filter(|n| !n.trim().is_empty()).unwrap_or(key);
+                    // The last one, like a shell reading the file.
+                    let Some((_, value)) = entries.iter().rev().find(|(k, _)| k == key) else {
+                        return err(format!("Nothing was changed. `{key}` is not in `{}`", src.display()));
+                    };
+                    pairs.push((name.to_owned(), value.clone()));
+                }
+                if let Err(e) = secrets::set(&file, &pairs) {
+                    return err(format!("Nothing was changed. {e}"));
+                }
+                let n: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
+                format!("Imported secret {} from {}", n.join(", "), src.display())
+            }
+            "delete" => {
+                let Some(name) = str_arg(args, "name") else {
+                    return err("delete: `name` is required");
+                };
+                match secrets::remove(&file, name) {
+                    Ok(true) => format!("Deleted secret {name}"),
+                    Ok(false) => return err(format!("no secret `{name}` (have: {})", names(&file).join(", "))),
+                    Err(e) => return err(e.to_string()),
+                }
+            }
+            _ => return err("`action` is list, set, import or delete"),
+        };
+        drop(store);
+        self.audit("profile.secret", &format!("{slug}: {summary}"));
+        self.notify(Notify::ConfigurationEdited {
+            slug,
+            name: profile.clone(),
+            session: s.id.to_string(),
+            session_title: s.title.clone(),
+            summary: summary.clone(),
+            files: Vec::new(),
+        });
+        ok(serde_json::json!({
+            "profile": profile,
+            "done": summary,
+            "names": names(&file),
+            "note": "Sessions of this profile get it as an environment variable when they start next (restart this one to use it here). Never print its value.",
         }))
     }
 
