@@ -267,6 +267,53 @@ pub struct UiState {
     /// Browser 즐겨찾기, shared by every session (Desk's `browser-bookmarks.json`).
     #[serde(deserialize_with = "lenient")]
     pub bookmarks: Vec<Bookmark>,
+    /// Where a browser tab's 개발자 도구 open, and their share of the pane when docked.
+    #[serde(deserialize_with = "lenient")]
+    pub devtools: DevToolsPrefs,
+}
+
+/// Where a browser tab's DevTools open (the last place used) and their size when docked.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DevToolsPrefs {
+    pub dock: DevToolsDock,
+    /// DevTools' share (0..1) of the pane's height (docked below) / width (docked right).
+    pub bottom: f32,
+    pub right: f32,
+}
+
+impl Default for DevToolsPrefs {
+    fn default() -> Self {
+        Self {
+            dock: DevToolsDock::Bottom,
+            bottom: 0.45,
+            right: 0.45,
+        }
+    }
+}
+
+/// DevTools' share of the pane is kept in this range.
+pub const DEVTOOLS_RANGE: (f32, f32) = (0.15, 0.85);
+
+impl DevToolsPrefs {
+    /// The docked share for `dock` (clamped; a broken value gives the default).
+    pub fn share(&self, dock: DevToolsDock) -> f32 {
+        let v = match dock {
+            DevToolsDock::Right => self.right,
+            _ => self.bottom,
+        };
+        if v.is_finite() { v.clamp(DEVTOOLS_RANGE.0, DEVTOOLS_RANGE.1) } else { 0.45 }
+    }
+}
+
+/// Where DevTools open: docked below or right of the page, or in a window of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DevToolsDock {
+    #[default]
+    Bottom,
+    Right,
+    Window,
 }
 
 /// A browser bookmark.
@@ -358,6 +405,7 @@ impl Default for UiState {
             scripts_height: crate::scripts_view::DEFAULT_H,
             explore_hide_ignored: true,
             bookmarks: Vec::new(),
+            devtools: DevToolsPrefs::default(),
             default_shell: None,
             recent_term_dirs: Vec::new(),
         }

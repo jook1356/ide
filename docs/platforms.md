@@ -123,6 +123,10 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
   CEF's DevTools messages, `post_task(UI)` and `Input.dispatch*Event` behave as on Windows, and
   `Page.captureScreenshot` of a hidden OSR view works after `was_hidden(false)`. Check:
   `MENINX_APP_SCRIPT_ONLY=browser` (all `browser call` lines pass; also on Linux).
+- [ ] **Browser developer tools (`meninx-web/src/inspector.rs`, `docs/browser-devtools.md`).**
+  Assumption: the CEF build ships the DevTools front end (`devtools://devtools/bundled/devtools_app.html`)
+  and lets an off-screen view load it, a loopback WebSocket works, and a second iced window can show
+  a web view, as on Windows. Check: `MENINX_APP_SCRIPT_ONLY=browser` (all `devtools` lines pass).
 
 - [ ] **Dock attention for agent notices** (`meninx-app/src/notice_view.rs` `attention`):
   `window::request_user_attention(.., Informational)`. Assumption: winit makes it one Dock icon
@@ -229,6 +233,7 @@ look at.
   `first_prompt_args`): left out on Windows when the CLI is a batch file run through `cmd.exe`;
   elsewhere always passed as one argv entry (assumed safe: no shell in between). Unchecked on
   macOS / Linux.
+- 2026-11-26: browser developer tools (`inspector.rs`: Chrome's bundled front end in an off-screen view, CDP over a 127.0.0.1 WebSocket; DevTools windows are iced windows): no OS-specific code, checked on Windows only.
 - 2026-11-24: previews: CEF custom scheme `meninx-preview://` next to `meninx-widget://` (same list in
   `main`); checked on Windows only.
 - 2026-11-24: browser control by agents (`meninx-web` `devtools.rs`: CDP through `send_dev_tools_message`, `post_task` to CEF's UI thread; `browser_agent.rs`): no OS-specific code, checked on Windows only.

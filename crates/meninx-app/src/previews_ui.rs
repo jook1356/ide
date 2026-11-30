@@ -46,7 +46,6 @@ pub enum PreviewMsg {
     /// A request of a preview page (CEF).
     Request(SchemeRequest, Responder),
     Reload(u32),
-    DevTools(u32),
 }
 
 /// The URL of a preview's page.
@@ -257,12 +256,6 @@ impl App {
                 }
                 Task::none()
             }
-            PreviewMsg::DevTools(id) => {
-                if let Some(v) = self.browser_mut(id).and_then(|b| b.view.as_ref()) {
-                    v.show_dev_tools();
-                }
-                Task::none()
-            }
         }
     }
 
@@ -307,7 +300,7 @@ impl App {
                 .ellipsis(text::Ellipsis::End)
                 .width(Fill),
             icon_button("⟳", Some(Message::Preview(PreviewMsg::Reload(b.id))), tr::web_reload()),
-            icon_button("{}", Some(Message::Preview(PreviewMsg::DevTools(b.id))), tr::preview_devtools()),
+            self.devtools_buttons(b),
         ]
         .spacing(6)
         .padding([0, 4])

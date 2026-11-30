@@ -34,6 +34,7 @@ mod devtools;
 mod events;
 mod gpu;
 mod input;
+mod inspector;
 mod owner;
 mod placement;
 mod runtime;

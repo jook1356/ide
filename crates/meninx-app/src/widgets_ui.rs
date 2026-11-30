@@ -105,7 +105,6 @@ pub enum WidgetMsg {
     Registered(Result<(), ProtoError>),
     /// A request of a widget page (CEF).
     Request(SchemeRequest, Responder),
-    DevTools(u32),
     Reload(u32),
     /// The status bar's launcher.
     Launcher(bool),
@@ -695,12 +694,6 @@ impl App {
                 }
             }
             WidgetMsg::Request(req, resp) => self.serve_widget(req, resp),
-            WidgetMsg::DevTools(id) => {
-                if let Some(v) = self.browser_mut(id).and_then(|b| b.view.as_ref()) {
-                    v.show_dev_tools();
-                }
-                Task::none()
-            }
             WidgetMsg::Reload(id) => {
                 if let Some(b) = self.browser_mut(id)
                     && let (Some(v), Some(w)) = (&b.view, &b.widget)
@@ -908,7 +901,7 @@ impl App {
                 .ellipsis(text::Ellipsis::End)
                 .width(Fill),
             icon_button("⟳", Some(Message::Widget(WidgetMsg::Reload(b.id))), tr::web_reload()),
-            icon_button("{}", Some(Message::Widget(WidgetMsg::DevTools(b.id))), tr::widget_devtools()),
+            self.devtools_buttons(b),
         ]
         .spacing(6)
         .padding([0, 4])
