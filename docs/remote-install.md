@@ -88,6 +88,11 @@ it has. `~/.meninx/server-path` (`%USERPROFILE%\.meninx\server-path`) names that
 - The server shares the host's data dir with a Meninx app there: one daemon per data dir, so a
   daemon the host's own app started serves the connection (same protocol required; 업데이트 of
   an incompatible older one restarts it and stops its sessions).
+- The daemon's pipe names its own DACL (`meninx-server/src/pipe_acl.rs`: SYSTEM and the user's SID,
+  Medium label). Before, it took the creating token's default DACL: a daemon a relay started over SSH
+  as an administrator runs with the elevated token (High, default DACL Administrators + SYSTEM), so
+  the host's own app (filtered token, Medium) got os error 5 both connecting and starting its own
+  daemon, and could not reach Local until that daemon ended (seen 2026-11-30).
 - Checked 2026-11-30 against a Windows 11 PC over Tailscale (`사용자@jh-pc`), whose own Meninx
   daemon (protocol 23) was running: install, connect, show, update (`MENINX_APP_TEST_REMOTE_WINDOWS=1`).
   Not checked: a daemon started through SSH (whether it outlives the SSH session).
