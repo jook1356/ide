@@ -327,6 +327,10 @@ async fn run(target: &impl RemoteExec, remote: &str, input: Option<Vec<u8>>, lim
 /// `<S S="Error">` lines, `_x000D__x000A_` for line breaks) become their text.
 fn clean_stderr(s: &str) -> String {
     let s = s.trim();
+    // ssh's note after a host key was accepted in the app (`crate::askpass`) is no error.
+    let kept: Vec<&str> = s.lines().filter(|l| !l.starts_with("Warning: Permanently added")).collect();
+    let s = kept.join("\n");
+    let s = s.trim();
     let Some(xml) = s.strip_prefix("#< CLIXML") else {
         return s.to_owned();
     };
@@ -395,6 +399,14 @@ mod tests {
         assert_eq!(base64(b"M"), "TQ==");
         // `[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('dir'))`
         assert_eq!(powershell("dir"), "powershell -NoProfile -NonInteractive -EncodedCommand ZABpAHIA");
+    }
+
+    #[test]
+    fn ssh_notes() {
+        let s = "Warning: Permanently added '[127.0.0.1]:2222' (ED25519) to the list of known hosts.
+me@127.0.0.1: Permission denied (publickey).
+";
+        assert_eq!(clean_stderr(s), "me@127.0.0.1: Permission denied (publickey).");
     }
 
     #[test]
