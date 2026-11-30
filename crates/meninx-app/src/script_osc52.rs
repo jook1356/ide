@@ -21,9 +21,22 @@ pub(super) enum OStep {
     Print(&'static str, bool),
     /// The app recorded this copy (`Some`) / nothing within the time (`None`).
     Expect(Option<&'static str>, u64),
+    /// The terminal view laid out at this size (`Message::TermResize`, as the widget sends it).
+    SetSize(u16, u16),
+    /// A second client of the same server (the host's own Meninx) resizes the terminal.
+    OtherResize(u16, u16),
+    /// Wait until the other client's resize was answered.
+    WaitOther(u64),
+    /// Make the shell print its size as `SIZE=<cols>x<rows>` (typed input).
+    PrintSize,
+    /// The terminal shows this text.
+    ExpectText(&'static str, u64),
     /// Stop and forget the terminal.
     Remove,
 }
+
+/// The other client's resize: `None` while running, then its result.
+static OTHER: Mutex<Option<Result<(), String>>> = Mutex::new(None);
 
 fn o(x: OStep) -> Step {
     Step::Osc52(x)
@@ -54,6 +67,14 @@ pub(super) fn steps_only() -> Vec<Step> {
         o(OStep::Expect(None, 4000)),
         o(OStep::Print("osc52-copy-ok", true)),
         o(OStep::Expect(Some("osc52-copy-ok"), 15_000)),
+        Log("--- another client resized the terminal: the next input restores this one's size"),
+        o(OStep::SetSize(100, 30)),
+        Wait(500),
+        o(OStep::OtherResize(60, 20)),
+        o(OStep::WaitOther(30_000)),
+        Wait(1500),
+        o(OStep::PrintSize),
+        o(OStep::ExpectText("SIZE=100x30", 15_000)),
         o(OStep::Remove),
         Wait(500),
         GoPage(Page::Settings),
@@ -135,6 +156,81 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: OStep, el: Duration) -> (b
                     true
                 }
                 _ => false,
+            }
+        }
+        OStep::SetSize(c, r) => {
+            let id = TERM.lock().unwrap().clone();
+            log(&format!("view size of {id}: {c}x{r}"));
+            task = app.update(Message::TermResize(id, c, r));
+            true
+        }
+        OStep::OtherResize(c, r) => {
+            let id = TERM.lock().unwrap().clone();
+            *OTHER.lock().unwrap() = None;
+            match app.target.transport.clone() {
+                Ok(transport) => {
+                    log(&format!("another client resizes {id} to {c}x{r}"));
+                    task = Task::perform(
+                        async move {
+                            let opts = meninx_client::ClientOptions {
+                                reconnect: false,
+                                ..Default::default()
+                            };
+                            let client = meninx_client::Client::connect(transport, opts).await.map_err(|e| e.to_string())?;
+                            client.resize(&id, c, r).await.map_err(|e| e.to_string())
+                        },
+                        |r| {
+                            *OTHER.lock().unwrap() = Some(r);
+                            Message::Tick
+                        },
+                    );
+                }
+                Err(e) => *OTHER.lock().unwrap() = Some(Err(e)),
+            }
+            true
+        }
+        OStep::WaitOther(ms) => match OTHER.lock().unwrap().clone() {
+            Some(r) => {
+                sc.check(r.is_ok(), &format!("the other client resized the terminal ({r:?})"));
+                true
+            }
+            None if el > Duration::from_millis(ms) => {
+                sc.check(false, "timeout: the other client's resize");
+                true
+            }
+            None => false,
+        },
+        OStep::PrintSize => {
+            let id = TERM.lock().unwrap().clone();
+            let cmd = if app.target.local && cfg!(windows) {
+                "Write-Host (\"SIZE=\" + $Host.UI.RawUI.WindowSize.Width + \"x\" + $Host.UI.RawUI.WindowSize.Height)\r"
+            } else {
+                "echo SIZE=$(stty size | awk '{print $2 \"x\" $1}')\r"
+            };
+            if let Some(t) = app.global_uterms.iter().find(|t| t.info.id == id) {
+                t.term.note_input();
+            }
+            task = app.update(Message::TermInput(id, cmd.as_bytes().to_vec()));
+            true
+        }
+        OStep::ExpectText(needle, ms) => {
+            let id = TERM.lock().unwrap().clone();
+            let text = app
+                .global_uterms
+                .iter()
+                .find(|t| t.info.id == id)
+                .map(|t| t.term.visible_text().join("\n"))
+                .unwrap_or_default();
+            // The typed command line contains "SIZE=" too: look for a line starting with it.
+            if text.lines().any(|l| l.trim_start().starts_with(needle)) {
+                sc.check(true, &format!("the terminal shows {needle:?}"));
+                true
+            } else if el > Duration::from_millis(ms) {
+                let tail: Vec<&str> = text.lines().filter(|l| l.contains("SIZE")).collect();
+                sc.check(false, &format!("timeout: no {needle:?} ({tail:?})"));
+                true
+            } else {
+                false
             }
         }
         OStep::Remove => {
