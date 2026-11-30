@@ -300,8 +300,9 @@ impl Shell {
         }
     }
 
-    /// Show `App` `k`: the old one hides its views and detail window, the new one gets the
-    /// window and is connected if it was not.
+    /// Show `App` `k`: the old one hides its views and hands over the app window and the detail
+    /// window (kept open: it now shows the new one's items), the new one is connected if it was
+    /// not.
     fn switch_to(&mut self, k: usize) -> Task<ShellMsg> {
         if k == self.cur || k >= self.slots.len() {
             return Task::none();
@@ -309,14 +310,15 @@ impl Shell {
         let old = self.cur;
         let focused = self.slots[old].app.focused;
         let (so, sk) = (self.slots[old].serial, self.slots[k].serial);
-        let hidden = self.slots[old].app.suspend().map(move |m| ShellMsg::App(so, m));
         let (from, to) = if old < k {
             let (a, b) = self.slots.split_at_mut(k);
-            (&a[old].app, &mut b[0].app)
+            (&mut a[old].app, &mut b[0].app)
         } else {
             let (a, b) = self.slots.split_at_mut(old);
-            (&b[0].app, &mut a[k].app)
+            (&mut b[0].app, &mut a[k].app)
         };
+        from.hand_detail_window(to);
+        let hidden = from.suspend().map(move |m| ShellMsg::App(so, m));
         take_window(from, to);
         to.focused = focused;
         crate::script::log(&format!("show server {}", to.server_id));
@@ -371,13 +373,14 @@ impl Shell {
                     // which disconnects it).
                     let mut was = found.map(|p| old.remove(p));
                     let shown = e.id == cur_id;
-                    if shown && let Some(w) = &mut was {
-                        let serial = w.serial;
-                        tasks.push(w.app.suspend().map(move |m| ShellMsg::App(serial, m)));
-                    }
                     let connect = e.auto_connect || shown;
                     let target = build_target(&e.pref, None);
                     let mut s = self.new_slot(Some(e.clone()), (e.id.clone(), e.name.clone()), target, connect);
+                    if shown && let Some(w) = &mut was {
+                        w.app.hand_detail_window(&mut s.app);
+                        let serial = w.serial;
+                        tasks.push(w.app.suspend().map(move |m| ShellMsg::App(serial, m)));
+                    }
                     if let Some(w) = &was {
                         take_window(&w.app, &mut s.app);
                         s.app.focused = w.app.focused;

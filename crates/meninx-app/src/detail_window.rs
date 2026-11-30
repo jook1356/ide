@@ -368,6 +368,27 @@ impl App {
         self.remember_detail_geometry();
     }
 
+    /// Another server is shown (`shell.rs`): hand the open detail window to its `App`, which
+    /// draws its own items in it, instead of closing it here and opening a new one there (the
+    /// detail flags are PC-wide, so the other `App` wants it too). Only a created window moves:
+    /// one still opening is left to [`App::suspend`], which closes it, and the shown `App`
+    /// opens its own.
+    pub(crate) fn hand_detail_window(&mut self, to: &mut App) {
+        if !self.detail_window_ready || to.detail_window.is_some() {
+            return;
+        }
+        let Some(id) = self.detail_window.take() else { return };
+        crate::script::log("detail window: handed to the shown server");
+        to.detail_window = Some(id);
+        to.detail_window_ready = true;
+        to.detail_window_size = self.detail_window_size;
+        to.detail_window_pos = self.detail_window_pos.take();
+        to.detail_window_maximized = std::mem::take(&mut self.detail_window_maximized);
+        to.detail_owner = self.detail_owner.take();
+        to.remaximize_detail = std::mem::take(&mut self.remaximize_detail);
+        self.detail_window_ready = false;
+    }
+
     /// The view of a window: the app window or the detail window.
     pub fn view_window(&self, window: window::Id) -> El<'_> {
         if Some(window) == self.detail_window {
