@@ -50,6 +50,10 @@ pub const DEFAULT_URL: &str = "about:blank";
 pub const DEFAULT_CONFIGURATION: &str = "default";
 /// Grid of a terminal before its widget was laid out.
 const INITIAL_GRID: (u16, u16) = (120, 30);
+/// Another client (the host's own Meninx, a second PC) may have resized a terminal since this
+/// one did ("the most recent caller wins"): before input, this client's size is sent again once
+/// it is older than this, so clicks and the layout match this window's grid.
+const SIZE_REASSERT: Duration = Duration::from_secs(1);
 
 pub const TERM_ID: &str = "meninx-term";
 pub const NEW_TITLE_ID: &str = "meninx-new-title";
@@ -1203,6 +1207,9 @@ pub struct App {
     /// Texts terminals put on the clipboard with OSC 52 (script mode records them instead of
     /// writing the OS clipboard, which is the user's).
     pub osc52_copies: Vec<String>,
+    /// The size this client last gave each terminal (sessions and user terminals) and when it
+    /// last told the server: re-sent before input after `SIZE_REASSERT` (`reassert_size`).
+    pub term_sizes: std::collections::HashMap<String, ((u16, u16), std::time::Instant)>,
     /// Test hook: keep drawing the web view under modals (reproduces the z-order bug).
     pub modal_web_unsafe: bool,
     /// `Welcome::server_instance` of the last connection: terminal offsets are only valid
@@ -1381,6 +1388,7 @@ impl App {
             focused: true,
             script: None,
             osc52_copies: Vec::new(),
+            term_sizes: Default::default(),
             modal_web_unsafe: false,
             server_instance: None,
             open_items: false,
@@ -1978,6 +1986,22 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// Before input to terminal `id`: send this client's size again if it was sent more than
+    /// [`SIZE_REASSERT`] ago (another client may have resized it since; the server ignores a
+    /// resize to the size it has). Ordered before the input by the same pump.
+    fn reassert_size(&mut self, id: &str) {
+        let Some((size, at)) = self.term_sizes.get_mut(id) else {
+            return;
+        };
+        if at.elapsed() < SIZE_REASSERT {
+            return;
+        }
+        *at = std::time::Instant::now();
+        let (c, r) = *size;
+        crate::script::log(&format!("reassert size {id}: {c}x{r}"));
+        self.send_input(Input::Resize(id.to_owned(), c, r));
+    }
+
     fn send_input(&self, input: Input) {
         if let Some(l) = &self.link {
             let _ = l.input.send(input);
@@ -2292,6 +2316,7 @@ impl App {
             }
             Message::TermInput(id, bytes) => {
                 if self.connected() {
+                    self.reassert_size(&id);
                     self.send_input(Input::Write(id, bytes));
                 }
                 Task::none()
@@ -2300,6 +2325,7 @@ impl App {
                 if let Some(l) = self.live_mut(&id) {
                     l.size = Some((cols, rows));
                 }
+                self.term_sizes.insert(id.clone(), ((cols, rows), std::time::Instant::now()));
                 if self.connected() {
                     self.send_input(Input::Resize(id, cols, rows));
                 }
