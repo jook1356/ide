@@ -293,7 +293,10 @@ ssh-command-placeholder = Empty: the host's newest Meninx server (Linux or Windo
 server-env-override = MENINX_REMOTE={ $value } replaces the server list.
 conn-off = Not connected (auto-connect is off).
 server-state-off = not connected
-server-counts = { NUMBER($working) } working · { NUMBER($waiting) } waiting · { NUMBER($fresh) } new
+server-count-working = { NUMBER($n) } working
+server-count-waiting = { NUMBER($n) } waiting
+server-count-fresh = { NUMBER($n) } new
+server-badge-tip = Other servers: { NUMBER($waiting) } waiting for you, { NUMBER($fresh) } new answers
 server-manage = Manage servers…
 server-add = Add server
 server-edit = Edit

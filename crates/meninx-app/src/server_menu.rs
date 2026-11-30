@@ -28,6 +28,44 @@ fn state_color(s: LinkState) -> Color {
     }
 }
 
+/// The title bar's count badge: a filled pill, "9+" over nine (like the bell's).
+fn count_pill<'a>(n: usize, color: Color) -> El<'a> {
+    let label = if n > 9 { "9+".to_owned() } else { n.to_string() };
+    container(text(label).size(10).color(style::BG).font(style::bold()))
+        .padding([0, 5])
+        .style(move |_| container::Style {
+            background: Some(color.into()),
+            border: iced::Border {
+                radius: 8.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .boxed()
+}
+
+/// A server menu row's count chip: tinted ground and border in `color`.
+fn chip<'a>(label: String, color: Color) -> El<'a> {
+    container(
+        text(label)
+            .size(10)
+            .color(color)
+            .font(style::bold())
+            .wrapping(text::Wrapping::None),
+    )
+    .padding([1, 7])
+    .style(move |_| container::Style {
+        background: Some(Color { a: 0.14, ..color }.into()),
+        border: iced::Border {
+            color: Color { a: 0.4, ..color },
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    })
+    .boxed()
+}
+
 impl App {
     /// The server's name: Local's in the UI language (it follows a change), else the list's.
     pub fn display_name(&self) -> String {
@@ -252,14 +290,15 @@ impl App {
 
     // ------------------------------------------------------------------ title bar
 
-    /// The title bar's button: the shown server's name and connection, a dot when another
-    /// server has a session waiting for the user or a new answer.
+    /// The title bar's button: the shown server's name and connection, and a count badge for
+    /// the other servers: amber with the sessions waiting for the user, else green with the new
+    /// answers.
     pub(crate) fn server_button(&self) -> El<'_> {
-        let others = self
+        let (waiting, fresh) = self
             .servers_brief
             .iter()
-            .filter(|b| b.id != self.server_id)
-            .any(|b| b.waiting > 0 || b.fresh > 0);
+            .filter(|b| b.id != self.server_id && b.state == LinkState::Connected)
+            .fold((0, 0), |(w, f), b| (w + b.waiting, f + b.fresh));
         let mut r = row![
             text(DOT).size(9).color(self.conn_color()),
             text(self.display_name())
@@ -270,14 +309,26 @@ impl App {
         ]
         .spacing(6)
         .align_y(Alignment::Center);
-        if others {
-            r = r.push(text(DOT).size(8).color(style::AMBER).boxed());
+        let badge = if waiting > 0 {
+            Some((waiting, style::AMBER))
+        } else if fresh > 0 {
+            Some((fresh, style::GREEN))
+        } else {
+            None
+        };
+        if let Some((n, color)) = badge {
+            r = r.push(count_pill(n, color));
         }
-        button(r)
+        let b = button(r)
             .padding([3, 8])
             .style(style::row(self.server_menu))
             .on_press(Message::ServerMenu(!self.server_menu))
-            .boxed()
+            .boxed();
+        if badge.is_some() && !self.server_menu {
+            crate::view::tip(b, tr::server_badge_tip(waiting as i64, fresh as i64))
+        } else {
+            b
+        }
     }
 
     /// The open server menu, in window coordinates.
@@ -288,14 +339,33 @@ impl App {
         let mut items: Vec<El<'_>> = Vec::new();
         for b in &self.servers_brief {
             let shown = b.id == self.server_id;
-            let status = match b.state {
+            let connected = b.state == LinkState::Connected;
+            let status: El<'_> = match b.state {
                 LinkState::Connected if b.working + b.waiting + b.fresh > 0 => {
-                    tr::server_counts(b.working as i64, b.waiting as i64, b.fresh as i64)
+                    // Only the non-zero counts; waiting in amber, new answers in green.
+                    let parts = [
+                        (b.working, tr::server_count_working(b.working as i64), style::DIM),
+                        (b.waiting, tr::server_count_waiting(b.waiting as i64), style::AMBER),
+                        (b.fresh, tr::server_count_fresh(b.fresh as i64), style::GREEN),
+                    ];
+                    let mut s = row![].spacing(4);
+                    for (i, (_, label, color)) in parts.into_iter().filter(|p| p.0 > 0).enumerate() {
+                        if i > 0 {
+                            s = s.push(text("·").size(11).color(style::FAINT));
+                        }
+                        s = s.push(text(label).size(11).color(color).wrapping(text::Wrapping::None));
+                    }
+                    s.boxed()
                 }
-                LinkState::Connected => tr::conn_state_connected(),
-                LinkState::Connecting => tr::conn_state_connecting(),
-                LinkState::Lost => tr::conn_state_disconnected(),
-                LinkState::Off => tr::server_state_off(),
+                s => text(match s {
+                    LinkState::Connected => tr::conn_state_connected(),
+                    LinkState::Connecting => tr::conn_state_connecting(),
+                    LinkState::Lost => tr::conn_state_disconnected(),
+                    LinkState::Off => tr::server_state_off(),
+                })
+                .size(11)
+                .color(style::DIM)
+                .boxed(),
             };
             let mut line = row![
                 text(DOT).size(10).color(state_color(b.state)),
@@ -304,17 +374,25 @@ impl App {
                         .size(13)
                         .font(if shown { style::bold() } else { iced::Font::default() })
                         .wrapping(text::Wrapping::None),
-                    text(status).size(11).color(if b.waiting > 0 {
-                        style::AMBER
-                    } else {
-                        style::DIM
-                    }),
+                    status,
                 ]
                 .spacing(1)
                 .width(Fill),
             ]
             .spacing(8)
             .align_y(Alignment::Center);
+            // Chips on the right: waiting, then new answers (only the number beside a waiting chip).
+            if connected && b.waiting > 0 {
+                line = line.push(chip(tr::server_count_waiting(b.waiting as i64), style::AMBER));
+            }
+            if connected && b.fresh > 0 {
+                let label = if b.waiting > 0 {
+                    b.fresh.to_string()
+                } else {
+                    tr::server_count_fresh(b.fresh as i64)
+                };
+                line = line.push(chip(label, style::GREEN));
+            }
             if b.state == LinkState::Lost {
                 line = line.push(
                     button(text(tr::conn_retry()).size(11))
