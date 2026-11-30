@@ -375,18 +375,16 @@ impl App {
         )
     }
 
-    /// Output of a user terminal (`false`: not one).
-    pub(crate) fn uterm_chunk(&mut self, chunk: &TermChunk) -> bool {
-        let Some(t) = self.uterm_mut(&chunk.session) else {
-            return false;
-        };
+    /// Output of a user terminal (`None`: not one), with the text it copied with OSC 52.
+    pub(crate) fn uterm_chunk(&mut self, chunk: &TermChunk) -> Option<Option<String>> {
+        let t = self.uterm_mut(&chunk.session)?;
         if chunk.reset {
             t.term.reset();
         }
         if !chunk.bytes.is_empty() {
             t.term.feed(chunk.offset, &chunk.bytes);
         }
-        true
+        Some(t.term.take_clipboard())
     }
 
     /// A user terminal's state or title changed (`false`: not one).
