@@ -230,15 +230,31 @@ impl UserCtx {
         else {
             return Err(unexpected());
         };
-        let Response::GitSyncStatus(sync) = call(Request::GitSyncStatus {
+        let sync_status = |merged_head: Option<String>| match call(Request::GitSyncStatus {
             session: session.clone(),
             repo: repo.clone(),
             fetch: false,
-            merged_head: None,
-        })?
-        else {
-            return Err(unexpected());
+            merged_head,
+        })? {
+            Response::GitSyncStatus(sync) => Ok(sync),
+            _ => Err(unexpected()),
         };
+        let mut sync = sync_status(None)?;
+        // The PR first: once it is merged, its head is delivered (the footer does the same).
+        // Its branch is often deleted on the remote then (`gone`): without this every commit
+        // of the merged PR counts as one to publish.
+        let pr = if sync.no_remote {
+            None
+        } else {
+            call(Request::PrStatus { session: session.clone(), repo: repo.clone() }).ok()
+        };
+        if sync.unpublished
+            && let Some(Response::PrStatus(Some(p))) = &pr
+            && p.state == PrState::Merged
+            && !p.head_sha.is_empty()
+        {
+            sync = sync_status(Some(p.head_sha.clone()))?;
+        }
         let targets = self.targets(list, s, wt);
         let (unlanded, landed) = landing(&wt.path, &targets);
         let mut b = BranchState {
@@ -260,8 +276,8 @@ impl UserCtx {
             b.open_pr = Some(false);
             return Ok(b);
         }
-        match call(Request::PrStatus { session, repo }) {
-            Ok(Response::PrStatus(Some(pr))) => {
+        match pr {
+            Some(Response::PrStatus(Some(pr))) => {
                 b.open_pr = Some(pr.state == PrState::Open);
                 b.pr_conflict = pr.state == PrState::Open && pr.mergeable_state == "dirty";
                 // Merged on GitHub, yet git does not see the commits in a target (a squash, or
@@ -271,7 +287,7 @@ impl UserCtx {
                     && b.dirty == Some(false)
                     && sync.ahead == 0;
             }
-            Ok(Response::PrStatus(None)) => b.open_pr = Some(false),
+            Some(Response::PrStatus(None)) => b.open_pr = Some(false),
             _ => {}
         }
         Ok(b)
