@@ -560,14 +560,19 @@ impl App {
                 Some(list) => {
                     for s in list {
                         let is_default = default.as_deref() == Some(s.id.as_str());
+                        // The path tooltip sits on the name only, so it never stacks on the
+                        // shield's or the star's own tooltip.
                         let open = row_btn(
-                            row![
-                                text(">_").size(11).font(style::mono()).color(style::DIM),
-                                text(s.name.clone()).size(13),
-                            ]
-                            .spacing(8)
-                            .align_y(Alignment::Center)
-                            .boxed(),
+                            tip(
+                                row![
+                                    text(">_").size(11).font(style::mono()).color(style::DIM),
+                                    text(s.name.clone()).size(13),
+                                ]
+                                .spacing(8)
+                                .align_y(Alignment::Center)
+                                .boxed(),
+                                s.path.clone(),
+                            ),
                             Message::UTerm(UTermMsg::Open(sid.to_owned(), Some(s.id.clone()), false)),
                         );
                         // 관리자: a shield over the row's right end while it is hovered (ready:
@@ -617,12 +622,7 @@ impl App {
                                 tr::uterm_make_default()
                             },
                         );
-                        col = col.push(
-                            tip(
-                                row![open, star].align_y(Alignment::Center).boxed(),
-                                s.path.clone(),
-                            ),
-                        );
+                        col = col.push(row![open, star].align_y(Alignment::Center));
                     }
                 }
                 None => {
