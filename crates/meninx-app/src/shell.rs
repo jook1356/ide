@@ -208,6 +208,19 @@ impl Shell {
                         let Some(j) = self.index_of(id) else { return close };
                         return Task::batch([close, self.deliver(j, Message::Retry)]);
                     }
+                    // Settings -> servers: stop another server (its `App` has the client).
+                    Message::ShutdownServer(id) if *id != self.slots[k].app.server_id => {
+                        let Some(j) = self.index_of(id) else {
+                            let r = Err(meninx_client::ProtoError::new("disconnected"));
+                            return self.deliver(k, Message::ServerStopped(id.clone(), r));
+                        };
+                        return self.deliver(j, msg);
+                    }
+                    // The shown `App`'s stop dialog waits for another server's result.
+                    Message::ServerStopped(..) if k != self.cur => {
+                        let here = self.deliver(k, msg.clone());
+                        return Task::batch([here, self.deliver(self.cur, msg)]);
+                    }
                     Message::WindowCloseRequest(w)
                         if k == self.cur && k != 0 && self.slots[k].app.window == Some(*w) =>
                     {

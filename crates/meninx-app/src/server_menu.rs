@@ -474,12 +474,20 @@ impl App {
         let small = |label: String, style: fn(&iced::Theme, button::Status) -> button::Style, msg: Message| {
             button(text(label).size(12)).padding([4, 10]).style(style).on_press(msg)
         };
+        // 중지…: only a connected server can be asked to stop.
+        let stop = |id: &str| {
+            let on = state_of(id) == LinkState::Connected;
+            button(text(tr::stop_server()).size(12))
+                .padding([4, 10])
+                .style(style::danger)
+                .on_press_maybe(on.then(|| Message::AskStopServer(id.to_owned())))
+        };
         let mut c = column![
             text(tr::server_list_note())
                 .size(12)
                 .color(style::DIM)
                 .wrapping(text::Wrapping::WordOrGlyph),
-            entry_row(LOCAL_SERVER, tr::conn_local(), tr::server_local_detail(), space().boxed()),
+            entry_row(LOCAL_SERVER, tr::conn_local(), tr::server_local_detail(), stop(LOCAL_SERVER).boxed()),
         ]
         .spacing(8);
         // `MENINX_REMOTE` replaces the list (its one `App` is not Local): nothing to edit.
@@ -501,6 +509,7 @@ impl App {
                     .style(style::choice(e.auto_connect))
                     .on_press(Message::ServerAutoConnect(e.id.clone(), !e.auto_connect)),
                 small(tr::server_edit(), style::secondary, Message::ServerEdit(Some(e.id.clone()))),
+                stop(&e.id),
                 small(tr::remove(), style::danger, Message::ServerRemove(e.id.clone())),
             ]
             .spacing(6)

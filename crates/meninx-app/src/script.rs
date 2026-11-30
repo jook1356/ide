@@ -4072,7 +4072,10 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                     },
                 }
             }
-            Step::AskStopServer => tasks.push(app.update(Message::AskStopServer)),
+            Step::AskStopServer => {
+                let id = app.server_id.clone();
+                tasks.push(app.update(Message::AskStopServer(id)));
+            }
             Step::ConfirmStopServer => tasks.push(app.update(Message::StopServerConfirm)),
             Step::WaitDaemonGone(ms) => {
                 let pid_file = sc.data.join("meninx-server.pid").exists();

@@ -477,6 +477,9 @@ pub struct CloseForm {
 pub struct StopServerForm {
     pub error: Option<String>,
     pub busy: bool,
+    /// The server to stop (settings -> servers: any connected one) and its name.
+    pub server: String,
+    pub name: String,
 }
 
 pub enum Modal {
@@ -765,9 +768,14 @@ pub enum Message {
     SettingsDone(SettingsOp, Result<(), ProtoError>),
     SetLanguage(LanguagePref),
 
-    AskStopServer,
+    /// Settings -> servers: the stop dialog for this server id (the shown server's or another's).
+    AskStopServer(String),
     StopServerConfirm,
-    ServerStopped(Result<(), ProtoError>),
+    /// Stop this server: the shell hands it to that server's `App`, which asks its daemon.
+    ShutdownServer(String),
+    /// Server `id` was stopped (or not): its `App` disconnects; the shell also tells the shown
+    /// `App`, whose dialog waits for it.
+    ServerStopped(String, Result<(), ProtoError>),
     /// Reconnect now (or start a new client after the server was stopped).
     Retry,
     /// The title bar's server menu opened / closed.
@@ -3552,29 +3560,48 @@ impl App {
                 Task::none()
             }
 
-            Message::AskStopServer => {
-                if self.connected() {
-                    self.modal = Some(Modal::StopServer(StopServerForm::default()));
+            Message::AskStopServer(id) => {
+                let connected = if id == self.server_id {
+                    self.connected()
+                } else {
+                    self.servers_brief
+                        .iter()
+                        .any(|b| b.id == id && b.state == crate::shell::LinkState::Connected)
+                };
+                if connected {
+                    let name = match self.servers_brief.iter().find(|b| b.id == id) {
+                        Some(b) => b.name.clone(),
+                        None => self.display_name(),
+                    };
+                    self.modal = Some(Modal::StopServer(StopServerForm {
+                        server: id,
+                        name,
+                        ..Default::default()
+                    }));
                 }
                 Task::none()
             }
             Message::StopServerConfirm => {
-                let Some(c) = self.online() else {
-                    return Task::none();
-                };
                 let Some(Modal::StopServer(f)) = &mut self.modal else {
                     return Task::none();
                 };
                 f.busy = true;
                 f.error = None;
-                Task::perform(
-                    async move { c.shutdown_server().await },
-                    Message::ServerStopped,
-                )
+                // Another server's: the shell runs it in that server's `App`.
+                Task::done(Message::ShutdownServer(f.server.clone()))
             }
-            Message::ServerStopped(r) => match r {
-                Ok(()) => {
-                    crate::script::log("server stopped by the user");
+            Message::ShutdownServer(id) => {
+                let Some(c) = self.online() else {
+                    let r = Err(ProtoError::new("disconnected"));
+                    return Task::done(Message::ServerStopped(id, r));
+                };
+                Task::perform(async move { c.shutdown_server().await }, move |r| {
+                    Message::ServerStopped(id.clone(), r)
+                })
+            }
+            Message::ServerStopped(id, r) => {
+                if id == self.server_id && r.is_ok() {
+                    crate::script::log(&format!("server {id} stopped by the user"));
                     // Drop the client: reconnecting would start a new daemon.
                     self.disconnect(tr::conn_server_stopped());
                     for l in &mut self.sessions {
@@ -3582,17 +3609,20 @@ impl App {
                             l.state = RunState::Stopped;
                         }
                     }
-                    self.modal = None;
-                    Task::none()
                 }
-                Err(e) => {
-                    if let Some(Modal::StopServer(f)) = &mut self.modal {
-                        f.busy = false;
-                        f.error = Some(i18n::proto_error(&e));
+                if let Some(Modal::StopServer(f)) = &mut self.modal
+                    && f.server == id
+                {
+                    match r {
+                        Ok(()) => self.modal = None,
+                        Err(e) => {
+                            f.busy = false;
+                            f.error = Some(i18n::proto_error(&e));
+                        }
                     }
-                    Task::none()
                 }
-            },
+                Task::none()
+            }
             Message::Retry => {
                 // A cancelled ssh question may be asked again.
                 meninx_client::askpass::unmute(&self.target.remote);

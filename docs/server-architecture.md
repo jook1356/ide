@@ -214,7 +214,7 @@ Known gaps (phase 1):
   the app asks "keep running in the background" (default) / "stop all agents and the server" /
   cancel, with "don't ask again" (stored as `on_close` in `ui.json`, changeable in Settings). With
   nothing running it exits without asking (and stops the daemon only if `on_close` = stop).
-  Reopening re-attaches and replays the scrollback. Settings also has "Stop server…" (confirm).
+  Reopening re-attaches and replays the scrollback. Settings -> servers has a "Stop…" button (confirm) on each connected server's row.
 - **Modal z-order**: while a modal is open the web view's GPU primitive is not drawn (the detail
   area shows a plain panel under the backdrop), so nothing can draw above the backdrop or the
   dialog. Captured before/after in `MENINX_APP_SCRIPT` (`08a`/`08b`). Note: on this machine the
