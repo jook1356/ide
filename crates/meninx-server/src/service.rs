@@ -297,6 +297,9 @@ pub(crate) fn random_token() -> String {
     out
 }
 
+/// (provider, account slug or `None` = the provider's default login).
+type UsageKey = (String, Option<String>);
+
 /// One user's state. Every resource id in a request is resolved here (in this user's stores
 /// only) before a handler runs, so a connection can only reach its own user's resources.
 pub struct UserCtx {
@@ -305,6 +308,9 @@ pub struct UserCtx {
     providers: Providers,
     detections: Mutex<HashMap<String, Detection>>,
     accounts: Mutex<AccountStore>,
+    /// Usage per (provider, account slug or `None` = the default login), with when it was
+    /// read: the one place usage is kept (`account.usage`, `docs/usage.md`).
+    usage: Mutex<HashMap<UsageKey, (std::time::Instant, Option<meninx_proto::UsageInfo>)>>,
     configs: Mutex<ConfigurationStore>,
     repos: Mutex<RepoStore>,
     sessions: Mutex<SessionStore>,
@@ -411,6 +417,7 @@ impl UserCtx {
             providers,
             detections: Mutex::new(HashMap::new()),
             accounts: Mutex::new(accounts),
+            usage: Mutex::new(HashMap::new()),
             configs: Mutex::new(configs),
             repos: Mutex::new(repos),
             sessions: Mutex::new(sessions),
@@ -2306,6 +2313,9 @@ impl UserCtx {
                 };
                 Ok(Response::AccountState(st))
             }
+            Request::AccountUsage { provider, slug, refresh } => {
+                Ok(Response::Usage(self.account_usage(&provider, slug, refresh)?))
+            }
             Request::AccountLogin {
                 provider,
                 slug,
@@ -2486,6 +2496,41 @@ impl UserCtx {
             self.refresh_root(s);
         }
         self.notify(Notify::ConfigurationsChanged);
+    }
+
+    /// `account.usage`: the kept answer while it is fresh (a minute; a refresh at most every
+    /// few seconds), else asks the provider.
+    fn account_usage(
+        &self,
+        provider: &str,
+        slug: Option<String>,
+        refresh: bool,
+    ) -> Result<Option<meninx_proto::UsageInfo>, ProtoError> {
+        use std::time::Instant;
+        const FRESH: Duration = Duration::from_secs(60);
+        const MIN_REFRESH: Duration = Duration::from_secs(5);
+        let p = self.provider(provider)?;
+        let acct = match &slug {
+            Some(s) => Some(
+                self.accounts
+                    .lock()
+                    .unwrap()
+                    .require(provider, s)
+                    .map_err(|e| core_error(&e))?
+                    .clone(),
+            ),
+            None => None,
+        };
+        let key = (provider.to_owned(), slug);
+        if let Some((at, u)) = self.usage.lock().unwrap().get(&key) {
+            let age = at.elapsed();
+            if age < MIN_REFRESH || (!refresh && age < FRESH) {
+                return Ok(u.clone());
+            }
+        }
+        let u = p.usage(acct.as_ref(), &self.launch_env).map(usage_info);
+        self.usage.lock().unwrap().insert(key, (Instant::now(), u.clone()));
+        Ok(u)
     }
 
     fn account_login(
@@ -4513,5 +4558,40 @@ mod elevation_tests {
         assert_eq!(shell_elevation(&sh("cmd"), Some(&Elevator::NeedsSetup)), Elevation::NeedsSetup);
         assert_eq!(shell_elevation(&sh("wsl"), Some(&ready)), Elevation::Unsupported);
         assert_eq!(shell_elevation(&sh("zsh"), None), Elevation::Unsupported);
+    }
+}
+
+/// [`meninx_agents::Usage`] on the wire.
+fn usage_info(u: meninx_agents::Usage) -> meninx_proto::UsageInfo {
+    use meninx_agents::UsageProblem as P;
+    use meninx_proto::UsageProblemInfo as I;
+    meninx_proto::UsageInfo {
+        plan: u.plan,
+        windows: u
+            .windows
+            .into_iter()
+            .map(|w| meninx_proto::UsageWindowInfo {
+                minutes: w.minutes,
+                model: w.model,
+                used_percent: w.used_percent.round().clamp(0.0, 100.0) as u8,
+                resets_at: w.resets_at,
+            })
+            .collect(),
+        tokens: u.tokens.map(|t| meninx_proto::TokenUsageInfo {
+            input: t.input,
+            output: t.output,
+            cache_read: t.cache_read,
+            cache_write: t.cache_write,
+            hours: t.hours,
+        }),
+        as_of: u.as_of,
+        fetched_at: meninx_agents::usage::now_secs(),
+        problem: u.problem.map(|p| match p {
+            P::LoggedOut => I::LoggedOut,
+            P::Expired => I::Expired,
+            P::NoData => I::NoData,
+            P::Unavailable => I::Unavailable,
+            P::Failed(d) => I::Failed(d),
+        }),
     }
 }

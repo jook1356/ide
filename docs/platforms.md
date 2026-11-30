@@ -189,6 +189,12 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 - [ ] **Daemon detach** (`meninx-server/src/daemon.rs`): own process group. Check that the daemon
   survives quitting the app and that the 10 min idle exit works.
 - [ ] **Retina.** Scale factor 2: pixel-exact web frames, 1 px borders, editor scrollbar.
+- [ ] **Claude usage** (`meninx-agents/src/claude_usage.rs`, `docs/usage.md`): Claude Code keeps its
+  login in the keychain on macOS, not in `<config home>/.credentials.json`, so the status bar shows
+  "not readable on this system" (`UsageProblem::Unavailable`). Assumption: the keychain item is
+  `Claude Code-credentials` (plus a suffix for a `CLAUDE_CONFIG_DIR`). Check with `security
+  find-generic-password -s "Claude Code-credentials" -w` and read it from there if so. Codex's
+  usage (session logs) is not OS-specific. Linux: the file exists like on Windows (unchecked).
 - [ ] **Attachments in the input box** (`meninx-app/src/composer.rs`): file drops (winit
   `FileDropped`), files copied in Finder (`clipboard::read_files`) and clipboard images
   (`read_image`, arboard) as chips; Cmd+V is the paste key there. Check that Finder copies
@@ -225,6 +231,8 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 Newest first; one line per change that touched another OS's code, so the Mac pass knows what to
 look at.
 
+- 2026-11-30: account usage (`docs/usage.md`): Claude's login read from `.credentials.json`; on macOS
+  reported as unavailable (keychain, unread). Unbuilt on macOS / Linux.
 - 2026-11-30: ssh asks through the app (`askpass.rs`: `SSH_ASKPASS`, `DISPLAY=:0` when unset off Windows);
   checked on Windows only.
 - 2026-11-30: admin terminals (`service.rs` `elevator`): Windows only; elsewhere `uterm.shells` reports

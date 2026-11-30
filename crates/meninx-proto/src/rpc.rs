@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{
     AccountInfo, AccountState, BaseRuleInfo, BaseRulePreview, ConfigurationChange, ConfigurationInfo, ProviderInfo,
+    UsageInfo,
     RepoInfo, SessionKind, SessionMode, SessionRepo,
 };
 use crate::error::ProtoError;
@@ -13,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 24;
+pub const PROTO_VERSION: u32 = 25;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -596,6 +597,14 @@ pub enum Request {
     AccountStatus {
         provider: String,
         slug: String,
+    },
+    /// What an account has used (`docs/usage.md`); `slug` `None` = the provider's default
+    /// login (sessions without an account). The server keeps the last answer per account and
+    /// answers from it for a minute unless `refresh`. `None`: not known for this provider.
+    AccountUsage {
+        provider: String,
+        slug: Option<String>,
+        refresh: bool,
     },
     /// Start the provider's login command for the account in a new login session (a
     /// terminal without repository; delete it when done). Returns the session.
@@ -1426,6 +1435,7 @@ impl Request {
             Request::AccountRename { .. } => "account.rename",
             Request::AccountDelete { .. } => "account.delete",
             Request::AccountStatus { .. } => "account.status",
+            Request::AccountUsage { .. } => "account.usage",
             Request::AccountLogin { .. } => "account.login",
             Request::ConfigurationList => "configuration.list",
             Request::ConfigurationCreate { .. } => "configuration.create",
@@ -1576,6 +1586,7 @@ pub enum Response {
     Accounts(Vec<AccountInfo>),
     Account(AccountInfo),
     AccountState(AccountState),
+    Usage(Option<UsageInfo>),
     Configurations(Vec<ConfigurationInfo>),
     Configuration(ConfigurationInfo),
     ConfigurationHistory(Vec<ConfigurationChange>),

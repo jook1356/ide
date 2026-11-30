@@ -1,8 +1,7 @@
-//! The 위젯 page (Hermes Desk's 모드 page: `ModsNavList` + `ModDetail`) and the status bar's
-//! widget launcher (Desk's `ModLauncher`). Widgets are registered once and every session can
+//! The 위젯 page (Hermes Desk's 모드 page: `ModsNavList` + `ModDetail`). Widgets are registered once and every session can
 //! open them; their `scope` decides where the data lives and so how they group here.
 
-use iced::widget::{Column, button, column, container, popover, row, scrollable, space, text};
+use iced::widget::{Column, button, column, container, row, scrollable, space, text};
 use iced::{Alignment, Element, Fill, Widget as _};
 use meninx_client::WidgetInfo;
 
@@ -342,101 +341,6 @@ impl App {
             );
         }
         col.boxed()
-    }
-
-    /// The status bar's widget button and its popup (Desk's `ModLauncher`): every widget with
-    /// whether it is open in the selected session; a click opens or closes it there.
-    pub(crate) fn widget_launcher(&self) -> El<'_> {
-        let open = self.widgets.launcher;
-        let b = tip(
-            button(icons::icon(Icon::Puzzle, 13.0, if open { style::ACCENT_TEXT } else { style::DIM }))
-                .padding(3)
-                .style(style::icon)
-                .on_press(wm(WidgetMsg::Launcher(!open)))
-                .boxed(),
-            tr::nav_widgets(),
-        );
-        let popup = open.then(|| self.widget_launcher_panel());
-        popover(b, popup)
-            .position(popover::Position::Top)
-            .gap(6)
-            .on_close(wm(WidgetMsg::Launcher(false)))
-            .boxed()
-    }
-
-    fn widget_launcher_panel(&self) -> El<'_> {
-        let online = self.connected();
-        let mut col: Column<El<'_>> = Column::new().spacing(2);
-        col = col.push(
-            row![
-                text(tr::nav_widgets()).size(13).font(style::bold()),
-                space().width(Fill),
-                button(text(tr::widget_manage()).size(11).color(style::ACCENT_TEXT))
-                    .padding([2, 4])
-                    .style(style::icon)
-                    .on_press(Message::Page(Page::Widgets)),
-            ]
-            .align_y(Alignment::Center)
-            .boxed(),
-        );
-        if self.selected.is_none() && !self.widgets.list.is_empty() {
-            col = col.push(text(tr::widget_launcher_no_session()).size(11).color(style::DIM).boxed());
-        }
-        // Desk's sections: 공용, then the ones whose data follows the session.
-        let sections = [
-            (tr::widget_launcher_common(), true),
-            (tr::widget_launcher_session(), false),
-        ];
-        for (title, global) in sections {
-            let mut members = self
-                .widgets
-                .list
-                .iter()
-                .filter(|w| crate::widgets_ui::is_global(w) == global)
-                .peekable();
-            if members.peek().is_none() {
-                continue;
-            }
-            col = col.push(
-                container(text(title).size(11).color(style::DIM))
-                    .padding(iced::Padding {
-                        top: 6.0,
-                        bottom: 2.0,
-                        left: 2.0,
-                        right: 2.0,
-                    })
-                    .boxed(),
-            );
-            for w in members {
-                let here = self.widget_open_here(w);
-                let state = if here { tr::widget_state_open() } else { tr::widget_state_closed() };
-                let r = button(
-                    row![
-                        open_dot(here),
-                        text(w.name.as_str())
-                            .size(13)
-                            .wrapping(text::Wrapping::None)
-                            .ellipsis(text::Ellipsis::End)
-                            .width(Fill),
-                        text(state).size(11).color(style::DIM),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .width(Fill)
-                .padding([5, 8])
-                .style(style::row(false))
-                .on_press_maybe(self.widget_toggle_msg(w).filter(|_| online));
-                col = col.push(r.boxed());
-            }
-        }
-        if self.widgets.list.is_empty() {
-            col = col.push(text(tr::widgets_none()).size(12).color(style::DIM).boxed());
-        }
-        container(scrollable(col.padding(8)).height(iced::Length::Shrink))
-            .width(280)
-            .style(style::modal_card)
-            .boxed()
     }
 }
 

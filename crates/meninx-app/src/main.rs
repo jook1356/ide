@@ -46,6 +46,7 @@ mod previews_ui;
 mod item_menu;
 mod notice_view;
 mod notices;
+mod usage_ui;
 mod uterm;
 mod script;
 mod scripts_view;

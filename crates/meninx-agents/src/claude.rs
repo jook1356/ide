@@ -485,6 +485,10 @@ impl AgentProvider for Claude {
         }
     }
 
+    fn usage(&self, acct: Option<&AccountDir>, _env: &HostEnv) -> Option<crate::Usage> {
+        Some(crate::claude_usage::usage(&config_home(acct)?))
+    }
+
     fn begin(&self, plan: &mut LaunchPlan, acct: Option<&AccountDir>) {
         for k in INHERITED_SESSION_ENV {
             plan.remove_env(k);

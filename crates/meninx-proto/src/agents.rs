@@ -144,6 +144,63 @@ pub enum AccountState {
     Unknown,
 }
 
+/// What an account (or a provider's default login) has used (`account.usage`,
+/// `docs/usage.md`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageInfo {
+    /// Plan as the provider names it (`"max"`, `"plus"`, ...).
+    pub plan: Option<String>,
+    /// Subscription rate-limit windows, shortest first.
+    pub windows: Vec<UsageWindowInfo>,
+    /// Tokens of the last hours (API keys).
+    pub tokens: Option<TokenUsageInfo>,
+    /// When the numbers were true (Unix seconds).
+    pub as_of: u64,
+    /// When the server read them (Unix seconds).
+    pub fetched_at: u64,
+    /// Why they are missing or old.
+    pub problem: Option<UsageProblemInfo>,
+}
+
+/// One rate-limit window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageWindowInfo {
+    /// Window length in minutes (300 = 5 hours, 10080 = a week).
+    pub minutes: u32,
+    /// Only this model family's limit (`"Opus"`), `None` = every model.
+    pub model: Option<String>,
+    /// 0-100, rounded.
+    pub used_percent: u8,
+    /// Reset time (Unix seconds).
+    pub resets_at: Option<u64>,
+}
+
+/// Tokens of the last `hours`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(missing_docs)]
+pub struct TokenUsageInfo {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub hours: u32,
+}
+
+/// Why usage is missing or old.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UsageProblemInfo {
+    /// No login.
+    LoggedOut,
+    /// The login's token expired (the CLI renews it when it runs).
+    Expired,
+    /// The CLI has logged no usage yet.
+    NoData,
+    /// Not readable on this OS.
+    Unavailable,
+    /// The query failed (untranslated detail).
+    Failed(String),
+}
+
 /// A local (stdio) MCP server of a configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct McpServerInfo {

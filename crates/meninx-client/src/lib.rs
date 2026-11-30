@@ -28,7 +28,7 @@ pub use meninx_proto::{
     AccountInfo, AccountState, BaseRuleInfo, ChildAgent, HandoffMethod, HandoffPhase, HandoffResult, HandoffStatus, BaseRulePreview, ConfigurationChange, ConfigurationInfo, IntegrationAction,
     IntegrationInfo, IntegrationState, McpServerInfo, ModeCaps, ProviderCaps, SkillInfo,
     ProviderDetection, ProviderInfo, AutoAnswerInfo, RepoFailureInfo, RepoInfo, SessionKind, SessionMode,
-    SessionRepo, Support,
+    SessionRepo, Support, TokenUsageInfo, UsageInfo, UsageProblemInfo, UsageWindowInfo,
 };
 pub use meninx_proto::{
     AheadBehind, Attached, BrowseEntry, BrowseListing, ByteRange, ChangeKind, CommitInfo,

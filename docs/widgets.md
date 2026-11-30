@@ -10,9 +10,9 @@ tools (allowed by the user at registration) and stored data.
 Code: `meninx-core/src/widget.rs` (drafts, registry, files, data), server
 `meninx-server/src/service/widgets.rs` (`widget.*`, the `meninx_widget` tool), CEF scheme
 `meninx-web/src/scheme.rs`, app `meninx-app/src/widgets_ui.rs` (tabs, scheme, registration dialog)
-and `widgets_page.rs` (위젯 page, status-bar launcher). Tests: `meninx-core` `widget::tests`,
+and `widgets_page.rs` (위젯 page). Tests: `meninx-core` `widget::tests`,
 `meninx-server/tests/widgets_e2e.rs`, app script `MENINX_APP_SCRIPT_ONLY=widget` (`script_widgets.rs`,
-real CEF: registration dialog, page, launcher, menu, `window.meninx`, remembered tab, agent
+real CEF: registration dialog, page, menu, `window.meninx`, remembered tab, agent
 open / close, delete).
 
 ## Drafts and registration
@@ -115,8 +115,6 @@ The base instructions mention widgets in one sentence; the guide is fetched on d
   grouped 세션 가족별 / 세션별 / 공용 데이터, each row with a dot when open in the selected
   session and its version; the picked widget's 설명, 데이터, Meninx 기능, 등록한 세션 (a link), 버전,
   수정, 열린 곳, "이 세션에서 열기" / "여기서 닫기" and 위젯 삭제 (confirmed).
-- Status bar: the puzzle button (Desk's `ModLauncher`) lists 공용 and 이 세션 widgets with
-  열림 / 닫힘; a click opens or closes it in the selected session; 관리 goes to the page.
 - 열린 항목 -> "+ 새로 열기" lists the registered widgets too: 공용 the global ones, 이 세션 the
   session / family ones.
 - A widget tab is a browser tab (`Browser.widget`): name instead of the address, reload, and

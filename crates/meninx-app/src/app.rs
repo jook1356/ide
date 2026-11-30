@@ -950,6 +950,8 @@ pub enum Message {
     OldServer(crate::old_server::OldServerMsg),
     /// Self-update from the footer (`self_update.rs`).
     Update(crate::self_update::UpdateMsg),
+    /// Account usage in the status bar (`usage_ui.rs`).
+    Usage(crate::usage_ui::UsageMsg),
     /// Close the session menu, then handle the message (세션 설정, 삭제).
     SessionMenuThen(Box<Message>),
     ItemDrag(crate::item_menu::DragMsg),
@@ -1183,8 +1185,9 @@ pub struct App {
     /// The local server speaks another protocol (`old_server.rs`).
     pub server_outdated: bool,
     pub update_status: Option<crate::self_update::Status>,
+    /// Account usage shown in the status bar (`usage_ui.rs`).
+    pub usage: crate::usage_ui::UsageState,
     pub update_run: Option<String>,
-    pub update_error: Option<String>,
     /// Sessions whose agent finished a turn while another session was shown (Desk's 새 답변);
     /// cleared when the session is selected.
     pub new_answers: std::collections::HashSet<String>,
@@ -1377,8 +1380,8 @@ impl App {
             update_available: false,
             server_outdated: false,
             update_status: None,
+            usage: Default::default(),
             update_run: None,
-            update_error: None,
             notices: Default::default(),
             notice_open: false,
             notice_sigs: Default::default(),
@@ -2245,9 +2248,11 @@ impl App {
         // Toasts the detail panes asked for go to the notification centre.
         self.take_detail_toasts();
         self.sync_state_notices();
+        // The status bar's usage follows the selected session's account.
+        let usage = self.usage_follow();
         // The detail window follows the state (detached, shown, a session to show), and so
         // do the DevTools windows.
-        Task::batch([task, self.sync_detail_window(), self.sync_devtools_windows()])
+        Task::batch([task, usage, self.sync_detail_window(), self.sync_devtools_windows()])
     }
 
     fn update_inner(&mut self, message: Message) -> Task<Message> {
@@ -3941,6 +3946,7 @@ impl App {
             Message::SessionEdit(m) => self.on_session_edit(m),
             Message::ListEdit(m) => self.on_list_edit(m),
             Message::Update(m) => self.on_update(m),
+            Message::Usage(m) => self.on_usage(m),
             Message::OldServer(m) => self.on_old_server(m),
             Message::Notice(m) => self.on_notice(m),
             Message::SessionMenuThen(m) => {
@@ -4476,6 +4482,12 @@ impl App {
                 meninx_client::iced_support::subscription(&l.client)
                     .with(self.link_gen)
                     .map(|(generation, e)| Message::Client(generation, e)),
+            );
+        }
+        if self.usage_polling() {
+            background.push(
+                iced::time::every(crate::usage_ui::POLL)
+                    .map(|_| Message::Usage(crate::usage_ui::UsageMsg::Tick)),
             );
         }
         if self.update_polling() {

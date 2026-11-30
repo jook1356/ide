@@ -54,4 +54,7 @@ server copy a running daemon runs from, is kept).
 The script is started with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`
 (like the daemon) so it outlives the app.
 
-The footer shows each finished run's result once (click hides it; remembered as `update_seen`).
+The run is one notice in the notification centre (`NoticeKey::Update`, `docs/notifications.md`): its steps as a running notice
+(the first step pops up as a toast, later steps replace the line quietly), "ready" with a Restart button, then the
+result as a toast, once per run (remembered as `update_seen`). A start that fails is an error toast too. While a run
+works the footer shows only a turning loader (the step as its tooltip), no text.

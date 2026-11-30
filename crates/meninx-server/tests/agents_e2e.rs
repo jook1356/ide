@@ -340,3 +340,46 @@ fn handoff_dir_passed(args: &mut Vec<String>, data: &Path, session: &str) {
         .unwrap_or_else(|| panic!("no --add-dir {}: {args:?}", dir.display()));
     args.drain(at..at + 2);
 }
+
+/// `account.usage` from an account's own files (no network: Codex reads its session logs, a
+/// Claude login without credentials is logged out), the server's kept copy, and providers
+/// without usage.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn account_usage_from_the_cli_files() {
+    use meninx_client::UsageProblemInfo;
+    let dir = tmp_dir("agents-usage");
+    let data = dir.join("data");
+    let server = server_with_fake_clis(&data, &dir.join("bin"));
+    let c = connect(&server).await;
+
+    let claude = c.create_account("claude", "Work").await.unwrap();
+    let u = c.account_usage("claude", Some(&claude.slug), false).await.unwrap().unwrap();
+    if !cfg!(target_os = "macos") {
+        assert_eq!(u.problem, Some(UsageProblemInfo::LoggedOut));
+    }
+
+    let codex = c.create_account("codex", "Personal").await.unwrap();
+    let home = data.join("accounts").join("codex").join(&codex.slug);
+    let logs = home.join("sessions").join("2026").join("11").join("30");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(home.join("auth.json"), "{}").unwrap();
+    let reset = meninx_core::now_unix() + 3600;
+    let event = format!(
+        r#"{{"timestamp":"2026-11-30T00:00:00Z","type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"primary":{{"used_percent":24.4,"window_minutes":300,"resets_at":{reset}}},"secondary":{{"used_percent":55.0,"window_minutes":10080,"resets_at":{reset}}},"plan_type":"plus"}}}}}}"#
+    );
+    std::fs::write(logs.join("rollout-a.jsonl"), &event).unwrap();
+    let u = c.account_usage("codex", Some(&codex.slug), false).await.unwrap().unwrap();
+    assert_eq!(u.plan.as_deref(), Some("plus"));
+    let w: Vec<(u32, u8)> = u.windows.iter().map(|w| (w.minutes, w.used_percent)).collect();
+    assert_eq!(w, [(300, 24), (10080, 55)]);
+    assert_eq!(u.windows[0].resets_at, Some(reset));
+
+    // The kept copy answers within the minute; a refresh only after a few seconds.
+    std::fs::write(logs.join("rollout-a.jsonl"), event.replace("24.4", "80")).unwrap();
+    let again = c.account_usage("codex", Some(&codex.slug), true).await.unwrap().unwrap();
+    assert_eq!(again.windows[0].used_percent, 24);
+
+    // A provider without usage, and an unknown account.
+    assert_eq!(c.account_usage("shell", None, false).await.unwrap(), None);
+    assert!(c.account_usage("codex", Some("nope"), false).await.is_err());
+}
