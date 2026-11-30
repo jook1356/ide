@@ -1636,6 +1636,7 @@ impl App {
             }
         }
         self.save_ui();
+        let rehome = self.rehome_global_widgets();
         let key = NoticeKey::Other(key);
         let n = if failed.is_empty() {
             let count = deleted.len() as i64;
@@ -1651,7 +1652,7 @@ impl App {
                 .toast()
         };
         self.notify(n.key(key));
-        self.after_select()
+        Task::batch([self.after_select(), rehome])
     }
 
     pub(crate) fn live_mut(&mut self, id: &str) -> Option<&mut Live> {
