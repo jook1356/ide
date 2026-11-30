@@ -79,8 +79,21 @@ $remote = Join-Path $AppDir 'remote'
 $remoteOld = "$remote.$RunId.old"
 $swap = @(@($app, $appOld), @($server, $serverOld), @($remote, $remoteOld))
 
+# The linker's own outputs in cargo's build dir (`<target>\release\build\<package>\<hash>\out\`,
+# rustc's file names: `-` -> `_`). Cargo puts `release\meninx.exe` there as a hard link of that
+# file, so the running app and daemon run it too: renaming `release\` alone leaves it in use and
+# the next link fails (LNK1104, seen 2026-11-30 on the second update in a row). Renamed aside
+# as well; cargo links them again.
+function LinkerOutputs {
+    $names = @($AppExe, ($ServerExe -replace '-', '_'))
+    Get-ChildItem -Path (Join-Path $AppDir 'build\*\*\out\*') -File -ErrorAction SilentlyContinue |
+        Where-Object { $names -contains $_.Name }
+}
+
 # Remove leftovers of earlier runs (a daemon may still run from an old server copy: skip it).
-Get-ChildItem -LiteralPath $AppDir -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '\.(old|failed)$' } | ForEach-Object {
+$leftovers = @(Get-ChildItem -LiteralPath $AppDir -ErrorAction SilentlyContinue) +
+    @(Get-ChildItem -Path (Join-Path $AppDir 'build\*\*\out\*') -File -ErrorAction SilentlyContinue)
+$leftovers | Where-Object { $_.Name -match '\.(old|failed)$' } | ForEach-Object {
     try { Remove-Item -LiteralPath $_.FullName -Recurse -Force } catch { Log "kept $($_.Name) (in use)" }
 }
 
@@ -145,6 +158,10 @@ try {
     # their (renamed) files, the build writes new ones.
     foreach ($p in $swap) {
         if (Test-Path -LiteralPath $p[0]) { Move-Item -LiteralPath $p[0] -Destination $p[1] -Force }
+    }
+    # Not moved back on a failure: a missing output only makes cargo link it again.
+    foreach ($f in LinkerOutputs) {
+        Move-Item -LiteralPath $f.FullName -Destination "$($f.FullName).$RunId.old" -Force
     }
     if ((Run $BuildCommand) -ne 0 -or -not (Test-Path -LiteralPath $app) -or -not (Test-Path -LiteralPath $server)) {
         foreach ($p in $swap) {
