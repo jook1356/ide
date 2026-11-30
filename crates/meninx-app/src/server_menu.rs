@@ -718,7 +718,7 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (Ser
         }
     }
     // A custom server command is the user's: only the connection is checked.
-    let probe = if command.is_empty() || command == ri::WINDOWS_SERVER_COMMAND {
+    let probe = if command.is_empty() || ri::is_windows_command(&command) {
         match ri::probe(&remote).await {
             Ok(p) => Some(p),
             Err(e) => return failed(e.to_string()),
@@ -728,7 +728,7 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (Ser
     };
     let suggest = probe
         .as_ref()
-        .filter(|p| p.windows() && command.is_empty())
+        .filter(|p| p.windows() && (command.is_empty() || command == ri::WINDOWS_SERVER_COMMAND_V1))
         .map(|_| ri::WINDOWS_SERVER_COMMAND.to_owned());
     let remote = match &suggest {
         Some(c) => match crate::connections::remote_for(&with_command(&pref, c)) {
@@ -737,12 +737,19 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (Ser
         },
         None => remote,
     };
-    let same_build = |p: &ri::Probe| {
-        let Some(i) = &p.installed else { return true };
-        match bundled_server(&p.platform).and_then(|b| std::fs::read(b).ok()) {
-            Some(bytes) => i.fingerprint.matches(&bytes),
-            // No build to compare with: nothing to offer.
-            None => true,
+    // Older than the app's build: offer 업데이트. A newer or the same build stays (the newest wins,
+    // `docs/remote-install.md`).
+    let older = |p: &ri::Probe| {
+        let Some(i) = &p.installed else { return false };
+        let Some(path) = bundled_server(&p.platform) else { return false };
+        let Ok(bytes) = std::fs::read(&path) else { return false };
+        if i.fingerprint.matches(&bytes) {
+            return false;
+        }
+        match (bundled_build(&p.platform, &path), meninx_proto::BuildId::parse(&i.version)) {
+            (Some(ours), Some(theirs)) => ours.newer_than(&theirs),
+            // Unknown builds (`MENINX_REMOTE_SERVERS`): another file is another build.
+            _ => true,
         }
     };
     let opts = meninx_client::ClientOptions {
@@ -754,7 +761,7 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (Ser
         .await
         .map(|c| c.welcome().map(|w| w.server_version).unwrap_or_default());
     let test = match (probe, connected) {
-        (Some(p), Ok(v)) if !same_build(&p) => ServerTest::Differs {
+        (Some(p), Ok(v)) if older(&p) => ServerTest::Differs {
             platform: p.platform,
             version: v,
             incompatible: false,
@@ -768,14 +775,49 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (Ser
                 bundled,
             }
         }
+        // A newer server this app cannot talk to: this app is the one to update.
+        (Some(p), Err(e)) if e.id == "proto-version" && !older(&p) && p.installed.is_some() => {
+            ServerTest::Failed(tr::server_newer(&p.installed.map(|i| short_version(&i.version)).unwrap_or_default()))
+        }
         (Some(p), Err(e)) if e.id == "proto-version" => ServerTest::Differs {
-            version: p.installed.map(|i| i.version).unwrap_or_default(),
+            version: p.installed.map(|i| short_version(&i.version)).unwrap_or_default(),
             platform: p.platform,
             incompatible: true,
         },
         (_, Err(e)) => ServerTest::Failed(crate::i18n::proto_error(&e)),
     };
     (test, suggest)
+}
+
+/// The build of the app's server for `platform` at `path`: a Windows build of this PC asks
+/// itself (`--version`), the Linux builds `cargo app` made with this app carry its stamp; with
+/// `MENINX_REMOTE_SERVERS` unknown.
+fn bundled_build(platform: &str, path: &std::path::Path) -> Option<meninx_proto::BuildId> {
+    if cfg!(windows) && meninx_client::remote_install::is_windows(platform) {
+        let mut cmd = std::process::Command::new(path);
+        cmd.arg("--version");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let out = cmd.output().ok()?;
+        return String::from_utf8_lossy(&out.stdout).lines().find_map(meninx_proto::BuildId::parse);
+    }
+    if std::env::var_os("MENINX_REMOTE_SERVERS").is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    Some(app_build())
+}
+
+/// This app's build (`build/stamp.rs`).
+pub fn app_build() -> meninx_proto::BuildId {
+    meninx_proto::BuildId::new(env!("CARGO_PKG_VERSION"), env!("MENINX_BUILD"))
+}
+
+/// `meninx-server 0.1.0 (b71466e 1764400000)` -> `0.1.0 (b71466e)`.
+fn short_version(line: &str) -> String {
+    meninx_proto::BuildId::parse(line).map(|b| b.short()).unwrap_or_else(|| line.to_owned())
 }
 
 /// `pref` with server command `command`.

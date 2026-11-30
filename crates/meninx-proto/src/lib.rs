@@ -8,6 +8,7 @@ pub mod agents;
 #[doc(hidden)]
 pub mod bin;
 pub mod browser;
+pub mod build_id;
 pub mod error;
 pub mod files;
 pub mod frame;
@@ -22,6 +23,7 @@ pub use agents::{
     McpServerInfo, ModeCaps, ProviderCaps, SkillInfo,
     ProviderDetection, ProviderInfo, AutoAnswerInfo, RepoInfo, BaseRuleInfo, BaseRulePreview, SessionKind, SessionMode, SessionRepo, Support,
 };
+pub use build_id::BuildId;
 pub use error::ProtoError;
 pub use files::{
     AheadBehind, BrowseEntry, BrowseListing, ByteRange, ChangeKind, CommitInfo, DefResult,

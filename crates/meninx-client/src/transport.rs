@@ -144,11 +144,12 @@ impl Transport for LocalChild {
     }
 }
 
-/// The remote command of a server without one (SSH or [`Exec`]): `~/.meninx/bin/meninx-server` (where
-/// [`crate::remote_install`] puts it), else `meninx-server` on `PATH`. Run by `sh` so it does not
-/// depend on the login shell.
-pub const DEFAULT_REMOTE_COMMAND: &str =
-    "sh -c 'b=\"$HOME/.meninx/bin/meninx-server\"; [ -x \"$b\" ] || b=meninx-server; exec \"$b\" --stdio'";
+/// The remote command of a server without one (SSH or [`Exec`]): the server `~/.meninx/server-path`
+/// names (the host's newest: its Meninx app's own, or one [`crate::remote_install`] placed), else
+/// the older single-file install `~/.meninx/bin/meninx-server`, else `meninx-server` on `PATH`.
+/// Run by `sh` so it does not depend on the login shell.
+pub const DEFAULT_REMOTE_COMMAND: &str = "sh -c 'b=$(cat \"$HOME/.meninx/server-path\" 2>/dev/null); \
+     [ -x \"$b\" ] || b=\"$HOME/.meninx/bin/meninx-server\"; [ -x \"$b\" ] || b=meninx-server; exec \"$b\" --stdio'";
 
 /// Runs `ssh <host> meninx-server --stdio` with the system OpenSSH client. Authentication is
 /// SSH's (keys/agent); `BatchMode` stops it from prompting, since there is no terminal.

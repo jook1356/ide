@@ -8,7 +8,8 @@ Status: implemented (2026-11-29). Code: `meninx-client/src/transport.rs` (`Remot
 
 A connection runs a shell command line on the host with its stdin / stdout connected
 (`RemoteExec::argv`). That is all the server needs (`DEFAULT_REMOTE_COMMAND`, which starts
-`~/.meninx/bin/meninx-server --stdio` or `meninx-server` on `PATH`) and all the install needs
+the server `~/.meninx/server-path` names with `--stdio`, else an older install or `meninx-server`
+on `PATH`) and all the install needs
 (`remote_install`: probe, install over stdin, restart). So every connection gets the server list,
 the check, 설치 and 업데이트 alike (`docs/remote-install.md`).
 

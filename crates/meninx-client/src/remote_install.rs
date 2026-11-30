@@ -1,9 +1,9 @@
 //! Check and install `meninx-server` on a remote server (`docs/remote-install.md`), over any
 //! connection that execs ([`RemoteExec`]: SSH, Tailscale SSH, WSL, Docker, ...). Linux hosts get
-//! the app's static Linux builds in `~/.meninx/bin/meninx-server`
-//! ([`crate::transport::DEFAULT_REMOTE_COMMAND`] runs it); Windows hosts (OpenSSH) the app's own
-//! `meninx-server.exe` in `%USERPROFILE%\.meninx\bin` ([`WINDOWS_SERVER_COMMAND`] runs it).
-//! Everything goes through the connection itself.
+//! the app's static Linux builds, Windows hosts (OpenSSH) the app's own `meninx-server.exe`, in
+//! `~/.meninx/bin/<id>/`; `~/.meninx/server-path` names the host's newest server (its own Meninx
+//! app's, or such a copy) and [`crate::transport::DEFAULT_REMOTE_COMMAND`] /
+//! [`WINDOWS_SERVER_COMMAND`] run that. Everything goes through the connection itself.
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -13,8 +13,25 @@ use tokio::io::AsyncWriteExt as _;
 
 use crate::transport::RemoteExec;
 
-/// The server command of a Windows host (OpenSSH runs it with `cmd.exe`).
-pub const WINDOWS_SERVER_COMMAND: &str = r"%USERPROFILE%\.meninx\bin\meninx-server.exe --stdio";
+/// The server command of a Windows host (OpenSSH runs it with `cmd.exe`): the server
+/// `%USERPROFILE%\.meninx\server-path` names (in the OEM code page: `install.rs` of
+/// `meninx-server`), else the older single-file install.
+pub const WINDOWS_SERVER_COMMAND: &str = r#"if exist "%USERPROFILE%\.meninx\server-path" (for /f "usebackq delims=" %p in ("%USERPROFILE%\.meninx\server-path") do @"%p" --stdio) else "%USERPROFILE%\.meninx\bin\meninx-server.exe" --stdio"#;
+
+/// [`WINDOWS_SERVER_COMMAND`] before `server-path`, saved in older entries: it still runs the
+/// older install; the app uses the new one in its place.
+pub const WINDOWS_SERVER_COMMAND_V1: &str = r"%USERPROFILE%\.meninx\bin\meninx-server.exe --stdio";
+
+/// `command` is a server command Meninx suggests for Windows hosts (now or before).
+pub fn is_windows_command(command: &str) -> bool {
+    command == WINDOWS_SERVER_COMMAND || command == WINDOWS_SERVER_COMMAND_V1
+}
+
+/// The folder of `binary` in the host's `~/.meninx/bin` (the start of its SHA-256): copies of
+/// one build share it, builds stay side by side.
+pub fn install_id(binary: &[u8]) -> String {
+    sha2::Sha256::digest(binary).iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
 
 /// What [`probe`] found on the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,12 +115,16 @@ impl std::fmt::Display for Failure {
 
 // ------------------------------------------------------------------ POSIX hosts
 
-const PROBE: &str = "sh -c 'uname -sm; b=\"$HOME/.meninx/bin/meninx-server\"; \
+/// The server [`crate::transport::DEFAULT_REMOTE_COMMAND`] runs (without `PATH`'s).
+const PROBE: &str = "sh -c 'uname -sm; b=$(cat \"$HOME/.meninx/server-path\" 2>/dev/null); \
+                     [ -x \"$b\" ] || b=\"$HOME/.meninx/bin/meninx-server\"; \
                      if [ -x \"$b\" ]; then \"$b\" --version; cksum < \"$b\"; else echo none; fi'";
 
-const INSTALL: &str = "sh -c 'set -e; d=\"$HOME/.meninx/bin\"; mkdir -p \"$d\"; \
+/// Into `~/.meninx/bin/{id}/`, named unless a newer server is (`register`), `--version`.
+const INSTALL: &str = "sh -c 'set -e; d=\"$HOME/.meninx/bin/{id}\"; mkdir -p \"$d\"; \
                        cat > \"$d/meninx-server.new\"; chmod 755 \"$d/meninx-server.new\"; \
-                       mv -f \"$d/meninx-server.new\" \"$d/meninx-server\"; \"$d/meninx-server\" --version'";
+                       mv -f \"$d/meninx-server.new\" \"$d/meninx-server\"; \
+                       \"$d/meninx-server\" register >/dev/null; \"$d/meninx-server\" --version'";
 
 /// Ends the running daemon (its pid file in the default data dir), so the next connection
 /// starts the installed server. Its sessions stop.
@@ -118,7 +139,14 @@ const PROBE_WIN: &str = r"$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 'windows ' + $env:PROCESSOR_ARCHITECTURE
-$b = Join-Path $env:USERPROFILE '.meninx\bin\meninx-server.exe'
+$m = Join-Path $env:USERPROFILE '.meninx'
+$p = Join-Path $m 'server-path'
+$b = $null
+if (Test-Path -LiteralPath $p) {
+  $oem = [Text.Encoding]::GetEncoding([int](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').OEMCP)
+  $b = [IO.File]::ReadAllText($p, $oem).Split([char]10)[0].Trim()
+}
+if (-not $b -or -not (Test-Path -LiteralPath $b)) { $b = Join-Path $m 'bin\meninx-server.exe' }
 if (Test-Path -LiteralPath $b) { & $b --version; (Get-FileHash -Algorithm SHA256 -LiteralPath $b).Hash } else { 'none' }";
 
 /// Receives the build as base64 lines into `%TEMP%\meninx-server.b64` (`cmd.exe`'s `findstr`:
@@ -126,21 +154,23 @@ if (Test-Path -LiteralPath $b) { & $b --version; (Get-FileHash -Algorithm SHA256
 /// with 64 KiB already, while a native program took 1 MiB in a second).
 const RECEIVE_WIN: &str = r#"findstr "^" > "%TEMP%\meninx-server.b64""#;
 
-/// Decodes the received build to `meninx-server.exe.new`, renames the old file aside (a running
-/// exe cannot be replaced, only renamed; old copies go once unused), `--version`.
+/// Decodes the received build into `.meninx\bin\{id}\meninx-server.exe` (already there: the same
+/// build, kept; it may run), names it unless a newer server is (`register`), `--version`.
 const INSTALL_WIN: &str = r"$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-$d = Join-Path $env:USERPROFILE '.meninx\bin'
+$d = Join-Path $env:USERPROFILE '.meninx\bin\{id}'
 New-Item -ItemType Directory -Force -Path $d | Out-Null
 $b = Join-Path $d 'meninx-server.exe'
-$n = $b + '.' + [DateTime]::Now.Ticks + '.new'
 $t = Join-Path $env:TEMP 'meninx-server.b64'
-[IO.File]::WriteAllBytes($n, [Convert]::FromBase64String([IO.File]::ReadAllText($t)))
+if (-not (Test-Path -LiteralPath $b)) {
+  $n = $b + '.' + [DateTime]::Now.Ticks + '.new'
+  [IO.File]::WriteAllBytes($n, [Convert]::FromBase64String([IO.File]::ReadAllText($t)))
+  Move-Item -LiteralPath $n -Destination $b -Force
+}
 Remove-Item -LiteralPath $t -Force
-if (Test-Path -LiteralPath $b) { Move-Item -LiteralPath $b -Destination ($b + '.' + [DateTime]::Now.Ticks + '.old') -Force }
-Move-Item -LiteralPath $n -Destination $b -Force
-Get-ChildItem -LiteralPath $d -Filter 'meninx-server.exe.*.old' | ForEach-Object { try { Remove-Item -LiteralPath $_.FullName -Force } catch {} }
+& $b register | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'meninx-server register failed' }
 & $b --version";
 
 /// Ends the running daemon (`%APPDATA%\meninx\meninx\data\meninx-server.pid`).
@@ -148,7 +178,7 @@ const RESTART_WIN: &str = r"$p = Join-Path $env:APPDATA 'meninx\meninx\data\meni
 if (Test-Path -LiteralPath $p) { Stop-Process -Id ([int](Get-Content -LiteralPath $p -Raw)) -Force -ErrorAction SilentlyContinue }";
 
 /// `powershell -EncodedCommand` for `script` (base64 of its UTF-16LE text).
-fn powershell(script: &str) -> String {
+pub fn powershell(script: &str) -> String {
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     format!("powershell -NoProfile -NonInteractive -EncodedCommand {}", base64(&bytes))
 }
@@ -190,9 +220,11 @@ pub async fn probe(remote: &impl RemoteExec) -> Result<Probe, Failure> {
     }
 }
 
-/// Copy `binary` (the build for `platform`) to the host's install folder (replacing one there;
-/// a running daemon keeps its old file) -> the new server's `--version` line.
+/// Copy `binary` (the build for `platform`) to the host's `~/.meninx/bin/<id>/` and name it the
+/// host's server unless a newer one is named (`meninx-server register`; a running daemon keeps
+/// running) -> the new server's `--version` line.
 pub async fn install(remote: &impl RemoteExec, platform: &str, binary: Vec<u8>) -> Result<String, Failure> {
+    let id = install_id(&binary);
     let out = if is_windows(platform) {
         // Base64 in lines (`findstr` reads lines; `FromBase64String` skips the line breaks).
         let text = base64(&binary);
@@ -202,9 +234,9 @@ pub async fn install(remote: &impl RemoteExec, platform: &str, binary: Vec<u8>) 
             lines.push_str("\r\n");
         }
         run(remote, RECEIVE_WIN, Some(lines.into_bytes()), Duration::from_secs(600)).await?;
-        run(remote, &powershell(INSTALL_WIN), None, Duration::from_secs(120)).await?
+        run(remote, &powershell(&INSTALL_WIN.replace("{id}", &id)), None, Duration::from_secs(120)).await?
     } else {
-        run(remote, INSTALL, Some(binary), Duration::from_secs(600)).await?
+        run(remote, &INSTALL.replace("{id}", &id), Some(binary), Duration::from_secs(600)).await?
     };
     Ok(out.trim().to_owned())
 }

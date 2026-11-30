@@ -1146,6 +1146,18 @@ fn test_remote() -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// A Windows host's older build named (`remote_install_steps`): a `.cmd` that says 0.0.1 and runs
+/// the installed server (the pointer and the `.cmd` in the OEM code page, as `cmd.exe` reads them).
+const OLDER_BUILD_WIN: &str = r#"$ErrorActionPreference = 'Stop'
+$m = Join-Path $env:USERPROFILE '.meninx'
+$oem = [Text.Encoding]::GetEncoding([int](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').OEMCP)
+$real = [IO.File]::ReadAllText((Join-Path $m 'server-path'), $oem).Split([char]10)[0].Trim()
+$d = Join-Path $m 'bin\older'
+New-Item -ItemType Directory -Force -Path $d | Out-Null
+$w = Join-Path $d 'meninx-server.cmd'
+[IO.File]::WriteAllText($w, "@echo off`r`nif `"%~1`"==`"--version`" (echo meninx-server 0.0.1& exit /b 0)`r`n`"$real`" %*`r`n", $oem)
+[IO.File]::WriteAllText((Join-Path $m 'server-path'), $w, $oem)"#;
+
 fn remote_install_steps(via: &'static str, host: &'static str) -> Vec<Step> {
     use Step::*;
     let id: &'static str = Box::leak(crate::ui_state::new_server_id(host, &[]).into_boxed_str());
@@ -1155,13 +1167,14 @@ fn remote_install_steps(via: &'static str, host: &'static str) -> Vec<Step> {
     let (reset, other_build, cleanup) = if windows {
         (
             r#"powershell -NoProfile -Command "Remove-Item -Recurse -Force (Join-Path $env:USERPROFILE '.meninx') -ErrorAction SilentlyContinue""#,
-            r#"powershell -NoProfile -Command "$b = Join-Path $env:USERPROFILE '.meninx\bin\meninx-server.exe'; Copy-Item $b ($b + '.tmp'); Add-Content -Path ($b + '.tmp') -Value x -NoNewline; Move-Item $b ($b + '.test.old') -Force; Move-Item ($b + '.tmp') $b -Force""#,
+            &*Box::leak(meninx_client::remote_install::powershell(OLDER_BUILD_WIN).into_boxed_str()),
             "ver",
         )
     } else {
         (
             "rm -rf ~/.meninx",
-            "b=~/.meninx/bin/meninx-server; cp $b $b.tmp && printf x >> $b.tmp && mv -f $b.tmp $b",
+            // An older build named: a wrapper that says 0.0.1 and runs the installed server.
+            r#"p=$(cat ~/.meninx/server-path); d=~/.meninx/bin/older; mkdir -p $d; printf '#!/bin/sh\n[ "$1" = --version ] && { echo "meninx-server 0.0.1"; exit 0; }\nexec "%s" "$@"\n' "$p" > $d/meninx-server; chmod 755 $d/meninx-server; printf %s $d/meninx-server > ~/.meninx/server-path"#,
             "p=${XDG_DATA_HOME:-$HOME/.local/share}/meninx; [ -f $p/meninx-server.pid ] && kill $(cat $p/meninx-server.pid); sleep 1; rm -rf ~/.meninx $p",
         )
     };
