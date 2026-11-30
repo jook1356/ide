@@ -41,14 +41,14 @@ worktrees (Meninx sessions) share the original checkout's branch, so its files c
 | Phase | Meaning |
 |---|---|
 | `pulling` | `git fetch origin`, pick the commit, set the build checkout to it (see above). A failed fetch builds the local branch. |
-| `building` | `meninx.exe` / `meninx-server.exe` and the `remote` folder (the Linux servers, so they always match the app) are renamed to `*.<run>.old` (a running exe can be renamed, not overwritten), and so are the linker's own outputs in cargo's build dir (`releaseuild\<package>\<hash>\out\meninx.exe`, `meninx_server.exe`): cargo makes `release\meninx.exe` a hard link of that file, so a running app built by the previous update runs it too and the next link failed with LNK1104 (seen 2026-11-30; cargo links a missing output again, so they are not moved back on a failure), then `cargo app` (`crates/xtask`: the app, its server and the Linux servers for SSH installs, `docs/remote-install.md`; those are left out with a warning when zig is missing) in the build checkout with the user's `PATH`, `CEF_PATH`, `WGPU_BACKEND` and `CARGO_TARGET_DIR=<target>`. A failed build removes what it left and moves the old files back (`failed`). |
+| `building` | `meninx.exe` / `meninx-server.exe` and the `remote` folder (the Linux servers, so they always match the app) are renamed to `*.<run>.old` (a running exe can be renamed, not overwritten), and so are the linker's own outputs in cargo's build dir (`release\build\<package>\<hash>\out\meninx.exe`, `meninx_server.exe`): cargo makes `release\meninx.exe` a hard link of that file, so a running app built by the previous update runs it too and the next link failed with LNK1104 (seen 2026-11-30; cargo links a missing output again, so they are not moved back on a failure), then `cargo app` (`crates/xtask`: the app, its server and the Linux servers for SSH installs, `docs/remote-install.md`; those are left out with a warning when zig is missing) in the build checkout with the user's `PATH`, `CEF_PATH`, `WGPU_BACKEND` and `CARGO_TARGET_DIR=<target>`. A failed build removes what it left and moves the old files back (`failed`). |
 | `ready` | Built; the footer shows a purple restart icon. Clicking writes the run id to `apply-request`. If the app closes first: `done` with message `closed-before-restart` (the next start uses the new build). |
 | `swapping` | The app that applied quits; the script waits for its pid (killed after 60 s) and starts the new `meninx.exe`. |
 | `done` | Written by the new app at startup (`confirm_started`). |
 | `rolledBack` | No `done` within 120 s or the new app exited: the new files (and `remote`) become `*.<run>.failed`, the old ones come back, the old app starts. |
 | `failed` | A step before `ready` failed; the running app is unchanged. |
 
-`*.old` / `*.failed` files (also those in `releaseuild\*\*\out\`) are removed at the next run (a file still in use, such as the old
+`*.old` / `*.failed` files (also those in `release\build\*\*\out\`) are removed at the next run (a file still in use, such as the old
 server copy a running daemon runs from, is kept).
 
 The script is started with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`
