@@ -954,6 +954,8 @@ pub enum Message {
     Browser(crate::browser::BrowserMsg),
     Widget(crate::widgets_ui::WidgetMsg),
     Preview(crate::previews_ui::PreviewMsg),
+    /// 개발자 도구 of browser tabs (`devtools_ui.rs`).
+    DevTools(crate::devtools_ui::DevToolsMsg),
     Approval(crate::approvals_ui::ApprovalMsg),
     AutoAnswer(crate::auto_answers_ui::AutoAnswerMsg),
     /// The input box under an agent terminal.
@@ -1152,6 +1154,12 @@ pub struct App {
     pub list_dragging: bool,
     /// The 스크립트 section's top edge is dragged: (pointer y at the first move, height then).
     pub scripts_drag: Option<(Option<f32>, f32)>,
+    /// The split between this browser tab's page and its docked DevTools is dragged.
+    pub devtools_drag: Option<u32>,
+    /// The browser tab whose DevTools place menu (`▾`) is open.
+    pub devtools_menu: Option<u32>,
+    /// Windows of browser tabs' DevTools: window and tab (`devtools_ui.rs`).
+    pub devtools_windows: Vec<(window::Id, u32)>,
     pub modal: Option<Modal>,
     /// Accounts, configurations, repos and settings pages.
     pub settings: SettingsForm,
@@ -1349,6 +1357,9 @@ impl App {
             side_dragging: false,
             list_dragging: false,
             scripts_drag: None,
+            devtools_drag: None,
+            devtools_menu: None,
+            devtools_windows: Vec::new(),
             modal: None,
             settings,
             font_pickers,
@@ -1476,6 +1487,9 @@ impl App {
     pub fn title(&self, window: window::Id) -> String {
         if Some(window) == self.detail_window {
             return self.detail_window_title();
+        }
+        if self.devtools_window_tab(window).is_some() {
+            return self.devtools_window_title(window);
         }
         "Meninx".into()
     }
@@ -1648,6 +1662,7 @@ impl App {
             }
         }
         self.save_ui();
+        let rehome = self.rehome_global_widgets();
         let key = NoticeKey::Other(key);
         let n = if failed.is_empty() {
             let count = deleted.len() as i64;
@@ -1663,7 +1678,7 @@ impl App {
                 .toast()
         };
         self.notify(n.key(key));
-        self.after_select()
+        Task::batch([self.after_select(), rehome])
     }
 
     pub(crate) fn live_mut(&mut self, id: &str) -> Option<&mut Live> {
@@ -2223,8 +2238,9 @@ impl App {
         // Toasts the detail panes asked for go to the notification centre.
         self.take_detail_toasts();
         self.sync_state_notices();
-        // The detail window follows the state (detached, shown, a session to show).
-        Task::batch([task, self.sync_detail_window()])
+        // The detail window follows the state (detached, shown, a session to show), and so
+        // do the DevTools windows.
+        Task::batch([task, self.sync_detail_window(), self.sync_devtools_windows()])
     }
 
     fn update_inner(&mut self, message: Message) -> Task<Message> {
@@ -3814,12 +3830,19 @@ impl App {
                 Task::none()
             }
             Message::WindowDrag(id, p) => {
+                if self.devtools_drag.is_some() {
+                    self.devtools_drag_to(id, p);
+                    return Task::none();
+                }
                 if Some(id) == self.window {
                     return self.update_inner(Message::DragMoved(p));
                 }
                 Task::none()
             }
             Message::DragEnd => {
+                if self.devtools_drag.take().is_some() {
+                    self.save_ui();
+                }
                 if self.dragging
                     || self.side_dragging
                     || self.list_dragging
@@ -3881,13 +3904,19 @@ impl App {
                 Task::none()
             }
             Message::WindowCloseRequest(id) => {
-                if Some(id) == self.detail_window {
+                if let Some(tab) = self.devtools_window_tab(id) {
+                    self.close_devtools(tab);
+                    Task::none()
+                } else if Some(id) == self.detail_window {
                     self.on_detail_window_close()
                 } else if Some(id) == self.window {
                     self.on_close_requested()
                 } else {
                     Task::none()
                 }
+            }
+            Message::WindowClosed(id) if self.devtools_window_tab(id).is_some() => {
+                self.on_devtools_window_closed(id)
             }
             Message::WindowClosed(id) => self.on_window_closed(id),
             Message::DetailWindow(m) => self.on_detail_window(m),
@@ -3915,6 +3944,7 @@ impl App {
             Message::Browser(m) => self.on_browser(m),
             Message::Widget(m) => self.on_widget(m),
             Message::Preview(m) => self.on_preview(m),
+            Message::DevTools(m) => self.on_devtools(m),
             Message::Approval(m) => self.on_approval(m),
             Message::AutoAnswer(m) => self.on_auto_answer(m),
             Message::Composer(m) => self.on_composer(m),
@@ -4419,8 +4449,10 @@ impl App {
     }
 
     fn on_web(&mut self, ev: WebViewEvent) {
-        // Every page is a browser tab's (`browser.rs`).
-        self.browser_web_event(&ev);
+        // Every page is a browser tab's (`browser.rs`) or its DevTools' (`devtools_ui.rs`).
+        if !self.devtools_web_event(&ev) {
+            self.browser_web_event(&ev);
+        }
     }
 
     // ------------------------------------------------------------------ subscriptions
@@ -4469,8 +4501,14 @@ impl App {
                 _ => None,
             }));
         }
-        if self.dragging || self.side_dragging || self.list_dragging || self.scripts_drag.is_some() {
-            // The dividers are in the app window: the detail window's pointer does not drive them.
+        if self.dragging
+            || self.side_dragging
+            || self.list_dragging
+            || self.scripts_drag.is_some()
+            || self.devtools_drag.is_some()
+        {
+            // The dividers are in the app window: the detail window's pointer does not drive them
+            // (but the split of a browser tab's DevTools is where the pane is).
             subs.push(event::listen_with(|e, _, id| match e {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => {
                     Some(Message::WindowDrag(id, position))
@@ -4550,7 +4588,7 @@ impl App {
                 _ => None,
             }));
         }
-        // Window-wide shortcuts: Ctrl+P (quick open), Ctrl+Shift+F (find in files). The
+        // Window-wide shortcuts: Ctrl+P (quick open), Ctrl+Shift+F (find in files), F12. The
         // physical key is used so they also work with the Korean input mode on.
         subs.push(event::listen_with(|e, _, _| match e {
             Event::Keyboard(keyboard::Event::KeyPressed {
@@ -4565,8 +4603,25 @@ impl App {
                     _ => None,
                 }
             }
+            // A page lets F12 through (`meninx_web`'s widget): the shown browser tab's DevTools.
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::F12),
+                modifiers,
+                ..
+            }) if modifiers.is_empty() => Some(Message::DevTools(
+                crate::devtools_ui::DevToolsMsg::ToggleShown,
+            )),
             _ => None,
         }));
+        if self.devtools_menu.is_some() {
+            subs.push(event::listen_with(|e, _, _| match e {
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Message::DevTools(crate::devtools_ui::DevToolsMsg::Menu(None))),
+                _ => None,
+            }));
+        }
         if self.notices.has_toast() {
             subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Expire));
         }

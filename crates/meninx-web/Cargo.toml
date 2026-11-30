@@ -11,6 +11,8 @@ anyhow.workspace = true
 tracing.workspace = true
 # DevTools protocol messages (`cdp.rs`, `devtools.rs`).
 serde_json.workspace = true
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+getrandom = "0.3"
 
 [target.'cfg(windows)'.dependencies]
 # MapVirtualKeyW (VK -> scan code for CEF's native_key_code) and the detail window's owner

@@ -105,7 +105,6 @@ pub enum WidgetMsg {
     Registered(Result<(), ProtoError>),
     /// A request of a widget page (CEF).
     Request(SchemeRequest, Responder),
-    DevTools(u32),
     Reload(u32),
     /// The status bar's launcher.
     Launcher(bool),
@@ -408,11 +407,14 @@ impl App {
         let persist = self.persist_open(session, &w.id, true);
         if let Some(id) = self.widget_tab_id(session, &w.id) {
             if let Some(b) = self.browser_mut(id) {
+                // A 공용 tab is shown from the session that opened it last: the one it was
+                // opened from may be gone (its pages would answer `session-not-found`).
                 let url = b
                     .widget
                     .as_mut()
                     .map(|t| {
                         t.name = w.name.clone();
+                        t.session = session.to_owned();
                         widget_url(&t.session, &t.id)
                     })
                     .unwrap_or_default();
@@ -449,6 +451,38 @@ impl App {
         let id = self.widget_tab_id(session, widget)?;
         let w = self.close_browser(id)?;
         Some(self.widget_closed(&w))
+    }
+
+    /// A session went: 공용 widget tabs it was showing move to the selected (or first) session,
+    /// so their pages keep working, and the server remembers them there.
+    pub(crate) fn rehome_global_widgets(&mut self) -> Task<Message> {
+        let Some(to) = self
+            .selected
+            .clone()
+            .or_else(|| self.sessions.first().map(|l| l.info.id.clone()))
+        else {
+            return Task::none();
+        };
+        let stale: Vec<u32> = self
+            .global_browsers
+            .iter()
+            .filter(|b| b.widget.as_ref().is_some_and(|w| self.live(&w.session).is_none()))
+            .map(|b| b.id)
+            .collect();
+        let mut tasks = Vec::new();
+        for id in stale {
+            let Some(b) = self.browser_mut(id) else { continue };
+            let Some(t) = b.widget.as_mut() else { continue };
+            t.session = to.clone();
+            let (url, widget) = (widget_url(&t.session, &t.id), t.id.clone());
+            if let Some(v) = &b.view {
+                v.navigate(&url);
+            }
+            self.widgets.seen.insert((widget.clone(), to.clone()));
+            crate::script::log(&format!("widget {widget} moved to {to}"));
+            tasks.push(self.persist_open(&to, &widget, true));
+        }
+        Task::batch(tasks)
     }
 
     /// Bring back the tabs open when Meninx last ran (once per tab and run), quietly.
@@ -660,12 +694,6 @@ impl App {
                 }
             }
             WidgetMsg::Request(req, resp) => self.serve_widget(req, resp),
-            WidgetMsg::DevTools(id) => {
-                if let Some(v) = self.browser_mut(id).and_then(|b| b.view.as_ref()) {
-                    v.show_dev_tools();
-                }
-                Task::none()
-            }
             WidgetMsg::Reload(id) => {
                 if let Some(b) = self.browser_mut(id)
                     && let (Some(v), Some(w)) = (&b.view, &b.widget)
@@ -873,7 +901,7 @@ impl App {
                 .ellipsis(text::Ellipsis::End)
                 .width(Fill),
             icon_button("⟳", Some(Message::Widget(WidgetMsg::Reload(b.id))), tr::web_reload()),
-            icon_button("{}", Some(Message::Widget(WidgetMsg::DevTools(b.id))), tr::widget_devtools()),
+            self.devtools_buttons(b),
         ]
         .spacing(6)
         .padding([0, 4])
@@ -882,8 +910,9 @@ impl App {
     }
 
     /// The menu rows of the registered widgets ("+ 새로 열기"), opened in `session`.
-    pub(crate) fn widget_menu_rows<'a>(&'a self, session: &str) -> Vec<El<'a>> {
-        if self.widgets.list.is_empty() {
+    pub(crate) fn widget_menu_rows<'a>(&'a self, session: &str, global: bool) -> Vec<El<'a>> {
+        let list: Vec<&WidgetInfo> = self.widgets.list.iter().filter(|w| is_global(w) == global).collect();
+        if list.is_empty() {
             return Vec::new();
         }
         let mut rows: Vec<El<'a>> = vec![
@@ -891,7 +920,7 @@ impl App {
                 .padding([6, 10])
                 .boxed(),
         ];
-        for w in &self.widgets.list {
+        for w in list {
             let label = row![
                 crate::icons::icon(crate::icons::Icon::Puzzle, 13.0, style::DIM),
                 text(w.name.clone())
