@@ -70,6 +70,11 @@ Checked on this machine: `cargo check --target aarch64-apple-darwin` and
   time). Assumption: Codex's rollouts and `session_meta.cwd` look the same as on Windows.
   Check: start a Codex session, send one prompt, restart the server, open the session: it
   shows `codex resume <uuid>` with the conversation.
+- [ ] **ssh questions (askpass)** (`meninx-client/src/askpass.rs` `prepare`, `docs/ssh-askpass.md`):
+  `SSH_ASKPASS` + `SSH_ASKPASS_REQUIRE=force`, and `DISPLAY=:0` when unset (assumption: OpenSSH before
+  8.4 then uses askpass without a terminal; with 8.4+ `force` alone does). The app is started from a
+  desktop, so ssh has no terminal. Check: an SSH server whose key has a passphrase asks in the app;
+  with an X server, ssh does not start an X11 askpass of its own.
 - [ ] **Scrollback after a server restart** (`meninx-server/tests/restart_scrollback_e2e.rs`). The
   output log is OS-neutral; the test's Unix branch prints with an `sh` `while` loop (assumption:
   the shell provider's `sh` runs it as typed through the PTY). Check: `cargo test -p meninx-server
@@ -215,6 +220,8 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 Newest first; one line per change that touched another OS's code, so the Mac pass knows what to
 look at.
 
+- 2026-11-30: ssh asks through the app (`askpass.rs`: `SSH_ASKPASS`, `DISPLAY=:0` when unset off Windows);
+  checked on Windows only.
 - 2026-11-29: connections (`connections.rs`): the built-in WSL connection only on Windows; Tailscale SSH
   and Docker built in everywhere, run as `tailscale` / `docker` from `PATH`; unchecked on macOS / Linux.
 - 2026-11-28: static Linux builds of `meninx-server` (musl, `cargo zigbuild`, profile `remote`) shipped

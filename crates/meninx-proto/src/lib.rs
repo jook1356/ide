@@ -5,6 +5,7 @@
 //! See `docs/server-architecture.md`.
 
 pub mod agents;
+pub mod askpass;
 #[doc(hidden)]
 pub mod bin;
 pub mod browser;

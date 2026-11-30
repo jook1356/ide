@@ -50,7 +50,7 @@ it has. `~/.meninx/server-path` (`%USERPROFILE%\.meninx\server-path`) names that
 - The default server command (`meninx_client::transport::DEFAULT_REMOTE_COMMAND`, used when an
   entry has no server command) runs, through `sh`: the file `server-path` names, else the old
   single file `~/.meninx/bin/meninx-server`, else `meninx-server` on `PATH`.
-- Everything runs over the entry's own connection (`RemoteExec`, `docs/connections.md`; for SSH the same options, `BatchMode`;
+- Everything runs over the entry's own connection (`RemoteExec`, `docs/connections.md`; for SSH the same options and the app's questions, `docs/ssh-askpass.md`;
   `MENINX_SSH_CONFIG=<file>` adds `-F <file>`), as `sh -c '...'` so the login shell does not
   matter:
   - **probe**: `uname -sm`; the server the command would run: its `--version` and `cksum`
@@ -99,7 +99,10 @@ Probe, then a throwaway connection:
 
 "Older" compares the build stamps (`BuildId`); with `MENINX_REMOTE_SERVERS` (builds of unknown
 stamp) another file counts as older. An entry with its own server command is the user's: only
-the connection is checked. Install / update run the check again at the end.
+the connection is checked.
+ssh's questions on the way (key passphrase, password, unknown host key) open their own dialog
+over this one (`docs/ssh-askpass.md`); a cancelled one ends the check as `ssh` failed.
+Install / update run the check again at the end.
 
 ## Not done
 

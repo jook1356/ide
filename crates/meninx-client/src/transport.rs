@@ -19,6 +19,9 @@ pub struct Connection {
     pub io: Box<dyn AsyncIo>,
     /// Process backing the stream (`meninx-server --stdio`, `ssh ...`).
     pub child: Option<tokio::process::Child>,
+    /// The `ssh` process may ask the user (its prompts wait without counting against the
+    /// handshake timeout; dropping it cancels them).
+    pub askpass: Option<crate::askpass::Spawn>,
 }
 
 impl Connection {
@@ -27,6 +30,7 @@ impl Connection {
         Connection {
             io: Box::new(io),
             child: None,
+            askpass: None,
         }
     }
 }
@@ -126,6 +130,7 @@ fn spawn_stdio(mut cmd: tokio::process::Command) -> io::Result<Connection> {
     Ok(Connection {
         io: Box::new(tokio::io::join(stdout, stdin)),
         child: Some(child),
+        askpass: None,
     })
 }
 
@@ -152,7 +157,9 @@ pub const DEFAULT_REMOTE_COMMAND: &str = "sh -c 'b=$(cat \"$HOME/.meninx/server-
      [ -x \"$b\" ] || b=\"$HOME/.meninx/bin/meninx-server\"; [ -x \"$b\" ] || b=meninx-server; exec \"$b\" --stdio'";
 
 /// Runs `ssh <host> meninx-server --stdio` with the system OpenSSH client. Authentication is
-/// SSH's (keys/agent); `BatchMode` stops it from prompting, since there is no terminal.
+/// SSH's (keys, agent); a passphrase, password or unknown host key is asked in the app through
+/// `SSH_ASKPASS` when its broker runs ([`crate::askpass`]), else `BatchMode` stops ssh from
+/// asking (there is no terminal).
 #[derive(Debug, Clone)]
 pub struct Ssh {
     /// `host` or `user@host` (or an alias from `~/.ssh/config`).
@@ -182,15 +189,25 @@ impl Ssh {
         self.command_args(&self.server_command)
     }
 
-    /// The argument list that runs `remote` on the host (same options as the connection).
+    /// The argument list that runs `remote` on the host (same options as the connection). With
+    /// the app's askpass broker running ([`crate::askpass::enabled`]) ssh may ask (key
+    /// passphrase, password, unknown host key: the app shows it); else `BatchMode=yes`.
     pub fn command_args(&self, remote: &str) -> Vec<String> {
-        let mut a = vec![
-            "-T".to_owned(),
+        self.command_args_with(remote, crate::askpass::enabled())
+    }
+
+    /// [`Ssh::command_args`], interactive (askpass) or not.
+    pub fn command_args_with(&self, remote: &str, interactive: bool) -> Vec<String> {
+        let mut a = vec!["-T".to_owned()];
+        if !interactive {
+            a.extend(["-o".into(), "BatchMode=yes".into()]);
+        }
+        a.extend([
             "-o".into(),
-            "BatchMode=yes".into(),
+            format!("ConnectTimeout={SSH_CONNECT_TIMEOUT_SECS}"),
             "-o".into(),
             "ServerAliveInterval=15".into(),
-        ];
+        ]);
         a.extend(self.extra_args.iter().cloned());
         a.push("--".into());
         a.push(self.host.clone());
@@ -199,11 +216,19 @@ impl Ssh {
     }
 }
 
+/// ssh's `ConnectTimeout` (TCP connect only; prompts after it may take longer).
+pub const SSH_CONNECT_TIMEOUT_SECS: u32 = 20;
+
 impl Transport for Ssh {
     fn connect(&self) -> ConnectFuture {
         let mut cmd = tokio::process::Command::new(&self.ssh_program);
         cmd.args(self.args());
-        Box::pin(async move { spawn_stdio(cmd) })
+        let askpass = crate::askpass::prepare(&mut cmd, &self.describe());
+        Box::pin(async move {
+            let mut c = spawn_stdio(cmd)?;
+            c.askpass = askpass;
+            Ok(c)
+        })
     }
 
     fn describe(&self) -> String {
@@ -217,11 +242,21 @@ pub trait RemoteExec {
     /// The program and its arguments that run `remote` (a shell command line) on the host,
     /// with stdin / stdout connected to it.
     fn argv(&self, remote: &str) -> (PathBuf, Vec<String>);
+
+    /// Let `cmd` (built from [`RemoteExec::argv`]) ask the user through the app
+    /// ([`crate::askpass`]); `None` for connections that do not.
+    fn prepare(&self, _cmd: &mut tokio::process::Command) -> Option<crate::askpass::Spawn> {
+        None
+    }
 }
 
 impl RemoteExec for Ssh {
     fn argv(&self, remote: &str) -> (PathBuf, Vec<String>) {
         (self.ssh_program.clone(), self.command_args(remote))
+    }
+
+    fn prepare(&self, cmd: &mut tokio::process::Command) -> Option<crate::askpass::Spawn> {
+        crate::askpass::prepare(cmd, &self.describe())
     }
 }
 
@@ -286,6 +321,13 @@ impl RemoteExec for Remote {
             Remote::Exec(e) => e.argv(remote),
         }
     }
+
+    fn prepare(&self, cmd: &mut tokio::process::Command) -> Option<crate::askpass::Spawn> {
+        match self {
+            Remote::Ssh(s) => s.prepare(cmd),
+            Remote::Exec(e) => e.prepare(cmd),
+        }
+    }
 }
 
 impl Transport for Remote {
@@ -325,7 +367,7 @@ impl Memory {
 
 impl Transport for Memory {
     fn connect(&self) -> ConnectFuture {
-        let r = (self.factory)().map(|io| Connection { io, child: None });
+        let r = (self.factory)().map(|io| Connection { io, child: None, askpass: None });
         Box::pin(async move { r })
     }
 
@@ -384,12 +426,17 @@ mod tests {
     fn ssh_args() {
         let mut s = Ssh::new("me@devbox");
         s.extra_args = vec!["-p".into(), "2222".into()];
+        let interactive = s.command_args_with("x", true);
+        assert!(!interactive.iter().any(|a| a.starts_with("BatchMode")), "{interactive:?}");
+        assert!(interactive.iter().any(|a| a.starts_with("ConnectTimeout=")));
         assert_eq!(
-            s.args(),
+            s.command_args_with(DEFAULT_REMOTE_COMMAND, false),
             [
                 "-T",
                 "-o",
                 "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=20",
                 "-o",
                 "ServerAliveInterval=15",
                 "-p",

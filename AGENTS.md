@@ -15,7 +15,9 @@ Rules for humans and coding agents working in this repo. Read docs/architecture.
   its own folder): `cargo app` (debug: `cargo app-debug`; `crates/xtask`): `meninx-app` + `meninx-server`, then the
   static Linux servers the app installs on SSH hosts in `<target>/<profile>/remote/` (needs zig + `cargo install
   cargo-zigbuild`; without them a warning, the app build still counts; `cargo app --no-remote` skips them;
-  `docs/remote-install.md`). `MENINX_SERVER_BIN` points the app at another server binary.
+  `docs/remote-install.md`). `MENINX_SERVER_BIN` points the app at another server binary. That server binary is also
+  the app's `SSH_ASKPASS` helper: with `MENINX_ASKPASS` set (only on the `ssh` processes the app starts) it asks the
+  app instead of serving (`docs/ssh-askpass.md`).
 - Check: `cargo clippy --workspace --all-targets`, `cargo test --workspace` with
   `MENINX_TEST_TMP=<scratch dir outside any git repository>` (e.g. `D:/t/test-tmp`; server e2e tests
   spawn real `meninx-server` daemons there). Not inside this repo: tests that need a plain, non-git
@@ -35,7 +37,7 @@ Rules for humans and coding agents working in this repo. Read docs/architecture.
   results in `<evidence>/script.log` (`MENINX_APP_SCRIPT_PAUSE_MS` lengthens the pauses;
   `MENINX_APP_SCRIPT_ONLY=p2` runs only startup + the phase 2 file/changes/search checks + server
   stop; `MENINX_APP_SCRIPT_ONLY=pop` runs only startup + the detail window (pop-out) checks + server
-  stop; `MENINX_APP_SCRIPT_ONLY=servers` runs only startup + the server list checks + server stop; with `MENINX_APP_TEST_REMOTE=<connection>:<target>` (`wsl:Ubuntu`, or `ssh:<host>` with `MENINX_SSH_CONFIG=<ssh config>` for its key) it also installs the server there from `<app>/remote` and updates it (`MENINX_APP_TEST_REMOTE_WINDOWS=1` for a Windows host over SSH: no daemon restart, its data is left) (`docs/remote-install.md`, `docs/connections.md`); `MENINX_APP_SCRIPT_ONLY=newrepos` registers twelve scratch repos and checks the new-session
+  stop; `MENINX_APP_SCRIPT_ONLY=servers` runs only startup + the server list checks + server stop; with `MENINX_APP_TEST_REMOTE=<connection>:<target>` (`wsl:Ubuntu`, or `ssh:<host>` with `MENINX_SSH_CONFIG=<ssh config>` for its key) it also installs the server there from `<app>/remote` and updates it (`MENINX_APP_TEST_REMOTE_WINDOWS=1` for a Windows host over SSH: no daemon restart, its data is left) (`docs/remote-install.md`, `docs/connections.md`); with `MENINX_APP_TEST_ASKPASS=<ssh host>` + `MENINX_APP_TEST_ASKPASS_PASS=<its key's passphrase>` (an unknown host key, same account as `MENINX_APP_TEST_REMOTE`) it also answers ssh's questions in the app: host key, passphrase, a background reconnect (`docs/ssh-askpass.md`); `MENINX_APP_SCRIPT_ONLY=newrepos` registers twelve scratch repos and checks the new-session
   dialog with many repos (search, chips, recent order, a short window) + server
   stop). The phase 2 part creates its fixtures in the test repo on first use (TS import, Korean
   file name, binary file) and registers the repo on the repos page; a multi-repo pass (in Korean)

@@ -327,6 +327,8 @@ async fn run(target: &impl RemoteExec, remote: &str, input: Option<Vec<u8>>, lim
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    // ssh may ask the user (`crate::askpass`): that wait does not count against `limit`.
+    let askpass = target.prepare(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| Failure::Spawn(e.to_string()))?;
     let feed = match (input, child.stdin.take()) {
         (Some(bytes), Some(mut stdin)) => Some(tokio::spawn(async move {
@@ -336,10 +338,11 @@ async fn run(target: &impl RemoteExec, remote: &str, input: Option<Vec<u8>>, lim
         })),
         _ => None,
     };
-    let out = tokio::time::timeout(limit, child.wait_with_output())
+    let out = crate::askpass::limit(askpass.as_ref(), limit, child.wait_with_output())
         .await
         .map_err(|_| Failure::Timeout)?
         .map_err(|e| Failure::Spawn(e.to_string()))?;
+    drop(askpass);
     if let Some(f) = feed {
         let _ = f.await;
     }
@@ -355,6 +358,10 @@ async fn run(target: &impl RemoteExec, remote: &str, input: Option<Vec<u8>>, lim
 /// A command's stderr for messages: PowerShell's serialized errors (`#< CLIXML` with
 /// `<S S="Error">` lines, `_x000D__x000A_` for line breaks) become their text.
 fn clean_stderr(s: &str) -> String {
+    let s = s.trim();
+    // ssh's note after a host key was accepted in the app (`crate::askpass`) is no error.
+    let kept: Vec<&str> = s.lines().filter(|l| !l.starts_with("Warning: Permanently added")).collect();
+    let s = kept.join("\n");
     let s = s.trim();
     let Some(xml) = s.strip_prefix("#< CLIXML") else {
         return s.to_owned();
@@ -424,6 +431,14 @@ mod tests {
         assert_eq!(base64(b"M"), "TQ==");
         // `[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('dir'))`
         assert_eq!(powershell("dir"), "powershell -NoProfile -NonInteractive -EncodedCommand ZABpAHIA");
+    }
+
+    #[test]
+    fn ssh_notes() {
+        let s = "Warning: Permanently added '[127.0.0.1]:2222' (ED25519) to the list of known hosts.
+me@127.0.0.1: Permission denied (publickey).
+";
+        assert_eq!(clean_stderr(s), "me@127.0.0.1: Permission denied (publickey).");
     }
 
     #[test]

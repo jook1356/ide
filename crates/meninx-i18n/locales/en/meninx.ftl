@@ -1638,3 +1638,19 @@ approval-browser-act = The agent of “{ $who }” wants to use the site { $whom
 approval-browser-read = The agent of “{ $who }” wants to read the site { $whom } in the Meninx browser (its text, console or a screenshot).
 approval-cap-browser-act = use the site in the browser
 approval-cap-browser-read = read the site in the browser
+
+## SSH questions (askpass: docs/ssh-askpass.md)
+askpass-title-secret = SSH sign-in
+askpass-title-host-key = Unknown host
+askpass-title-notice = SSH
+askpass-server = Server: { $server }
+askpass-remember = Remember until Meninx closes
+askpass-remember-hint = Kept in memory only, never written to disk.
+askpass-host-key-body = This host's key is not known yet. Connect only if the fingerprint is the server's own (ask its owner if unsure). It is then remembered in known_hosts.
+askpass-fingerprint = Fingerprint
+askpass-more = { $count ->
+    [one] One more question is waiting.
+   *[other] { $count } more questions are waiting.
+}
+askpass-ok = OK
+askpass-connect = Connect

@@ -114,6 +114,8 @@ struct Conn {
     /// `search.text` routes of this connection by search id.
     searches: Mutex<HashMap<u64, mpsc::UnboundedSender<SearchEvent>>>,
     _child: Mutex<Option<tokio::process::Child>>,
+    /// The `ssh` may ask the user (`crate::askpass`; kept as long as the process).
+    _askpass: Option<crate::askpass::Spawn>,
 }
 
 impl Conn {
@@ -240,7 +242,11 @@ impl Client {
         transport: impl Transport,
         opts: ClientOptions,
     ) -> Result<Client, ProtoError> {
-        let wait = opts.connect_timeout + Duration::from_secs(5);
+        let mut wait = opts.connect_timeout + Duration::from_secs(5);
+        if crate::askpass::enabled() {
+            // ssh's prompts (`crate::askpass`) hold up the handshake.
+            wait += crate::askpass::MAX_USER_WAIT;
+        }
         let client = Client::new(transport, opts);
         let mut rx = client.inner().status.subscribe();
         let r = tokio::time::timeout(
@@ -2769,6 +2775,7 @@ async fn connect_once(inner: &Arc<Inner>) -> Result<(Arc<Conn>, Welcome), ProtoE
         pending: Mutex::new(HashMap::new()),
         searches: Mutex::new(HashMap::new()),
         _child: Mutex::new(c.child),
+        _askpass: c.askpass,
     });
     tokio::spawn(reader(conn.clone(), rx, inner.ctrl_tx.clone()));
     let hello = Hello {
@@ -2777,9 +2784,20 @@ async fn connect_once(inner: &Arc<Inner>) -> Result<(Arc<Conn>, Welcome), ProtoE
         resume: inner.token.lock().unwrap().clone(),
         agent: None,
     };
-    let r = conn
-        .call(inner.next_id(), Request::Hello(hello), opts.connect_timeout)
-        .await;
+    // ssh may ask the user first (`crate::askpass`): that wait does not count.
+    let askpass = conn._askpass.as_ref();
+    let call_limit = if askpass.is_some() {
+        opts.connect_timeout + crate::askpass::MAX_USER_WAIT
+    } else {
+        opts.connect_timeout
+    };
+    let r = crate::askpass::limit(
+        askpass,
+        opts.connect_timeout,
+        conn.call(inner.next_id(), Request::Hello(hello), call_limit),
+    )
+    .await
+    .unwrap_or_else(|_| Err(ProtoError::new("timeout")));
     let fail = |e: ProtoError| {
         conn.mux.close();
         Err(e)

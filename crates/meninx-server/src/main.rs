@@ -4,6 +4,8 @@
 //! `hook` its hook program, both run by a session's agent CLI (`docs/agent-bridge.md`).
 //! The daemon exits after `--idle-exit` / `MENINX_SERVER_IDLE_EXIT_SECS` seconds (default 600,
 //! 0 = never) without clients and running sessions.
+//! With `MENINX_ASKPASS` set it is the app's `SSH_ASKPASS` helper instead: `argv[1]` is ssh's
+//! prompt, the answer goes to stdout.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +20,12 @@ const USAGE: &str =
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The app's `SSH_ASKPASS` helper (`docs/ssh-askpass.md`): `SSH_ASKPASS` leaves no room for
+    // a subcommand, so the app marks its `ssh` processes with `MENINX_ASKPASS` instead.
+    if std::env::var_os(meninx_proto::askpass::ENV_ADDR).is_some_and(|v| !v.is_empty()) {
+        let prompt = args.first().map(String::as_str).unwrap_or_default();
+        std::process::exit(meninx_proto::askpass::helper_main(prompt));
+    }
     let has = |f: &str| args.iter().any(|a| a == f);
     if has("--version") {
         println!("{}", meninx_server::build().line());

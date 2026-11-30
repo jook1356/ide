@@ -702,6 +702,8 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (Ser
         Ok(r) => r,
         Err(e) => return failed(e),
     };
+    // The user asked: ssh may ask again after a cancelled question.
+    meninx_client::askpass::unmute(&meninx_client::Transport::describe(&remote));
     if let Some((platform, restart)) = install {
         let Some(path) = bundled_server(&platform) else {
             return failed(tr::server_no_build(&platform));
