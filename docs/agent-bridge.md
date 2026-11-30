@@ -160,7 +160,8 @@ fires only after a few seconds).
   `regex` (all match the region), `line_regex` (each matches some line), `all` / `any` /
   `not` of nested gates. No match: idle.
 - Regions: `title` (OSC title), `whole`, `bottom(N)`, `bottom_non_empty(N)`,
-  `top_non_empty(N)`, `after_last_prompt`, `before_current_prompt`, `without_current_prompt`
+  `top_non_empty(N)`, `after_last_prompt`, `before_current_prompt`, `without_current_prompt`, `last_exchange` (above the prompt box,
+  after the last prompt line there)
   (a prompt line is `>` / `›` alone or followed by a space, also in a `│` box, or `❯`; the
   current one has no response line `•` / `■` / `✗` / `✓` / `⏺` after it), `after_last_rule`
   (`───`), `prompt_box` (between the second rule from the bottom and the next),
@@ -169,7 +170,12 @@ fires only after a few seconds).
   `bridge::spawn_screen_watch` reads running agent sessions (not login terminals) every
   0.7 s when their output or title changed. Without hooks since the process started, the
   screen decides the activity; with hooks it only adds a visible dialog (-> NeedsInput) and
-  its end (NeedsInput -> what the screen shows).
+  its end (NeedsInput -> what the screen shows), and a turn the user interrupted.
+- Interrupted turns: Claude Code fires no `Stop` when the user interrupts a turn (Esc /
+  Ctrl+C), so a hooked session stayed 답변 중. A rule with `state = "interrupted"` (Claude:
+  `⎿  Interrupted …` ending the answer to the last prompt, region `last_exchange`) ends a
+  Working turn (Idle, or Working while background work runs) when the screen turns to it,
+  not on every read: right after the next prompt's hook the old screen may still show it.
 - Answers: `[[answers]]` rules type keys into dialogs the user left on, e.g. Claude Code's folder
   trust questions (`docs/auto-answers.md`).
 - (a) The rules are not yet checked against the real CLIs' screens here (tests use screens

@@ -37,7 +37,9 @@ where copied files came from).
   the own work: `Parent`, `LocalBase` (the local base only), `Base` (`origin/<base>`).
 - **Commits to push**: `git.sync_status` (no fetch). A branch not on the remote asks to be
   published (게시 필요) only while it has unlanded work and is a root session: a child lands in
-  its parent's local branch.
+  its parent's local branch. With a merged PR its head counts as delivered (`merged_head`, as
+  the footer does): the remote branch is often deleted on merge (`gone`), and before the base
+  is fetched every commit of the PR would otherwise ask to be published.
 - **PR** (with a remote): open, conflict (`mergeable_state == "dirty"`); `pr_merged` when the PR
   is merged, git still sees unlanded commits, and nothing was added or edited since.
 
