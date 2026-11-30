@@ -13,9 +13,13 @@ use crate::view::error_box;
 
 #[derive(Debug, Clone)]
 pub enum OldServerMsg {
-    Ask,
+    /// The restart dialog for this server id (the shown server's or another's).
+    Ask(String),
     Confirm,
-    Stopped(Result<(), String>),
+    /// Restart this server: the shell hands it to that server's `App` (its data dir).
+    Restart(String),
+    /// Server `id` was ended (or not); the shell also tells the shown `App`'s dialog.
+    Stopped(String, Result<(), String>),
 }
 
 /// End the daemon of `data_dir` by its pid file (and its children: the sessions' processes).
@@ -61,9 +65,17 @@ fn kill_tree(pid: u32) -> Result<(), String> {
 impl App {
     pub(crate) fn on_old_server(&mut self, m: OldServerMsg) -> Task<Message> {
         match m {
-            OldServerMsg::Ask => {
-                if self.server_outdated {
-                    self.modal = Some(Modal::RestartOldServer(StopServerForm::default()));
+            OldServerMsg::Ask(id) => {
+                let outdated = if id == self.server_id {
+                    self.server_outdated
+                } else {
+                    self.servers_brief.iter().any(|b| b.id == id && b.outdated)
+                };
+                if outdated {
+                    self.modal = Some(Modal::RestartOldServer(StopServerForm {
+                        server: id,
+                        ..Default::default()
+                    }));
                 }
                 Task::none()
             }
@@ -73,6 +85,9 @@ impl App {
                 };
                 f.busy = true;
                 f.error = None;
+                Task::done(Message::OldServer(OldServerMsg::Restart(f.server.clone())))
+            }
+            OldServerMsg::Restart(id) => {
                 let data = self.data_dir.clone();
                 Task::perform(
                     async move {
@@ -80,24 +95,29 @@ impl App {
                             .await
                             .unwrap_or_else(|e| Err(e.to_string()))
                     },
-                    |r| Message::OldServer(OldServerMsg::Stopped(r)),
+                    move |r| Message::OldServer(OldServerMsg::Stopped(id.clone(), r)),
                 )
             }
-            OldServerMsg::Stopped(Ok(())) => {
-                crate::script::log("incompatible server stopped by the user");
-                self.modal = None;
-                self.server_outdated = false;
-                // Reconnecting starts this app's server.
-                match &self.link {
-                    Some(l) => l.client.reconnect(),
-                    None => self.connect(),
+            OldServerMsg::Stopped(id, r) => {
+                if id == self.server_id && r.is_ok() {
+                    crate::script::log("incompatible server stopped by the user");
+                    self.server_outdated = false;
+                    // Reconnecting starts this app's server.
+                    match &self.link {
+                        Some(l) => l.client.reconnect(),
+                        None => self.connect(),
+                    }
                 }
-                Task::none()
-            }
-            OldServerMsg::Stopped(Err(e)) => {
-                if let Some(Modal::RestartOldServer(f)) = &mut self.modal {
-                    f.busy = false;
-                    f.error = Some(tr::old_server_failed(&e));
+                if let Some(Modal::RestartOldServer(f)) = &mut self.modal
+                    && f.server == id
+                {
+                    match r {
+                        Ok(()) => self.modal = None,
+                        Err(e) => {
+                            f.busy = false;
+                            f.error = Some(tr::old_server_failed(&e));
+                        }
+                    }
                 }
                 Task::none()
             }

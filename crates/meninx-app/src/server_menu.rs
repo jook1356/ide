@@ -8,6 +8,7 @@ use meninx_client::AgentActivity;
 use crate::app::{App, Conn, Message, Modal, SSH_HOST_ID};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
+use crate::old_server::OldServerMsg;
 use crate::shell::{LinkState, ServerBrief};
 use crate::style;
 use crate::ui_state::{LOCAL_SERVER, ServerEntry, ServerPref, new_server_id};
@@ -97,6 +98,7 @@ impl App {
             state,
             working: count(AgentActivity::Working),
             waiting: count(AgentActivity::NeedsInput),
+            outdated: self.server_outdated,
             fresh: self.new_answers.len(),
         }
     }
@@ -453,14 +455,21 @@ impl App {
                 .find(|b| b.id == id)
                 .map_or(LinkState::Off, |b| b.state)
         };
+        let outdated = |id: &str| self.servers_brief.iter().any(|b| b.id == id && b.outdated);
         let entry_row = |id: &str, name: String, detail: String, actions: El<'static>| -> El<'_> {
+            // Another build's server: the row says so (and offers 서버 재시작, `stop`).
+            let (detail, color) = if outdated(id) {
+                (tr::old_server_note(), style::RED)
+            } else {
+                (detail, style::DIM)
+            };
             row![
                 text(DOT).size(10).color(state_color(state_of(id))),
                 column![
                     text(name).size(13).wrapping(text::Wrapping::WordOrGlyph),
                     text(detail)
                         .size(11)
-                        .color(style::DIM)
+                        .color(color)
                         .wrapping(text::Wrapping::WordOrGlyph),
                 ]
                 .spacing(1)
@@ -474,8 +483,15 @@ impl App {
         let small = |label: String, style: fn(&iced::Theme, button::Status) -> button::Style, msg: Message| {
             button(text(label).size(12)).padding([4, 10]).style(style).on_press(msg)
         };
-        // 중지…: only a connected server can be asked to stop.
+        // 중지…: only a connected server can be asked to stop. Another build's server cannot be
+        // asked at all: 서버 재시작 ends it by its pid file instead (`old_server.rs`).
         let stop = |id: &str| {
+            if outdated(id) {
+                return button(text(tr::old_server_confirm()).size(12))
+                    .padding([4, 10])
+                    .style(style::danger)
+                    .on_press(Message::OldServer(OldServerMsg::Ask(id.to_owned())));
+            }
             let on = state_of(id) == LinkState::Connected;
             button(text(tr::stop_server()).size(12))
                 .padding([4, 10])

@@ -15,6 +15,7 @@ use meninx_web::{ViewId, WebRuntime, WebViewEvent};
 
 use crate::app::{App, Message, build_target};
 use crate::i18n::tr;
+use crate::old_server::OldServerMsg;
 use crate::ui_state::{CloseAction, LOCAL_SERVER, ServerEntry, ServerPref, UiState};
 
 /// A server's connection, for the server menu.
@@ -41,6 +42,8 @@ pub struct ServerBrief {
     pub working: usize,
     pub waiting: usize,
     pub fresh: usize,
+    /// The running server is from another Meninx build: its row offers 서버 재시작.
+    pub outdated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -216,8 +219,16 @@ impl Shell {
                         };
                         return self.deliver(j, msg);
                     }
-                    // The shown `App`'s stop dialog waits for another server's result.
-                    Message::ServerStopped(..) if k != self.cur => {
+                    // Settings -> servers: restart another (outdated) server in its `App`.
+                    Message::OldServer(OldServerMsg::Restart(id)) if *id != self.slots[k].app.server_id => {
+                        let Some(j) = self.index_of(id) else {
+                            let r = Err(tr::server_state_off());
+                            return self.deliver(k, Message::OldServer(OldServerMsg::Stopped(id.clone(), r)));
+                        };
+                        return self.deliver(j, msg);
+                    }
+                    // The shown `App`'s stop / restart dialog waits for another server's result.
+                    Message::ServerStopped(..) | Message::OldServer(OldServerMsg::Stopped(..)) if k != self.cur => {
                         let here = self.deliver(k, msg.clone());
                         return Task::batch([here, self.deliver(self.cur, msg)]);
                     }
