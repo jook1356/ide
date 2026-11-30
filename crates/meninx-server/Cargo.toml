@@ -40,8 +40,15 @@ listeners = "0.6"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]
-# install.rs: `~/.meninx/server-path` in the OEM code page (what `cmd.exe` reads).
-windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
+# install.rs: `~/.meninx/server-path` in the OEM code page (what `cmd.exe` reads);
+# pipe_acl.rs: the daemon pipe's security descriptor.
+windows-sys = { version = "0.61", features = [
+    "Win32_Globalization",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 meninx-client.workspace = true

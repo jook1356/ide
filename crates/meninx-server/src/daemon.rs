@@ -71,11 +71,11 @@ struct Listener {
 impl Listener {
     async fn bind(name: &str) -> anyhow::Result<Self> {
         use tokio::net::windows::named_pipe::ServerOptions;
-        let next = ServerOptions::new()
-            .first_pipe_instance(true)
-            .reject_remote_clients(true)
-            .create(name)
-            .with_context(|| format!("create pipe {name} (is a daemon already running?)"))?;
+        let next = crate::pipe_acl::create(
+            ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true),
+            name,
+        )
+        .with_context(|| format!("create pipe {name} (is a daemon already running?)"))?;
         Ok(Listener {
             name: name.to_owned(),
             next,
@@ -85,9 +85,8 @@ impl Listener {
     async fn accept(&mut self) -> anyhow::Result<Box<dyn LocalIo>> {
         use tokio::net::windows::named_pipe::ServerOptions;
         self.next.connect().await?;
-        let fresh = ServerOptions::new()
-            .reject_remote_clients(true)
-            .create(&self.name)?;
+        let fresh =
+            crate::pipe_acl::create(ServerOptions::new().reject_remote_clients(true), &self.name)?;
         Ok(Box::new(std::mem::replace(&mut self.next, fresh)))
     }
 }

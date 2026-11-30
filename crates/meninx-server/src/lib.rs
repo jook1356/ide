@@ -19,6 +19,8 @@ pub mod git_actions;
 pub mod install;
 pub mod jail;
 pub mod outlog;
+#[cfg(windows)]
+mod pipe_acl;
 pub mod pr;
 pub mod ports;
 pub mod pty;
