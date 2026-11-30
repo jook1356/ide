@@ -15,11 +15,14 @@ use iced::widget::scrollable::Viewport;
 use iced::widget::{
     Column, button, container, mouse_area, row, space, stack, text, text_input,
 };
-use iced::{Alignment, Element, Length, Padding, Point, Task};
+use iced::{Alignment, Element, Length, Padding, Point, Size, Task};
 use std::collections::{HashMap, HashSet};
 
 pub const ROW_H: f32 = 26.0;
 const INDENT: f32 = 14.0;
+/// Context menu width, and one item's height (padding 4 + a 13 px line).
+const MENU_W: f32 = 220.0;
+const MENU_ITEM_H: f32 = 26.0;
 
 /// One directory entry as the caller lists it.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,10 +108,15 @@ pub enum TreeMessage {
     Context(usize),
     /// Right press anywhere in the tree (position for the menu).
     ContextAt(Point),
+    /// The same with the tree's size, so the menu can open to the left / upwards near an edge.
+    ContextIn(Point, Size),
     Menu(MenuAction),
     Key(Key, Modifiers),
     EditInput(String),
     EditSubmit,
+    /// A press outside the inline name input: create / rename with a typed name, else drop the
+    /// edit (VS Code), without taking the focus back from where the press went.
+    EditBlur,
     Scrolled(Viewport),
 }
 
@@ -157,6 +165,8 @@ struct Menu {
     path: Option<String>,
     is_dir: bool,
     at: Point,
+    /// The tree's size when it opened (`None`: unknown, the menu opens at `at`).
+    area: Option<Size>,
 }
 
 /// The tree's state. Keep it in the owner's state; feed [`TreeMessage`]s back through
@@ -170,6 +180,9 @@ pub struct FileTree {
     edit: Option<Edit>,
     menu: Option<Menu>,
     pending_menu_row: Option<usize>,
+    /// The row of a new-entry input removed by the message just handled: a right press below
+    /// it ends the edit first, and its `Context(i)` (same event) still counts the removed row.
+    removed_row: Option<usize>,
     focus_id: iced::widget::Id,
     input_id: iced::widget::Id,
     /// The selected entries (Ctrl+click toggles, Shift+click takes a range from `selected`,
@@ -200,6 +213,7 @@ impl FileTree {
             edit: None,
             menu: None,
             pending_menu_row: None,
+            removed_row: None,
             focus_id: iced::widget::Id::unique(),
             input_id: iced::widget::Id::unique(),
             selection: Vec::new(),
@@ -429,6 +443,7 @@ impl FileTree {
     }
 
     pub fn update(&mut self, msg: TreeMessage) -> (Task<TreeMessage>, Option<TreeEvent>) {
+        let removed_row = self.removed_row.take();
         match msg {
             TreeMessage::Scrolled(v) => {
                 self.list.on_scroll(&v);
@@ -522,6 +537,10 @@ impl FileTree {
                 }
             }
             TreeMessage::Context(i) => {
+                let i = match removed_row {
+                    Some(r) if i > r => i - 1,
+                    _ => i,
+                };
                 // Right-clicking outside the selection targets just that row (VS Code, Desk).
                 if let Some((path, _)) = self.entry_at(i) {
                     let path = path.to_owned();
@@ -532,22 +551,8 @@ impl FileTree {
                 self.pending_menu_row = Some(i);
                 (Task::none(), None)
             }
-            TreeMessage::ContextAt(at) => {
-                let target = self.pending_menu_row.take().and_then(|i| self.entry_at(i));
-                self.menu = Some(match target {
-                    Some((path, e)) => Menu {
-                        path: Some(path.to_owned()),
-                        is_dir: e.is_dir,
-                        at,
-                    },
-                    None => Menu {
-                        path: None,
-                        is_dir: true,
-                        at,
-                    },
-                });
-                (Task::none(), None)
-            }
+            TreeMessage::ContextAt(at) => self.open_menu(at, None),
+            TreeMessage::ContextIn(at, area) => self.open_menu(at, Some(area)),
             TreeMessage::Menu(action) => {
                 let Some(menu) = self.menu.take() else {
                     return (Task::none(), None);
@@ -609,34 +614,55 @@ impl FileTree {
                 }
                 (Task::none(), None)
             }
-            TreeMessage::EditSubmit => {
-                let Some(edit) = self.edit.take() else {
-                    return (Task::none(), None);
-                };
-                self.rebuild();
-                let event = match edit {
-                    Edit::Rename { path, value } => {
-                        let value = value.trim().to_owned();
-                        (!value.is_empty() && value != split(&path).1).then_some(
-                            TreeEvent::Rename {
-                                path,
-                                new_name: value,
-                            },
-                        )
-                    }
-                    Edit::Create { dir, is_dir, value } => {
-                        let name = value.trim().to_owned();
-                        (!name.is_empty()).then_some(if is_dir {
-                            TreeEvent::CreateFolder { dir, name }
-                        } else {
-                            TreeEvent::CreateFile { dir, name }
-                        })
-                    }
-                };
-                (self.focus(), event)
-            }
+            TreeMessage::EditSubmit => (self.focus(), self.finish_edit().flatten()),
+            TreeMessage::EditBlur => (Task::none(), self.finish_edit().flatten()),
             TreeMessage::Key(key, mods) => self.on_key(key, mods),
         }
+    }
+
+    /// Opens the context menu for the row right-pressed just before (or the root).
+    fn open_menu(&mut self, at: Point, area: Option<Size>) -> (Task<TreeMessage>, Option<TreeEvent>) {
+        let target = self.pending_menu_row.take().and_then(|i| self.entry_at(i));
+        self.menu = Some(match target {
+            Some((path, e)) => Menu {
+                path: Some(path.to_owned()),
+                is_dir: e.is_dir,
+                at,
+                area,
+            },
+            None => Menu {
+                path: None,
+                is_dir: true,
+                at,
+                area,
+            },
+        });
+        (Task::none(), None)
+    }
+
+    /// Ends the inline edit: `None` when there was none, else the create / rename event (none
+    /// for an empty or unchanged name).
+    fn finish_edit(&mut self) -> Option<Option<TreeEvent>> {
+        let edit = self.edit.take()?;
+        self.removed_row = self.rows.iter().position(|r| matches!(r.kind, RowKind::Create { .. }));
+        self.rebuild();
+        Some(match edit {
+            Edit::Rename { path, value } => {
+                let value = value.trim().to_owned();
+                (!value.is_empty() && value != split(&path).1).then_some(TreeEvent::Rename {
+                    path,
+                    new_name: value,
+                })
+            }
+            Edit::Create { dir, is_dir, value } => {
+                let name = value.trim().to_owned();
+                (!name.is_empty()).then_some(if is_dir {
+                    TreeEvent::CreateFolder { dir, name }
+                } else {
+                    TreeEvent::CreateFile { dir, name }
+                })
+            }
+        })
     }
 
     fn on_key(&mut self, key: Key, mods: Modifiers) -> (Task<TreeMessage>, Option<TreeEvent>) {
@@ -785,7 +811,7 @@ impl FileTree {
         let base = Interact::new(list)
             .id(self.focus_id.clone())
             .on_key(|k, m| Some(TreeMessage::Key(k.clone(), m)))
-            .on_right_press(TreeMessage::ContextAt);
+            .on_right_press_sized(TreeMessage::ContextIn);
         // A drag that leaves the tree no longer moves anything (it may drop elsewhere).
         let base = mouse_area(base).on_exit(TreeMessage::DragLeave);
         // Always a stack with the list first, so opening the menu keeps the list's scroll state.
@@ -800,7 +826,10 @@ impl FileTree {
         let item = |label: String, keys: &'static str, action: MenuAction| {
             button(
                 row![
-                    text(label).size(theme::UI_SIZE).width(Length::Fill),
+                    text(label)
+                        .size(theme::UI_SIZE)
+                        .wrapping(text::Wrapping::None)
+                        .width(Length::Fill),
                     text(keys).size(11).color(theme::FAINT),
                 ]
                 .align_y(Alignment::Center),
@@ -821,7 +850,7 @@ impl FileTree {
         let on_row = menu.path.is_some();
         let count = self.selected_paths().len();
         let single = on_row && count <= 1;
-        let mut items = Column::new().spacing(1).width(Length::Fixed(220.0));
+        let mut items = Column::new().spacing(1).width(Length::Fixed(MENU_W));
         items = items
             .push(item(tr::tree_new_file(), "", MenuAction::NewFile))
             .push(item(tr::tree_new_folder(), "", MenuAction::NewFolder))
@@ -859,10 +888,22 @@ impl FileTree {
             }
             items = items.push(item(tr::delete(), "Del", MenuAction::Delete));
         }
+        // Near the right / bottom edge it opens to the left / upwards. Its height from the items
+        // pushed above: new file / folder, paste, reveal; on a row attach, cut, copy, delete,
+        // and for one entry the path items and rename.
+        let b = |c: bool| if c { 1.0f32 } else { 0.0 };
+        let rows = 4.0 + b(on_row) * 4.0 + b(single) * (3.0 + b(!menu.is_dir));
+        let dividers = 2.0 + b(on_row) * 2.0 + b(single);
+        // Items, 1 px dividers, 1 px spacing between children, the card's padding.
+        let menu_h = rows * MENU_ITEM_H + dividers + (rows + dividers - 1.0) + 8.0;
+        let at = match menu.area {
+            Some(area) => crate::menu_origin(menu.at, Size::new(MENU_W + 8.0, menu_h), area),
+            None => menu.at,
+        };
         let card = container(items).padding(4).style(theme::card);
         let placed = container(card).padding(Padding {
-            top: menu.at.y,
-            left: menu.at.x,
+            top: at.y,
+            left: at.x,
             ..Padding::ZERO
         });
         container(stack![base, backdrop, placed])
@@ -1000,14 +1041,16 @@ impl FileTree {
     }
 
     fn input<'a>(&self, value: &'a str) -> Element<'a, TreeMessage> {
-        text_input(tr::tree_name_placeholder(), value)
+        let input = text_input(tr::tree_name_placeholder(), value)
             .id(self.input_id.clone())
             .size(theme::UI_SIZE)
             .padding([2, 6])
             .style(theme::input)
             .on_input(TreeMessage::EditInput)
             .on_submit(TreeMessage::EditSubmit)
-            .boxed()
+            .boxed();
+        // Clicking anywhere else ends the edit, so an unnamed new row does not linger.
+        Interact::new(input).on_press_outside(TreeMessage::EditBlur).into()
     }
 }
 
@@ -1182,5 +1225,51 @@ mod tests {
                 name: "new.rs".into()
             })
         );
+    }
+
+    #[test]
+    fn click_outside_ends_create() {
+        let mut t = FileTree::new();
+        t.set_children("", vec![TreeEntry::file("a.txt"), TreeEntry::file("b.txt")]);
+        // Unnamed: the new row goes away, nothing is created.
+        t.update(TreeMessage::ContextAt(Point::new(10.0, 80.0)));
+        t.update(TreeMessage::Menu(MenuAction::NewFolder));
+        assert_eq!(names(&t), ["<create >", "a.txt", "b.txt"]);
+        let (_, ev) = t.update(TreeMessage::EditBlur);
+        assert_eq!(ev, None);
+        assert_eq!(names(&t), ["a.txt", "b.txt"]);
+        // Named: created, as with Enter.
+        t.update(TreeMessage::ContextAt(Point::new(10.0, 80.0)));
+        t.update(TreeMessage::Menu(MenuAction::NewFile));
+        t.update(TreeMessage::EditInput("c.txt".into()));
+        let (_, ev) = t.update(TreeMessage::EditBlur);
+        assert_eq!(
+            ev,
+            Some(TreeEvent::CreateFile {
+                dir: String::new(),
+                name: "c.txt".into()
+            })
+        );
+        // A right press on a row below the input: its index still counted the input row.
+        t.update(TreeMessage::ContextAt(Point::new(10.0, 80.0)));
+        t.update(TreeMessage::Menu(MenuAction::NewFile));
+        t.update(TreeMessage::EditBlur);
+        t.update(TreeMessage::Context(2));
+        t.update(TreeMessage::ContextAt(Point::new(10.0, 80.0)));
+        let (_, ev) = t.update(TreeMessage::Menu(MenuAction::CopyPath));
+        assert_eq!(ev, Some(TreeEvent::CopyPath("b.txt".into())));
+    }
+
+    #[test]
+    fn menu_flips_near_edges() {
+        use iced::Size;
+        let area = Size::new(300.0, 400.0);
+        let menu = Size::new(228.0, 200.0);
+        // Room to the right and below: at the pointer.
+        assert_eq!(crate::menu_origin(Point::new(20.0, 30.0), menu, area), Point::new(20.0, 30.0));
+        // Near the right / bottom edge: to the left of / above the pointer.
+        assert_eq!(crate::menu_origin(Point::new(250.0, 350.0), menu, area), Point::new(22.0, 150.0));
+        // Too narrow either way: from the left edge.
+        assert_eq!(crate::menu_origin(Point::new(100.0, 30.0), menu, Size::new(200.0, 400.0)).x, 0.0);
     }
 }

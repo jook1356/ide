@@ -33,6 +33,21 @@ pub use tree::{FileTree, MenuAction, TreeEntry, TreeEvent, TreeMessage};
 
 use iced::Color;
 
+/// Where a context menu of size `menu` opened at `at` goes inside `area` (both relative to the
+/// same origin): right of / below the pointer when it fits, else flipped to the left of / above
+/// it (not squeezed against the edge, which wrapped its labels), never past the top-left corner.
+pub fn menu_origin(at: iced::Point, menu: iced::Size, area: iced::Size) -> iced::Point {
+    const MARGIN: f32 = 4.0;
+    let flip = |p: f32, len: f32, room: f32| {
+        if p + len + MARGIN <= room {
+            p
+        } else {
+            (p - len).min(room - len - MARGIN).max(0.0)
+        }
+    };
+    iced::Point::new(flip(at.x, menu.width, area.width), flip(at.y, menu.height, area.height))
+}
+
 /// Git status of a file (tree badge, changes list letter).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GitStatus {

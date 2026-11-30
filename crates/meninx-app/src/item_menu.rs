@@ -436,8 +436,8 @@ impl App {
             self.window_size
         };
         let h = rows * (ITEM_H + 1.0) + 8.0;
-        let x = m.at.x.min(win.width - MENU_W - 4.0).max(0.0);
-        let y = m.at.y.min(win.height - h - 4.0).max(0.0);
+        // Flipped to the left / upwards near an edge.
+        let iced::Point { x, y } = meninx_views::menu_origin(m.at, iced::Size::new(MENU_W, h), win);
         let backdrop = mouse_area(space().width(Fill).height(Fill))
             .on_press(Message::ItemMenu(None))
             .on_right_press(Message::ItemMenu(None));
