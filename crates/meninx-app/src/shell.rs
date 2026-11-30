@@ -175,6 +175,15 @@ impl Shell {
                     return Task::none();
                 };
                 match &msg {
+                    // The window's focus is every server's (only the shown `App` hears it): a
+                    // background server's agent notice flashes the taskbar only while unfocused.
+                    Message::WindowFocus(w, on) => {
+                        for (i, s) in self.slots.iter_mut().enumerate() {
+                            if i != k && s.app.window == Some(*w) {
+                                s.app.focused = *on;
+                            }
+                        }
+                    }
                     Message::PickServer(id) if !self.single => {
                         let close = self.deliver(k, Message::ServerMenu(false));
                         let Some(j) = self.index_of(id) else { return close };
