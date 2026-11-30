@@ -1320,7 +1320,7 @@ impl UserCtx {
         };
         if let Some(a) = self
             .bridge
-            .screen_says(id, crate::bridge::screen_activity(state))
+            .screen_says(id, state)
         {
             self.set_activity(id, a);
         }

@@ -10,7 +10,8 @@
 //!
 //! A rule matches when all its gates match its region. The matching rule with the highest
 //! `priority` wins (the earlier one on a tie); `state = "unknown"` keeps the previous state
-//! (e.g. a transcript viewer covers the screen). No match: idle.
+//! (e.g. a transcript viewer covers the screen). No match: idle. `state = "interrupted"`: idle
+//! after the user interrupted the turn ([`ScreenState::Interrupted`]).
 
 use serde::Deserialize;
 
@@ -21,6 +22,9 @@ pub enum ScreenState {
     Working,
     /// An approval, question or other dialog waits for the user.
     Blocked,
+    /// At the input after the user cut the turn short (Esc / Ctrl+C): a turn end a CLI may not
+    /// report through hooks (Claude Code fires no `Stop`).
+    Interrupted,
 }
 
 /// What a rule reads.
@@ -138,7 +142,7 @@ fn path_after(lines: &[String], needle: &str) -> Option<String> {
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     pub id: String,
-    /// `idle` / `working` / `blocked` / `unknown` (keep the previous state).
+    /// `idle` / `working` / `blocked` / `interrupted` / `unknown` (keep the previous state).
     pub state: String,
     #[serde(default)]
     pub priority: i32,
@@ -217,7 +221,7 @@ impl ScreenManifest {
     pub fn parse(text: &str) -> Result<Self, String> {
         let m: ScreenManifest = toml::from_str(text).map_err(|e| e.to_string())?;
         for r in &m.rules {
-            if !["idle", "working", "blocked", "unknown"].contains(&r.state.as_str()) {
+            if !["idle", "working", "blocked", "interrupted", "unknown"].contains(&r.state.as_str()) {
                 return Err(format!("rule {}: unknown state {:?}", r.id, r.state));
             }
             if !r.gate.positive() {
@@ -270,16 +274,21 @@ impl ScreenManifest {
             "working" => Some(ScreenState::Working),
             "blocked" => Some(ScreenState::Blocked),
             "idle" => Some(ScreenState::Idle),
+            "interrupted" => Some(ScreenState::Interrupted),
             _ => None,
         })
     }
 
-    /// The CLI waits at its input with nothing covering it: an explicit `idle` rule wins and
+    /// The CLI waits at its input with nothing covering it: an explicit `idle` (or
+    /// `interrupted`) rule wins and
     /// no dialog Meninx answers is shown. A queued prompt is typed in only then: a start dialog
     /// (folder trust, one per added folder) would take its keys. The no-match fallback is not
     /// enough (the blank screen between two start dialogs matches nothing).
     pub fn at_input(&self, input: &ScreenInput<'_>) -> bool {
-        self.answer(input).is_none() && self.winner(input).is_some_and(|r| r.state == "idle")
+        self.answer(input).is_none()
+            && self
+                .winner(input)
+                .is_some_and(|r| r.state == "idle" || r.state == "interrupted")
     }
 
     /// The winning rule (diagnostics, tests).
@@ -334,6 +343,8 @@ fn join(lines: &[String]) -> String {
 /// - `after_last_rule`: after the last horizontal rule (else the screen).
 /// - `prompt_box`: between the prompt box's top border (the second rule from the bottom) and
 ///   the next rule; `above_prompt_box`: before that border.
+/// - `last_exchange`: above the prompt box, after the last prompt line there (the answer to
+///   the last prompt; else all above the box; no box: empty).
 pub fn region(spec: &str, input: &ScreenInput<'_>) -> Option<String> {
     let lines = input.lines;
     let n_arg = |name: &str| -> Option<usize> {
@@ -377,6 +388,13 @@ pub fn region(spec: &str, input: &ScreenInput<'_>) -> Option<String> {
         },
         "above_prompt_box" => match box_top {
             Some(t) => join(&lines[..t]),
+            None => String::new(),
+        },
+        "last_exchange" => match box_top {
+            Some(t) => {
+                let from = (0..t).rev().find(|&i| is_prompt(&lines[i])).map_or(0, |p| p + 1);
+                join(&lines[from..t])
+            }
             None => String::new(),
         },
         _ => {
@@ -525,6 +543,60 @@ regex=['(']").is_err());
         let transcript = ["⏺ x", "", "  Showing detailed transcript · Ctrl+O to toggle"];
         assert_eq!(detect(c, &transcript, ""), None, "keeps the previous state");
         assert_eq!(detect(c, &["hello"], ""), Some(ScreenState::Idle), "nothing matched");
+    }
+
+    #[test]
+    fn claude_interrupted() {
+        let c = &crate::Claude;
+        let interrupted = [
+            "> fix the build",
+            "⏺ Reading files",
+            "  ⎿  Interrupted · What should Claude do instead?",
+            "",
+            "────────────────────────────────",
+            "> ",
+            "────────────────────────────────",
+            "  ? for shortcuts",
+        ];
+        assert_eq!(detect(c, &interrupted, "✳ Claude Code"), Some(ScreenState::Interrupted));
+        let lines = screen(&interrupted);
+        let m = c.screen_manifest().unwrap();
+        assert!(m.at_input(&ScreenInput { lines: &lines, title: "" }));
+        let old = ["> pr", "  ⎿  Interrupted by user", "", "────", "> ", "────"];
+        assert_eq!(detect(c, &old, ""), Some(ScreenState::Interrupted), "older text");
+        // The next prompt: the interrupt belongs to the turn before.
+        let next = [
+            "> fix the build",
+            "  ⎿  Interrupted · What should Claude do instead?",
+            "",
+            "> go on",
+            "⏺ Done.",
+            "",
+            "────────────────────────────────",
+            "> ",
+            "────────────────────────────────",
+        ];
+        assert_eq!(detect(c, &next, "✳ Claude Code"), Some(ScreenState::Idle));
+        // A subagent's interrupted tool call inside a turn that goes on.
+        let inside = [
+            "> fix the build",
+            "⏺ Task(check)",
+            "  ⎿  Interrupted by user",
+            "⏺ Fixed it.",
+            "────",
+            "> ",
+            "────",
+        ];
+        assert_eq!(detect(c, &inside, ""), Some(ScreenState::Idle));
+        let working = [
+            "> fix the build",
+            "  ⎿  Interrupted · What should Claude do instead?",
+            "✻ Thinking… (2s · esc to interrupt)",
+            "────",
+            "> ",
+            "────",
+        ];
+        assert_eq!(detect(c, &working, ""), Some(ScreenState::Working));
     }
 
     #[test]
