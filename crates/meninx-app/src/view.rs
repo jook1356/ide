@@ -3232,17 +3232,21 @@ impl App {
                 .boxed()
             }
         };
-        opaque(
-            mouse_area(
-                // The margin keeps a dialog clear of the window's edges when it is as tall as
-                // the window allows (the new-session dialog then scrolls its fields).
-                center(opaque(container(card).padding(20).style(style::modal_card)))
-                    .padding(24)
-                    .style(style::backdrop),
-            )
-            .on_press(Message::CloseModal),
-        )
-        .into()
+        let backdrop = mouse_area(
+            // The margin keeps a dialog clear of the window's edges when it is as tall as
+            // the window allows (the new-session dialog then scrolls its fields).
+            center(opaque(container(card).padding(20).style(style::modal_card)))
+                .padding(24)
+                .style(style::backdrop),
+        );
+        // Closing an approval refuses it: a stray click beside the dialog must not answer it,
+        // only its buttons (or Escape) do.
+        let backdrop = if matches!(modal, Modal::Approval(_)) {
+            backdrop
+        } else {
+            backdrop.on_press(Message::CloseModal)
+        };
+        opaque(backdrop).into()
     }
 }
 
