@@ -196,12 +196,19 @@ impl App {
                 };
                 let n = next_test();
                 let install = match (&m, &f.test) {
-                    (Message::ServerInstall, ServerTest::Missing { platform, .. }) => Some((platform.clone(), false)),
+                    (Message::ServerInstall, ServerTest::Missing { platform, .. }) => {
+                        Some((platform.clone(), Fix::Install))
+                    }
                     (Message::ServerInstall, ServerTest::Differs { platform, incompatible, .. }) => {
-                        Some((platform.clone(), *incompatible))
+                        Some((platform.clone(), if *incompatible { Fix::Restart } else { Fix::Install }))
                     }
                     // The installed build is kept; the restart lets the next connection start it.
-                    (Message::ServerInstall, ServerTest::Stale { platform, .. }) => Some((platform.clone(), true)),
+                    (Message::ServerInstall, ServerTest::Stale { platform, .. }) => {
+                        Some((platform.clone(), Fix::Restart))
+                    }
+                    (Message::ServerInstall, ServerTest::Respawned { platform, .. }) => {
+                        Some((platform.clone(), Fix::StopApp))
+                    }
                     (Message::ServerInstall, _) => return Task::none(),
                     _ => None,
                 };
@@ -565,6 +572,9 @@ impl App {
             ServerTest::Stale { version, proto, .. } => {
                 (style::RED, tr::server_stale(version, proto), Some(tr::restart()))
             }
+            ServerTest::Respawned { proto, .. } => {
+                (style::RED, tr::server_respawned(proto), Some(tr::server_stop_app()))
+            }
             ServerTest::Failed(e) => (style::RED, tr::server_test_failed(e), None),
         };
         let testing = f.test.run().is_some();
@@ -670,6 +680,10 @@ pub enum ServerTest {
         version: String,
         proto: String,
     },
+    /// Still [`ServerTest::Stale`] right after the restart on a Windows host: a Meninx app there
+    /// (a build before `server-path`) started its older server again. Closing that app lets
+    /// the next connection start the installed one.
+    Respawned { platform: String, proto: String },
     Failed(String),
 }
 
@@ -703,10 +717,21 @@ pub fn bundled_server(platform: &str) -> Option<std::path::PathBuf> {
     p.is_file().then_some(p)
 }
 
-/// Check server `pref` (installing first when `install` names the platform, restarting the
-/// daemon too when the installed one was incompatible): what is installed, whether this app
-/// can talk to it, and whether the host is Windows (`None`: not probed, a custom command).
-async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (ServerTest, Option<bool>) {
+/// What the dialog's button does before the check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fix {
+    /// Install the app's build (named unless a newer one is; the daemon keeps running).
+    Install,
+    /// Install, then end the daemon: the next connection starts the named build.
+    Restart,
+    /// Close the host's Meninx app that starts its older server again, and end the daemon.
+    StopApp,
+}
+
+/// Check server `pref` (first doing `install`'s [`Fix`] for its platform): what is installed,
+/// whether this app can talk to it, and whether the host is Windows (`None`: not probed, a
+/// custom command).
+async fn check_server(pref: ServerPref, install: Option<(String, Fix)>) -> (ServerTest, Option<bool>) {
     use meninx_client::remote_install as ri;
     let failed = |e: String| (ServerTest::Failed(e), None);
     let command = match &pref {
@@ -719,8 +744,14 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (Ser
     };
     // The user asked: ssh may ask again after a cancelled question.
     meninx_client::askpass::unmute(&meninx_client::Transport::describe(&remote));
-    let restarted = install.as_ref().is_some_and(|(_, r)| *r);
-    if let Some((platform, restart)) = install {
+    let restarted = install.as_ref().is_some_and(|(_, f)| *f == Fix::Restart);
+    if let Some((platform, Fix::StopApp)) = &install {
+        match ri::stop_app(&remote, platform).await {
+            Ok(n) => crate::script::log(&format!("server dialog: closed {n} Meninx app(s) on the host")),
+            Err(e) => return failed(e.to_string()),
+        }
+    } else if let Some((platform, fix)) = install {
+        let restart = fix == Fix::Restart;
         let Some(path) = bundled_server(&platform) else {
             return failed(tr::server_no_build(&platform));
         };
@@ -821,6 +852,9 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (Ser
     // (seen 2026-11-30: the host's own Meninx app of a build before `server-path`, whose
     // relay starts its own server). Restarting again cannot help; that app needs the update.
     let test = match test {
+        ServerTest::Stale { platform, proto, .. } if restarted && ri::is_windows(&platform) => {
+            ServerTest::Respawned { platform, proto }
+        }
         ServerTest::Stale { proto, .. } if restarted => ServerTest::Failed(tr::server_stale_again(&proto)),
         t => t,
     };

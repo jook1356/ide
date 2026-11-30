@@ -99,7 +99,8 @@ Probe, then a throwaway connection:
 | an older build, connects | 더 오래된 빌드가 설치돼 있어요 | 업데이트: installs beside it and names it; the running daemon keeps going until it is idle |
 | an older build, `proto-version` | 이 앱과 맞지 않아요 | 업데이트: installs, names it and restarts the daemon (its sessions stop) |
 | an installed build not older than the app's, `proto-version` from an older daemon (its `server` protocol is lower: it started before the install / `register` and keeps running) | 설치된 서버는 최신인데, 실행 중인 서버가 예전 빌드예요 | 다시 시작: restarts the daemon (its sessions stop); the next connection starts the named build |
-| the same, right after 다시 시작 | 다시 시작하자마자 예전 서버가 다시 떴어요 … 그 호스트의 Meninx를 업데이트해 주세요 | — (seen 2026-11-30: the host's own Meninx app, a build before `server-path`, restarts its own server at once; update that app) |
+| the same, right after 다시 시작 (Windows host) | 다시 시작하자마자 예전 서버가 다시 떴어요 … 그 앱을 닫으면 설치된 서버로 바뀌어요 | 그 PC의 Meninx 닫기: closes this user's `meninx.exe` in the folder of the running daemon's program (it restarts its own older server at once: a build before `server-path`, seen 2026-11-30), ends the daemon, checks again (`remote_install::stop_app`) |
+| the same, right after 다시 시작 (other hosts) | … 그 호스트의 Meninx를 업데이트해 주세요 | — |
 | a newer build, `proto-version` from a newer daemon | 이 서버는 더 새 빌드를 쓰고 있어요 | — (update this app) |
 | `ssh` failed (exit 255) | ssh's own message (host, refused, authentication) | — |
 
