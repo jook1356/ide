@@ -853,6 +853,7 @@ impl Client {
                 title: o.title,
                 shell: o.shell,
                 cwd: o.cwd,
+                admin: o.admin,
             })
             .await,
             |r| match r {
@@ -2992,4 +2993,6 @@ pub struct UTermOpen {
     /// `uterm.shells` id (`None` = the default).
     pub shell: Option<String>,
     pub cwd: Option<String>,
+    /// Run elevated (the shell's `ShellInfo::admin` is `Available`).
+    pub admin: bool,
 }

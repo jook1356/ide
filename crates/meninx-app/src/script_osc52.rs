@@ -87,7 +87,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: OStep, el: Duration) -> (b
             app.osc52_copies.clear();
             task = Task::batch([
                 app.update(Message::UTerm(UTermMsg::Scope(true))),
-                app.update(Message::UTerm(UTermMsg::Open(String::new(), None))),
+                app.update(Message::UTerm(UTermMsg::Open(String::new(), None, false))),
             ]);
             true
         }

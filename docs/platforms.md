@@ -8,6 +8,7 @@ page lists what each piece does there and what is still open.
 | Server ↔ app socket | named pipe | Unix socket | Unix socket |
 | Daemon start (detached) | `CREATE_NO_WINDOW` | own process group | own process group |
 | Shells (`uterm.shells`) | pwsh, powershell, cmd, Git Bash, WSL | `$SHELL`, `/etc/shells` | same |
+| Admin terminals (`uterm.open` `admin`) | gsudo, else Windows sudo in inline mode (`reg query ...\Sudo`) | not offered (`Elevation::Unsupported`) | same |
 | Ports (`uterm.ports`) | `listeners` + `sysinfo` | same | same |
 | Browse roots | drive letters + home | `/` + home | same |
 | Reveal / open URL | `explorer.exe` | `open -R` / `open` | `xdg-open` |
@@ -226,6 +227,8 @@ look at.
 
 - 2026-11-30: ssh asks through the app (`askpass.rs`: `SSH_ASKPASS`, `DISPLAY=:0` when unset off Windows);
   checked on Windows only.
+- 2026-11-30: admin terminals (`service.rs` `elevator`): Windows only; elsewhere `uterm.shells` reports
+  `Elevation::Unsupported` and the popover shows no shield (no `sudo` wrapping off Windows by design).
 - 2026-11-29: connections (`connections.rs`): the built-in WSL connection only on Windows; Tailscale SSH
   and Docker built in everywhere, run as `tailscale` / `docker` from `PATH`; unchecked on macOS / Linux.
 - 2026-11-28: static Linux builds of `meninx-server` (musl, `cargo zigbuild`, profile `remote`) shipped
