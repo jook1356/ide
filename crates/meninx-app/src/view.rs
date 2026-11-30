@@ -2117,8 +2117,8 @@ impl App {
         c.boxed()
     }
 
-    /// Settings page: connection status, local / SSH server, stop server.
-    fn server_section<'a>(&'a self, _f: &'a SettingsForm, online: bool) -> El<'a> {
+    /// Settings page: connection status and the server list (each with its stop button).
+    fn server_section<'a>(&'a self, _f: &'a SettingsForm, _online: bool) -> El<'a> {
         let mut c = column![label(tr::server_label()), self.connection_status()].spacing(10);
         c = c.push(self.server_list());
         // An incompatible server cannot be asked to stop: the row offers 서버 재시작.
@@ -2134,15 +2134,12 @@ impl App {
                     .on_press(Message::OldServer(crate::old_server::OldServerMsg::Ask)),
             ]
         } else {
+            // Each server's row has its own 중지 button (`server_list`).
             row![
                 text(tr::server_note())
                     .size(12)
                     .color(style::DIM)
                     .width(Fill),
-                button(text(tr::stop_server()).size(13))
-                    .padding([5, 12])
-                    .style(style::danger)
-                    .on_press_maybe(online.then_some(Message::AskStopServer)),
             ]
         };
         c = c.push(stop_row.spacing(8).align_y(Alignment::Center).boxed());
@@ -2960,7 +2957,7 @@ impl App {
             }
             Modal::StopServer(f) => {
                 let mut c = column![
-                    text(tr::stop_server_title()).size(18).font(style::bold()),
+                    text(tr::stop_server_title(&f.name)).size(18).font(style::bold()),
                     text(tr::stop_server_body()).size(13).color(style::DIM),
                 ]
                 .spacing(10);
@@ -2985,9 +2982,7 @@ impl App {
                         .padding([6, 14])
                         .style(style::danger)
                         .on_press_maybe(
-                            (!f.busy)
-                                .then_some(Message::StopServerConfirm)
-                                .filter(|_| self.connected())
+                            (!f.busy).then_some(Message::StopServerConfirm)
                         ),
                     ]
                     .spacing(8)
