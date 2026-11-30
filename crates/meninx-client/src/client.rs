@@ -2797,7 +2797,7 @@ async fn connect_once(inner: &Arc<Inner>) -> Result<(Arc<Conn>, Welcome), ProtoE
         conn.call(inner.next_id(), Request::Hello(hello), call_limit),
     )
     .await
-    .unwrap_or_else(|()| Err(ProtoError::new("timeout")));
+    .unwrap_or_else(|_| Err(ProtoError::new("timeout")));
     let fail = |e: ProtoError| {
         conn.mux.close();
         Err(e)

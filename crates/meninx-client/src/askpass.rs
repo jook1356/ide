@@ -293,11 +293,15 @@ impl Drop for Spawn {
     }
 }
 
+/// [`limit`] ran out of time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimedOut;
+
 /// `fut` with time limit `limit`, not counting the time `spawn`'s prompts wait for the user
-/// (at most [`MAX_USER_WAIT`]). `Err(())` = timed out.
-pub async fn limit<F: Future>(spawn: Option<&Spawn>, limit: Duration, fut: F) -> Result<F::Output, ()> {
+/// (at most [`MAX_USER_WAIT`]).
+pub async fn limit<F: Future>(spawn: Option<&Spawn>, limit: Duration, fut: F) -> Result<F::Output, TimedOut> {
     let Some(spawn) = spawn else {
-        return tokio::time::timeout(limit, fut).await.map_err(drop);
+        return tokio::time::timeout(limit, fut).await.map_err(|_| TimedOut);
     };
     let start = Instant::now();
     tokio::pin!(fut);
@@ -306,7 +310,7 @@ pub async fn limit<F: Future>(spawn: Option<&Spawn>, limit: Duration, fut: F) ->
         let deadline = start + limit + waited;
         let now = Instant::now();
         if now >= deadline && !(spawn.asking() && waited < MAX_USER_WAIT) {
-            return Err(());
+            return Err(TimedOut);
         }
         // Check again at least every second while a prompt may open or close.
         let nap = deadline.saturating_duration_since(now).clamp(Duration::from_millis(50), Duration::from_secs(1));
