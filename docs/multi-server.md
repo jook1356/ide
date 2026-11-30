@@ -41,9 +41,11 @@ another server is a later addition.
   shell, recent terminal folders. All other fields are **globals** (`UiState::GLOBALS`): the
   shell copies a change from the current `App` to the others and Local's `ui.json` is their
   record.
-- **Switching** (`Shell::switch`): the old `App` closes its detail window (the detached
-  setting stays), the new one gets the window id, size and focus, reopens the detail window if
-  detached, and is connected if it was not. Its selected session is the one last shown there.
+- **Switching** (`Shell::switch_to`): the old `App` hands its open detail window to the new
+  one (`App::hand_detail_window`: the window stays open and shows the new server's items, like
+  a session switch; a window still opening is closed and the new one opens its own), the new
+  one gets the window id, size and focus, opens the detail window if detached and none was
+  handed over, and is connected if it was not. Its selected session is the one last shown there.
 - **Closing the window**: as before for Local's sessions (ask / keep / stop); when another
   server is shown and Local's sessions run, Local is shown first so the question is visible.
   Remote servers' sessions keep running anyway.
