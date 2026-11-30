@@ -237,7 +237,7 @@ pub struct UiState {
     /// Parent sessions whose children are folded in the session list.
     #[serde(deserialize_with = "lenient")]
     pub folded_families: BTreeSet<String>,
-    /// The self-update run whose result was dismissed (`self_update.rs`).
+    /// The self-update run whose result was already shown (`self_update.rs`).
     pub update_seen: Option<String>,
     /// The detail area lives in a window of its own (Hermes Desk's `region-detached:detail`):
     /// kept while that window is hidden (its own close button, the detail toggle, quitting)

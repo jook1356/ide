@@ -1184,7 +1184,6 @@ pub struct App {
     pub server_outdated: bool,
     pub update_status: Option<crate::self_update::Status>,
     pub update_run: Option<String>,
-    pub update_error: Option<String>,
     /// Sessions whose agent finished a turn while another session was shown (Desk's 새 답변);
     /// cleared when the session is selected.
     pub new_answers: std::collections::HashSet<String>,
@@ -1378,7 +1377,6 @@ impl App {
             server_outdated: false,
             update_status: None,
             update_run: None,
-            update_error: None,
             notices: Default::default(),
             notice_open: false,
             notice_sigs: Default::default(),

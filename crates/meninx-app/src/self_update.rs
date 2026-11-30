@@ -58,8 +58,6 @@ pub enum UpdateMsg {
     Tick,
     /// The build is ready: restart into it.
     Apply,
-    /// Hide the last result.
-    Dismiss,
 }
 
 /// The repository this app was built from (`crates/meninx-app/../..`).
@@ -208,7 +206,7 @@ impl App {
                         self.update_run = Some(run);
                         self.update_status = read_status(&self.data_dir);
                     }
-                    Err(e) => self.update_error = Some(tr::update_start_failed(&e)),
+                    Err(e) => self.update_start_failed(e),
                 }
                 Task::none()
             }
@@ -233,34 +231,54 @@ impl App {
                     // Only the app that started the run quits on `swapping`.
                     self.update_run = Some(s.run_id.clone());
                     if let Err(e) = write_atomic(&apply, &s.run_id) {
-                        self.update_error = Some(tr::update_start_failed(&e.to_string()));
+                        self.update_start_failed(e.to_string());
                     }
-                }
-                Task::none()
-            }
-            UpdateMsg::Dismiss => {
-                self.update_error = None;
-                if let Some(s) = &self.update_status
-                    && s.finished()
-                {
-                    self.ui.update_seen = Some(s.run_id.clone());
-                    self.save_ui();
                 }
                 Task::none()
             }
         }
     }
 
-    /// The notification-centre copy of the footer's update state: (signature, notice).
-    pub(crate) fn update_notice(&self) -> Option<(String, crate::notice_view::AppNotice)> {
-        use crate::notices::{ActionStyle, Notice, Text};
+    /// A run that could not start (or be applied): an error toast in the notification centre.
+    fn update_start_failed(&mut self, e: String) {
+        use crate::notices::{Notice, NoticeKey, Text};
+        self.notify(
+            Notice::error(Text::tr(move || tr::update_start_failed(&e)))
+                .key(NoticeKey::Update)
+                .toast(),
+        );
+    }
+
+    /// The update run as a notice (one per run, key [`NoticeKey::Update`]): its steps as a running
+    /// notice that the next step replaces, then "ready" with the restart button, then the
+    /// result. (signature, notice, the run whose result this is: remembered as seen, so a result
+    /// is shown once).
+    ///
+    /// [`NoticeKey::Update`]: crate::notices::NoticeKey::Update
+    pub(crate) fn update_notice(&self) -> Option<(String, crate::notice_view::AppNotice, Option<String>)> {
+        use crate::notices::{ActionStyle, Notice, TaskState, Text};
         let s = self.update_status.as_ref()?;
+        let sig = format!("{}:{}", s.run_id, s.phase);
+        let step = match s.phase.as_str() {
+            "pulling" => Some(Text::tr(tr::update_step_pulling)),
+            "building" => Some(Text::tr(tr::update_step_building)),
+            "swapping" => Some(Text::tr(tr::update_step_swapping)),
+            _ => None,
+        };
+        if let Some(step) = step {
+            // The first step pops up; later ones only change the line in the list.
+            let n = Notice::info(Text::tr(tr::update_button)).body(step).task(TaskState::Running).quiet();
+            let n = if s.phase == "pulling" { n.toast() } else { n };
+            return Some((sig, n, None));
+        }
         if s.phase == "ready" {
             return Some((
-                format!("{}:ready", s.run_id),
+                sig,
                 Notice::info(Text::tr(tr::update_ready))
+                    .task(TaskState::Done)
                     .action(Text::tr(tr::notice_restart), Message::Update(UpdateMsg::Apply), ActionStyle::Primary)
                     .toast(),
+                None,
             ));
         }
         if !s.finished() || self.ui.update_seen.as_deref() == Some(s.run_id.as_str()) {
@@ -273,13 +291,13 @@ impl App {
                 Notice::success(Text::tr(move || tr::update_done(&from, &to)))
             }
             "done" => Notice::success(Text::tr(tr::update_done_same)),
-            "rolledBack" => Notice::error(Text::tr(tr::update_rolled_back)),
+            "rolledBack" => Notice::error(Text::tr(tr::update_rolled_back)).task(TaskState::Failed),
             _ => {
                 let m = last_line(&s.message).to_owned();
-                Notice::error(Text::tr(move || tr::update_failed(&m)))
+                Notice::error(Text::tr(move || tr::update_failed(&m))).task(TaskState::Failed)
             }
         };
-        Some((format!("{}:{}", s.run_id, s.phase), n.toast()))
+        Some((sig, n.toast(), Some(s.run_id.clone())))
     }
 
     /// Poll the status file while a run is going.
@@ -287,7 +305,7 @@ impl App {
         self.update_available && self.update_status.as_ref().is_some_and(Status::running)
     }
 
-    /// The footer: Desk's thin status bar (only the self-update control here).
+    /// The footer: Desk's thin status bar (server, the session's account usage, self-update).
     pub(crate) fn app_footer(&self) -> El<'_> {
         // Left: the server indicator (Desk's process dot + dim label); opens the settings page.
         let server = button(
@@ -305,28 +323,6 @@ impl App {
             .spacing(8)
             .align_y(Alignment::Center);
         let s = self.update_status.as_ref();
-        // The last result, once (until dismissed).
-        let result = s
-            .filter(|s| s.finished() && self.ui.update_seen.as_deref() != Some(s.run_id.as_str()))
-            .map(|s| match s.phase.as_str() {
-                "done" if s.message == "closed-before-restart" => (tr::update_done_later(), style::GREEN),
-                "done" if !s.from.is_empty() && s.from != s.to => {
-                    (tr::update_done(&s.from, &s.to), style::GREEN)
-                }
-                "done" => (tr::update_done_same(), style::GREEN),
-                "rolledBack" => (tr::update_rolled_back(), style::RED),
-                _ => (tr::update_failed(last_line(&s.message)), style::RED),
-            })
-            .or_else(|| self.update_error.clone().map(|e| (e, style::RED)));
-        if let Some((line, color)) = result {
-            r = r.push(
-                button(text(line).size(11).color(color))
-                    .padding([0, 6])
-                    .style(style::icon)
-                    .on_press(Message::Update(UpdateMsg::Dismiss))
-                    .boxed(),
-            );
-        }
         if self.update_available {
             let small = |i: Icon, c, msg: Option<Message>, label: String| {
                 tip(
@@ -347,14 +343,17 @@ impl App {
                         tr::update_ready(),
                     ));
                 }
+                // Running: the steps are in the notification centre; here only a turning loader.
                 Some(p @ ("pulling" | "building" | "swapping")) => {
                     let step = match p {
                         "pulling" => tr::update_step_pulling(),
                         "building" => tr::update_step_building(),
                         _ => tr::update_step_swapping(),
                     };
-                    r = r.push(text(step).size(11).color(style::DIM).boxed());
-                    r = r.push(small(Icon::Hammer, style::FAINT, None, tr::update_button()));
+                    r = r.push(tip(
+                        container(crate::icons::spinner(12.0, style::DIM)).padding(3).boxed(),
+                        step,
+                    ));
                 }
                 _ => {
                     r = r.push(small(

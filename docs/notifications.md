@@ -39,7 +39,7 @@ only; buttons are messages, which mean nothing after a restart.
 | `RepoFooter::pr_error` (never shown before) | key `PrInfo{session, repo}`. Removed when the PR status works again. | Warning, quiet |
 | `git.sync_status` failure (only logged before) | key `Other("sync:<session>:<repo>")` | Warning, quiet |
 | Session delete (one session, or the list's edit mode) | `App::start_delete` / `delete_done`, key `Other("delete:<n>")`. The dialog closes on confirm and the sessions leave the list (`App::deleting`, `in_filter`) while the server stops them and removes worktrees and branches; failed ones come back. | Running info (quiet), then a success toast (quiet) or an error toast (unread) naming each failed session and why |
-| Self-update | `self_update.rs` `update_notice`: "ready" with a Restart button, and the result of the run | Info / success / error, toast. The footer line stays. |
+| Self-update | `self_update.rs` `update_notice`, key `Update`: the steps (running), "ready" with a Restart button, the result of the run, a failed start | Running info (quiet, the first step a toast), then info / success / error, toast. The footer has no text of its own (only the hammer, a loader while running). |
 | Server connection | `conn_notice`, key `Conn`: lost (reconnecting), disconnected (Reconnect button), back again | Warning / error / success (quiet) |
 | Agent activity (`Notify::Activity`) | `activity_notice`, key `Attention{session}`: `NeedsInput` gives "Waiting for you", `Working` to `Idle` gives "The answer is done" | Warning / success, unread, toast. Clicking shows the session. |
 | Session process exited by itself | `exit_notice`, key `Attention{session}` for a non-zero code | Error, unread, toast. A clean exit is info, quiet. |

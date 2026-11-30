@@ -244,7 +244,14 @@ impl App {
                 }
             }
         }
-        if let Some((sig, n)) = self.update_notice() {
+        if let Some((sig, n, run)) = self.update_notice() {
+            if self.notice_sigs.get(&NoticeKey::Update) != Some(&sig)
+                && let Some(run) = run
+            {
+                // A run's result is shown once (not again at the next start).
+                self.ui.update_seen = Some(run);
+                self.save_ui();
+            }
             want.push((NoticeKey::Update, sig, Some(n.key(NoticeKey::Update))));
         }
         for (key, sig, n) in want {
