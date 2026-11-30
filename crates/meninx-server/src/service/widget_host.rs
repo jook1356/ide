@@ -352,6 +352,7 @@ impl UserCtx {
                         shell: s_opt(a, "shell").map(str::to_owned),
                         start: None,
                         dir: s_opt(a, "cwd").map(|c| resolve(&base, c)),
+                        admin: false,
                     })
                     .map_err(|e| e.to_string())?;
                 let pid = self.uterm_host(&info.id).and_then(|h| h.pid());

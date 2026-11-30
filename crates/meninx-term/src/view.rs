@@ -207,6 +207,7 @@ impl<'a, Message> TerminalView<'a, Message> {
 
     fn input(&self, shell: &mut Shell<'_, Message>, bytes: Vec<u8>) {
         if let Some(f) = &self.on_input {
+            self.model.note_input();
             shell.publish(f(bytes));
         }
     }

@@ -85,6 +85,12 @@ impl Paths {
         self.root.join("configurations").join(slug)
     }
 
+    /// `secrets/<slug>.env`: the secrets of a configuration (`secrets.rs`), outside its folder
+    /// (whose history is a git repository).
+    pub fn configuration_secrets_file(&self, slug: &str) -> PathBuf {
+        self.root.join("secrets").join(format!("{slug}.env"))
+    }
+
     /// `accounts/<provider>/<slug>`: the config home of a new account.
     pub fn account_dir(&self, provider: &str, slug: &str) -> PathBuf {
         self.root.join("accounts").join(provider).join(slug)

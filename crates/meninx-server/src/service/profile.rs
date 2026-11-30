@@ -11,7 +11,7 @@ use meninx_core::{ChangeNote, ChangeSource, HistoryEntry};
 use meninx_proto::{AgentToolResult, ConfigurationChange, Notify, ProtoError};
 
 use super::UserCtx;
-use crate::bridge::{TOOL_PROFILE_EDIT, TOOL_PROFILE_GET};
+use crate::bridge::{TOOL_PROFILE_EDIT, TOOL_PROFILE_GET, TOOL_PROFILE_SECRET};
 
 /// Most operations in one `meninx_profile_edit` call.
 const MAX_OPS: usize = 50;
@@ -100,7 +100,7 @@ impl UserCtx {
         tool: &str,
         args: &str,
     ) -> Option<AgentToolResult> {
-        if tool != TOOL_PROFILE_GET && tool != TOOL_PROFILE_EDIT {
+        if tool != TOOL_PROFILE_GET && tool != TOOL_PROFILE_EDIT && tool != TOOL_PROFILE_SECRET {
             return None;
         }
         let args: serde_json::Value =
@@ -113,6 +113,8 @@ impl UserCtx {
         let r = tokio::task::spawn_blocking(move || {
             if tool == TOOL_PROFILE_GET {
                 me.profile_get(&session, &args)
+            } else if tool == TOOL_PROFILE_SECRET {
+                me.profile_secret(&session, &args)
             } else {
                 me.profile_edit(&session, &args)
             }
@@ -165,11 +167,18 @@ impl UserCtx {
             })
             .collect();
         let mcp: Vec<&str> = c.mcp_servers.iter().map(|m| m.name.as_str()).collect();
+        // From the folder, not the store: memory saved by other sessions since is shown too.
+        let memory: Vec<serde_json::Value> =
+            meninx_core::memory::scan(&dir.join(meninx_core::memory::MEMORY_DIR))
+                .into_iter()
+                .map(|m| serde_json::json!({ "path": m.path(), "description": m.description }))
+                .collect();
         ok(serde_json::json!({
             "profile": { "slug": c.slug, "name": c.name },
             "instructions": instructions,
             "skills": skills,
             "mcp_servers": mcp,
+            "memory": memory,
             "files": files,
             "note": "Changes go through meninx_profile_edit and reach sessions when they start next.",
         }))
@@ -208,7 +217,13 @@ impl UserCtx {
         let slug = s.configuration.clone();
         let files: Vec<String> = changed.iter().map(|c| c.path.clone()).collect();
         self.audit("profile.edit", &format!("{slug}: {}", files.join(", ")));
-        self.configuration_changed(&slug);
+        // Memory goes into instructions only (read at the next start): no session folder holds
+        // a copy, so there is nothing to regenerate.
+        if files.iter().all(|f| is_memory_path(f)) {
+            self.notify(Notify::ConfigurationsChanged);
+        } else {
+            self.configuration_changed(&slug);
+        }
         self.notify(Notify::ConfigurationEdited {
             slug,
             name: name.clone(),
@@ -229,6 +244,137 @@ impl UserCtx {
             "changed": out,
             "note": "Saved. Sessions using this profile get it when they start next; the user can undo it in the profile's history.",
         }))
+    }
+
+    /// The secrets of profile `slug` for a session's environment (none when unreadable: logged).
+    pub(crate) fn profile_secrets(&self, slug: &str) -> Vec<(String, String)> {
+        let file = self.paths.configuration_secrets_file(slug);
+        meninx_core::secrets::load(&file).unwrap_or_else(|e| {
+            tracing::warn!("profile {slug}: secrets not read: {e}");
+            Vec::new()
+        })
+    }
+
+    /// The names of profile `slug`'s secrets (`secret.list`, the tool's `list`).
+    pub(crate) fn secret_names(&self, slug: &str) -> Result<Vec<String>, ProtoError> {
+        let store = self.configs.lock().unwrap();
+        store.require(slug).map_err(|e| super::core_error(&e))?;
+        meninx_core::secrets::names(&self.paths.configuration_secrets_file(slug))
+            .map_err(|e| super::core_error(&e))
+    }
+
+    /// Change profile `slug`'s secrets (under the store's lock, which serializes the writers);
+    /// audited and announced with the names only. `by`: the session that asked (`None`: the
+    /// profiles page). The names after it; the profile's name.
+    fn secret_change(
+        &self,
+        slug: &str,
+        change: &meninx_core::secrets::SecretChange,
+        by: Option<&meninx_core::Session>,
+    ) -> Result<(Vec<String>, String), SecretFail> {
+        use meninx_core::secrets;
+        let file = self.paths.configuration_secrets_file(slug);
+        let profile = {
+            let store = self.configs.lock().unwrap();
+            let name = store.require(slug).map_err(SecretFail::Core)?.name.clone();
+            secrets::apply(&file, change).map_err(SecretFail::Refused)?;
+            name
+        };
+        let summary = change.summary();
+        self.audit("profile.secret", &format!("{slug}: {summary}"));
+        if let Some(s) = by {
+            self.notify(Notify::ConfigurationEdited {
+                slug: slug.to_owned(),
+                name: profile.clone(),
+                session: s.id.to_string(),
+                session_title: s.title.clone(),
+                summary,
+                files: Vec::new(),
+            });
+        }
+        self.notify(Notify::ConfigurationsChanged);
+        Ok((secrets::names(&file).unwrap_or_default(), profile))
+    }
+
+    /// `secret.set` / `secret.import` / `secret.delete` from the profiles page.
+    pub(crate) fn secret_request(
+        &self,
+        slug: &str,
+        change: meninx_core::secrets::SecretChange,
+    ) -> Result<Vec<String>, ProtoError> {
+        match self.secret_change(slug, &change, None) {
+            Ok((names, _)) => Ok(names),
+            Err(SecretFail::Core(e)) => Err(super::core_error(&e)),
+            Err(SecretFail::Refused(e)) => Err(secret_error(&e)),
+        }
+    }
+
+    /// `meninx_profile_secret`: list the names, set, import from a file, delete. Values are
+    /// never returned.
+    fn profile_secret(&self, session: &str, args: &serde_json::Value) -> AgentToolResult {
+        use meninx_core::secrets::SecretChange;
+        let s = match self.resolve_session(session) {
+            Ok(s) => s,
+            Err(e) => return err(format!("session not available: {e}")),
+        };
+        let slug = s.configuration.clone();
+        let change = match str_arg(args, "action").unwrap_or("list") {
+            "list" => {
+                return match self.secret_names(&slug) {
+                    Ok(names) => ok(serde_json::json!({
+                        "names": names,
+                        "note": "Values are never shown. Sessions of this profile have them as environment variables (from their next start).",
+                    })),
+                    Err(e) => err(format!("{e:?}")),
+                };
+            }
+            "set" => {
+                let (Some(name), Some(value)) = (str_arg(args, "name"), str_arg(args, "value")) else {
+                    return err("set: `name` and `value` are required");
+                };
+                SecretChange::Set {
+                    name: name.to_owned(),
+                    value: value.to_owned(),
+                }
+            }
+            "import" => {
+                let Some(file) = str_arg(args, "file").map(str::trim).filter(|f| !f.is_empty()) else {
+                    return err("import: `file` (absolute path of the user's env file) is required");
+                };
+                let Some(list) = args.get("keys").and_then(|k| k.as_array()).filter(|k| !k.is_empty()) else {
+                    return err("import: `keys` is required: [{key, name?}]");
+                };
+                let mut keys = Vec::new();
+                for k in list {
+                    let Some(key) = str_arg(k, "key") else {
+                        return err("import: every entry of `keys` needs `key`");
+                    };
+                    let name = str_arg(k, "name").filter(|n| !n.trim().is_empty()).unwrap_or(key);
+                    keys.push((key.to_owned(), name.to_owned()));
+                }
+                SecretChange::Import {
+                    file: file.into(),
+                    keys,
+                }
+            }
+            "delete" => {
+                let Some(name) = str_arg(args, "name") else {
+                    return err("delete: `name` is required");
+                };
+                SecretChange::Delete { name: name.to_owned() }
+            }
+            _ => return err("`action` is list, set, import or delete"),
+        };
+        match self.secret_change(&slug, &change, Some(&s)) {
+            Ok((names, profile)) => ok(serde_json::json!({
+                "profile": profile,
+                "done": change.summary(),
+                "names": names,
+                "note": "Sessions of this profile get it as an environment variable when they start next (restart this one to use it here). Never print its value.",
+            })),
+            Err(SecretFail::Core(e)) => err(e.to_string()),
+            Err(SecretFail::Refused(e)) => err(format!("Nothing was changed. {e}")),
+        }
     }
 
     /// `configuration.history`.
@@ -261,6 +407,37 @@ impl UserCtx {
         self.configuration_changed(slug);
         Ok(c)
     }
+}
+
+/// Why a secret change failed.
+enum SecretFail {
+    /// The profile is gone or the like.
+    Core(meninx_core::Error),
+    /// Refused (nothing changed).
+    Refused(meninx_core::secrets::SecretError),
+}
+
+/// A refused secret change as the app reads it.
+fn secret_error(e: &meninx_core::secrets::SecretError) -> ProtoError {
+    use meninx_core::secrets::SecretError as E;
+    match e {
+        E::BadName(n) => ProtoError::new("invalid-secret-name").arg("name", n.clone()),
+        E::Reserved(n) => ProtoError::new("reserved-secret-name").arg("name", n.clone()),
+        E::BadValue(n) => ProtoError::new("invalid-secret-value").arg("name", n.clone()),
+        E::TooMany => ProtoError::new("too-many-secrets")
+            .arg("max", meninx_core::secrets::MAX_SECRETS.to_string()),
+        E::KeyMissing { key, file } => ProtoError::new("secret-key-missing")
+            .arg("key", key.clone())
+            .arg("file", file.clone()),
+        E::NotFound(n) => ProtoError::new("secret-not-found").arg("name", n.clone()),
+        E::Io(d) => ProtoError::new("secret-io").arg("detail", d.clone()),
+    }
+}
+
+/// A file of the profile's memory (`memory/<name>.md`).
+fn is_memory_path(path: &str) -> bool {
+    path.strip_prefix(meninx_core::memory::MEMORY_DIR)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// What the agent reads when an edit was refused.

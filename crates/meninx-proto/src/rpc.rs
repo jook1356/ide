@@ -13,7 +13,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 23;
+pub const PROTO_VERSION: u32 = 24;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -247,6 +247,22 @@ pub struct UserTerm {
     pub state: SessionState,
     /// End offset of its output (to attach).
     pub end: u64,
+    /// Runs elevated (opened with `uterm.open`'s `admin`).
+    #[serde(default)]
+    pub admin: bool,
+}
+
+/// Whether a shell can be opened elevated (`uterm.open`'s `admin`; Windows only).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Elevation {
+    /// Not for this shell or OS (or an older server).
+    #[default]
+    Unsupported,
+    /// Possible once gsudo is installed or Windows' sudo is on in inline mode.
+    NeedsSetup,
+    /// gsudo, or Windows' sudo in inline mode, is ready.
+    Available,
 }
 
 /// A shell a user terminal can run (`uterm.shells`).
@@ -258,6 +274,9 @@ pub struct ShellInfo {
     pub name: String,
     /// Its program (server path).
     pub path: String,
+    /// Whether it can be opened as administrator.
+    #[serde(default)]
+    pub admin: Elevation,
 }
 
 /// A TCP port listening in a terminal's process tree (`uterm.ports`).
@@ -609,6 +628,28 @@ pub enum Request {
         slug: String,
         id: String,
     },
+    /// The names of a configuration's secrets (`docs/profile-editing.md` "Secrets"; values
+    /// never leave the server). This and the changes below answer with `SecretNames`.
+    SecretList {
+        slug: String,
+    },
+    /// Add or replace a secret.
+    SecretSet {
+        slug: String,
+        name: String,
+        value: String,
+    },
+    /// Copy values from an env file on the server's machine: `keys` = `(key in the file,
+    /// secret name)`.
+    SecretImport {
+        slug: String,
+        file: String,
+        keys: Vec<(String, String)>,
+    },
+    SecretDelete {
+        slug: String,
+        name: String,
+    },
     /// Skills a configuration owns (`<data>/configurations/<slug>/skills/<name>/`). Each
     /// change answers with the configuration (`Configuration`).
     /// A new skill: a `SKILL.md` with `name` (made a folder name) and `description`.
@@ -726,6 +767,10 @@ pub enum Request {
         /// 공용 terminals (empty `session`): the folder to start in (server path; `None` =
         /// the home folder).
         cwd: Option<String>,
+        /// Run elevated (Windows: through gsudo or Windows' sudo in inline mode, which asks
+        /// UAC; refused when the shell's `ShellInfo::admin` is not `Available`).
+        #[serde(default)]
+        admin: bool,
     },
     /// Runnable scripts of `repo`'s worktree (Desk's `scripts:list`): one group per file that
     /// names tasks (package.json, Makefile, ...) or per build tool with well-known commands.
@@ -1388,6 +1433,10 @@ impl Request {
             Request::ConfigurationDelete { .. } => "configuration.delete",
             Request::ConfigurationHistory { .. } => "configuration.history",
             Request::ConfigurationRestore { .. } => "configuration.restore",
+            Request::SecretList { .. } => "secret.list",
+            Request::SecretSet { .. } => "secret.set",
+            Request::SecretImport { .. } => "secret.import",
+            Request::SecretDelete { .. } => "secret.delete",
             Request::SkillCreate { .. } => "skill.create",
             Request::SkillImport { .. } => "skill.import",
             Request::SkillRead { .. } => "skill.read",
@@ -1530,6 +1579,8 @@ pub enum Response {
     Configurations(Vec<ConfigurationInfo>),
     Configuration(ConfigurationInfo),
     ConfigurationHistory(Vec<ConfigurationChange>),
+    /// A configuration's secret names, sorted.
+    SecretNames(Vec<String>),
     /// Where an attachment is stored on the server (`attach.put`): its file name and
     /// absolute path.
     AttachPath {

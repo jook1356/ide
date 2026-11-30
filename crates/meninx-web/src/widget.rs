@@ -511,6 +511,10 @@ impl WebViewWidget {
                     shell.capture_event();
                     return;
                 }
+                if *key == keyboard::Key::Named(keyboard::key::Named::F12) {
+                    // The app's DevTools key (open / close), not the page's.
+                    return;
+                }
                 drop(input);
                 if let keyboard::Event::KeyPressed { modifiers, .. } = ev {
                     state.modifiers = *modifiers;

@@ -5,6 +5,7 @@
 //! instructions.md        the instructions
 //! mcp/<name>.json        one MCP server: {"command": "...", "args": [...], "env": [["K", "v"]]}
 //! skills/<name>/...      one skill: SKILL.md and the files it refers to
+//! memory/<name>.md       one memory topic: front matter `name`, `description`, then facts (`memory.rs`)
 //! ```
 //!
 //! (`profile.json`, the name and switches, is not offered.) Edits are checked against what is
@@ -18,6 +19,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::configuration::{McpFile, validate_mcp_server};
+use crate::memory::MEMORY_DIR;
 use crate::skill::{self, SKILL_FILE};
 
 /// `instructions.md`.
@@ -159,6 +161,8 @@ enum Kind {
     SkillFile(String),
     /// `skills/<skill>` (delete only).
     Skill(String),
+    /// `memory/<name>.md`.
+    Memory,
 }
 
 fn bad(path: &str, why: &str) -> EditError {
@@ -175,7 +179,8 @@ fn normalize(path: &str) -> String {
 }
 
 fn classify(path: &str) -> Result<Kind, EditError> {
-    const WHERE: &str = "a profile has instructions.md, mcp/<name>.json and skills/<name>/...";
+    const WHERE: &str =
+        "a profile has instructions.md, mcp/<name>.json, skills/<name>/... and memory/<name>.md";
     let parts: Vec<&str> = path.split('/').collect();
     if parts
         .iter()
@@ -202,6 +207,15 @@ fn classify(path: &str) -> Result<Kind, EditError> {
             } else {
                 Ok(Kind::SkillFile((*name).to_owned()))
             }
+        }
+        [MEMORY_DIR, file] => {
+            let name = file
+                .strip_suffix(".md")
+                .ok_or_else(|| bad(path, "memory topics are memory/<name>.md"))?;
+            if !skill::valid_name(name) {
+                return Err(bad(path, "memory file names are lowercase a-z, 0-9 and - (e.g. deploy-server)"));
+            }
+            Ok(Kind::Memory)
         }
         _ => Err(bad(path, WHERE)),
     }
@@ -258,6 +272,7 @@ pub fn list(dir: &Path) -> Vec<FileInfo> {
     }
     walk(dir, MCP_DIR, &mut paths);
     walk(dir, SKILLS_DIR, &mut paths);
+    walk(dir, MEMORY_DIR, &mut paths);
     let mut out: Vec<FileInfo> = paths
         .into_iter()
         .filter(|p| classify(p).is_ok())
@@ -326,6 +341,7 @@ pub fn apply(dir: &Path, ops: &[EditOp]) -> Result<Vec<Changed>, EditError> {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut skills: BTreeSet<String> = BTreeSet::new();
     let mut mcp: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut memory: BTreeSet<String> = BTreeSet::new();
     for op in ops {
         let path = normalize(op.path());
         let kind = classify(&path)?;
@@ -338,6 +354,9 @@ pub fn apply(dir: &Path, ops: &[EditOp]) -> Result<Vec<Changed>, EditError> {
             }
             Kind::Mcp(n) => {
                 mcp.insert((path.clone(), n.clone()));
+            }
+            Kind::Memory => {
+                memory.insert(path.clone());
             }
             Kind::Skill(s) if !matches!(op, EditOp::Delete { .. }) => {
                 return Err(bad(&path, &format!("a skill is a folder: write skills/{s}/{SKILL_FILE}")));
@@ -452,6 +471,16 @@ pub fn apply(dir: &Path, ops: &[EditOp]) -> Result<Vec<Changed>, EditError> {
             why: "`command` is empty or an env key is empty or contains `=`".into(),
         })?;
     }
+    for path in &memory {
+        let Some(bytes) = plan.current(path)? else { continue };
+        let text = text_of(path, bytes)?;
+        if let Some(why) = crate::memory::invalid(&text) {
+            return Err(EditError::Invalid {
+                path: path.clone(),
+                why,
+            });
+        }
+    }
     for s in skills.iter().filter(|s| !plan.gone.contains(*s)) {
         let skill_md = format!("{SKILLS_DIR}/{s}/{SKILL_FILE}");
         let mut remaining = Vec::new();
@@ -529,6 +558,8 @@ mod tests {
         std::fs::write(dir.join("skills/lint/rules.txt"), "x").unwrap();
         std::fs::write(dir.join("mcp/docs.json"), r#"{"command":"node","args":["d.js"]}"#).unwrap();
         std::fs::write(dir.join(PROFILE_FILE), "{}").unwrap();
+        std::fs::create_dir_all(dir.join("memory")).unwrap();
+        std::fs::write(dir.join("memory/deploy.md"), "---\nname: deploy\ndescription: how to deploy\n---\nRun it.\n").unwrap();
         (t, dir)
     }
 
@@ -546,7 +577,13 @@ mod tests {
         let files: Vec<String> = list(&dir).into_iter().map(|f| f.path).collect();
         assert_eq!(
             files,
-            ["instructions.md", "mcp/docs.json", "skills/lint/SKILL.md", "skills/lint/rules.txt"]
+            [
+                "instructions.md",
+                "mcp/docs.json",
+                "memory/deploy.md",
+                "skills/lint/SKILL.md",
+                "skills/lint/rules.txt"
+            ]
         );
         let (text, r) = read(&dir, "instructions.md").unwrap();
         assert_eq!(r, rev(text.as_bytes()));
@@ -659,5 +696,36 @@ mod tests {
             apply(&dir, &[EditOp::Write { path: "skills/Big/SKILL.md".into(), content: "x".into(), rev: None }]),
             Err(EditError::BadPath { .. })
         ));
+    }
+
+    #[test]
+    fn memory_files() {
+        let (_t, dir) = setup();
+        let w = |path: &str, c: &str| EditOp::Write {
+            path: path.into(),
+            content: c.into(),
+            rev: None,
+        };
+        apply(&dir, &[w("memory/server.md", "---\nname: server\ndescription: where it runs\n---\nhost x\n")])
+            .unwrap();
+        assert_eq!(crate::memory::scan(&dir.join("memory")).len(), 2);
+        // The index line is required.
+        assert!(matches!(
+            apply(&dir, &[w("memory/bare.md", "host y")]),
+            Err(EditError::Invalid { .. })
+        ));
+        assert!(matches!(
+            apply(&dir, &[patch("memory/server.md", "description: where it runs", "description:")]),
+            Err(EditError::Invalid { .. })
+        ));
+        for bad_path in ["memory/Server.md", "memory/notes.txt", "memory/a/b.md", "memory"] {
+            assert!(
+                matches!(apply(&dir, &[w(bad_path, "x")]), Err(EditError::BadPath { .. })),
+                "{bad_path}"
+            );
+        }
+        let (_, r) = read(&dir, "memory/server.md").unwrap();
+        apply(&dir, &[EditOp::Delete { path: "memory/server.md".into(), rev: r }]).unwrap();
+        assert!(!dir.join("memory/server.md").exists());
     }
 }

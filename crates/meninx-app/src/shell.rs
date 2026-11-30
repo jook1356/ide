@@ -51,6 +51,8 @@ pub enum ShellMsg {
     /// A widget or preview page's request (`Message::Widget` / `Message::Preview`).
     Routed(Message),
     WindowOpened(window::Id),
+    /// ssh's questions (`askpass_ui.rs`), from the broker.
+    Ask(crate::askpass_ui::AskMsg),
 }
 
 struct Slot {
@@ -72,6 +74,8 @@ pub struct Shell {
     single: bool,
     /// The PC-wide UI fields as last shared.
     globals: UiState,
+    /// ssh's questions of every server; the first is shown over the window.
+    ask: crate::askpass_ui::AskpassUi,
 }
 
 impl Shell {
@@ -83,6 +87,13 @@ impl Shell {
         let ui = UiState::load(&data_dir);
         meninx_i18n::apply(ui.language);
         crate::connections::init(&data_dir);
+        // ssh asks the user through the app (`docs/ssh-askpass.md`); the server binary is the
+        // helper. Without it ssh stays in BatchMode.
+        match meninx_client::LocalChild::find().map(|l| meninx_client::askpass::start(l.program)) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::warn!("askpass broker: {e}"),
+            Err(e) => tracing::warn!("askpass helper: {e}"),
+        }
         let mut shell = Self {
             data_dir,
             runtime,
@@ -91,6 +102,7 @@ impl Shell {
             next_serial: 0,
             single: remote.is_some(),
             globals: ui.clone(),
+            ask: Default::default(),
         };
         if let Some(r) = &remote {
             let target = build_target(&ServerPref::Local, Some(r));
@@ -156,6 +168,7 @@ impl Shell {
                 }
                 self.deliver(self.cur, Message::WindowOpened(Some(id)))
             }
+            ShellMsg::Ask(m) => self.on_ask(m),
             ShellMsg::Web(ev) => {
                 let k = self.owner(ev.view);
                 self.deliver(k, Message::Web(ev))
@@ -175,6 +188,16 @@ impl Shell {
                     return Task::none();
                 };
                 match &msg {
+                    Message::Askpass(m) => return self.on_ask(m.clone()),
+                    // The window's focus is every server's (only the shown `App` hears it): a
+                    // background server's agent notice flashes the taskbar only while unfocused.
+                    Message::WindowFocus(w, on) => {
+                        for (i, s) in self.slots.iter_mut().enumerate() {
+                            if i != k && s.app.window == Some(*w) {
+                                s.app.focused = *on;
+                            }
+                        }
+                    }
                     Message::PickServer(id) if !self.single => {
                         let close = self.deliver(k, Message::ServerMenu(false));
                         let Some(j) = self.index_of(id) else { return close };
@@ -202,6 +225,30 @@ impl Shell {
                 }
                 self.deliver(k, msg)
             }
+        }
+    }
+
+    fn on_ask(&mut self, m: crate::askpass_ui::AskMsg) -> Task<ShellMsg> {
+        let task = self.ask.update(m).map(ShellMsg::Ask);
+        let brief = self.ask.brief();
+        for s in &mut self.slots {
+            s.app.askpass = brief.clone();
+        }
+        task
+    }
+
+    /// The server names of connection `who` (`ssh <host>`), else `who` (a server being added).
+    fn server_of(&self, who: &str) -> String {
+        let names: Vec<String> = self
+            .slots
+            .iter()
+            .filter(|s| s.app.target.remote == who)
+            .map(|s| s.app.display_name())
+            .collect();
+        if names.is_empty() {
+            who.to_owned()
+        } else {
+            format!("{} ({who})", names.join(", "))
         }
     }
 
@@ -355,7 +402,14 @@ impl Shell {
     pub fn view(&self, window: window::Id) -> iced::Element<'_, ShellMsg> {
         let s = &self.slots[self.cur];
         let serial = s.serial;
-        s.app.view_window(window).map(move |m| ShellMsg::App(serial, m)).boxed()
+        let view = s.app.view_window(window).map(move |m| ShellMsg::App(serial, m));
+        // ssh's question over the app window (not the detail window).
+        if s.app.window == Some(window)
+            && let Some(ask) = self.ask.view(|who| self.server_of(who))
+        {
+            return iced::widget::stack![view, ask.map(ShellMsg::Ask)].boxed();
+        }
+        view.boxed()
     }
 
     pub fn title(&self, window: window::Id) -> String {
@@ -371,6 +425,7 @@ impl Shell {
             meninx_web::events().map(ShellMsg::Web),
             crate::widgets_ui::subscription().map(ShellMsg::Routed),
             crate::previews_ui::subscription().map(ShellMsg::Routed),
+            crate::askpass_ui::subscription().map(ShellMsg::Ask),
         ];
         for (i, s) in self.slots.iter().enumerate() {
             subs.push(

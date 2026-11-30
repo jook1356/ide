@@ -62,6 +62,10 @@ pub struct Configuration {
     /// Extra instructions appended to the agent's system/developer prompt.
     #[serde(default)]
     pub instructions: String,
+    /// The profile's memory (`memory.rs`): its `memory/<name>.md` files, filled by the store
+    /// from the folder like `skills`. Not saved; edited only through the profile tools.
+    #[serde(skip)]
+    pub memory: Vec<crate::memory::MemoryEntry>,
     /// Repositories pre-checked in the new-session dialog (Desk: the agent's "기본 레포").
     /// `None` = every registered repository (Desk's default when nothing was saved).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +101,7 @@ impl Configuration {
             disabled_skills: Vec::new(),
             mcp_servers: Vec::new(),
             instructions: String::new(),
+            memory: Vec::new(),
             default_repos: None,
             created_at: now_unix(),
         }
@@ -248,6 +253,7 @@ fn load_profile(paths: &Paths, slug: &str) -> Result<Option<Configuration>> {
         disabled_skills: meta.disabled_skills,
         mcp_servers,
         instructions,
+        memory: Vec::new(),
         default_repos: meta.default_repos,
         created_at: meta.created_at,
     }))
@@ -467,6 +473,11 @@ impl ConfigurationStore {
             })
             .collect();
         self.configs[i].skills = skills;
+        let memory_dir = self
+            .paths
+            .configuration_dir(&self.configs[i].slug)
+            .join(crate::memory::MEMORY_DIR);
+        self.configs[i].memory = crate::memory::scan(&memory_dir);
     }
 
     fn index(&self, slug: &str) -> Result<usize> {
@@ -664,6 +675,12 @@ impl ConfigurationStore {
         let dir = self.paths.configuration_dir(slug);
         if dir.exists() && let Err(e) = std::fs::remove_dir_all(&dir) {
             tracing::warn!(dir = %dir.display(), "configuration files not removed: {e}");
+        }
+        let secrets = self.paths.configuration_secrets_file(slug);
+        match std::fs::remove_file(&secrets) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => tracing::warn!(file = %secrets.display(), "profile secrets not removed: {e}"),
         }
         self.save()?;
         Ok(c)

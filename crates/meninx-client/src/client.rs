@@ -114,6 +114,8 @@ struct Conn {
     /// `search.text` routes of this connection by search id.
     searches: Mutex<HashMap<u64, mpsc::UnboundedSender<SearchEvent>>>,
     _child: Mutex<Option<tokio::process::Child>>,
+    /// The `ssh` may ask the user (`crate::askpass`; kept as long as the process).
+    _askpass: Option<crate::askpass::Spawn>,
 }
 
 impl Conn {
@@ -240,7 +242,11 @@ impl Client {
         transport: impl Transport,
         opts: ClientOptions,
     ) -> Result<Client, ProtoError> {
-        let wait = opts.connect_timeout + Duration::from_secs(5);
+        let mut wait = opts.connect_timeout + Duration::from_secs(5);
+        if crate::askpass::enabled() {
+            // ssh's prompts (`crate::askpass`) hold up the handshake.
+            wait += crate::askpass::MAX_USER_WAIT;
+        }
         let client = Client::new(transport, opts);
         let mut rx = client.inner().status.subscribe();
         let r = tokio::time::timeout(
@@ -490,6 +496,51 @@ impl Client {
             self.call(Request::ConfigurationRestore {
                 slug: slug.into(),
                 id: id.into(),
+            })
+            .await,
+        )
+    }
+
+    /// `secret.list`: the names of a configuration's secrets.
+    pub async fn secret_names(&self, slug: &str) -> Result<Vec<String>, ProtoError> {
+        expect_secret_names(self.call(Request::SecretList { slug: slug.into() }).await)
+    }
+
+    /// `secret.set`: add or replace a secret; the names after it.
+    pub async fn secret_set(&self, slug: &str, name: &str, value: &str) -> Result<Vec<String>, ProtoError> {
+        expect_secret_names(
+            self.call(Request::SecretSet {
+                slug: slug.into(),
+                name: name.into(),
+                value: value.into(),
+            })
+            .await,
+        )
+    }
+
+    /// `secret.import`: copy `(key, name)` values from an env file on the server's machine.
+    pub async fn secret_import(
+        &self,
+        slug: &str,
+        file: &str,
+        keys: Vec<(String, String)>,
+    ) -> Result<Vec<String>, ProtoError> {
+        expect_secret_names(
+            self.call(Request::SecretImport {
+                slug: slug.into(),
+                file: file.into(),
+                keys,
+            })
+            .await,
+        )
+    }
+
+    /// `secret.delete`.
+    pub async fn secret_delete(&self, slug: &str, name: &str) -> Result<Vec<String>, ProtoError> {
+        expect_secret_names(
+            self.call(Request::SecretDelete {
+                slug: slug.into(),
+                name: name.into(),
             })
             .await,
         )
@@ -847,6 +898,7 @@ impl Client {
                 title: o.title,
                 shell: o.shell,
                 cwd: o.cwd,
+                admin: o.admin,
             })
             .await,
             |r| match r {
@@ -2607,6 +2659,13 @@ fn expect_configuration(r: Result<Response, ProtoError>) -> Result<Configuration
     })
 }
 
+fn expect_secret_names(r: Result<Response, ProtoError>) -> Result<Vec<String>, ProtoError> {
+    expect(r, |r| match r {
+        Response::SecretNames(n) => Some(n),
+        _ => None,
+    })
+}
+
 impl Inner {
     fn current(&self) -> Option<Arc<Conn>> {
         self.conn.lock().unwrap().clone()
@@ -2769,6 +2828,7 @@ async fn connect_once(inner: &Arc<Inner>) -> Result<(Arc<Conn>, Welcome), ProtoE
         pending: Mutex::new(HashMap::new()),
         searches: Mutex::new(HashMap::new()),
         _child: Mutex::new(c.child),
+        _askpass: c.askpass,
     });
     tokio::spawn(reader(conn.clone(), rx, inner.ctrl_tx.clone()));
     let hello = Hello {
@@ -2777,9 +2837,20 @@ async fn connect_once(inner: &Arc<Inner>) -> Result<(Arc<Conn>, Welcome), ProtoE
         resume: inner.token.lock().unwrap().clone(),
         agent: None,
     };
-    let r = conn
-        .call(inner.next_id(), Request::Hello(hello), opts.connect_timeout)
-        .await;
+    // ssh may ask the user first (`crate::askpass`): that wait does not count.
+    let askpass = conn._askpass.as_ref();
+    let call_limit = if askpass.is_some() {
+        opts.connect_timeout + crate::askpass::MAX_USER_WAIT
+    } else {
+        opts.connect_timeout
+    };
+    let r = crate::askpass::limit(
+        askpass,
+        opts.connect_timeout,
+        conn.call(inner.next_id(), Request::Hello(hello), call_limit),
+    )
+    .await
+    .unwrap_or_else(|_| Err(ProtoError::new("timeout")));
     let fail = |e: ProtoError| {
         conn.mux.close();
         Err(e)
@@ -2974,4 +3045,6 @@ pub struct UTermOpen {
     /// `uterm.shells` id (`None` = the default).
     pub shell: Option<String>,
     pub cwd: Option<String>,
+    /// Run elevated (the shell's `ShellInfo::admin` is `Available`).
+    pub admin: bool,
 }

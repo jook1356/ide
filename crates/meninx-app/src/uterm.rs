@@ -4,14 +4,15 @@
 //! the agent's terminal, keyed by the terminal's id (`<session>:t<n>`). They show in 열린
 //! 항목's Terminal group and in the detail pane; the server keeps them while it runs.
 
-use iced::widget::{Column, button, column, container, row, space, text, text_input};
+use iced::widget::{Column, button, column, container, hover, row, space, text, text_input};
 use iced::{Alignment, Color, Element, Fill, Task, Widget as _};
-use meninx_client::{PortInfo, ProtoError, SessionState, ShellInfo, TermChunk, UserTerm};
+use meninx_client::{Elevation, PortInfo, ProtoError, SessionState, ShellInfo, TermChunk, UserTerm};
 use meninx_term::{TermModel, TerminalView};
 
 use crate::app::{App, Live, Message};
 use crate::detail::ItemKey;
 use crate::i18n::{self, tr};
+use crate::icons::Icon;
 use crate::style;
 use crate::view::tip;
 
@@ -29,8 +30,8 @@ pub struct UTermView {
 pub enum UTermMsg {
     Loaded(String, Result<Vec<UserTerm>, ProtoError>),
     /// "+ 새로 열기" → a terminal of `shell` (`None` = the default) in the picked folder, for
-    /// session `.0` or 공용 (the switch, or Alt held).
-    Open(String, Option<String>),
+    /// session `.0` or 공용 (the switch, or Alt held); `.2`: as administrator (the row's 🛡).
+    Open(String, Option<String>, bool),
     /// The shells of the server, and the default one (☆, `ui.json`).
     Shells(Result<Vec<ShellInfo>, ProtoError>),
     SetDefaultShell(String),
@@ -213,7 +214,7 @@ impl App {
                 tracing::debug!("uterm.list: {e}");
                 Task::none()
             }
-            UTermMsg::Open(sid, shell) => {
+            UTermMsg::Open(sid, shell, admin) => {
                 // The detail area is the folder's; the terminal is the shown session's.
                 let sid = if sid.is_empty() { sid } else { self.term_session(&sid) };
                 self.new_menu = false;
@@ -225,6 +226,7 @@ impl App {
                 let shell = shell.or_else(|| self.ui.default_shell.clone());
                 let mut o = meninx_client::UTermOpen {
                     shell,
+                    admin,
                     ..Default::default()
                 };
                 if global {
@@ -375,18 +377,16 @@ impl App {
         )
     }
 
-    /// Output of a user terminal (`false`: not one).
-    pub(crate) fn uterm_chunk(&mut self, chunk: &TermChunk) -> bool {
-        let Some(t) = self.uterm_mut(&chunk.session) else {
-            return false;
-        };
+    /// Output of a user terminal (`None`: not one), with the text it copied with OSC 52.
+    pub(crate) fn uterm_chunk(&mut self, chunk: &TermChunk) -> Option<Option<String>> {
+        let t = self.uterm_mut(&chunk.session)?;
         if chunk.reset {
             t.term.reset();
         }
         if !chunk.bytes.is_empty() {
             t.term.feed(chunk.offset, &chunk.bytes);
         }
-        true
+        Some(t.term.take_clipboard())
     }
 
     /// A user terminal's state or title changed (`false`: not one).
@@ -426,19 +426,30 @@ impl App {
                 .style(style::secondary)
                 .on_press(Message::UTerm(UTermMsg::Rerun(t.info.id.clone())))
         };
+        let mut head = row![
+            text(t.info.title.clone())
+                .size(13)
+                .font(style::bold())
+                .wrapping(text::Wrapping::None)
+                .ellipsis(text::Ellipsis::End),
+        ];
+        if t.info.admin {
+            head = head.push(
+                row![
+                    crate::icons::icon(Icon::Shield, 12.0, style::AMBER),
+                    text(tr::uterm_admin()).size(11).color(style::AMBER),
+                ]
+                .spacing(3)
+                .align_y(Alignment::Center)
+                .boxed(),
+            );
+        }
         row![
             dot(t.info.state),
             column![
-                row![
-                    text(t.info.title.clone())
-                        .size(13)
-                        .font(style::bold())
-                        .wrapping(text::Wrapping::None)
-                        .ellipsis(text::Ellipsis::End),
-                    text(status).size(11).color(style::DIM),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
+                head.push(text(status).size(11).color(style::DIM).boxed())
+                    .spacing(8)
+                    .align_y(Alignment::Center),
                 text(t.info.cwd.clone())
                     .size(11)
                     .color(style::DIM)
@@ -557,8 +568,39 @@ impl App {
                             .spacing(8)
                             .align_y(Alignment::Center)
                             .boxed(),
-                            Message::UTerm(UTermMsg::Open(sid.to_owned(), Some(s.id.clone()))),
+                            Message::UTerm(UTermMsg::Open(sid.to_owned(), Some(s.id.clone()), false)),
                         );
+                        // 관리자: a shield over the row's right end while it is hovered (ready:
+                        // opens it elevated; needs setup: greyed, the tooltip says how).
+                        let open = match s.admin {
+                            Elevation::Unsupported => open,
+                            e => {
+                                let ready = e == Elevation::Available;
+                                let shield = tip(
+                                    button(crate::icons::icon(
+                                        Icon::Shield,
+                                        14.0,
+                                        if ready { style::AMBER } else { style::FAINT },
+                                    ))
+                                    .padding([3, 6])
+                                    .style(style::icon)
+                                    .on_press_maybe(ready.then(|| {
+                                        Message::UTerm(UTermMsg::Open(sid.to_owned(), Some(s.id.clone()), true))
+                                    }))
+                                    .boxed(),
+                                    if ready { tr::uterm_open_admin() } else { tr::uterm_admin_setup() },
+                                );
+                                hover(
+                                    open,
+                                    container(shield)
+                                        .width(Fill)
+                                        .height(Fill)
+                                        .align_x(Alignment::End)
+                                        .align_y(Alignment::Center),
+                                )
+                                .boxed()
+                            }
+                        };
                         let star = tip(
                             button(
                                 text(if is_default { "★" } else { "☆" })
@@ -586,7 +628,7 @@ impl App {
                 None => {
                     col = col.push(row_btn(
                         text(tr::uterm_new_title()).size(13).boxed(),
-                        Message::UTerm(UTermMsg::Open(sid.to_owned(), None)),
+                        Message::UTerm(UTermMsg::Open(sid.to_owned(), None, false)),
                     ));
                 }
             }
@@ -640,19 +682,31 @@ impl App {
             // 실행 중인 서버 (ports listening in this session's / the 공용 terminals).
             if !self.ports.is_empty() {
                 col = col.push(label(tr::new_running_servers(i18n::count(self.ports.len()))));
+                // The ports listen on the server's machine: `localhost` is this PC's only with a
+                // local server, so another server's are listed (not opened) with a hint.
+                let local = self.target.local;
+                if !local {
+                    col = col.push(
+                        container(text(tr::new_running_servers_remote(&self.server_name)).size(11).color(style::FAINT))
+                            .padding([0, 10])
+                            .boxed(),
+                    );
+                }
                 for p in &self.ports {
-                    let url = format!("http://localhost:{}", p.port);
-                    col = col.push(row_btn(
-                        row![
-                            text("●").size(9).color(style::GREEN),
-                            text(format!("localhost:{}", p.port)).size(13).width(Fill),
-                            text(p.process.clone()).size(11).color(style::FAINT),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center)
-                        .boxed(),
-                        Message::Browser(BrowserMsg::Open { global, url }),
-                    ));
+                    let content = row![
+                        text("●").size(9).color(if local { style::GREEN } else { style::FAINT }),
+                        text(format!("localhost:{}", p.port)).size(13).width(Fill),
+                        text(p.process.clone()).size(11).color(style::FAINT),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .boxed();
+                    col = col.push(if local {
+                        let url = format!("http://localhost:{}", p.port);
+                        row_btn(content, Message::Browser(BrowserMsg::Open { global, url }))
+                    } else {
+                        container(content).padding([5, 10]).width(Fill).boxed()
+                    });
                 }
             }
             // Web: 즐겨찾기, then the address.

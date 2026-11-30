@@ -25,6 +25,9 @@ pub type ModelId = u64;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
+/// How long after the user's last input to a terminal an OSC 52 copy from it is honoured.
+pub const CLIPBOARD_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Notification from a model, produced by [`TermModel::subscription`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct TermEvent {
@@ -63,6 +66,8 @@ pub(crate) struct Notifier {
     title_pending: AtomicBool,
     title_dirty: AtomicBool,
     bell_pending: AtomicBool,
+    /// The last OSC 52 copy (`ESC ] 52 ; c ; <base64> BEL`) not taken yet.
+    clipboard: Mutex<Option<String>>,
 }
 
 impl Notifier {
@@ -142,6 +147,12 @@ impl EventListener for EventProxy {
             AlacEvent::Bell => self
                 .notifier
                 .flagged(&self.notifier.bell_pending, TermEventKind::Bell),
+            // OSC 52 copy: a program without a clipboard of its own (a TUI on a remote host,
+            // e.g. Claude Code's own mouse selection on an SSH server) puts text on ours. Both
+            // targets (`c`, `p`/`s`) go to the one clipboard the app has; loads stay denied.
+            AlacEvent::ClipboardStore(_, text) => {
+                *self.notifier.clipboard.lock().unwrap() = Some(text);
+            }
             AlacEvent::PtyWrite(_)
             | AlacEvent::ColorRequest(..)
             | AlacEvent::TextAreaSizeRequest(_) => {
@@ -207,6 +218,8 @@ pub(crate) struct Shared {
     pub(crate) inject: Mutex<VecDeque<Injected>>,
     pub(crate) diag: Mutex<Diagnostics>,
     pub(crate) counters: Counters,
+    /// When the user last sent input to the model's terminal (keys, paste, mouse reports).
+    last_input: Mutex<Option<Instant>>,
 }
 
 /// Client-side terminal state. Cheap to clone (shared handle); `Send + Sync`, so a reader thread
@@ -237,6 +250,7 @@ impl TermModel {
             title_pending: AtomicBool::new(false),
             title_dirty: AtomicBool::new(false),
             bell_pending: AtomicBool::new(false),
+            clipboard: Mutex::new(None),
         });
         let counters = Counters::default();
         let proxy = EventProxy {
@@ -264,6 +278,7 @@ impl TermModel {
             inject: Mutex::new(VecDeque::new()),
             diag: Mutex::new(Diagnostics::default()),
             counters,
+            last_input: Mutex::new(None),
         }))
     }
 
@@ -364,6 +379,28 @@ impl TermModel {
     /// Last title set with OSC 0/2 in the stream (empty if none). Local display only.
     pub fn title(&self) -> String {
         self.0.notifier.title.lock().unwrap().clone()
+    }
+
+    /// Records that the user just sent input to this terminal (the view calls it for every key,
+    /// paste and mouse report; the app for input it sends itself): OSC 52 copies are taken
+    /// only shortly after ([`take_clipboard`](Self::take_clipboard)).
+    pub fn note_input(&self) {
+        *self.0.last_input.lock().unwrap() = Some(Instant::now());
+    }
+
+    /// The text the program last put on the clipboard with OSC 52, once, for the app to write
+    /// to the OS clipboard after a `feed`. `None` unless the user sent input to this terminal
+    /// within [`CLIPBOARD_WINDOW`]: a replayed scrollback (attach, reconnect) or a program
+    /// nobody is using does not overwrite the clipboard.
+    pub fn take_clipboard(&self) -> Option<String> {
+        let text = self.0.notifier.clipboard.lock().unwrap().take()?;
+        let recent = self
+            .0
+            .last_input
+            .lock()
+            .unwrap()
+            .is_some_and(|t| t.elapsed() <= CLIPBOARD_WINDOW);
+        recent.then_some(text)
     }
 
     /// Bytes to send for pasting `text`: newlines become CR, wrapped in bracketed-paste markers
@@ -619,6 +656,25 @@ mod tests {
         assert_eq!(m.paste_bytes("a\nb\r\nc"), b"a\rb\rc");
         m.feed(0, b"\x1b[?2004h");
         assert_eq!(m.paste_bytes("x\ny\x1b[201~"), b"\x1b[200~x\ry\x1b[201~");
+    }
+
+    #[test]
+    fn osc52_copy_needs_recent_input() {
+        // "héllo" in base64; BEL- and ST-terminated forms.
+        let m = model();
+        // A replay (nobody typed in this terminal) does not reach the clipboard.
+        m.feed(0, b"\x1b]52;c;aMOpbGxv\x07");
+        assert_eq!(m.take_clipboard(), None);
+        m.note_input();
+        m.feed(100, b"\x1b]52;c;aMOpbGxv\x1b\\");
+        assert_eq!(m.take_clipboard().as_deref(), Some("h\u{e9}llo"));
+        // Taken once; a load request (`?`) is not a copy.
+        assert_eq!(m.take_clipboard(), None);
+        m.feed(200, b"\x1b]52;c;?\x07");
+        assert_eq!(m.take_clipboard(), None);
+        // The primary-selection target lands on the one clipboard too.
+        m.feed(300, b"\x1b]52;p;aMOpbGxv\x07");
+        assert_eq!(m.take_clipboard().as_deref(), Some("h\u{e9}llo"));
     }
 
     #[test]

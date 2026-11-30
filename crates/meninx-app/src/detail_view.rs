@@ -167,6 +167,10 @@ pub(crate) fn item_icon<'a>(app: &App, live: &Live, key: &ItemKey) -> El<'a> {
             None => text(crate::browser::GLOBE).size(14).color(style::DIM).boxed(),
         },
         ItemKey::Nothing => text(crate::browser::GLOBE).size(14).color(style::DIM).boxed(),
+        // A terminal opened as administrator: the shield.
+        ItemKey::Terminal(id) if live.uterm(id).is_some_and(|t| t.info.admin) => {
+            crate::icons::icon(Icon::Shield, 13.0, style::AMBER)
+        }
         ItemKey::Terminal(_) => text(">_").size(11).font(style::mono()).color(style::DIM).boxed(),
         ItemKey::File(p) => icons::file_icon(file_name(p)),
         ItemKey::Diff { path, .. } | ItemKey::Compare(path) => row![
@@ -545,16 +549,21 @@ impl App {
                 for t in shown_terms {
                     let k = ItemKey::Terminal(t.info.id.clone());
                     let running = t.info.state == meninx_client::SessionState::Running;
+                    let mut label = row![crate::uterm::dot(t.info.state)];
+                    if t.info.admin {
+                        label = label.push(crate::icons::icon(Icon::Shield, 12.0, style::AMBER));
+                    }
                     let main = button(
-                        row![
-                            crate::uterm::dot(t.info.state),
-                            text(t.info.title.clone())
-                                .size(12)
-                                .wrapping(text::Wrapping::None)
-                                .ellipsis(text::Ellipsis::End),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
+                        label
+                            .push(
+                                text(t.info.title.clone())
+                                    .size(12)
+                                    .wrapping(text::Wrapping::None)
+                                    .ellipsis(text::Ellipsis::End)
+                                    .boxed(),
+                            )
+                            .spacing(8)
+                            .align_y(Alignment::Center),
                     )
                     .padding([4, 8])
                     .width(Fill)

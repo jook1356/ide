@@ -16,6 +16,7 @@ pub mod def;
 pub mod fsops;
 pub mod git;
 pub mod git_actions;
+pub mod install;
 pub mod jail;
 pub mod outlog;
 pub mod pr;
@@ -35,3 +36,8 @@ pub use pty::TermHost;
 pub use runner::{PtyChild, Runner, SameUserRunner, SpawnSpec};
 pub use service::{GH_ENV, SERVER_CONFIG_FILE, Server, ServerConfig, UserCtx, core_error};
 pub use user::{SOCKET_ENV, current_user, socket_name};
+
+/// This build (`--version`, the `Welcome`, which build a host runs: [`install`]).
+pub fn build() -> meninx_proto::BuildId {
+    meninx_proto::BuildId::new(meninx_proto::VERSION, env!("MENINX_BUILD"))
+}
