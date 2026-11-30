@@ -6,8 +6,8 @@
 //! page) through `widget.call` / `widget.data`. Only the tab the app opened for a widget gets
 //! its files and API; API calls must come from the widget's own origin. An agent's request to
 //! register a widget is asked here (the 위젯 등록 dialog, then `widget.register`); open tabs are
-//! remembered by the server (`widget.set_open`) and restored at start. The 위젯 page and the
-//! status bar's launcher are in `widgets_page.rs`.
+//! remembered by the server (`widget.set_open`) and restored at start. The 위젯 page is in
+//! `widgets_page.rs`.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -48,8 +48,6 @@ pub struct WidgetsState {
     /// Open tabs (widget, session) already restored or opened in this run: a listing that
     /// still has a tab the user just closed does not bring it back.
     seen: HashSet<(String, String)>,
-    /// The status bar's launcher is open.
-    pub launcher: bool,
     /// The 위젯 page: the picked widget, its delete armed, the last error.
     pub selected: Option<String>,
     pub delete_armed: bool,
@@ -89,7 +87,7 @@ pub struct RegisterForm {
 pub enum WidgetMsg {
     /// The registered widgets.
     Listed(Result<Vec<WidgetInfo>, ProtoError>),
-    /// Open (or reload) a widget in a session (menus, launcher, page).
+    /// Open (or reload) a widget in a session (menus, page).
     Open { session: String, widget: String },
     /// Close its tab in a session.
     Close { session: String, widget: String },
@@ -106,8 +104,6 @@ pub enum WidgetMsg {
     /// A request of a widget page (CEF).
     Request(SchemeRequest, Responder),
     Reload(u32),
-    /// The status bar's launcher.
-    Launcher(bool),
     /// The 위젯 page: pick a widget, arm / disarm its delete, delete it.
     Select(String),
     DeleteArm(bool),
@@ -403,7 +399,6 @@ impl App {
     /// widget's is 공용).
     fn show_widget(&mut self, session: &str, w: &WidgetInfo) -> Task<Message> {
         self.widgets.seen.insert((w.id.clone(), session.to_owned()));
-        self.widgets.launcher = false;
         let persist = self.persist_open(session, &w.id, true);
         if let Some(id) = self.widget_tab_id(session, &w.id) {
             if let Some(b) = self.browser_mut(id) {
@@ -629,8 +624,7 @@ impl App {
                 }
             }
             WidgetMsg::Close { session, widget } => {
-                self.widgets.launcher = false;
-                self.close_widget(&session, &widget).unwrap_or_else(Task::none)
+                        self.close_widget(&session, &widget).unwrap_or_else(Task::none)
             }
             WidgetMsg::Fetched {
                 session,
@@ -701,10 +695,6 @@ impl App {
                     v.navigate(&widget_url(&w.session, &w.id));
                 }
                 Task::none()
-            }
-            WidgetMsg::Launcher(open) => {
-                self.widgets.launcher = open;
-                if open { self.load_widgets() } else { Task::none() }
             }
             WidgetMsg::Select(id) => {
                 self.widgets.selected = Some(id);

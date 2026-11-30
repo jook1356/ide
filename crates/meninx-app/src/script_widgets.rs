@@ -159,12 +159,6 @@ fn steps() -> Vec<Step> {
         Pause("ko_widget_02_page"),
         SetLang(LanguagePref::Fixed(Lang::En)),
         GoPage(Page::Work),
-        // The status bar's launcher.
-        wm(WidgetMsg::Launcher(true)),
-        Wait(500),
-        Shot("widget_03_launcher"),
-        Wait(300),
-        wm(WidgetMsg::Launcher(false)),
         // 열린 항목 -> "+ 새로 열기": the registered widgets are listed under the web part.
         A(Message::ToggleOpenItems),
         A(Message::UTerm(crate::uterm::UTermMsg::NewMenu(true))),
