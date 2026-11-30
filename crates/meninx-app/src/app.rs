@@ -783,6 +783,8 @@ pub enum Message {
     ServerFormAuto(bool),
     /// The server dialog's 연결 테스트, 설치 / 업데이트, and the result of check `n`.
     ServerTest,
+    /// ssh's question dialog (`askpass_ui.rs`): handled by the shell, which owns it.
+    Askpass(crate::askpass_ui::AskMsg),
     ServerInstall,
     ServerTested(u64, crate::server_menu::ServerTest, Option<String>),
     SettingsSshName(String),
@@ -1093,6 +1095,8 @@ pub struct App {
     pub ui_file: PathBuf,
     /// Every server for the title bar's menu (the shell sets it; `shell.rs`).
     pub servers_brief: Vec<crate::shell::ServerBrief>,
+    /// The shown ssh question, if any (the shell sets it; for the script).
+    pub askpass: Option<crate::askpass_ui::AskBrief>,
     /// The title bar's server menu is open.
     pub server_menu: bool,
     /// This server is the shown one (another server's `App` keeps no detail window).
@@ -1306,6 +1310,7 @@ impl App {
             server_name,
             ui_file,
             servers_brief: Vec::new(),
+            askpass: None,
             server_menu: false,
             shown: true,
             target,
@@ -1406,6 +1411,7 @@ impl App {
             }
         };
         self.link = None;
+        meninx_client::askpass::unmute(&self.target.remote);
         let switch = Switchable::new(transport);
         let client = Client::new(
             switch.clone(),
@@ -3538,6 +3544,8 @@ impl App {
                 }
             },
             Message::Retry => {
+                // A cancelled ssh question may be asked again.
+                meninx_client::askpass::unmute(&self.target.remote);
                 match &self.link {
                     Some(l) => l.client.reconnect(),
                     None => self.connect(),
@@ -3998,6 +4006,8 @@ impl App {
                 self.save_ui();
                 Task::none()
             }
+            // The shell takes these before they reach an `App`.
+            Message::Askpass(_) => Task::none(),
             Message::ServerMenu(_)
             | Message::PickServer(_)
             | Message::ServerRetry(_)

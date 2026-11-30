@@ -60,6 +60,8 @@ another server is a later addition.
   name with hints, the server command
   under 고급, auto-connect, 연결 테스트 (a throwaway client: the server version or why not). A change rebuilds that server's `App`
   (its sessions keep running on the server).
+- ssh's questions (key passphrase, password, unknown host key) of any server, a background one too,
+  open one at a time over the window with the server's name (`docs/ssh-askpass.md`).
 - Every other page shows the current server's data, as before (repos, accounts, profiles,
   widgets, the session list).
 

@@ -12,7 +12,9 @@ A connection runs a shell command line on the host with its stdin / stdout conne
 (`remote_install`: probe, install over stdin, restart). So every connection gets the server list,
 the check, 설치 and 업데이트 alike (`docs/remote-install.md`).
 
-- **SSH** (`ServerPref::Ssh`): `meninx_client::Ssh` (`ssh -T -o BatchMode=yes ... -- host cmd`;
+- **SSH** (`ServerPref::Ssh`): `meninx_client::Ssh` (`ssh -T -o ConnectTimeout=20 ... -- host cmd`; a key
+  passphrase, password or unknown host key is asked in the app through `SSH_ASKPASS`, `docs/ssh-askpass.md`;
+  `BatchMode=yes` only without the app's askpass broker;
   `MENINX_SSH_CONFIG` adds `-F`).
 - **Templates** (`ServerPref::Exec { via, host, command }`): `meninx_client::Exec`: `run` with
   `{host}` (the target) and `{command}` (the shell command line) replaced. The template must hand

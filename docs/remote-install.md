@@ -21,7 +21,7 @@ restart, POSIX `cksum`), `meninx-app/src/server_menu.rs` (the server dialog's ch
 - Installed to `~/.meninx/bin/meninx-server` (no root, no `PATH` change). The default SSH
   command (`meninx_client::transport::DEFAULT_REMOTE_COMMAND`, used when an entry has no server
   command) runs it through `sh`, else `meninx-server` on `PATH`.
-- Everything runs over the entry's own connection (`RemoteExec`, `docs/connections.md`; for SSH the same options, `BatchMode`;
+- Everything runs over the entry's own connection (`RemoteExec`, `docs/connections.md`; for SSH the same options and the app's questions, `docs/ssh-askpass.md`;
   `MENINX_SSH_CONFIG=<file>` adds `-F <file>`), as `sh -c '...'` so the login shell does not
   matter:
   - **probe**: `uname -sm`; the installed server's `--version` and `cksum` (POSIX, present
@@ -66,6 +66,8 @@ Probe, then a throwaway connection:
 | `ssh` failed (exit 255) | ssh's own message (host, refused, authentication) | — |
 
 An entry with its own server command is the user's: only the connection is checked.
+ssh's questions on the way (key passphrase, password, unknown host key) open their own dialog
+over this one (`docs/ssh-askpass.md`); a cancelled one ends the check as `ssh` failed.
 Install / update run the check again at the end.
 
 ## Not done

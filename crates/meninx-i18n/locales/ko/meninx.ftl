@@ -1398,3 +1398,16 @@ approval-browser-act = “{ $who }” 세션의 에이전트가 Meninx 브라우
 approval-browser-read = “{ $who }” 세션의 에이전트가 Meninx 브라우저에서 사이트 { $whom } 페이지를 읽으려고 해요(글, 콘솔, 스크린샷).
 approval-cap-browser-act = 브라우저에서 사이트 조작
 approval-cap-browser-read = 브라우저에서 사이트 읽기
+
+## SSH 질문 (askpass: docs/ssh-askpass.md)
+askpass-title-secret = SSH 로그인
+askpass-title-host-key = 처음 보는 호스트
+askpass-title-notice = SSH
+askpass-server = 서버: { $server }
+askpass-remember = Meninx를 닫을 때까지 기억
+askpass-remember-hint = 메모리에만 두고 디스크에는 저장하지 않아요.
+askpass-host-key-body = 이 호스트의 키를 아직 몰라요. 지문이 서버의 것이 맞을 때만 연결하세요(모르면 서버 관리자에게 물어보세요). 연결하면 known_hosts에 기억돼요.
+askpass-fingerprint = 지문
+askpass-more = 질문 { $count }개가 더 기다리고 있어요.
+askpass-ok = 확인
+askpass-connect = 연결
