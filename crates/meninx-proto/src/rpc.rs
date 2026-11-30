@@ -247,6 +247,22 @@ pub struct UserTerm {
     pub state: SessionState,
     /// End offset of its output (to attach).
     pub end: u64,
+    /// Runs elevated (opened with `uterm.open`'s `admin`).
+    #[serde(default)]
+    pub admin: bool,
+}
+
+/// Whether a shell can be opened elevated (`uterm.open`'s `admin`; Windows only).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Elevation {
+    /// Not for this shell or OS (or an older server).
+    #[default]
+    Unsupported,
+    /// Possible once gsudo is installed or Windows' sudo is on in inline mode.
+    NeedsSetup,
+    /// gsudo, or Windows' sudo in inline mode, is ready.
+    Available,
 }
 
 /// A shell a user terminal can run (`uterm.shells`).
@@ -258,6 +274,9 @@ pub struct ShellInfo {
     pub name: String,
     /// Its program (server path).
     pub path: String,
+    /// Whether it can be opened as administrator.
+    #[serde(default)]
+    pub admin: Elevation,
 }
 
 /// A TCP port listening in a terminal's process tree (`uterm.ports`).
@@ -726,6 +745,10 @@ pub enum Request {
         /// 공용 terminals (empty `session`): the folder to start in (server path; `None` =
         /// the home folder).
         cwd: Option<String>,
+        /// Run elevated (Windows: through gsudo or Windows' sudo in inline mode, which asks
+        /// UAC; refused when the shell's `ShellInfo::admin` is not `Available`).
+        #[serde(default)]
+        admin: bool,
     },
     /// Runnable scripts of `repo`'s worktree (Desk's `scripts:list`): one group per file that
     /// names tasks (package.json, Makefile, ...) or per build tool with well-known commands.

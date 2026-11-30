@@ -73,6 +73,7 @@ pub fn proto_error(e: &ProtoError) -> String {
         "session-not-found" => tr::err_session_not_found(&a("id")),
         "session-preparing" => tr::err_session_preparing(),
         "uterm-no-shell" => tr::err_uterm_no_shell(),
+        "uterm-admin-unavailable" => tr::err_uterm_admin_unavailable(&a("shell")),
         "uterm-not-found" => tr::err_uterm_not_found(&a("id")),
         "invalid-session-id" => tr::err_invalid_session_id(&a("id")),
         "not-a-git-repo" => tr::err_not_a_git_repo(&a("path"), &a("detail")),

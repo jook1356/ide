@@ -4,14 +4,15 @@
 //! the agent's terminal, keyed by the terminal's id (`<session>:t<n>`). They show in 열린
 //! 항목's Terminal group and in the detail pane; the server keeps them while it runs.
 
-use iced::widget::{Column, button, column, container, row, space, text, text_input};
+use iced::widget::{Column, button, column, container, hover, row, space, text, text_input};
 use iced::{Alignment, Color, Element, Fill, Task, Widget as _};
-use meninx_client::{PortInfo, ProtoError, SessionState, ShellInfo, TermChunk, UserTerm};
+use meninx_client::{Elevation, PortInfo, ProtoError, SessionState, ShellInfo, TermChunk, UserTerm};
 use meninx_term::{TermModel, TerminalView};
 
 use crate::app::{App, Live, Message};
 use crate::detail::ItemKey;
 use crate::i18n::{self, tr};
+use crate::icons::Icon;
 use crate::style;
 use crate::view::tip;
 
@@ -29,8 +30,8 @@ pub struct UTermView {
 pub enum UTermMsg {
     Loaded(String, Result<Vec<UserTerm>, ProtoError>),
     /// "+ 새로 열기" → a terminal of `shell` (`None` = the default) in the picked folder, for
-    /// session `.0` or 공용 (the switch, or Alt held).
-    Open(String, Option<String>),
+    /// session `.0` or 공용 (the switch, or Alt held); `.2`: as administrator (the row's 🛡).
+    Open(String, Option<String>, bool),
     /// The shells of the server, and the default one (☆, `ui.json`).
     Shells(Result<Vec<ShellInfo>, ProtoError>),
     SetDefaultShell(String),
@@ -213,7 +214,7 @@ impl App {
                 tracing::debug!("uterm.list: {e}");
                 Task::none()
             }
-            UTermMsg::Open(sid, shell) => {
+            UTermMsg::Open(sid, shell, admin) => {
                 // The detail area is the folder's; the terminal is the shown session's.
                 let sid = if sid.is_empty() { sid } else { self.term_session(&sid) };
                 self.new_menu = false;
@@ -225,6 +226,7 @@ impl App {
                 let shell = shell.or_else(|| self.ui.default_shell.clone());
                 let mut o = meninx_client::UTermOpen {
                     shell,
+                    admin,
                     ..Default::default()
                 };
                 if global {
@@ -424,19 +426,30 @@ impl App {
                 .style(style::secondary)
                 .on_press(Message::UTerm(UTermMsg::Rerun(t.info.id.clone())))
         };
+        let mut head = row![
+            text(t.info.title.clone())
+                .size(13)
+                .font(style::bold())
+                .wrapping(text::Wrapping::None)
+                .ellipsis(text::Ellipsis::End),
+        ];
+        if t.info.admin {
+            head = head.push(
+                row![
+                    crate::icons::icon(Icon::Shield, 12.0, style::AMBER),
+                    text(tr::uterm_admin()).size(11).color(style::AMBER),
+                ]
+                .spacing(3)
+                .align_y(Alignment::Center)
+                .boxed(),
+            );
+        }
         row![
             dot(t.info.state),
             column![
-                row![
-                    text(t.info.title.clone())
-                        .size(13)
-                        .font(style::bold())
-                        .wrapping(text::Wrapping::None)
-                        .ellipsis(text::Ellipsis::End),
-                    text(status).size(11).color(style::DIM),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
+                head.push(text(status).size(11).color(style::DIM).boxed())
+                    .spacing(8)
+                    .align_y(Alignment::Center),
                 text(t.info.cwd.clone())
                     .size(11)
                     .color(style::DIM)
@@ -555,8 +568,39 @@ impl App {
                             .spacing(8)
                             .align_y(Alignment::Center)
                             .boxed(),
-                            Message::UTerm(UTermMsg::Open(sid.to_owned(), Some(s.id.clone()))),
+                            Message::UTerm(UTermMsg::Open(sid.to_owned(), Some(s.id.clone()), false)),
                         );
+                        // 관리자: a shield over the row's right end while it is hovered (ready:
+                        // opens it elevated; needs setup: greyed, the tooltip says how).
+                        let open = match s.admin {
+                            Elevation::Unsupported => open,
+                            e => {
+                                let ready = e == Elevation::Available;
+                                let shield = tip(
+                                    button(crate::icons::icon(
+                                        Icon::Shield,
+                                        14.0,
+                                        if ready { style::AMBER } else { style::FAINT },
+                                    ))
+                                    .padding([3, 6])
+                                    .style(style::icon)
+                                    .on_press_maybe(ready.then(|| {
+                                        Message::UTerm(UTermMsg::Open(sid.to_owned(), Some(s.id.clone()), true))
+                                    }))
+                                    .boxed(),
+                                    if ready { tr::uterm_open_admin() } else { tr::uterm_admin_setup() },
+                                );
+                                hover(
+                                    open,
+                                    container(shield)
+                                        .width(Fill)
+                                        .height(Fill)
+                                        .align_x(Alignment::End)
+                                        .align_y(Alignment::Center),
+                                )
+                                .boxed()
+                            }
+                        };
                         let star = tip(
                             button(
                                 text(if is_default { "★" } else { "☆" })
@@ -584,7 +628,7 @@ impl App {
                 None => {
                     col = col.push(row_btn(
                         text(tr::uterm_new_title()).size(13).boxed(),
-                        Message::UTerm(UTermMsg::Open(sid.to_owned(), None)),
+                        Message::UTerm(UTermMsg::Open(sid.to_owned(), None, false)),
                     ));
                 }
             }
