@@ -38,7 +38,7 @@ use crate::app::{ALL_CONFIGURATIONS, App, Conn, McpField, Message, Modal, RunSta
 use crate::detail::{DetailMsg, FileBar, Item, ItemKey, SideTab};
 use crate::list_edit::{ListEditMsg, ListKind};
 use crate::session_sort::SortKey;
-use crate::ui_state::{CloseAction, LOGIN_GROUP, Page, ServerPref};
+use crate::ui_state::{CloseAction, LOCAL_SERVER, LOGIN_GROUP, Page};
 use meninx_client::{AccountState, SessionKind};
 
 /// Changes / History tab action steps (`script_changes.rs`).
@@ -224,17 +224,28 @@ enum Step {
     /// The remembered daemon exited and its pid file is gone.
     WaitDaemonGone(u64),
     Retry,
-    /// Settings page: choose SSH with this host (`None` = local); does not apply.
-    SettingsServer(Option<&'static str>),
+    /// Settings page: start adding a server with this host; does not save.
+    SettingsServer(&'static str, &'static str),
+    /// The server dialog's check ended as `failed` / `missing` / `differs` / `ok`.
+    WaitServerTest(&'static str, u64),
+    /// Press the server dialog's 설치 / 업데이트 unless it would restart the daemon (an
+    /// incompatible server: its sessions would stop; a host's own Meninx may run them).
+    InstallIfSafe,
+    /// The server menu shows this server connected.
+    WaitServerUp(&'static str, u64),
+    /// Run a command on the `MENINX_APP_TEST_REMOTE` server (through its connection), not waited for.
+    RemoteShell(&'static str),
     ApplyServer,
-    ConfirmSwitch,
-    /// `ui.json` stores SSH (`true`) or local.
-    ExpectSavedServer(bool),
+    /// Show this server (through the shell, like the title bar's menu).
+    ShowServer(&'static str),
+    /// The shown server is this one (`current_server`, shared by every server's `App`).
+    ExpectShown(&'static str),
+    /// Wait until the server menu shows this server not connected (lost or off).
+    WaitServerDown(&'static str, u64),
+    /// `ui.json` lists this many SSH servers.
+    ExpectSavedServers(usize),
     /// The footer names this server.
     ExpectFooter(&'static str),
-    ExpectNotConnected,
-    /// No `meninx-server` child of this app (SSH selected: nothing local is started).
-    ExpectNoServerChild,
     /// Like clicking the window's close button.
     CloseWindow,
     ExpectCloseDialog,
@@ -382,6 +393,8 @@ enum Step {
 
 /// SSH host that never resolves (`.invalid` is reserved).
 const UNREACHABLE: &str = "meninx-test@unreachable.invalid";
+/// Its id in the server list (`ui_state::new_server_id`).
+const UNREACHABLE_ID: &str = "meninx-test-unreachable-invalid";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Repo {
@@ -412,7 +425,6 @@ pub struct Script {
     luma: HashMap<String, f32>,
     daemon_pid: Option<u32>,
     probe: Probe,
-    children: Option<std::sync::mpsc::Receiver<String>>,
     finished: bool,
     /// Index of the phase 2 session in `ids`.
     p2: Option<usize>,
@@ -498,6 +510,8 @@ impl Script {
         // `MENINX_APP_SCRIPT_ONLY=newrepos`: startup, the new-session dialog checks with many repos
         // and the server stop.
         let only_new_repos = only == "newrepos";
+        // `MENINX_APP_SCRIPT_ONLY=servers`: startup, the server list checks and the server stop.
+        let only_servers = only == "servers";
         log(&format!(
             "script {mode:?}: data dir {}, repo {}, evidence {}, claude {claude}",
             data.display(),
@@ -506,7 +520,9 @@ impl Script {
         ));
         Some(Script {
             steps: {
-                let mut s = if only_new_repos {
+                let mut s = if only_servers {
+                    steps_servers_only()
+                } else if only_new_repos {
                     new_repos_steps::steps_only()
                 } else if only_preview {
                     preview_steps::steps_only()
@@ -521,7 +537,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos {
+                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -546,7 +562,6 @@ impl Script {
             luma: HashMap::new(),
             daemon_pid: None,
             probe: Probe::default(),
-            children: None,
             finished: false,
             p2: None,
             repo2,
@@ -1058,34 +1073,9 @@ fn steps(claude: bool) -> Vec<Step> {
         GoPage(Page::Work),
         Wait(500),
         Shot("21_new_server"),
-        Log("--- server setting: SSH to an unreachable host (no local server is started)"),
-        App(Message::Page(Page::Settings)),
-        SettingsServer(Some(UNREACHABLE)),
-        Wait(300),
-        Shot("22_settings_ssh"),
-        Pause("settings_ssh"),
-        ApplyServer,
-        Wait(300),
-        Shot("23_switch_server_confirm"),
-        ConfirmSwitch,
-        ExpectSavedServer(true),
-        ExpectFooter("ssh meninx-test@unreachable.invalid"),
-        WaitDisconnected(5000),
-        Wait(6000),
-        ExpectNoServerChild,
-        ExpectNotConnected,
-        Shot("24_ssh_unreachable"),
-        Pause("ssh_unreachable"),
-        ExpectPage(Page::Settings),
-        ExpectServerTooltip("Server: ssh meninx-test@unreachable.invalid"),
-        Log("--- back to the local server (the local daemon kept running)"),
-        GoPage(Page::Settings),
-        SettingsServer(None),
-        ApplyServer,
-        ConfirmSwitch,
-        ExpectSavedServer(false),
-        WaitReady(30_000),
-        ExpectFooter("Local"),
+    ]);
+    s.extend(server_list_steps());
+    s.extend([
         Log("--- close the window while a session runs: dialog, stop everything"),
         Start(0),
         WaitRunning(0, 15_000),
@@ -1100,6 +1090,136 @@ fn steps(claude: bool) -> Vec<Step> {
         // The app exits once the server confirmed the shutdown (DONE is logged on exit).
         Wait(60_000),
         Log("FAIL the app did not exit after the close dialog"),
+        Exit,
+    ]);
+    s
+}
+
+/// The server list (`docs/multi-server.md`): add an unreachable SSH server, see it down in the
+/// menu, show it and Local again, remove it.
+fn server_list_steps() -> Vec<Step> {
+    use Step::*;
+    vec![
+        Log("--- server list: an SSH server on an unreachable host (Local stays connected)"),
+        App(Message::Page(Page::Settings)),
+        SettingsServer("ssh", UNREACHABLE),
+        Wait(300),
+        Shot("22_settings_ssh"),
+        Pause("settings_ssh"),
+        App(Message::ServerTest),
+        WaitServerTest("failed", 30_000),
+        Shot("22b_server_test"),
+        ApplyServer,
+        ExpectSavedServers(1),
+        WaitServerDown(UNREACHABLE_ID, 15_000),
+        ExpectFooter("Local"),
+        App(Message::ServerMenu(true)),
+        Wait(300),
+        Shot("23_server_menu"),
+        Log("--- show the unreachable server, then Local again (its daemon kept running)"),
+        ShowServer(UNREACHABLE_ID),
+        Wait(1500),
+        ExpectShown(UNREACHABLE_ID),
+        Shot("24_ssh_unreachable"),
+        Pause("ssh_unreachable"),
+        ExpectPage(Page::Settings),
+        ShowServer(LOCAL_SERVER),
+        Wait(500),
+        ExpectShown(LOCAL_SERVER),
+        WaitReady(30_000),
+        App(Message::ServerRemove(UNREACHABLE_ID.into())),
+        ExpectSavedServers(0),
+        ExpectFooter("Local"),
+    ]
+}
+
+/// Installing the server on a real remote server (`docs/remote-install.md`, `docs/connections.md`;
+/// `MENINX_APP_TEST_REMOTE=<connection>:<target>`, e.g. `wsl:Ubuntu`, or `ssh:<host>` with
+/// `MENINX_SSH_CONFIG` for its key): nothing there -> install -> connected and shown; another
+/// build -> update; then the entry, the daemon and `~/.meninx` are removed again.
+/// `MENINX_APP_TEST_REMOTE=<connection>:<target>` (e.g. `wsl:Ubuntu`, `ssh:meninx-wsl`).
+fn test_remote() -> Option<(&'static str, &'static str)> {
+    let v = std::env::var("MENINX_APP_TEST_REMOTE").ok()?;
+    let (via, host) = v.split_once(':')?;
+    (!via.is_empty() && !host.is_empty()).then(|| -> (&'static str, &'static str) {
+        (Box::leak(via.to_owned().into_boxed_str()), Box::leak(host.to_owned().into_boxed_str()))
+    })
+}
+
+fn remote_install_steps(via: &'static str, host: &'static str) -> Vec<Step> {
+    use Step::*;
+    let id: &'static str = Box::leak(crate::ui_state::new_server_id(host, &[]).into_boxed_str());
+    // `MENINX_APP_TEST_REMOTE_WINDOWS=1`: a Windows host (OpenSSH, cmd.exe). Its daemon and data
+    // are left for a person to look at (the host's own Meninx may share them).
+    let windows = std::env::var("MENINX_APP_TEST_REMOTE_WINDOWS").is_ok_and(|v| v == "1");
+    let (reset, other_build, cleanup) = if windows {
+        (
+            r#"powershell -NoProfile -Command "Remove-Item -Recurse -Force (Join-Path $env:USERPROFILE '.meninx') -ErrorAction SilentlyContinue""#,
+            r#"powershell -NoProfile -Command "$b = Join-Path $env:USERPROFILE '.meninx\bin\meninx-server.exe'; Copy-Item $b ($b + '.tmp'); Add-Content -Path ($b + '.tmp') -Value x -NoNewline; Move-Item $b ($b + '.test.old') -Force; Move-Item ($b + '.tmp') $b -Force""#,
+            "ver",
+        )
+    } else {
+        (
+            "rm -rf ~/.meninx",
+            "b=~/.meninx/bin/meninx-server; cp $b $b.tmp && printf x >> $b.tmp && mv -f $b.tmp $b",
+            "p=${XDG_DATA_HOME:-$HOME/.local/share}/meninx; [ -f $p/meninx-server.pid ] && kill $(cat $p/meninx-server.pid); sleep 1; rm -rf ~/.meninx $p",
+        )
+    };
+    vec![
+        Log("--- remote install (MENINX_APP_TEST_REMOTE)"),
+        RemoteShell(reset),
+        Wait(3000),
+        App(Message::Page(Page::Settings)),
+        SettingsServer(via, host),
+        App(Message::ServerTest),
+        WaitServerTest("missing", 60_000),
+        Shot("30_remote_missing"),
+        InstallIfSafe,
+        WaitServerTest("ok", 300_000),
+        Shot("31_remote_installed"),
+        ApplyServer,
+        WaitServerUp(id, 60_000),
+        ShowServer(id),
+        Wait(2000),
+        ExpectShown(id),
+        Shot("32_remote_shown"),
+        ShowServer(LOCAL_SERVER),
+        Wait(500),
+        Log("--- another build installed: update"),
+        RemoteShell(other_build),
+        Wait(3000),
+        App(Message::ServerEdit(Some(id.into()))),
+        App(Message::ServerTest),
+        WaitServerTest("differs", 60_000),
+        Shot("33_remote_differs"),
+        InstallIfSafe,
+        WaitServerTest("ok", 300_000),
+        App(Message::ServerEdit(None)),
+        App(Message::ServerRemove(id.into())),
+        RemoteShell(cleanup),
+        Wait(3000),
+    ]
+}
+
+/// Startup, the server list and the server stop (`MENINX_APP_SCRIPT_ONLY=servers`).
+fn steps_servers_only() -> Vec<Step> {
+    use Step::*;
+    let mut s = vec![
+        Log("--- startup (server list only)"),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+        WaitReady(30_000),
+        MarkDaemon,
+    ];
+    s.extend(server_list_steps());
+    if let Some((via, host)) = test_remote() {
+        s.extend(remote_install_steps(via, host));
+    }
+    s.extend([
+        GoPage(Page::Settings),
+        AskStopServer,
+        ConfirmStopServer,
+        WaitDisconnected(15_000),
+        WaitDaemonGone(10_000),
         Exit,
     ]);
     s
@@ -3803,66 +3923,103 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                     next = false;
                 }
             }
-            Step::SettingsServer(host) => {
-                tasks.push(app.update(Message::SettingsServerSsh(host.is_some())));
-                if let Some(h) = host {
-                    tasks.push(app.update(Message::SettingsSshHost(h.into())));
-                }
+            Step::SettingsServer(via, host) => {
+                tasks.push(app.update(Message::ServerEdit(Some(String::new()))));
+                tasks.push(app.update(Message::ServerFormVia(via.into())));
+                tasks.push(app.update(Message::SettingsSshHost(host.into())));
             }
             Step::ApplyServer => tasks.push(app.update(Message::SettingsApplyServer)),
-            Step::ConfirmSwitch => {
-                let ok = matches!(app.modal, Some(Modal::SwitchServer(_)));
-                sc.check(ok, "switch-server confirm shown");
-                tasks.push(app.update(Message::SwitchServerConfirm));
+            Step::WaitServerTest(kind, ms) => {
+                use crate::server_menu::ServerTest as T;
+                let test = match &app.modal {
+                    Some(Modal::Server(f)) => Some(f.test.clone()),
+                    _ => None,
+                };
+                let now = match &test {
+                    Some(T::Failed(_)) => "failed",
+                    Some(T::Missing { .. }) => "missing",
+                    Some(T::Differs { .. }) => "differs",
+                    Some(T::Ok(_)) => "ok",
+                    _ => "",
+                };
+                if now == kind {
+                    sc.check(true, &format!("server check {test:?}"));
+                } else if !now.is_empty() || timeout(ms) {
+                    sc.check(false, &format!("server check {test:?}, expected {kind}"));
+                } else {
+                    next = false;
+                }
             }
-            Step::ExpectSavedServer(ssh) => {
-                let saved = crate::ui_state::UiState::load(&app.data_dir).server;
-                let ok = matches!(saved, ServerPref::Ssh { .. }) == ssh;
-                sc.check(ok, &format!("ui.json server {saved:?}"));
+            Step::InstallIfSafe => {
+                use crate::server_menu::ServerTest as T;
+                let test = match &app.modal {
+                    Some(Modal::Server(f)) => Some(f.test.clone()),
+                    _ => None,
+                };
+                match test {
+                    Some(T::Missing { .. } | T::Differs { incompatible: false, .. }) => {
+                        tasks.push(app.update(Message::ServerInstall));
+                    }
+                    t => sc.check(false, &format!("not installing (would restart or nothing to do): {t:?}")),
+                }
+            }
+            Step::WaitServerUp(id, ms) => {
+                let state = app.servers_brief.iter().find(|b| b.id == id).map(|b| b.state);
+                if state == Some(crate::shell::LinkState::Connected) {
+                    sc.check(true, &format!("server {id} connected"));
+                } else if timeout(ms) {
+                    sc.check(false, &format!("server {id} state {state:?}"));
+                } else {
+                    next = false;
+                }
+            }
+            Step::RemoteShell(cmd) => {
+                log(&format!("remote: {cmd}"));
+                let remote = test_remote().map(|(via, host)| {
+                    let pref = if via == crate::connections::SSH {
+                        crate::ui_state::ServerPref::Ssh { host: host.into(), command: String::new() }
+                    } else {
+                        crate::ui_state::ServerPref::Exec { via: via.into(), host: host.into(), command: String::new() }
+                    };
+                    crate::connections::remote_for(&pref)
+                });
+                match remote {
+                    Some(Ok(r)) => {
+                        use meninx_client::RemoteExec as _;
+                        let (program, args) = r.argv(cmd);
+                        std::thread::spawn(move || {
+                            let _ = command(&program.to_string_lossy()).args(args).output();
+                        });
+                    }
+                    other => sc.check(false, &format!("no test remote: {other:?}")),
+                }
+            }
+            Step::ShowServer(id) => tasks.push(Task::done(Message::PickServer(id.into()))),
+            Step::ExpectShown(id) => {
+                let shown = &app.ui.current_server;
+                sc.check(shown == id, &format!("shown server {shown:?}"));
+            }
+            Step::WaitServerDown(id, ms) => {
+                let state = app.servers_brief.iter().find(|b| b.id == id).map(|b| b.state);
+                let down = matches!(
+                    state,
+                    Some(crate::shell::LinkState::Lost | crate::shell::LinkState::Off)
+                );
+                if down {
+                    sc.check(true, &format!("server {id} not connected ({state:?})"));
+                } else if timeout(ms) {
+                    sc.check(false, &format!("server {id} state {state:?}"));
+                } else {
+                    next = false;
+                }
+            }
+            Step::ExpectSavedServers(n) => {
+                let saved = crate::ui_state::UiState::load(&app.data_dir).servers;
+                sc.check(saved.len() == n, &format!("ui.json servers {saved:?}"));
             }
             Step::ExpectFooter(needle) => {
                 let l = app.server_label();
                 sc.check(l.contains(needle), &format!("footer server label {l:?}"));
-            }
-            Step::ExpectNotConnected => {
-                sc.check(
-                    !app.conn.is_connected() && app.sessions.is_empty(),
-                    &format!("not connected, no sessions listed: {:?}", app.conn),
-                );
-            }
-            Step::ExpectNoServerChild => {
-                let rx = sc.children.get_or_insert_with(|| {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let me = std::process::id();
-                    std::thread::spawn(move || {
-                        let q = format!(
-                            "Get-CimInstance Win32_Process -Filter \"ParentProcessId={me}\" | \
-                             ForEach-Object {{ $_.Name }}"
-                        );
-                        let out = command("powershell")
-                            .args(["-NoProfile", "-Command", &q])
-                            .output()
-                            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                            .unwrap_or_default();
-                        let _ = tx.send(out);
-                    });
-                    rx
-                });
-                match rx.try_recv() {
-                    Ok(out) => {
-                        sc.children = None;
-                        let names: Vec<&str> = out.split_whitespace().collect();
-                        log(&format!("child processes of the app: {names:?}"));
-                        sc.check(
-                            !names
-                                .iter()
-                                .any(|n| n.eq_ignore_ascii_case("meninx-server.exe")),
-                            "no local meninx-server started while SSH is selected",
-                        );
-                    }
-                    Err(_) if timeout(30_000) => sc.check(false, "child probe timed out"),
-                    Err(_) => next = false,
-                }
             }
             Step::CloseWindow => tasks.push(app.update(Message::CloseRequested)),
             Step::ExpectCloseDialog => {

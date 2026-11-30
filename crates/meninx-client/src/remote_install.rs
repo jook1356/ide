@@ -1,0 +1,437 @@
+//! Check and install `meninx-server` on a remote server (`docs/remote-install.md`), over any
+//! connection that execs ([`RemoteExec`]: SSH, Tailscale SSH, WSL, Docker, ...). Linux hosts get
+//! the app's static Linux builds in `~/.meninx/bin/meninx-server`
+//! ([`crate::transport::DEFAULT_REMOTE_COMMAND`] runs it); Windows hosts (OpenSSH) the app's own
+//! `meninx-server.exe` in `%USERPROFILE%\.meninx\bin` ([`WINDOWS_SERVER_COMMAND`] runs it).
+//! Everything goes through the connection itself.
+
+use std::process::Stdio;
+use std::time::Duration;
+
+use sha2::Digest as _;
+use tokio::io::AsyncWriteExt as _;
+
+use crate::transport::RemoteExec;
+
+/// The server command of a Windows host (OpenSSH runs it with `cmd.exe`).
+pub const WINDOWS_SERVER_COMMAND: &str = r"%USERPROFILE%\.meninx\bin\meninx-server.exe --stdio";
+
+/// What [`probe`] found on the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    /// `linux-x86_64`, `linux-aarch64`, `windows-x86_64`, `windows-aarch64`, or `uname -sm`
+    /// lowercased and joined with `-` for systems without a build (e.g. `darwin-aarch64`).
+    pub platform: String,
+    /// The server Meninx installed there, if one is.
+    pub installed: Option<Installed>,
+}
+
+impl Probe {
+    pub fn windows(&self) -> bool {
+        is_windows(&self.platform)
+    }
+}
+
+/// `platform` (of a [`Probe`]) is a Windows host.
+pub fn is_windows(platform: &str) -> bool {
+    platform.starts_with("windows-")
+}
+
+/// An installed server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    /// Its `--version` line (`meninx-server 0.1.0`).
+    pub version: String,
+    pub fingerprint: Fingerprint,
+}
+
+/// What identifies the installed file: POSIX `cksum` (CRC, size) on Linux, SHA-256 (hex, as
+/// `Get-FileHash` prints it) on Windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fingerprint {
+    Cksum(u32, u64),
+    Sha256(String),
+}
+
+impl Fingerprint {
+    /// `bytes` (a build of the app) is this file.
+    pub fn matches(&self, bytes: &[u8]) -> bool {
+        match self {
+            Fingerprint::Cksum(crc, size) => cksum(bytes) == (*crc, *size),
+            Fingerprint::Sha256(hex) => {
+                let sum = sha2::Sha256::digest(bytes);
+                let mine: String = sum.iter().map(|b| format!("{b:02X}")).collect();
+                mine.eq_ignore_ascii_case(hex)
+            }
+        }
+    }
+}
+
+/// Why a remote command failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The connection itself failed (`ssh`'s exit 255: host unknown, refused, authentication,
+    /// ...): its message.
+    Connection(String),
+    /// The command ran and failed (exit code, stderr).
+    Remote(i32, String),
+    /// No answer in time.
+    Timeout,
+    /// The connection's program (`ssh`, `tailscale`, `wsl.exe`, ...) could not be started.
+    Spawn(String),
+    /// The output was not understood.
+    Output(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Connection(m) => write!(f, "{m}"),
+            Failure::Remote(code, m) if m.is_empty() => write!(f, "exit {code}"),
+            Failure::Remote(code, m) => write!(f, "{m} (exit {code})"),
+            Failure::Timeout => write!(f, "timeout"),
+            Failure::Spawn(m) => write!(f, "{m}"),
+            Failure::Output(m) => write!(f, "unexpected output: {m}"),
+        }
+    }
+}
+
+// ------------------------------------------------------------------ POSIX hosts
+
+const PROBE: &str = "sh -c 'uname -sm; b=\"$HOME/.meninx/bin/meninx-server\"; \
+                     if [ -x \"$b\" ]; then \"$b\" --version; cksum < \"$b\"; else echo none; fi'";
+
+const INSTALL: &str = "sh -c 'set -e; d=\"$HOME/.meninx/bin\"; mkdir -p \"$d\"; \
+                       cat > \"$d/meninx-server.new\"; chmod 755 \"$d/meninx-server.new\"; \
+                       mv -f \"$d/meninx-server.new\" \"$d/meninx-server\"; \"$d/meninx-server\" --version'";
+
+/// Ends the running daemon (its pid file in the default data dir), so the next connection
+/// starts the installed server. Its sessions stop.
+const RESTART: &str = "sh -c 'p=\"${XDG_DATA_HOME:-$HOME/.local/share}/meninx/meninx-server.pid\"; \
+                       if [ -f \"$p\" ]; then kill \"$(cat \"$p\")\" 2>/dev/null || true; fi'";
+
+// ------------------------------------------------------------------ Windows hosts
+// PowerShell scripts, sent as `-EncodedCommand` so neither `cmd.exe` nor a PowerShell login
+// shell touches their quotes.
+
+const PROBE_WIN: &str = r"$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+'windows ' + $env:PROCESSOR_ARCHITECTURE
+$b = Join-Path $env:USERPROFILE '.meninx\bin\meninx-server.exe'
+if (Test-Path -LiteralPath $b) { & $b --version; (Get-FileHash -Algorithm SHA256 -LiteralPath $b).Hash } else { 'none' }";
+
+/// Receives the build as base64 lines into `%TEMP%\meninx-server.b64` (`cmd.exe`'s `findstr`:
+/// PowerShell, given a large stdin over Windows OpenSSH, never sees its end; seen 2026-11-30
+/// with 64 KiB already, while a native program took 1 MiB in a second).
+const RECEIVE_WIN: &str = r#"findstr "^" > "%TEMP%\meninx-server.b64""#;
+
+/// Decodes the received build to `meninx-server.exe.new`, renames the old file aside (a running
+/// exe cannot be replaced, only renamed; old copies go once unused), `--version`.
+const INSTALL_WIN: &str = r"$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$d = Join-Path $env:USERPROFILE '.meninx\bin'
+New-Item -ItemType Directory -Force -Path $d | Out-Null
+$b = Join-Path $d 'meninx-server.exe'
+$n = $b + '.' + [DateTime]::Now.Ticks + '.new'
+$t = Join-Path $env:TEMP 'meninx-server.b64'
+[IO.File]::WriteAllBytes($n, [Convert]::FromBase64String([IO.File]::ReadAllText($t)))
+Remove-Item -LiteralPath $t -Force
+if (Test-Path -LiteralPath $b) { Move-Item -LiteralPath $b -Destination ($b + '.' + [DateTime]::Now.Ticks + '.old') -Force }
+Move-Item -LiteralPath $n -Destination $b -Force
+Get-ChildItem -LiteralPath $d -Filter 'meninx-server.exe.*.old' | ForEach-Object { try { Remove-Item -LiteralPath $_.FullName -Force } catch {} }
+& $b --version";
+
+/// Ends the running daemon (`%APPDATA%\meninx\meninx\data\meninx-server.pid`).
+const RESTART_WIN: &str = r"$p = Join-Path $env:APPDATA 'meninx\meninx\data\meninx-server.pid'
+if (Test-Path -LiteralPath $p) { Stop-Process -Id ([int](Get-Content -LiteralPath $p -Raw)) -Force -ErrorAction SilentlyContinue }";
+
+/// `powershell -EncodedCommand` for `script` (base64 of its UTF-16LE text).
+fn powershell(script: &str) -> String {
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    format!("powershell -NoProfile -NonInteractive -EncodedCommand {}", base64(&bytes))
+}
+
+fn base64(data: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            s.push(if i <= c.len() { A[((n >> shift) & 63) as usize] as char } else { '=' });
+        }
+    }
+    s
+}
+
+// ------------------------------------------------------------------ steps
+
+/// The platform, and the installed server if any: the POSIX probe, else (no `sh`, or a
+/// MinGW / MSYS / Cygwin `sh` on Windows) the Windows one.
+pub async fn probe(remote: &impl RemoteExec) -> Result<Probe, Failure> {
+    let first_err = match run(remote, PROBE, None, Duration::from_secs(30)).await {
+        Ok(out) => match parse_probe(&out) {
+            Ok(p) if !["mingw", "msys", "cygwin"].iter().any(|w| p.platform.starts_with(w)) => {
+                return Ok(p);
+            }
+            Ok(_) => None,
+            Err(e) => Some(e),
+        },
+        Err(e @ (Failure::Remote(..) | Failure::Output(_))) => Some(e),
+        Err(e) => return Err(e),
+    };
+    match run(remote, &powershell(PROBE_WIN), None, Duration::from_secs(30)).await {
+        Ok(out) => parse_probe_windows(&out),
+        // Neither: the POSIX answer says more.
+        Err(e) => Err(first_err.unwrap_or(e)),
+    }
+}
+
+/// Copy `binary` (the build for `platform`) to the host's install folder (replacing one there;
+/// a running daemon keeps its old file) -> the new server's `--version` line.
+pub async fn install(remote: &impl RemoteExec, platform: &str, binary: Vec<u8>) -> Result<String, Failure> {
+    let out = if is_windows(platform) {
+        // Base64 in lines (`findstr` reads lines; `FromBase64String` skips the line breaks).
+        let text = base64(&binary);
+        let mut lines = String::with_capacity(text.len() + text.len() / 38);
+        for chunk in text.as_bytes().chunks(76) {
+            lines.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+            lines.push_str("\r\n");
+        }
+        run(remote, RECEIVE_WIN, Some(lines.into_bytes()), Duration::from_secs(600)).await?;
+        run(remote, &powershell(INSTALL_WIN), None, Duration::from_secs(120)).await?
+    } else {
+        run(remote, INSTALL, Some(binary), Duration::from_secs(600)).await?
+    };
+    Ok(out.trim().to_owned())
+}
+
+/// End the running daemon (its pid file; its sessions stop).
+pub async fn restart(remote: &impl RemoteExec, platform: &str) -> Result<(), Failure> {
+    let script = if is_windows(platform) { powershell(RESTART_WIN) } else { RESTART.to_owned() };
+    run(remote, &script, None, Duration::from_secs(30)).await.map(drop)
+}
+
+fn parse_probe(out: &str) -> Result<Probe, Failure> {
+    let mut lines = out.lines().map(str::trim).filter(|l| !l.is_empty());
+    let uname = lines.next().ok_or_else(|| Failure::Output(out.into()))?;
+    let platform = platform(uname);
+    let installed = match lines.next() {
+        Some("none") | None => None,
+        Some(version) => {
+            let ck = lines.next().ok_or_else(|| Failure::Output(out.into()))?;
+            let mut it = ck.split_whitespace();
+            let crc = it.next().and_then(|v| v.parse().ok());
+            let size = it.next().and_then(|v| v.parse().ok());
+            let (Some(crc), Some(size)) = (crc, size) else {
+                return Err(Failure::Output(out.into()));
+            };
+            Some(Installed {
+                version: version.to_owned(),
+                fingerprint: Fingerprint::Cksum(crc, size),
+            })
+        }
+    };
+    Ok(Probe { platform, installed })
+}
+
+fn parse_probe_windows(out: &str) -> Result<Probe, Failure> {
+    // PowerShell may add its progress records (`#< CLIXML`, `<Objs ...>`).
+    let mut lines = out
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("#< CLIXML") && !l.starts_with("<Objs"));
+    let first = lines.next().ok_or_else(|| Failure::Output(out.into()))?;
+    let arch = first
+        .strip_prefix("windows ")
+        .ok_or_else(|| Failure::Output(out.into()))?;
+    let platform = match arch.to_ascii_uppercase().as_str() {
+        "AMD64" | "X64" => "windows-x86_64".to_owned(),
+        "ARM64" => "windows-aarch64".to_owned(),
+        other => format!("windows-{}", other.to_ascii_lowercase()),
+    };
+    let installed = match lines.next() {
+        Some("none") | None => None,
+        Some(version) => {
+            let hash = lines
+                .next()
+                .filter(|h| h.len() == 64)
+                .ok_or_else(|| Failure::Output(out.into()))?;
+            Some(Installed {
+                version: version.to_owned(),
+                fingerprint: Fingerprint::Sha256(hash.to_owned()),
+            })
+        }
+    };
+    Ok(Probe { platform, installed })
+}
+
+/// `uname -sm` -> the name of the app's bundled build folder.
+fn platform(uname: &str) -> String {
+    let mut it = uname.split_whitespace();
+    let os = it.next().unwrap_or_default().to_ascii_lowercase();
+    let arch = match it.next().unwrap_or_default() {
+        "x86_64" | "amd64" => "x86_64".to_owned(),
+        "aarch64" | "arm64" => "aarch64".to_owned(),
+        other => other.to_ascii_lowercase(),
+    };
+    format!("{os}-{arch}")
+}
+
+/// Run `remote` on the host with `input` on its stdin -> its stdout.
+async fn run(target: &impl RemoteExec, remote: &str, input: Option<Vec<u8>>, limit: Duration) -> Result<String, Failure> {
+    let (program, args) = target.argv(remote);
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().map_err(|e| Failure::Spawn(e.to_string()))?;
+    let feed = match (input, child.stdin.take()) {
+        (Some(bytes), Some(mut stdin)) => Some(tokio::spawn(async move {
+            let r = stdin.write_all(&bytes).await;
+            drop(stdin);
+            r
+        })),
+        _ => None,
+    };
+    let out = tokio::time::timeout(limit, child.wait_with_output())
+        .await
+        .map_err(|_| Failure::Timeout)?
+        .map_err(|e| Failure::Spawn(e.to_string()))?;
+    if let Some(f) = feed {
+        let _ = f.await;
+    }
+    let stderr = clean_stderr(&String::from_utf8_lossy(&out.stderr));
+    match out.status.code() {
+        Some(0) => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+        Some(255) => Err(Failure::Connection(if stderr.is_empty() { "connection failed".into() } else { stderr })),
+        Some(code) => Err(Failure::Remote(code, stderr)),
+        None => Err(Failure::Remote(-1, stderr)),
+    }
+}
+
+/// A command's stderr for messages: PowerShell's serialized errors (`#< CLIXML` with
+/// `<S S="Error">` lines, `_x000D__x000A_` for line breaks) become their text.
+fn clean_stderr(s: &str) -> String {
+    let s = s.trim();
+    let Some(xml) = s.strip_prefix("#< CLIXML") else {
+        return s.to_owned();
+    };
+    let mut out = String::new();
+    for part in xml.split("<S S=\"Error\">").skip(1) {
+        let text = part.split("</S>").next().unwrap_or_default();
+        out.push_str(
+            &text
+                .replace("_x000D__x000A_", "\n")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&"),
+        );
+    }
+    // Only the first lines: the error, without PowerShell's position and category lines.
+    out.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).take(2).collect::<Vec<_>>().join(" ")
+}
+
+/// POSIX `cksum` of `data`: CRC-32 (polynomial 0x04C11DB7, the length appended) and the size.
+pub fn cksum(data: &[u8]) -> (u32, u64) {
+    static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let mut t = [0u32; 256];
+        for (i, e) in t.iter_mut().enumerate() {
+            let mut c = (i as u32) << 24;
+            for _ in 0..8 {
+                c = if c & 0x8000_0000 != 0 { (c << 1) ^ 0x04C1_1DB7 } else { c << 1 };
+            }
+            *e = c;
+        }
+        t
+    });
+    let step = |crc: u32, b: u8| (crc << 8) ^ table[((crc >> 24) as u8 ^ b) as usize];
+    let mut crc = data.iter().fold(0u32, |c, &b| step(c, b));
+    let mut n = data.len() as u64;
+    while n != 0 {
+        crc = step(crc, (n & 0xff) as u8);
+        n >>= 8;
+    }
+    (!crc, data.len() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn posix_cksum() {
+        // `printf 123456789 | cksum` and `printf '' | cksum`.
+        assert_eq!(cksum(b"123456789"), (930_766_865, 9));
+        assert_eq!(cksum(b""), (4_294_967_295, 0));
+        assert!(Fingerprint::Cksum(930_766_865, 9).matches(b"123456789"));
+    }
+
+    #[test]
+    fn sha256_and_base64() {
+        // `Get-FileHash` of a file holding "abc".
+        let abc = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        assert!(Fingerprint::Sha256(abc.into()).matches(b"abc"));
+        assert!(Fingerprint::Sha256(abc.to_lowercase()).matches(b"abc"));
+        assert!(!Fingerprint::Sha256(abc.into()).matches(b"abd"));
+        assert_eq!(base64(b"Man"), "TWFu");
+        assert_eq!(base64(b"Ma"), "TWE=");
+        assert_eq!(base64(b"M"), "TQ==");
+        // `[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes('dir'))`
+        assert_eq!(powershell("dir"), "powershell -NoProfile -NonInteractive -EncodedCommand ZABpAHIA");
+    }
+
+    #[test]
+    fn powershell_errors() {
+        let xml = "#< CLIXML\r\n<Objs Version=\"1.1.0.1\"><S S=\"Error\">Exception calling \"WriteAllBytes\" with \"2\" argument(s): \"The file is in use_x000D__x000A_</S><S S=\"Error\">by another process.\"_x000D__x000A_</S><S S=\"Error\">At line:8 char:1_x000D__x000A_</S></Objs>";
+        assert_eq!(
+            clean_stderr(xml),
+            "Exception calling \"WriteAllBytes\" with \"2\" argument(s): \"The file is in use by another process.\""
+        );
+        assert_eq!(clean_stderr("  plain error \n"), "plain error");
+    }
+
+    #[test]
+    fn probe_output() {
+        assert_eq!(
+            parse_probe("Linux x86_64\nnone\n").unwrap(),
+            Probe {
+                platform: "linux-x86_64".into(),
+                installed: None
+            }
+        );
+        assert_eq!(
+            parse_probe("Linux aarch64\nmeninx-server 0.1.0\n123 456\n").unwrap(),
+            Probe {
+                platform: "linux-aarch64".into(),
+                installed: Some(Installed {
+                    version: "meninx-server 0.1.0".into(),
+                    fingerprint: Fingerprint::Cksum(123, 456)
+                })
+            }
+        );
+        assert_eq!(parse_probe("Darwin arm64\nnone").unwrap().platform, "darwin-aarch64");
+        assert!(parse_probe("").is_err());
+        assert!(parse_probe("Linux x86_64\nmeninx-server 0.1.0\n").is_err());
+        let w = parse_probe_windows("windows AMD64\r\nnone\r\n").unwrap();
+        assert_eq!((w.platform.as_str(), w.windows(), w.installed), ("windows-x86_64", true, None));
+        let h = "A".repeat(64);
+        let w = parse_probe_windows(&format!("windows ARM64\r\nmeninx-server 0.1.0\r\n{h}\r\n")).unwrap();
+        assert_eq!(w.platform, "windows-aarch64");
+        assert_eq!(w.installed.unwrap().fingerprint, Fingerprint::Sha256(h));
+        assert!(parse_probe_windows("hello").is_err());
+    }
+}

@@ -17,7 +17,7 @@ use meninx_client::{
     AccountInfo, AccountState, AgentActivity, BrowseListing, Client, ClientEvent, ClientOptions,
     ConfigurationInfo, DefTarget, FileMatch, LocalChild, McpServerInfo, NewSession, Notify,
     ProtoError, ProviderInfo, RepoFailureInfo, RepoInfo, SessionInfo, SessionKind, SessionState,
-    Ssh, Switchable, Transport, Welcome,
+    Switchable, Transport, Welcome,
 };
 use meninx_i18n::LanguagePref;
 use meninx_term::{TermConfig, TermModel, ViewEvent};
@@ -391,11 +391,6 @@ pub struct SettingsForm {
     pub cfg_edit: Option<Box<ConfigEdit>>,
     pub error: Option<String>,
     pub busy: bool,
-    /// Server choice being edited (applied with a confirm).
-    pub ssh: bool,
-    pub ssh_host: String,
-    pub ssh_command: String,
-    pub server_error: Option<String>,
     /// Repos page: path typed to register.
     pub repo_input: String,
     /// Repos page: the repo shown right of the list (Desk's selected repo).
@@ -465,38 +460,6 @@ pub struct InitRepoForm {
     pub busy: bool,
 }
 
-impl SettingsForm {
-    fn new(pref: &ServerPref) -> Self {
-        let mut f = Self::default();
-        f.reset_server(pref);
-        f
-    }
-
-    /// Show the saved server choice again (entering the settings page).
-    fn reset_server(&mut self, pref: &ServerPref) {
-        (self.ssh, self.ssh_host, self.ssh_command) = match pref {
-            ServerPref::Local => (false, String::new(), String::new()),
-            ServerPref::Ssh { host, command } => (true, host.clone(), command.clone()),
-        };
-        self.server_error = None;
-    }
-
-    /// The edited server choice (`Err` = localized validation message).
-    fn server_pref(&self) -> Result<ServerPref, String> {
-        if !self.ssh {
-            return Ok(ServerPref::Local);
-        }
-        let host = self.ssh_host.trim();
-        if host.is_empty() || host.starts_with('-') || host.contains(char::is_whitespace) {
-            return Err(tr::err_ssh_host());
-        }
-        Ok(ServerPref::Ssh {
-            host: host.to_owned(),
-            command: self.ssh_command.trim().to_owned(),
-        })
-    }
-}
-
 /// "Close the window while sessions run" dialog.
 #[derive(Default)]
 pub struct CloseForm {
@@ -518,8 +481,8 @@ pub enum Modal {
     StopServer(StopServerForm),
     /// End an incompatible local server and start this app's (`old_server.rs`).
     RestartOldServer(StopServerForm),
-    /// Confirm switching to another server.
-    SwitchServer(ServerPref),
+    /// Settings -> servers: add or edit a server (`server_menu.rs`).
+    Server(crate::server_menu::ServerForm),
     Close(CloseForm),
     QuickOpen(QuickForm),
     DefPicker(DefPickerForm),
@@ -802,11 +765,32 @@ pub enum Message {
     ServerStopped(Result<(), ProtoError>),
     /// Reconnect now (or start a new client after the server was stopped).
     Retry,
-    SettingsServerSsh(bool),
+    /// The title bar's server menu opened / closed.
+    ServerMenu(bool),
+    /// Show server `id` (the shell switches; `shell.rs`).
+    PickServer(String),
+    /// Reconnect server `id` from the server menu (the shell routes it to that server).
+    ServerRetry(String),
+    /// The server menu's 서버 관리: the settings page.
+    ServerManage,
+    /// Settings -> servers: the server dialog for a new server (`Some("")`) or entry `id`;
+    /// `None` closes it.
+    ServerEdit(Option<String>),
+    /// The server dialog's 연결 방식 (a `connections.rs` id).
+    ServerFormVia(String),
+    /// The server dialog's 고급 (server command) unfolded / folded.
+    ServerFormAdvanced,
+    ServerFormAuto(bool),
+    /// The server dialog's 연결 테스트, 설치 / 업데이트, and the result of check `n`.
+    ServerTest,
+    ServerInstall,
+    ServerTested(u64, crate::server_menu::ServerTest, Option<String>),
+    SettingsSshName(String),
     SettingsSshHost(String),
     SettingsSshCommand(String),
     SettingsApplyServer,
-    SwitchServerConfirm,
+    ServerRemove(String),
+    ServerAutoConnect(String, bool),
     SetOnClose(CloseAction),
     /// Settings page: a font picked (blank = the default).
     SetFont(FontSlot, String),
@@ -1053,20 +1037,24 @@ pub struct Target {
 
 /// `MENINX_REMOTE=ssh:<host>` (tests, scripts) overrides the server setting.
 pub fn build_target(pref: &ServerPref, remote_override: Option<&str>) -> Target {
-    let ssh = |host: &str, command: &str| {
-        let mut s = Ssh::new(host);
-        if !command.is_empty() {
-            s.server_command = command.to_owned();
-        }
-        Target {
-            remote: s.describe(),
-            transport: Ok(Arc::new(s) as Arc<dyn Transport>),
+    let reach = |pref: &ServerPref| match crate::connections::remote_for(pref) {
+        Ok(r) => Target {
+            remote: r.describe(),
+            transport: Ok(Arc::new(r) as Arc<dyn Transport>),
             local: false,
-        }
+        },
+        Err(e) => Target {
+            remote: crate::connections::describe(pref),
+            transport: Err(e),
+            local: false,
+        },
     };
     if let Some(remote) = remote_override {
         return match remote.strip_prefix("ssh:") {
-            Some(host) if !host.is_empty() => ssh(host, ""),
+            Some(host) if !host.is_empty() => reach(&ServerPref::Ssh {
+                host: host.to_owned(),
+                command: String::new(),
+            }),
             _ => Target {
                 transport: Err(format!("MENINX_REMOTE={remote:?} (expected ssh:<host>)")),
                 local: false,
@@ -1075,7 +1063,7 @@ pub fn build_target(pref: &ServerPref, remote_override: Option<&str>) -> Target 
         };
     }
     match pref {
-        ServerPref::Ssh { host, command } => ssh(host, command),
+        ServerPref::Ssh { .. } | ServerPref::Exec { .. } => reach(pref),
         ServerPref::Local => {
             let transport = LocalChild::find()
                 .map(|mut l| {
@@ -1100,8 +1088,17 @@ pub fn build_target(pref: &ServerPref, remote_override: Option<&str>) -> Target 
 pub struct App {
     pub data_dir: PathBuf,
     pub runtime: WebRuntime,
-    /// `MENINX_REMOTE` (overrides `ui.server`).
-    pub remote_override: Option<String>,
+    /// This server's id in the list (`ui_state::LOCAL_SERVER` for Local) and its name.
+    pub server_id: String,
+    pub server_name: String,
+    /// This server's UI state file (`UiState::server_file`).
+    pub ui_file: PathBuf,
+    /// Every server for the title bar's menu (the shell sets it; `shell.rs`).
+    pub servers_brief: Vec<crate::shell::ServerBrief>,
+    /// The title bar's server menu is open.
+    pub server_menu: bool,
+    /// This server is the shown one (another server's `App` keeps no detail window).
+    pub shown: bool,
     pub target: Target,
     pub link: Option<Link>,
     /// Incremented per new [`Link`]; results of older links are ignored.
@@ -1264,35 +1261,38 @@ pub struct App {
 }
 
 impl App {
-    pub fn boot(
+    /// The `App` of one server (`shell.rs` keeps one per server): Local's runs the test script
+    /// (`MENINX_APP_SCRIPT`); connected now unless `connect` is false.
+    pub fn start(
         data_dir: PathBuf,
         runtime: WebRuntime,
-        remote_override: Option<String>,
-    ) -> (Self, Task<Message>) {
-        let mut app = Self::load(data_dir, runtime, remote_override);
-        crate::widgets_ui::install();
-        crate::previews_ui::install();
-        app.script = Script::from_env(&app.data_dir);
-        // Self-update: a run that started this app learns it came up.
+        server: (String, String),
+        target: Target,
+        connect: bool,
+    ) -> Self {
+        let mut app = Self::load(data_dir, runtime, server, target);
+        if app.server_id == crate::ui_state::LOCAL_SERVER {
+            app.script = Script::from_env(&app.data_dir);
+        }
         app.update_available = crate::self_update::available();
-        crate::self_update::confirm_started(&app.data_dir);
         app.update_status = crate::self_update::read_status(&app.data_dir);
-        app.connect();
-        // The app window (a daemon opens none by itself, frameless like the detail window);
-        // closing it is handled by the app.
-        let (_, open) = window::open(crate::frame::frameless(window::Settings {
-            size: Size::new(1440.0, 880.0),
-            min_size: Some(Size::new(640.0, 400.0)),
-            exit_on_close_request: false,
-            ..window::Settings::default()
-        }));
-        let task = open.map(|id| Message::WindowOpened(Some(id)));
-        (app, task)
+        if connect {
+            app.connect();
+        } else if app.target.transport.is_ok() {
+            app.conn = Conn::Disconnected(tr::conn_off());
+        }
+        app
     }
 
-    /// App state from `ui.json` (no connection yet).
-    pub fn load(data_dir: PathBuf, runtime: WebRuntime, remote_override: Option<String>) -> Self {
-        let ui = UiState::load(&data_dir);
+    /// App state of server `(id, name)` from its UI state file, with the PC-wide fields from
+    /// `ui.json` (no connection yet).
+    pub fn load(data_dir: PathBuf, runtime: WebRuntime, server: (String, String), target: Target) -> Self {
+        let (server_id, server_name) = server;
+        let ui_file = UiState::server_file(&data_dir, &server_id);
+        let mut ui = UiState::load_from(&ui_file);
+        if server_id != crate::ui_state::LOCAL_SERVER {
+            ui.copy_globals(&UiState::load(&data_dir));
+        }
         meninx_i18n::apply(ui.language);
         meninx_views::theme::set_code_font(&ui.fonts.code);
         let mut term_config = TermConfig::default();
@@ -1302,8 +1302,7 @@ impl App {
         let fonts = installed_font_families();
         let font_pickers = [(); 3].map(|_| iced::widget::combo_box::State::new(fonts.clone()));
         let boot_ui_font = ui.fonts.ui.clone();
-        let target = build_target(&ui.server, remote_override.as_deref());
-        let settings = SettingsForm::new(&ui.server);
+        let settings = SettingsForm::default();
         let conn = match &target.transport {
             Ok(_) => Conn::Connecting,
             Err(e) => Conn::Disconnected(tr::err_server_missing(e)),
@@ -1311,7 +1310,12 @@ impl App {
         Self {
             data_dir,
             runtime,
-            remote_override,
+            server_id,
+            server_name,
+            ui_file,
+            servers_brief: Vec::new(),
+            server_menu: false,
+            shown: true,
             target,
             link: None,
             link_gen: 0,
@@ -1646,6 +1650,7 @@ impl App {
             }
         }
         self.save_ui();
+        let rehome = self.rehome_global_widgets();
         let key = NoticeKey::Other(key);
         let n = if failed.is_empty() {
             let count = deleted.len() as i64;
@@ -1661,7 +1666,7 @@ impl App {
                 .toast()
         };
         self.notify(n.key(key));
-        self.after_select()
+        Task::batch([self.after_select(), rehome])
     }
 
     pub(crate) fn live_mut(&mut self, id: &str) -> Option<&mut Live> {
@@ -1800,7 +1805,7 @@ impl App {
 
     pub(crate) fn save_ui(&mut self) {
         self.ui.selected = self.selected.clone();
-        self.ui.save(&self.data_dir);
+        self.ui.save_to(&self.ui_file);
     }
 
     // ------------------------------------------------------------------ server state
@@ -2749,7 +2754,6 @@ impl App {
                             Page::Widgets => self.load_widgets(),
                             Page::Configurations => self.load_profile_history(),
                             Page::Settings => {
-                                self.settings.reset_server(&self.ui.server);
                                 self.load_approvals()
                             }
                             _ => Task::none(),
@@ -4024,32 +4028,23 @@ impl App {
                 self.save_ui();
                 Task::none()
             }
-            Message::SettingsServerSsh(v) => self.with_settings(|f| {
-                f.ssh = v;
-                f.server_error = None;
-            }),
-            Message::SettingsSshHost(v) => self.with_settings(|f| f.ssh_host = v),
-            Message::SettingsSshCommand(v) => self.with_settings(|f| f.ssh_command = v),
-            Message::SettingsApplyServer => {
-                let f = &mut self.settings;
-                match f.server_pref() {
-                    Err(e) => f.server_error = Some(e),
-                    Ok(pref) if pref == self.ui.server => f.server_error = None,
-                    Ok(pref) => self.modal = Some(Modal::SwitchServer(pref)),
-                }
-                Task::none()
-            }
-            Message::SwitchServerConfirm => {
-                let Some(Modal::SwitchServer(pref)) = self.modal.take() else {
-                    return Task::none();
-                };
-                crate::script::log(&format!("switch server to {pref:?}"));
-                // Sessions on the previous server keep running there.
-                self.ui.server = pref;
-                let closed = self.close_for_reopen();
-                self.connect();
-                closed
-            }
+            Message::ServerMenu(_)
+            | Message::PickServer(_)
+            | Message::ServerRetry(_)
+            | Message::ServerManage
+            | Message::ServerEdit(_)
+            | Message::SettingsSshName(_)
+            | Message::SettingsSshHost(_)
+            | Message::SettingsSshCommand(_)
+            | Message::SettingsApplyServer
+            | Message::ServerRemove(_)
+            | Message::ServerFormVia(_)
+            | Message::ServerFormAdvanced
+            | Message::ServerFormAuto(_)
+            | Message::ServerTest
+            | Message::ServerInstall
+            | Message::ServerTested(..)
+            | Message::ServerAutoConnect(..) => self.on_server_msg(message),
 
             Message::Tick => crate::script::tick(self),
             Message::Shot(name, shot) => {
@@ -4431,15 +4426,37 @@ impl App {
 
     // ------------------------------------------------------------------ subscriptions
 
-    pub fn subscription(&self) -> Subscription<Message> {
-        let mut subs = vec![
-            meninx_web::events().map(Message::Web),
-            crate::widgets_ui::subscription(),
-            crate::previews_ui::subscription(),
+    /// This server's subscriptions: its connection, footer and update polls and the test
+    /// script always; window, keyboard and pointer events only while it is shown
+    /// (`foreground`). Web view events and widget / preview requests come through the shell,
+    /// which subscribes to them once (`shell.rs`).
+    pub fn subscription(&self, foreground: bool) -> Subscription<Message> {
+        let mut background = vec![self.footer_subscription()];
+        if let Some(l) = &self.link {
+            background.push(
+                meninx_client::iced_support::subscription(&l.client)
+                    .with(self.link_gen)
+                    .map(|(generation, e)| Message::Client(generation, e)),
+            );
+        }
+        if self.update_polling() {
+            background.push(
+                iced::time::every(crate::self_update::POLL)
+                    .map(|_| Message::Update(crate::self_update::UpdateMsg::Tick)),
+            );
+        }
+        if self.script.as_ref().is_some_and(|s| !s.done()) {
+            background.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::Tick));
+        }
+        if !foreground {
+            return Subscription::batch(background);
+        }
+        let mut subs = background;
+        subs.extend([
             window::resize_events().map(|(id, s)| Message::WindowResized(id, s)),
             window::close_requests().map(Message::WindowCloseRequest),
             window::close_events().map(Message::WindowClosed),
-        ];
+        ]);
         subs.push(event::listen_with(|e, _, id| match e {
             Event::Window(window::Event::Focused) => Some(Message::WindowFocus(id, true)),
             Event::Window(window::Event::Unfocused) => Some(Message::WindowFocus(id, false)),
@@ -4452,13 +4469,6 @@ impl App {
                 Event::Window(window::Event::Moved(p)) => Some(Message::WindowMoved(id, p)),
                 _ => None,
             }));
-        }
-        if let Some(l) = &self.link {
-            subs.push(
-                meninx_client::iced_support::subscription(&l.client)
-                    .with(self.link_gen)
-                    .map(|(generation, e)| Message::Client(generation, e)),
-            );
         }
         if self.dragging
             || self.side_dragging
@@ -4588,7 +4598,6 @@ impl App {
             // Turns the bell's and the list's loaders (`icons::spinner`).
             subs.push(iced::time::every(crate::icons::SPIN_FRAME).map(|_| Message::Expire));
         }
-        subs.push(self.footer_subscription());
         subs.push(event::listen_with(|e, _, _| match e {
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
             Event::Window(window::Event::FileDropped(p)) => Some(Message::OsFileDropped(p)),
@@ -4608,14 +4617,14 @@ impl App {
                     .map(|_| Message::UTerm(crate::uterm::UTermMsg::PortsTick)),
             );
         }
-        if self.update_polling() {
-            subs.push(
-                iced::time::every(crate::self_update::POLL)
-                    .map(|_| Message::Update(crate::self_update::UpdateMsg::Tick)),
-            );
-        }
-        if self.script.as_ref().is_some_and(|s| !s.done()) {
-            subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::Tick));
+        if self.server_menu {
+            subs.push(event::listen_with(|e, _, _| match e {
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Message::ServerMenu(false)),
+                _ => None,
+            }));
         }
         Subscription::batch(subs)
     }
@@ -4633,13 +4642,18 @@ impl App {
         let window = self.window;
         let size = self.window_size;
         let script = self.script.take();
+        let brief = std::mem::take(&mut self.servers_brief);
+        let shown = self.shown;
         *self = App::load(
             self.data_dir.clone(),
             self.runtime.clone(),
-            self.remote_override.clone(),
+            (self.server_id.clone(), self.server_name.clone()),
+            self.target.clone(),
         );
         self.window = window;
         self.window_size = size;
+        self.servers_brief = brief;
+        self.shown = shown;
         self.script = script;
         self.conn = Conn::Disconnected(tr::conn_closed());
         detail_window.unwrap_or_else(Task::none)

@@ -19,6 +19,7 @@
 //! ```
 
 mod client;
+pub mod remote_install;
 pub mod transport;
 
 pub use client::{Client, ClientEvent, ClientEvents, ClientOptions, SearchEvent, SearchStream, UTermOpen};
@@ -52,8 +53,8 @@ pub use meninx_proto::pr::{
     effective_exclusions, merge_after_create_step, merge_blocker,
 };
 pub use transport::{
-    AsyncIo, ConnectFuture, Connection, LocalChild, Memory, SERVER_BIN_ENV, Ssh, Switchable,
-    Transport,
+    AsyncIo, ConnectFuture, Connection, Exec, LocalChild, Memory, Remote, RemoteExec, SERVER_BIN_ENV,
+    Ssh, Switchable, Transport,
 };
 
 /// iced adapter (feature `iced`).

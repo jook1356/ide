@@ -50,7 +50,8 @@ open / close, delete).
 - `meninx_web::register_custom_schemes(&["meninx-widget"])` first in `main` (CEF helper processes need
   the list): standard, secure, CORS- and fetch-enabled, so a widget page has its own origin
   `meninx-widget://<id>.<session>` (`session`: the session showing the tab; for a 공용 tab the one
-  it was opened from).
+  it was opened from last: opening it again from another session moves it there, and deleting
+  that session moves it to the selected one, so its pages never point at a gone session).
 - CEF asks `meninx_web::set_scheme_handler`'s handler on its IO thread; the app answers through a
   `Responder`. The app serves a request only for the tab it opened for that widget (the
   request's browser = that tab's view, host = that widget): files through `widget.file` (the
@@ -115,7 +116,8 @@ The base instructions mention widgets in one sentence; the guide is fetched on d
   수정, 열린 곳, "이 세션에서 열기" / "여기서 닫기" and 위젯 삭제 (confirmed).
 - Status bar: the puzzle button (Desk's `ModLauncher`) lists 공용 and 이 세션 widgets with
   열림 / 닫힘; a click opens or closes it in the selected session; 관리 goes to the page.
-- 열린 항목 -> "+ 새로 열기" lists the registered widgets too.
+- 열린 항목 -> "+ 새로 열기" lists the registered widgets too: 공용 the global ones, 이 세션 the
+  session / family ones.
 - A widget tab is a browser tab (`Browser.widget`): name instead of the address, reload, and
   developer tools in its header. Open tabs are remembered by the server
   (`registry.json` `open`, `widget.set_open`) and restored quietly at start (once per tab and
