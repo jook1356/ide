@@ -173,9 +173,39 @@ Remove-Item -LiteralPath $t -Force
 if ($LASTEXITCODE -ne 0) { throw 'meninx-server register failed' }
 & $b --version";
 
-/// Ends the running daemon (`%APPDATA%\meninx\meninx\data\meninx-server.pid`).
+/// Ends the running daemon (`%APPDATA%\meninx\meninx\data\meninx-server.pid`; only a
+/// `meninx-server.exe`: a stale file may name another program's pid by now).
 const RESTART_WIN: &str = r"$p = Join-Path $env:APPDATA 'meninx\meninx\data\meninx-server.pid'
-if (Test-Path -LiteralPath $p) { Stop-Process -Id ([int](Get-Content -LiteralPath $p -Raw)) -Force -ErrorAction SilentlyContinue }";
+if (Test-Path -LiteralPath $p) {
+  $d = Get-Process -Id ([int](Get-Content -LiteralPath $p -Raw)) -ErrorAction SilentlyContinue
+  if ($d -and $d.ProcessName -eq 'meninx-server') { Stop-Process -Id $d.Id -Force -ErrorAction SilentlyContinue }
+}";
+
+/// Closes the Meninx apps (this user's, `meninx.exe` without CEF's `--type=`) in the folder of
+/// the running daemon's program, then ends the daemon -> `stopped <n>` (apps closed). Such an app
+/// starts its own server again at once (a build before `server-path`), so the daemon's restart
+/// alone keeps the older one (seen 2026-11-30). CEF's helper processes end with their app,
+/// its relays when their stdin closes.
+const STOP_APP_WIN: &str = r#"$ProgressPreference = 'SilentlyContinue'
+$n = 0
+$p = Join-Path $env:APPDATA 'meninx\meninx\data\meninx-server.pid'
+$d = $null
+if (Test-Path -LiteralPath $p) {
+  $d = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int](Get-Content -LiteralPath $p -Raw))
+}
+if ($d -and $d.Name -eq 'meninx-server.exe' -and $d.ExecutablePath) {
+  $dir = Split-Path -Parent $d.ExecutablePath
+  foreach ($a in Get-CimInstance Win32_Process -Filter "Name='meninx.exe'") {
+    if ($a.CommandLine -match '--type=' -or -not $a.ExecutablePath) { continue }
+    if (-not [string]::Equals((Split-Path -Parent $a.ExecutablePath), $dir, 'OrdinalIgnoreCase')) { continue }
+    $o = Invoke-CimMethod -InputObject $a -MethodName GetOwner
+    if ($o.User -ne $env:USERNAME) { continue }
+    Stop-Process -Id $a.ProcessId -Force -ErrorAction SilentlyContinue
+    $n++
+  }
+  Stop-Process -Id $d.ProcessId -Force -ErrorAction SilentlyContinue
+}
+'stopped ' + $n"#;
 
 /// `powershell -EncodedCommand` for `script` (base64 of its UTF-16LE text).
 pub fn powershell(script: &str) -> String {
@@ -245,6 +275,20 @@ pub async fn install(remote: &impl RemoteExec, platform: &str, binary: Vec<u8>) 
 pub async fn restart(remote: &impl RemoteExec, platform: &str) -> Result<(), Failure> {
     let script = if is_windows(platform) { powershell(RESTART_WIN) } else { RESTART.to_owned() };
     run(remote, &script, None, Duration::from_secs(30)).await.map(drop)
+}
+
+/// Close the Meninx app of the running daemon's folder on a Windows host (it would start its
+/// older server again), then end the daemon -> the number of apps closed. Its sessions stop and
+/// that app's window closes. Not for other platforms (`Ok(0)`).
+pub async fn stop_app(remote: &impl RemoteExec, platform: &str) -> Result<u32, Failure> {
+    if !is_windows(platform) {
+        return Ok(0);
+    }
+    let out = run(remote, &powershell(STOP_APP_WIN), None, Duration::from_secs(60)).await?;
+    Ok(out
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("stopped ")?.parse().ok())
+        .unwrap_or(0))
 }
 
 fn parse_probe(out: &str) -> Result<Probe, Failure> {
