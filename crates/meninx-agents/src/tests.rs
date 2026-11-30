@@ -523,11 +523,13 @@ fn codex_spec() {
     let out = assemble(&Codex, &inp, &f.env).unwrap();
     assert_eq!(out.spec.program, f.bin.join(exe("codex")));
     let a = &out.spec.args;
-    assert_eq!(a.len(), 7, "{a:?}");
+    assert_eq!(a.len(), 9, "{a:?}");
     assert_eq!(a[0], "--no-daemon");
     // A session folder is no trusted project: Codex would start read-only.
     assert_eq!((a[1].as_str(), a[2].as_str()), ("--sandbox", "workspace-write"));
-    let a = &a[2..];
+    // The profile's memory replaces Codex's own.
+    assert_eq!((a[3].as_str(), a[4].as_str()), ("-c", "features.memories=false"));
+    let a = &a[4..];
     assert_eq!((a[1].as_str(), a[3].as_str()), ("-c", "-c"));
     assert_eq!(
         a[2],
@@ -566,10 +568,13 @@ fn codex_spec() {
     std::fs::create_dir_all(&acct.dir).unwrap();
     std::fs::write(acct.dir.join("config.toml"), "sandbox_mode = \"danger-full-access\"\n").unwrap();
     let out = assemble(&Codex, &input(&f, Some(&acct), &empty), &f.env).unwrap();
-    assert_eq!(out.spec.args, ["--no-daemon"]);
+    assert_eq!(out.spec.args, ["--no-daemon", "-c", "features.memories=false"]);
     std::fs::write(acct.dir.join("config.toml"), "[projects]\n").unwrap();
     let out = assemble(&Codex, &input(&f, Some(&acct), &empty), &f.env).unwrap();
-    assert_eq!(out.spec.args, ["--no-daemon", "--sandbox", "workspace-write"]);
+    assert_eq!(
+        out.spec.args,
+        ["--no-daemon", "--sandbox", "workspace-write", "-c", "features.memories=false"]
+    );
 }
 
 #[test]
@@ -1006,6 +1011,41 @@ fn real_cli_checks() {
     let (_, help, _) = run(&out.spec.program, &["--help".into()], &out.spec.env, &f.cwd);
     assert!(help.contains("--no-daemon"));
     assert_eq!(Codex.account_status(&acct, &real), AccountStatus::LoggedOut);
+}
+
+/// The profile's memory index goes into the instructions (before the bridge's text) only when
+/// the agent has the bridge to read the files; the CLIs' own memories are off.
+#[test]
+fn memory_index_in_instructions() {
+    let f = fixture("agents-memory");
+    let mut cfg = Configuration::empty("team", "Team");
+    cfg.memory = vec![meninx_core::memory::MemoryEntry {
+        name: "deploy".into(),
+        description: "how the docs site is deployed".into(),
+    }];
+    let mut inp = input(&f, None, &cfg);
+    let read = |inp: &SessionInput<'_>| {
+        assemble(&Claude, inp, &f.env).unwrap();
+        std::fs::read_to_string(inp.ctx.scratch.join("instructions.md")).unwrap_or_default()
+    };
+    assert!(!read(&inp).contains("Profile memory"), "no bridge, no memory tools");
+    inp.bridge = Some(Bridge {
+        server: McpServer {
+            name: "meninx".into(),
+            command: "meninx-server".into(),
+            args: vec!["mcp".into()],
+            env: Vec::new(),
+        },
+        env: Vec::new(),
+        instructions: "## Meninx".into(),
+        hooks: HookTargets::default(),
+    });
+    let text = read(&inp);
+    let m = text.find("## Profile memory").expect("memory index");
+    assert!(m < text.find("## Meninx").unwrap(), "{text}");
+    assert!(text.contains("- `memory/deploy.md`: how the docs site is deployed"), "{text}");
+    let out = assemble(&Claude, &inp, &f.env).unwrap();
+    assert_eq!(env_of(&out.spec, "CLAUDE_CODE_DISABLE_AUTO_MEMORY"), Some("1"));
 }
 
 /// Claude hooks: `--settings <scratch>/settings.json` with exec-form entries (the hook program

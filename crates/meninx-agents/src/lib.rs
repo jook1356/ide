@@ -680,8 +680,8 @@ pub const MAX_ARG_PROMPT: usize = 12_000;
 /// Build the launch spec of a session: account home -> begin -> conversation (new or resumed,
 /// providers with `Caps::resume`) -> (workspace sessions)
 /// prepare_root -> skills (unless the root covered them) -> MCP (configuration servers + the
-/// bridge) -> instructions (configuration text + bridge text + guidance unless the root
-/// covered it + fallback text) -> outside dirs -> hooks -> finish. Regenerates the scratch dir. `TERM` and `COLORTERM` are always set.
+/// bridge) -> instructions (configuration text + memory index + bridge text + guidance unless
+/// the root covered it + fallback text) -> outside dirs -> hooks -> finish. Regenerates the scratch dir. `TERM` and `COLORTERM` are always set.
 pub fn assemble(
     provider: &dyn AgentProvider,
     input: &SessionInput<'_>,
@@ -754,6 +754,16 @@ pub fn assemble(
         provider.apply_mcp(&mut plan, &servers)?;
     }
     let mut text = cfg.instructions.trim().to_owned();
+    // The profile's memory index: only where the agent has the profile tools to read it.
+    if let Some(m) = bridge_text
+        .as_ref()
+        .and_then(|_| meninx_core::memory::index_text(&cfg.name, &cfg.memory))
+    {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&m);
+    }
     if let Some(b) = bridge_text.filter(|t| !t.trim().is_empty()) {
         if !text.is_empty() {
             text.push_str("

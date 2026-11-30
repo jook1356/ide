@@ -2118,8 +2118,9 @@ impl App {
                 name,
                 session_title,
                 summary,
+                files,
                 ..
-            } => self.profile_edited_notice(name, session_title, summary),
+            } => self.profile_edited_notice(name, session_title, summary, &files),
             Notify::SessionPrepared {
                 session,
                 failures,

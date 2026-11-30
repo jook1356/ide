@@ -642,6 +642,7 @@ profile-restore-confirm = Restore
 profile-restored = Profile restored
 profile-edited = A session updated the “{ $profile }” profile
 profile-edited-body = { $session }: { $summary }
+profile-memory-saved = A session saved to the memory of the “{ $profile }” profile
 mcp-none = No MCP servers.
 configuration-delete-tooltip = Delete the profile
 configuration-instructions = Instructions

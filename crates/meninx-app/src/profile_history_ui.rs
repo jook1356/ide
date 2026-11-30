@@ -113,13 +113,21 @@ impl App {
         name: String,
         session_title: String,
         summary: String,
+        files: &[String],
     ) -> Task<Message> {
         let body = tr::profile_edited_body(&session_title, &summary);
-        self.notify(
+        // Saving memory is routine: kept in the list, no toast and no badge.
+        let memory_only = !files.is_empty() && files.iter().all(|f| f.starts_with("memory/"));
+        let notice = if memory_only {
+            Notice::info(Text::tr(move || tr::profile_memory_saved(&name)))
+                .body(body)
+                .quiet()
+        } else {
             Notice::info(Text::tr(move || tr::profile_edited(&name)))
                 .body(body)
-                .toast(),
-        );
+                .toast()
+        };
+        self.notify(notice);
         self.load_profile_history()
     }
 

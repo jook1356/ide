@@ -108,7 +108,17 @@ commands or config (`claude mcp add`, `~/.claude.json`, `.mcp.json`, `~/.codex/c
 ...), even when that would work sooner. A profile's MCP servers are local programs (stdio): \
 reach a remote (HTTP) server through a local proxy program. If the profile cannot hold what is \
 asked, say so and ask the user. Also save there what future sessions should know (a working \
-procedure, a fix to a skill, a project rule).";
+procedure, a fix to a skill, a project rule).
+
+The profile's memory is `memory/<topic>.md` in the same profile: when the user asks you to \
+remember something, or you learn a fact later sessions need (a server and where its login is \
+kept, a deploy procedure, a preference), save it there with `meninx_profile_edit`: one topic per \
+file, front matter `name` and a one-line `description` (the index line later sessions see), \
+then the facts; patch the existing topic rather than adding a near-duplicate, and remove what \
+turned out wrong. It is the only memory in Meninx sessions: never use the agent CLI's own \
+memory (`~/.claude/projects/.../memory`, `MEMORY.md` files, Codex memories) or notes in the \
+session folder for this. Never put a secret's value (password, token, key) in memory: save \
+where it is kept and the variable's name, and do not print secret values while reading them.";
 
 /// Where the bridge's MCP server connects to: the daemon's socket and the `meninx-server`
 /// program (`ServerConfig::bridge`; only a daemon has one).
@@ -682,12 +692,14 @@ fn core_tools() -> Vec<AgentTool> {
             name: TOOL_PROFILE_GET.into(),
             description: "Read this session's profile: the skills, MCP servers and \
                           instructions Meninx gives every session started with it (the place to add \
-                          an MCP server or a skill, not the agent CLI's own config). Without \
-                          `path`: its name, its files with their revisions (`rev`), the \
-                          instructions text and the skills. With `path`: that file's text and \
-                          revision. Change it with meninx_profile_edit."
+                          an MCP server or a skill, not the agent CLI's own config) and its memory \
+                          (`memory/<topic>.md`). Without `path`: its name, its files with their \
+                          revisions (`rev`), the instructions text, the skills and the memory \
+                          topics. With `path`: that file's text and revision (the current one, \
+                          also for memory written after this session started). Change it with \
+                          meninx_profile_edit."
                 .into(),
-            input_schema: r#"{"type":"object","properties":{"path":{"type":"string","description":"A file of the profile, e.g. instructions.md, mcp/docs.json, skills/pdf-tools/SKILL.md."}},"additionalProperties":false}"#
+            input_schema: r#"{"type":"object","properties":{"path":{"type":"string","description":"A file of the profile, e.g. instructions.md, mcp/docs.json, skills/pdf-tools/SKILL.md, memory/deploy.md."}},"additionalProperties":false}"#
                 .into(),
         },
         AgentTool {
@@ -709,8 +721,10 @@ fn core_tools() -> Vec<AgentTool> {
                           only; a remote HTTP server goes through a local proxy such as `npx -y \
                           mcp-remote <url> --header \"Authorization:${AUTH}\"` with `AUTH` in \
                           `env`); skills/<name>/SKILL.md (front matter `name` and `description`, \
-                          then instructions) and files it refers to. Secrets in `env` are stored \
-                          in the profile's files. `reason`: one line for the user, what changed \
+                          then instructions) and files it refers to; memory/<topic>.md (front \
+                          matter `name` and a one-line `description`, then the facts; at most 16 \
+                          KiB; never a secret's value). Secrets in `env` are stored in the \
+                          profile's files. `reason`: one line for the user, what changed \
                           and why."
                 .into(),
             input_schema: r#"{"type":"object","properties":{"reason":{"type":"string","description":"One line: what you changed and why (shown to the user and kept in the history)."},"ops":{"type":"array","minItems":1,"items":{"type":"object","properties":{"op":{"type":"string","enum":["patch","write","delete"]},"path":{"type":"string"},"old":{"type":"string","description":"patch: the exact text to replace (unique in the file)."},"new":{"type":"string","description":"patch: its replacement."},"content":{"type":"string","description":"write: the whole file."},"rev":{"type":"string","description":"write (replacing) / delete: the revision you read."}},"required":["op","path"],"additionalProperties":false}}},"required":["reason","ops"],"additionalProperties":false}"#

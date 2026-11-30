@@ -3791,6 +3791,8 @@ fn configuration_from_info(i: ConfigurationInfo) -> meninx_core::Configuration {
         // Skills change through `skill.*` (the store keeps them).
         skills: Vec::new(),
         disabled_skills: Vec::new(),
+        // The memory files change through the profile tools (the store keeps them).
+        memory: Vec::new(),
         mcp_servers: i
             .mcp_servers
             .into_iter()

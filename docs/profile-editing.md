@@ -2,7 +2,7 @@
 
 A session's agent can save what it learned into the profile (configuration) it was started
 with, so later sessions using that profile get it: a new skill, a fix to a skill, a project
-rule in the instructions, an MCP server. Every change of a profile, from an agent or from the
+rule in the instructions, an MCP server, a fact to remember (memory). Every change of a profile, from an agent or from the
 profiles page, is kept as a version the user can go back to.
 
 ## Storage (`meninx-core/src/configuration.rs`, `profile_history.rs`)
@@ -14,6 +14,7 @@ configurations/<slug>/              one folder per profile, a git repository of 
   instructions.md                   the instructions (text as saved)
   mcp/<name>.json                   one MCP server: {"command": "...", "args": [...], "env": [["K", "v"]]}
   skills/<name>/SKILL.md ...        one skill (`skill.rs`)
+  memory/<name>.md                  one memory topic (`memory.rs`, see "Memory")
 ```
 
 - One file per item, so edits of different items never touch the same file. MCP servers are
@@ -40,8 +41,8 @@ configurations/<slug>/              one folder per profile, a git repository of 
 Both act on the session's own profile (`Session::configuration`).
 
 - `meninx_profile_get {path?}`: without `path` the profile's name, the instructions text and its
-  revision, the skills (name, title, description, enabled), the MCP server names and every
-  editable file with its revision (`rev`) and size. With `path` that file's text and `rev`.
+  revision, the skills (name, title, description, enabled), the MCP server names, the memory
+  topics (`path`, `description`, read from the folder now) and every editable file with its revision (`rev`) and size. With `path` that file's text and `rev`.
   `profile.json` is not offered (name and switches are the user's).
 - `meninx_profile_edit {reason, ops: [...]}`: applied at once, no approval. `reason` (one line) is
   shown to the user and kept as the change's summary. Operations (`profile_files.rs`):
@@ -52,10 +53,11 @@ Both act on the session's own profile (`Session::configuration`).
   | `write` | `path`, `content`, `rev?` | no `rev`: the file does not exist (create); `rev`: the file's revision is `rev` |
   | `delete` | `path`, `rev` | the file's revision is `rev`; `skills/<name>` deletes the whole skill (`rev` of its `SKILL.md`) |
 
-  Paths: `instructions.md`, `mcp/<name>.json`, `skills/<name>/<file...>` (lowercase skill folder
-  names, no hidden or `..` parts). One operation per file per call; at most 50 operations;
-  files up to 256 KiB. The end state must be valid: an MCP file parses and has a command, a
-  skill folder that keeps files has a `SKILL.md`, `instructions.md` is never deleted.
+  Paths: `instructions.md`, `mcp/<name>.json`, `skills/<name>/<file...>`, `memory/<name>.md`
+  (lowercase skill and memory names, no hidden or `..` parts). One operation per file per call;
+  at most 50 operations; files up to 256 KiB. The end state must be valid: an MCP file parses
+  and has a command, a skill folder that keeps files has a `SKILL.md`, a memory file has front
+  matter with a `description` and is at most 16 KiB, `instructions.md` is never deleted.
 
 ### The profile is the only place for an agent's setup
 
@@ -74,6 +76,41 @@ A profile's MCP server is a local (stdio) program (`McpServer`: command, args, e
 `{"command": "npx", "args": ["-y", "mcp-remote", "https://host/mcp/", "--header", "Authorization:${AUTH}"], "env": [["AUTH", "Bearer <token>"]]}`
 (the value goes in `env` so no space sits inside an argument). Native remote servers (url +
 headers in `mcp/<name>.json`, mapped to each CLI's own format) are a to-do.
+
+### Memory (`meninx-core/src/memory.rs`)
+
+What a session learned that later sessions of the profile need (a server and where its login is
+kept, a deploy procedure, a preference) is the profile's memory: `memory/<name>.md`, one topic
+per file, front matter `name` and a one-line `description`, then the facts. It is a part of the
+profile like the others, changed only through `meninx_profile_edit`, so it gets the same checks,
+history and undo, and the copies in session folders never become a second source.
+
+- **No index file.** The index is built from the files' `description` lines when a session
+  starts (`ConfigurationStore::refresh` -> `Configuration::memory`), so sessions saving
+  different topics never touch the same file; only two edits of one topic can conflict, and the
+  checks above handle that.
+- **Loading.** `meninx_agents::assemble` puts the index (`memory::index_text`, at most 8 KiB,
+  then "... N more") into the instructions after the profile's text and before the bridge's,
+  only when the session has the bridge (the agent reads a topic with `meninx_profile_get`).
+  It is a snapshot of the start, like the rest of the instructions (and keeps the prompt
+  cache): a running agent sees later changes in `meninx_profile_get`, other sessions on their
+  next start. Topic bodies are never copied into the session folder.
+- **The CLIs' own memories are off** in Meninx sessions (`meninx-agents`): Claude Code
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, Codex `-c features.memories=false`. Claude's auto
+  memory is keyed to the project, and a session folder is a new non-git folder each time: an
+  agent asked to remember a server's login wrote it there, and no later session saw it
+  (2026-11-30). The bridge instructions name the profile's memory as the only one.
+- **No secret values.** The bridge instructions say to save where a secret is kept and the
+  variable's name, never its value (the files are committed). A secret store is a to-do.
+- **After a memory-only edit** no session folder is regenerated (nothing there holds memory)
+  and the app's notice is quiet (세션이 “…” 프로필 메모리에 기록했어요: in the list, no toast,
+  no badge).
+
+Patterns taken from other agents: a small index always loaded and topic files read on demand
+(Claude Code's `MEMORY.md`), bounded size that makes the agent condense (Hermes Agent's
+`MEMORY.md` / `USER.md` caps), memory curated by the agent through a narrow edit tool
+(Hermes's `memory` add / patch / remove) and frozen for the session (Hermes), one home folder per
+agent profile (`HERMES_HOME`, `CODEX_HOME`), secrets in a separate `.env` (Hermes, OpenClaw).
 
 ### Concurrency
 
@@ -105,7 +142,8 @@ interleave.
 - The change is a commit (`agent`, with the session's id and title and the reason), audited
   (`profile.edit <slug>: <files>`).
 - `configuration_changed`: workspace sessions using the profile get their root files (copied
-  skills, guidance) regenerated; agents see the rest (instructions, MCP) on their next start.
+  skills, guidance) regenerated; agents see the rest (instructions, MCP, memory index) on their
+  next start. Not after an edit of memory files only (only `ConfigurationsChanged`).
 - `Notify::ConfigurationsChanged`, then `Notify::ConfigurationEdited {slug, name, session,
   session_title, summary, files}`: the app shows a notice (세션이 “…” 프로필을 바꿨어요).
 
@@ -129,4 +167,7 @@ picked profile changes and on every configuration change.
   proposals were discussed and left out; history + undo is the safety net.
 - Item locks (`lock` a skill or instruction against agent edits).
 - Diff view of a change in the history (only the changed file names are shown).
-- Secrets of MCP servers outside the committed files.
+- Secrets of MCP servers outside the committed files; a profile `.env` given to sessions as
+  environment variables, so agents need not read the user's own `.env` files (memory then
+  names the variable only).
+- A memory view on the profiles page (memory files show up in the history only).

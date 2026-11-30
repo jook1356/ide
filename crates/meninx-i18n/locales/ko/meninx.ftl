@@ -569,6 +569,7 @@ profile-restore-confirm = 되돌리기
 profile-restored = 프로필을 되돌렸어요
 profile-edited = 세션이 “{ $profile }” 프로필을 바꿨어요
 profile-edited-body = { $session }: { $summary }
+profile-memory-saved = 세션이 “{ $profile }” 프로필 메모리에 기록했어요
 mcp-none = MCP 서버가 없어요.
 configuration-delete-tooltip = 프로필 삭제
 configuration-instructions = 지침

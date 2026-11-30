@@ -13,6 +13,7 @@
 //! | First prompt | `-- "<prompt>"` (last; a child session's task, new conversations only) |
 //! | Hooks | `<scratch>/settings.json` (`{"hooks": ...}`) via `--settings`; exec form (`command` = the hook program, `args`), no shell (d) |
 //! | Resume | fresh: `--session-id <uuid>`; next start: `--resume <uuid>` if `<config home>/projects/*/<uuid>.jsonl` exists; `SessionStart` hook `session_id` follows `/clear` and `/resume` |
+//! | Memory | off: `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (docs). Auto memory is keyed to the project, and a session folder is a new one each time, so what it saved was lost with the session; the profile's `memory/` (bridge) is the memory |
 //! | Inherited env | markers of a Claude Code that started the server (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, ...) are removed: with them the CLI runs as a child session and keeps no transcript (v 2.1.330) |
 
 use meninx_core::{McpServer, Result};
@@ -491,6 +492,8 @@ impl AgentProvider for Claude {
         if let Some(a) = acct {
             plan.env.extend(self.account_env(a));
         }
+        // The profile's memory replaces auto memory (`meninx_core::memory`).
+        plan.set_env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
         // A fixed name (`-n`) keeps Claude Code from naming the conversation itself (no
         // `ai-title` in the transcript): an automatic title is not passed.
         if !plan.auto_title && !plan.title.trim().is_empty() {

@@ -165,11 +165,18 @@ impl UserCtx {
             })
             .collect();
         let mcp: Vec<&str> = c.mcp_servers.iter().map(|m| m.name.as_str()).collect();
+        // From the folder, not the store: memory saved by other sessions since is shown too.
+        let memory: Vec<serde_json::Value> =
+            meninx_core::memory::scan(&dir.join(meninx_core::memory::MEMORY_DIR))
+                .into_iter()
+                .map(|m| serde_json::json!({ "path": m.path(), "description": m.description }))
+                .collect();
         ok(serde_json::json!({
             "profile": { "slug": c.slug, "name": c.name },
             "instructions": instructions,
             "skills": skills,
             "mcp_servers": mcp,
+            "memory": memory,
             "files": files,
             "note": "Changes go through meninx_profile_edit and reach sessions when they start next.",
         }))
@@ -208,7 +215,13 @@ impl UserCtx {
         let slug = s.configuration.clone();
         let files: Vec<String> = changed.iter().map(|c| c.path.clone()).collect();
         self.audit("profile.edit", &format!("{slug}: {}", files.join(", ")));
-        self.configuration_changed(&slug);
+        // Memory goes into instructions only (read at the next start): no session folder holds
+        // a copy, so there is nothing to regenerate.
+        if files.iter().all(|f| is_memory_path(f)) {
+            self.notify(Notify::ConfigurationsChanged);
+        } else {
+            self.configuration_changed(&slug);
+        }
         self.notify(Notify::ConfigurationEdited {
             slug,
             name: name.clone(),
@@ -261,6 +274,12 @@ impl UserCtx {
         self.configuration_changed(slug);
         Ok(c)
     }
+}
+
+/// A file of the profile's memory (`memory/<name>.md`).
+fn is_memory_path(path: &str) -> bool {
+    path.strip_prefix(meninx_core::memory::MEMORY_DIR)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// What the agent reads when an edit was refused.

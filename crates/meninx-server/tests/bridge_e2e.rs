@@ -425,17 +425,38 @@ async fn profile_tools_edit_with_checks() {
     let r = call(&mux, &mut rx, 9, "meninx_profile_get", r#"{"path":"instructions.md"}"#).await;
     assert!(r.text.contains("Use pnpm 9."), "{}", r.text);
 
+    // Memory: one topic per file with an index line; listed by meninx_profile_get.
+    let bare = r#"{"reason":"x","ops":[{"op":"write","path":"memory/deploy.md","content":"host x"}]}"#;
+    let r = call(&mux, &mut rx, 10, "meninx_profile_edit", bare).await;
+    assert!(r.is_error && r.text.contains("description"), "{}", r.text);
+    let remember = serde_json::json!({
+        "reason": "Remember the deploy target",
+        "ops": [{"op": "write", "path": "memory/deploy.md", "content": "---\nname: deploy\ndescription: where the docs site is deployed\n---\nhost x; login in ~/.env (DEPLOY_PASSWORD)\n"}],
+    });
+    let r = call(&mux, &mut rx, 11, "meninx_profile_edit", &remember.to_string()).await;
+    assert!(!r.is_error, "{}", r.text);
+    let r = call(&mux, &mut rx, 12, "meninx_profile_get", "{}").await;
+    let v: serde_json::Value = serde_json::from_str(&r.text).unwrap();
+    assert_eq!(
+        v["memory"],
+        serde_json::json!([{"path": "memory/deploy.md", "description": "where the docs site is deployed"}])
+    );
+
     // History: the agent's changes with session and reason; restore the first version.
     let h = app.configuration_history("default", 50).await.unwrap();
-    assert_eq!(h[0].source, "agent");
-    assert_eq!(h[0].summary, "Pin pnpm");
-    assert_eq!(h[0].session.as_deref(), Some(s.id.as_str()));
-    assert_eq!(h[1].files, ["instructions.md", "skills/build/SKILL.md"]);
+    assert_eq!(h[0].files, ["memory/deploy.md"]);
+    assert_eq!(h[1].source, "agent");
+    assert_eq!(h[1].summary, "Pin pnpm");
+    assert_eq!(h[1].session.as_deref(), Some(s.id.as_str()));
+    assert_eq!(h[2].files, ["instructions.md", "skills/build/SKILL.md"]);
     let first = h.last().unwrap().id.clone();
     let c = app.restore_configuration("default", &first).await.unwrap();
     assert_eq!(c.instructions, "");
     assert!(c.skills.is_empty());
     assert_eq!(app.configuration_history("default", 50).await.unwrap()[0].source, "restore");
+    let r = call(&mux, &mut rx, 13, "meninx_profile_get", "{}").await;
+    let v: serde_json::Value = serde_json::from_str(&r.text).unwrap();
+    assert_eq!(v["memory"], serde_json::json!([]), "the restore took the memory back too");
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }

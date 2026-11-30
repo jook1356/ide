@@ -44,6 +44,7 @@ pub mod error;
 pub mod family;
 pub mod handoff;
 pub mod launch;
+pub mod memory;
 pub mod migrate;
 pub mod ops;
 pub mod paths;
