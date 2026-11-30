@@ -14,6 +14,12 @@ use crate::audit::Audit;
 /// `FORCE_COLOR=0` for Node's chalk / supports-color); removed from terminal processes.
 const NO_COLOR_VARS: [&str; 2] = ["NO_COLOR", "FORCE_COLOR"];
 
+/// Variables sshd sets for its login session; removed from terminal processes. A daemon started
+/// over SSH (another PC's app attaching with `--stdio`) inherits them, but its terminals are
+/// Meninx's PTYs, not that SSH session. Claude Code on Windows reads them as "Windows over SSH"
+/// and turns its fullscreen UI off (no mouse clicks, no clickable parts).
+const SSH_SESSION_VARS: [&str; 3] = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"];
+
 /// What to run in a PTY.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnSpec {
@@ -107,7 +113,7 @@ impl Runner for SameUserRunner {
         // IDE's tool shell, CI) is about its own output, not this terminal's. Claude Code, codex
         // and most CLIs drop every colour (and Claude its grey prompt background) when they
         // inherit it. A spec may still set it on purpose (`spec.env` is applied after).
-        for k in NO_COLOR_VARS {
+        for k in NO_COLOR_VARS.iter().chain(&SSH_SESSION_VARS) {
             cmd.env_remove(k);
         }
         for k in &spec.env_remove {
