@@ -28,7 +28,8 @@ open / close, delete).
 - Registering asks the user first (dialog 위젯 등록, Desk's "모드 등록 (모든 세션에서 사용)") when the
   widget is new, was registered by another session, or its tool list changed; the agent's call
   waits for the answer (5 min). 허용 sends `widget.register` with the tools shown (refused with
-  `widget-changed` when the draft lists others now); closing / 거절 answers the agent "refused".
+  `widget-changed` when the draft lists others now); closing (Escape) / 거절 answers the agent "refused"; a click on the backdrop beside the dialog does
+  nothing, so a stray click never refuses.
   The same session updating its widget with the same tools registers without asking.
 - The tab serves the registered copy, never the draft: change, register again, open again.
 - Delete: the 위젯 page (`widget.delete`) or the registering session's agent (`unregister`):

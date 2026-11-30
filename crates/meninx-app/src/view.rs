@@ -3239,9 +3239,9 @@ impl App {
                 .padding(24)
                 .style(style::backdrop),
         );
-        // Closing an approval refuses it: a stray click beside the dialog must not answer it,
-        // only its buttons (or Escape) do.
-        let backdrop = if matches!(modal, Modal::Approval(_)) {
+        // Closing an approval or a widget registration refuses it: a stray click beside the
+        // dialog must not answer it, only its buttons (or Escape) do.
+        let backdrop = if matches!(modal, Modal::Approval(_) | Modal::WidgetRegister(_)) {
             backdrop
         } else {
             backdrop.on_press(Message::CloseModal)
