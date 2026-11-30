@@ -1047,8 +1047,8 @@ impl App {
             120.0,
         ));
         let h = rows * 30.0 + 12.0;
-        let x = at.x.min(self.window_size.width - width - 4.0).max(0.0);
-        let y = at.y.min(self.window_size.height - h - 4.0).max(0.0);
+        // Kept inside the window: flipped to the left / upwards near an edge.
+        let Point { x, y } = meninx_views::menu_origin(at, iced::Size::new(width, h), self.window_size);
         let backdrop = mouse_area(space().width(Fill).height(Fill))
             .on_press(act(sid, ActMsg::CloseMenus))
             .on_right_press(act(sid, ActMsg::CloseMenus));

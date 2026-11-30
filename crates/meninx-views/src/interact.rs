@@ -18,7 +18,8 @@ pub struct Interact<'a, M> {
     content: Element<'a, M>,
     id: Option<widget::Id>,
     on_key: Option<KeyFn<'a, M>>,
-    on_right_press: Option<Box<dyn Fn(Point) -> M + 'a>>,
+    on_right_press: Option<Box<dyn Fn(Point, Size) -> M + 'a>>,
+    on_press_outside: Option<M>,
     focus_within: bool,
     intercept: bool,
     absolute: bool,
@@ -49,6 +50,7 @@ impl<'a, M> Interact<'a, M> {
             id: None,
             on_key: None,
             on_right_press: None,
+            on_press_outside: None,
             focus_within: false,
             intercept: false,
             absolute: false,
@@ -87,14 +89,26 @@ impl<'a, M> Interact<'a, M> {
     }
 
     pub fn on_right_press(mut self, f: impl Fn(Point) -> M + 'a) -> Self {
+        self.on_right_press = Some(Box::new(move |p, _| f(p)));
+        self
+    }
+
+    /// Like [`Interact::on_right_press`], also with this widget's size (to keep a menu inside).
+    pub fn on_right_press_sized(mut self, f: impl Fn(Point, Size) -> M + 'a) -> Self {
         self.on_right_press = Some(Box::new(f));
+        self
+    }
+
+    /// Any mouse button pressed outside this widget (e.g. to end an inline edit).
+    pub fn on_press_outside(mut self, m: M) -> Self {
+        self.on_press_outside = Some(m);
         self
     }
 }
 
 impl<M> widget::Meta for Interact<'_, M> {}
 
-impl<M> Widget<M, Theme, iced::Renderer> for Interact<'_, M> {
+impl<M: Clone> Widget<M, Theme, iced::Renderer> for Interact<'_, M> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -197,7 +211,12 @@ impl<M> Widget<M, Theme, iced::Renderer> for Interact<'_, M> {
                     && let Some(p) = at
                     && let Some(f) = &self.on_right_press
                 {
-                    shell.publish(f(p));
+                    shell.publish(f(p, bounds.size()));
+                }
+                if !cursor.is_over(bounds)
+                    && let Some(m) = &self.on_press_outside
+                {
+                    shell.publish(m.clone());
                 }
             }
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => state.modifiers = *m,
@@ -245,7 +264,7 @@ impl<M> Widget<M, Theme, iced::Renderer> for Interact<'_, M> {
     }
 }
 
-impl<'a, M: 'a> From<Interact<'a, M>> for Element<'a, M> {
+impl<'a, M: Clone + 'a> From<Interact<'a, M>> for Element<'a, M> {
     fn from(w: Interact<'a, M>) -> Self {
         Widget::<M, Theme, iced::Renderer>::_boxed(w)
     }
