@@ -76,6 +76,11 @@ server's.
   10 s of the user's input to that terminal (a replayed scrollback does not overwrite it).
   Loads (`?`) are denied. Test: `MENINX_APP_SCRIPT_ONLY=osc52` (Local, or a remote with
   `MENINX_REMOTE=ssh:<host>` + `MENINX_REMOTE_COMMAND` for a test daemon with its own data dir).
+- **Terminal size with several clients**: a server's sessions may be shown by more than one app
+  (the host's own Meninx and this PC's); the PTY takes the most recent resize. An app sends its
+  size again before input when it last sent it over a second ago (`SIZE_REASSERT`; the server
+  ignores an unchanged size), so clicks (mouse reports) and the layout match the window the
+  user types in. Test: the second half of `MENINX_APP_SCRIPT_ONLY=osc52`.
 - **Paste, drop, clipboard images**: files of this PC are sent to the server (`attach.put`);
   a folder cannot be (a notice).
 - **탐색기에서 열기, VS Code로 열기, 작업 폴더 열기**: off for another server, with a line saying the
