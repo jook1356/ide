@@ -12,6 +12,7 @@
 //! | Sandbox | `--sandbox workspace-write` unless the account's `config.toml` sets `sandbox_mode` (a session folder is not a trusted project: Codex would start read-only and refuse `--add-dir`, v 0.172.0) |
 //! | MCP | `-c mcp_servers.<name>={command="..", args=[..], env={..}}` |
 //! | Instructions | `-c developer_instructions="..."` (added as a developer message; `model_instructions_file` would replace the built-in instructions) |
+//! | Memory | off: `-c features.memories=false` (verified: `codex features list`; the generated memories of `CODEX_HOME`; the profile's `memory/` through the bridge is the memory) |
 //! | Hooks | account integration (user-installed): Meninx's entries in `CODEX_HOME/hooks.json`, approved once in Codex with `/hooks` (d) |
 //! | Windows sandbox | account integration also runs `codex sandbox setup --elevated --current-user` once per Codex home (UAC; it writes `[windows] sandbox = "elevated"` and `.sandbox/setup_marker.json`, v 0.172.0): without it Codex is read-only and refuses `--add-dir` |
 //! | Transcripts | `meninx_read_session` and session handoffs read the thread's rollout (`response_item` records; Codex's own context, developer messages and reasoning left out); a handoff starts at the last `compacted` record (its `replacement_history`, else its summary). A start placeholder resolves to the rollout as a resume does; `.jsonl.zst` is not read (v 0.160.1 rollouts) |
@@ -476,6 +477,8 @@ impl AgentProvider for Codex {
         if !sets_sandbox(acct) {
             plan.arg("--sandbox").arg("workspace-write");
         }
+        // The profile's memory replaces Codex's own (`meninx_core::memory`).
+        plan.arg("-c").arg("features.memories=false");
     }
 
     /// Codex takes no id up front: remember when this conversation started, so a later start

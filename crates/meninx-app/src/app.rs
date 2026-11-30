@@ -59,6 +59,8 @@ pub const SSH_HOST_ID: &str = "meninx-ssh-host";
 pub const PICK_PATH_ID: &str = "meninx-pick-path";
 /// The folder list of the repos page's folder picker.
 pub const PICK_LIST_ID: &str = "meninx-pick-list";
+/// The profiles page's scrollable (script scrolls).
+pub const PROFILE_PAGE_ID: &str = "meninx-profile-page";
 
 /// Process state of a session as shown in the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -387,6 +389,8 @@ pub struct SettingsForm {
     pub profile_delete_armed: bool,
     /// The shown profile's change history (`profile_history_ui.rs`).
     pub history: crate::profile_history_ui::HistoryState,
+    /// The shown profile's secret names and the section's fields (`profile_secrets_ui.rs`).
+    pub secrets: crate::profile_secrets_ui::SecretsState,
     /// The shown profile's editor (follows `profile_sel`; `sync_profile_edit`).
     pub cfg_edit: Option<Box<ConfigEdit>>,
     pub error: Option<String>,
@@ -745,6 +749,7 @@ pub enum Message {
     /// The profile's own skills (`skills_ui.rs`).
     Skill(crate::skills_ui::SkillMsg),
     ProfileHistory(crate::profile_history_ui::HistoryMsg),
+    ProfileSecrets(crate::profile_secrets_ui::SecretsMsg),
     CfgMcp(usize, McpField, String),
     CfgMcpAdd,
     CfgMcpRemove(usize),
@@ -2160,8 +2165,9 @@ impl App {
                 name,
                 session_title,
                 summary,
+                files,
                 ..
-            } => self.profile_edited_notice(name, session_title, summary),
+            } => self.profile_edited_notice(name, session_title, summary, &files),
             Notify::SessionPrepared {
                 session,
                 failures,
@@ -3435,6 +3441,7 @@ impl App {
             Message::CfgInstructions(a) => self.with_cfg(|e| e.instructions.perform(a)),
             Message::Skill(m) => self.on_skill(m),
             Message::ProfileHistory(m) => self.on_profile_history(m),
+            Message::ProfileSecrets(m) => self.on_profile_secrets(m),
             Message::CfgMcp(i, field, v) => self.with_cfg(|e| {
                 if let Some(m) = e.mcp.get_mut(i) {
                     match field {

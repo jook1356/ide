@@ -1,8 +1,9 @@
 //! The profiles page (Hermes Desk's agents page: `AgentList.tsx` + `AgentsPage.tsx`): the
 //! profile list sits beside the rail where the work page has its session list (picked there,
 //! added with "프로필 추가"; the page's rail button shows / hides it), and the page shows the
-//! picked profile in separate sections (기본, 지침, 스킬, MCP 서버, 기본 레포) with 저장 /
-//! 되돌리기 in its title row. Skills apply at once (`skills_ui.rs`); the rest waits for 저장.
+//! picked profile in separate sections (기본, 지침, 스킬, MCP 서버, 비밀값, 기본 레포) with 저장 /
+//! 되돌리기 in its title row. Skills and secrets apply at once (`skills_ui.rs`,
+//! `profile_secrets_ui.rs`); the rest waits for 저장.
 
 use iced::widget::{
     Column, button, checkbox, column, container, row, scrollable, space, text, text_editor,
@@ -163,9 +164,10 @@ impl App {
                 c = c.push(text(tr::profiles_none()).size(13).color(style::DIM).boxed());
             }
         }
-        container(scrollable(
-            container(c.width(width)).center_x(Fill).padding([32, 0]),
-        ))
+        container(
+            scrollable(container(c.width(width)).center_x(Fill).padding([32, 0]))
+                .id(crate::app::PROFILE_PAGE_ID),
+        )
         .width(Fill)
         .height(Fill)
         .style(style::bg(style::BG))
@@ -355,6 +357,13 @@ impl App {
             repos.boxed(),
         );
 
+        let secrets = section(
+            tr::profile_secrets(),
+            Some(tr::profile_secrets_note()),
+            None,
+            self.profile_secrets_view(&e.base.slug, online),
+        );
+
         let history = section(
             tr::profile_history(),
             Some(tr::profile_history_note()),
@@ -362,7 +371,7 @@ impl App {
             self.profile_history_view(&e.base.slug, online),
         );
 
-        vec![basic, instructions, skills, mcp, repos, history]
+        vec![basic, instructions, skills, mcp, secrets, repos, history]
     }
 
     /// Which features the providers pass on, per session mode (✓ native, ~ fallback, ✕ not).

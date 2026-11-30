@@ -2425,6 +2425,22 @@ impl UserCtx {
             Request::ConfigurationRestore { slug, id } => self
                 .configuration_restore(&slug, &id)
                 .map(Response::Configuration),
+            Request::SecretList { slug } => self.secret_names(&slug).map(Response::SecretNames),
+            Request::SecretSet { slug, name, value } => self
+                .secret_request(&slug, meninx_core::secrets::SecretChange::Set { name, value })
+                .map(Response::SecretNames),
+            Request::SecretImport { slug, file, keys } => self
+                .secret_request(
+                    &slug,
+                    meninx_core::secrets::SecretChange::Import {
+                        file: file.trim().into(),
+                        keys,
+                    },
+                )
+                .map(Response::SecretNames),
+            Request::SecretDelete { slug, name } => self
+                .secret_request(&slug, meninx_core::secrets::SecretChange::Delete { name })
+                .map(Response::SecretNames),
             Request::ConfigurationDelete { slug } => {
                 let sessions = self.sessions.lock().unwrap();
                 let mut configs = self.configs.lock().unwrap();
@@ -3420,7 +3436,8 @@ impl UserCtx {
             guidance,
         )
         .with_bridge(self.bridge.for_session(s.id.as_str()))
-        .with_first_prompt(first_prompt);
+        .with_first_prompt(first_prompt)
+        .with_secrets(self.profile_secrets(&s.configuration));
         drop(repos);
         let built = meninx_agents::assemble(p, &input, &self.launch_env).map_err(core)?;
         for n in &built.notes {
@@ -3791,6 +3808,8 @@ fn configuration_from_info(i: ConfigurationInfo) -> meninx_core::Configuration {
         // Skills change through `skill.*` (the store keeps them).
         skills: Vec::new(),
         disabled_skills: Vec::new(),
+        // The memory files change through the profile tools (the store keeps them).
+        memory: Vec::new(),
         mcp_servers: i
             .mcp_servers
             .into_iter()

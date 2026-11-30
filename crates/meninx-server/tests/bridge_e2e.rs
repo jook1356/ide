@@ -286,6 +286,7 @@ async fn agent_connection_tools_and_app_round_trip() {
             "meninx_preview",
             "meninx_profile_get",
             "meninx_profile_edit",
+            "meninx_profile_secret",
             "meninx_sync_from_parent",
             "meninx_browser_list",
             "meninx_browser_open",
@@ -425,17 +426,81 @@ async fn profile_tools_edit_with_checks() {
     let r = call(&mux, &mut rx, 9, "meninx_profile_get", r#"{"path":"instructions.md"}"#).await;
     assert!(r.text.contains("Use pnpm 9."), "{}", r.text);
 
+    // Memory: one topic per file with an index line; listed by meninx_profile_get.
+    let bare = r#"{"reason":"x","ops":[{"op":"write","path":"memory/deploy.md","content":"host x"}]}"#;
+    let r = call(&mux, &mut rx, 10, "meninx_profile_edit", bare).await;
+    assert!(r.is_error && r.text.contains("description"), "{}", r.text);
+    let remember = serde_json::json!({
+        "reason": "Remember the deploy target",
+        "ops": [{"op": "write", "path": "memory/deploy.md", "content": "---\nname: deploy\ndescription: where the docs site is deployed\n---\nhost x; login in ~/.env (DEPLOY_PASSWORD)\n"}],
+    });
+    let r = call(&mux, &mut rx, 11, "meninx_profile_edit", &remember.to_string()).await;
+    assert!(!r.is_error, "{}", r.text);
+    let r = call(&mux, &mut rx, 12, "meninx_profile_get", "{}").await;
+    let v: serde_json::Value = serde_json::from_str(&r.text).unwrap();
+    assert_eq!(
+        v["memory"],
+        serde_json::json!([{"path": "memory/deploy.md", "description": "where the docs site is deployed"}])
+    );
+
+    // Secrets: imported from the user's file without the value reaching the agent, kept outside
+    // the profile's files and history, in the session's environment from its next start.
+    let env_file = dir.join("user.env");
+    std::fs::write(&env_file, "OTHER=x\n249_PASSWORD=pa55=word\n").unwrap();
+    let bad = serde_json::json!({"action": "import", "file": env_file, "keys": [{"key": "249_PASSWORD"}]});
+    let r = call(&mux, &mut rx, 20, "meninx_profile_secret", &bad.to_string()).await;
+    assert!(r.is_error && r.text.contains("SERVER_249_PASSWORD"), "{}", r.text);
+    let import = serde_json::json!({"action": "import", "file": env_file, "keys": [{"key": "249_PASSWORD", "name": "SERVER_PASSWORD"}]});
+    let r = call(&mux, &mut rx, 21, "meninx_profile_secret", &import.to_string()).await;
+    assert!(!r.is_error, "{}", r.text);
+    assert!(!r.text.contains("pa55"), "{}", r.text);
+    let r = call(&mux, &mut rx, 22, "meninx_profile_secret", r#"{"action":"set","name":"API_TOKEN","value":"tok"}"#).await;
+    assert!(!r.is_error, "{}", r.text);
+    let r = call(&mux, &mut rx, 23, "meninx_profile_secret", "{}").await;
+    let v: serde_json::Value = serde_json::from_str(&r.text).unwrap();
+    assert_eq!(v["names"], serde_json::json!(["API_TOKEN", "SERVER_PASSWORD"]));
+    assert!(!r.text.contains("pa55") && !r.text.contains("tok\""), "{}", r.text);
+    let spec = ctx.launch_spec(&ctx.resolve_session(&s.id).unwrap()).unwrap();
+    assert_eq!(env_of(&spec.env, "SERVER_PASSWORD").as_deref(), Some("pa55=word"));
+    let r = call(&mux, &mut rx, 24, "meninx_profile_get", "{}").await;
+    assert!(!r.text.contains("pa55"), "not a profile file: {}", r.text);
+    let r = call(&mux, &mut rx, 25, "meninx_profile_secret", r#"{"action":"delete","name":"API_TOKEN"}"#).await;
+    assert!(!r.is_error, "{}", r.text);
+    let spec = ctx.launch_spec(&ctx.resolve_session(&s.id).unwrap()).unwrap();
+    assert_eq!(env_of(&spec.env, "API_TOKEN"), None);
+    // The profiles page: the same store through `secret.*`, names only, typed errors.
+    assert_eq!(app.secret_names("default").await.unwrap(), ["SERVER_PASSWORD"]);
+    let e = app.secret_set("default", "9X", "v").await.unwrap_err();
+    assert_eq!(e.id, "invalid-secret-name");
+    let e = app.secret_set("default", "PATH", "v").await.unwrap_err();
+    assert_eq!(e.id, "reserved-secret-name");
+    let names = app.secret_set("default", "UI_TOKEN", "u").await.unwrap();
+    assert_eq!(names, ["SERVER_PASSWORD", "UI_TOKEN"]);
+    let file = env_file.display().to_string();
+    let e = app.secret_import("default", &file, vec![("NOPE".into(), "NOPE".into())]).await.unwrap_err();
+    assert_eq!(e.id, "secret-key-missing");
+    let names = app.secret_import("default", &file, vec![("OTHER".into(), "OTHER".into())]).await.unwrap();
+    assert_eq!(names, ["OTHER", "SERVER_PASSWORD", "UI_TOKEN"]);
+    assert_eq!(app.secret_delete("default", "UI_TOKEN").await.unwrap(), ["OTHER", "SERVER_PASSWORD"]);
+    assert_eq!(app.secret_delete("default", "UI_TOKEN").await.unwrap_err().id, "secret-not-found");
+
     // History: the agent's changes with session and reason; restore the first version.
     let h = app.configuration_history("default", 50).await.unwrap();
-    assert_eq!(h[0].source, "agent");
-    assert_eq!(h[0].summary, "Pin pnpm");
-    assert_eq!(h[0].session.as_deref(), Some(s.id.as_str()));
-    assert_eq!(h[1].files, ["instructions.md", "skills/build/SKILL.md"]);
+    assert_eq!(h[0].files, ["memory/deploy.md"]);
+    assert_eq!(h[1].source, "agent");
+    assert_eq!(h[1].summary, "Pin pnpm");
+    assert_eq!(h[1].session.as_deref(), Some(s.id.as_str()));
+    assert_eq!(h[2].files, ["instructions.md", "skills/build/SKILL.md"]);
     let first = h.last().unwrap().id.clone();
     let c = app.restore_configuration("default", &first).await.unwrap();
     assert_eq!(c.instructions, "");
     assert!(c.skills.is_empty());
     assert_eq!(app.configuration_history("default", 50).await.unwrap()[0].source, "restore");
+    let r = call(&mux, &mut rx, 13, "meninx_profile_get", "{}").await;
+    let v: serde_json::Value = serde_json::from_str(&r.text).unwrap();
+    assert_eq!(v["memory"], serde_json::json!([]), "the restore took the memory back too");
+    let r = call(&mux, &mut rx, 26, "meninx_profile_secret", "{}").await;
+    assert!(r.text.contains("SERVER_PASSWORD"), "secrets are not in the history: {}", r.text);
     drop(app);
     let _ = std::fs::remove_dir_all(&dir);
 }

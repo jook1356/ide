@@ -588,6 +588,9 @@ pub struct SessionInput<'a> {
     /// the provider takes one ([`AgentProvider::first_prompt_args`], see
     /// [`Assembled::prompt_in_args`]).
     pub first_prompt: Option<&'a str>,
+    /// The profile's secrets (`meninx_core::secrets`): set in the agent's environment, only
+    /// their names in its instructions.
+    pub secrets: Vec<(String, String)>,
 }
 
 impl<'a> SessionInput<'a> {
@@ -641,12 +644,19 @@ impl<'a> SessionInput<'a> {
             conversation: session.conversation.as_deref(),
             bridge: None,
             first_prompt: None,
+            secrets: Vec::new(),
         }
     }
 
     /// The same input with the agent bridge.
     pub fn with_bridge(mut self, bridge: Option<Bridge>) -> Self {
         self.bridge = bridge;
+        self
+    }
+
+    /// The same input with the profile's secrets.
+    pub fn with_secrets(mut self, secrets: Vec<(String, String)>) -> Self {
+        self.secrets = secrets;
         self
     }
 
@@ -680,8 +690,8 @@ pub const MAX_ARG_PROMPT: usize = 12_000;
 /// Build the launch spec of a session: account home -> begin -> conversation (new or resumed,
 /// providers with `Caps::resume`) -> (workspace sessions)
 /// prepare_root -> skills (unless the root covered them) -> MCP (configuration servers + the
-/// bridge) -> instructions (configuration text + bridge text + guidance unless the root
-/// covered it + fallback text) -> outside dirs -> hooks -> finish. Regenerates the scratch dir. `TERM` and `COLORTERM` are always set.
+/// bridge) -> instructions (configuration text + memory index + bridge text + guidance unless
+/// the root covered it + fallback text) -> outside dirs -> hooks -> finish. Regenerates the scratch dir. `TERM` and `COLORTERM` are always set.
 pub fn assemble(
     provider: &dyn AgentProvider,
     input: &SessionInput<'_>,
@@ -709,6 +719,10 @@ pub fn assemble(
         None => None,
     };
     provider.begin(&mut plan, account.as_ref());
+    // The profile's secrets, before Meninx's own variables (which win; the names are checked).
+    for (k, v) in &input.secrets {
+        plan.set_env(k, v.clone());
+    }
     let mut resumed = false;
     if provider.capabilities().resume {
         let continued = input
@@ -733,7 +747,7 @@ pub fn assemble(
     if !skills.is_empty() && !prepared.skills {
         provider.apply_skills(&mut plan, &skills)?;
     }
-    let mut servers = cfg.mcp_servers.clone();
+    let mut servers = resolve_secret_refs(&cfg.mcp_servers, &input.secrets, &mut plan.notes);
     let mut bridge_text = None;
     if let Some(b) = &input.bridge {
         plan.env.extend(b.env.iter().cloned());
@@ -754,6 +768,22 @@ pub fn assemble(
         provider.apply_mcp(&mut plan, &servers)?;
     }
     let mut text = cfg.instructions.trim().to_owned();
+    // The profile's memory index: only where the agent has the profile tools to read it.
+    if let Some(m) = bridge_text
+        .as_ref()
+        .and_then(|_| meninx_core::memory::index_text(&cfg.name, &cfg.memory))
+    {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&m);
+    }
+    if let Some(n) = secrets_text(&input.secrets) {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&n);
+    }
     if let Some(b) = bridge_text.filter(|t| !t.trim().is_empty()) {
         if !text.is_empty() {
             text.push_str("
@@ -803,6 +833,84 @@ pub fn assemble(
         conversation,
         prompt_in_args,
     })
+}
+
+/// `${secret:NAME}` in an MCP server's args and env values: the profile secret's value.
+pub const SECRET_REF: &str = "${secret:";
+
+/// `text` with every `${secret:NAME}` replaced, or the first name that is not a secret.
+fn fill_secrets(text: &str, secrets: &[(String, String)]) -> std::result::Result<String, String> {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(SECRET_REF) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + SECRET_REF.len()..];
+        let Some(end) = after.find('}') else {
+            // No closing brace: not a reference.
+            out.push_str(&rest[i..]);
+            return Ok(out);
+        };
+        let name = &after[..end];
+        let value = secrets
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v)
+            .ok_or_else(|| name.to_owned())?;
+        out.push_str(value);
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// The configuration's MCP servers with their `${secret:NAME}` references filled in (in args
+/// and env values, so the committed profile files hold only the names). A server that refers
+/// to a missing secret is left out, with a note.
+fn resolve_secret_refs(
+    servers: &[McpServer],
+    secrets: &[(String, String)],
+    notes: &mut Vec<String>,
+) -> Vec<McpServer> {
+    let mut out = Vec::new();
+    for s in servers {
+        let args: std::result::Result<Vec<String>, String> =
+            s.args.iter().map(|a| fill_secrets(a, secrets)).collect();
+        let env: std::result::Result<Vec<(String, String)>, String> = s
+            .env
+            .iter()
+            .map(|(k, v)| fill_secrets(v, secrets).map(|v| (k.clone(), v)))
+            .collect();
+        match (args, env) {
+            (Ok(args), Ok(env)) => out.push(McpServer {
+                args,
+                env,
+                ..s.clone()
+            }),
+            (Err(name), _) | (_, Err(name)) => notes.push(format!(
+                "mcp: the configuration's server \"{}\" is left out: it uses the secret {name}, which the profile does not have",
+                s.name
+            )),
+        }
+    }
+    out
+}
+
+/// The secrets part of the instructions: the names only (`None`: no secrets).
+fn secrets_text(secrets: &[(String, String)]) -> Option<String> {
+    if secrets.is_empty() {
+        return None;
+    }
+    let mut names: Vec<&str> = secrets.iter().map(|(k, _)| k.as_str()).collect();
+    names.sort_unstable();
+    let list = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+    Some(format!(
+        "## Profile secrets\n\
+         The profile's secret store sets these environment variables in this session: {list}. \
+         Use them by name (`$NAME`, `$env:NAME`, `%NAME%`) in commands and configs; never print, \
+         echo or log their values, and never write them into files, commits, messages or memory. \
+         Add or change one with `meninx_profile_secret` (prefer `import` from the file where the \
+         user keeps it, so the value never passes through you); sessions get it when they start next."
+    ))
 }
 
 /// The spec runs a batch file through `cmd.exe` ([`meninx_core::wrap_batch_file`]).

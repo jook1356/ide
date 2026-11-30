@@ -41,8 +41,13 @@ pub struct HistoryState {
 }
 
 impl App {
-    /// Read the shown profile's history again (only while the profiles page is open).
+    /// Read the shown profile's history again, and its secret names (only while the profiles
+    /// page is open).
     pub(crate) fn load_profile_history(&self) -> Task<Message> {
+        Task::batch([self.load_history_only(), self.load_profile_secrets()])
+    }
+
+    fn load_history_only(&self) -> Task<Message> {
         if self.ui.page != crate::ui_state::Page::Configurations {
             return Task::none();
         }
@@ -113,13 +118,21 @@ impl App {
         name: String,
         session_title: String,
         summary: String,
+        files: &[String],
     ) -> Task<Message> {
         let body = tr::profile_edited_body(&session_title, &summary);
-        self.notify(
+        // Saving memory is routine: kept in the list, no toast and no badge.
+        let memory_only = !files.is_empty() && files.iter().all(|f| f.starts_with("memory/"));
+        let notice = if memory_only {
+            Notice::info(Text::tr(move || tr::profile_memory_saved(&name)))
+                .body(body)
+                .quiet()
+        } else {
             Notice::info(Text::tr(move || tr::profile_edited(&name)))
                 .body(body)
-                .toast(),
-        );
+                .toast()
+        };
+        self.notify(notice);
         self.load_profile_history()
     }
 

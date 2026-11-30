@@ -68,6 +68,7 @@ pub const TOOL_TERMINAL_INPUT: &str = "meninx_terminal_input";
 /// Profile tools (`docs/profile-editing.md`), answered by the daemon (`service/profile.rs`).
 pub const TOOL_PROFILE_GET: &str = "meninx_profile_get";
 pub const TOOL_PROFILE_EDIT: &str = "meninx_profile_edit";
+pub const TOOL_PROFILE_SECRET: &str = "meninx_profile_secret";
 
 /// A tool of the session family.
 pub fn is_family_tool(tool: &str) -> bool {
@@ -108,7 +109,19 @@ commands or config (`claude mcp add`, `~/.claude.json`, `.mcp.json`, `~/.codex/c
 ...), even when that would work sooner. A profile's MCP servers are local programs (stdio): \
 reach a remote (HTTP) server through a local proxy program. If the profile cannot hold what is \
 asked, say so and ask the user. Also save there what future sessions should know (a working \
-procedure, a fix to a skill, a project rule).";
+procedure, a fix to a skill, a project rule).
+
+The profile's memory is `memory/<topic>.md` in the same profile: when the user asks you to \
+remember something, or you learn a fact later sessions need (a server and where its login is \
+kept, a deploy procedure, a preference), save it there with `meninx_profile_edit`: one topic per \
+file, front matter `name` and a one-line `description` (the index line later sessions see), \
+then the facts; patch the existing topic rather than adding a near-duplicate, and remove what \
+turned out wrong. It is the only memory in Meninx sessions: never use the agent CLI's own \
+memory (`~/.claude/projects/.../memory`, `MEMORY.md` files, Codex memories) or notes in the \
+session folder for this. A secret (password, token, key) never goes into memory or any file: \
+store it with `meninx_profile_secret` (best `import` from the file the user keeps it in, so the \
+value never passes through you; sessions of the profile then have it as an environment \
+variable) and write only the variable's name in memory. Never print secret values.";
 
 /// Where the bridge's MCP server connects to: the daemon's socket and the `meninx-server`
 /// program (`ServerConfig::bridge`; only a daemon has one).
@@ -682,12 +695,14 @@ fn core_tools() -> Vec<AgentTool> {
             name: TOOL_PROFILE_GET.into(),
             description: "Read this session's profile: the skills, MCP servers and \
                           instructions Meninx gives every session started with it (the place to add \
-                          an MCP server or a skill, not the agent CLI's own config). Without \
-                          `path`: its name, its files with their revisions (`rev`), the \
-                          instructions text and the skills. With `path`: that file's text and \
-                          revision. Change it with meninx_profile_edit."
+                          an MCP server or a skill, not the agent CLI's own config) and its memory \
+                          (`memory/<topic>.md`). Without `path`: its name, its files with their \
+                          revisions (`rev`), the instructions text, the skills and the memory \
+                          topics. With `path`: that file's text and revision (the current one, \
+                          also for memory written after this session started). Change it with \
+                          meninx_profile_edit."
                 .into(),
-            input_schema: r#"{"type":"object","properties":{"path":{"type":"string","description":"A file of the profile, e.g. instructions.md, mcp/docs.json, skills/pdf-tools/SKILL.md."}},"additionalProperties":false}"#
+            input_schema: r#"{"type":"object","properties":{"path":{"type":"string","description":"A file of the profile, e.g. instructions.md, mcp/docs.json, skills/pdf-tools/SKILL.md, memory/deploy.md."}},"additionalProperties":false}"#
                 .into(),
         },
         AgentTool {
@@ -709,11 +724,34 @@ fn core_tools() -> Vec<AgentTool> {
                           only; a remote HTTP server goes through a local proxy such as `npx -y \
                           mcp-remote <url> --header \"Authorization:${AUTH}\"` with `AUTH` in \
                           `env`); skills/<name>/SKILL.md (front matter `name` and `description`, \
-                          then instructions) and files it refers to. Secrets in `env` are stored \
-                          in the profile's files. `reason`: one line for the user, what changed \
+                          then instructions) and files it refers to; memory/<topic>.md (front \
+                          matter `name` and a one-line `description`, then the facts; at most 16 \
+                          KiB; never a secret's value). A token or password of an MCP server \
+                          goes in as `${secret:NAME}` in `args` or an `env` value (e.g. `env` \
+                          [[\"AUTH\", \"Bearer ${secret:API_TOKEN}\"]]): a profile secret (see \
+                          meninx_profile_secret) Meninx fills in at launch, so the profile's \
+                          committed files hold only its name; a server whose secret is missing \
+                          is left out. `reason`: one line for the user, what changed \
                           and why."
                 .into(),
             input_schema: r#"{"type":"object","properties":{"reason":{"type":"string","description":"One line: what you changed and why (shown to the user and kept in the history)."},"ops":{"type":"array","minItems":1,"items":{"type":"object","properties":{"op":{"type":"string","enum":["patch","write","delete"]},"path":{"type":"string"},"old":{"type":"string","description":"patch: the exact text to replace (unique in the file)."},"new":{"type":"string","description":"patch: its replacement."},"content":{"type":"string","description":"write: the whole file."},"rev":{"type":"string","description":"write (replacing) / delete: the revision you read."}},"required":["op","path"],"additionalProperties":false}}},"required":["reason","ops"],"additionalProperties":false}"#
+                .into(),
+        },
+        AgentTool {
+            name: TOOL_PROFILE_SECRET.into(),
+            description: "The profile's secrets (passwords, tokens, keys): kept outside the \
+                          profile's files and history, set as environment variables in every \
+                          session of the profile from its next start; values are never shown. \
+                          `list`: the names. `import` {file, keys: [{key, name?}]}: copy values \
+                          from the user's env file (`KEY=value` lines; absolute path) without \
+                          reading them yourself (preferred: the value never passes through you); \
+                          `name` renames, required when the key is no valid variable name (e.g. \
+                          `249_PASSWORD` -> `SERVER_249_PASSWORD`). `set` {name, value}: only for \
+                          a value the user gave you. `delete` {name}. Names: a letter or _, then \
+                          letters, digits, _. Use a secret as `$NAME` in commands; never print \
+                          it or write it into files, commits or memory (memory names the variable)."
+                .into(),
+            input_schema: r#"{"type":"object","properties":{"action":{"type":"string","enum":["list","set","import","delete"],"description":"Default list."},"name":{"type":"string","description":"set / delete: the variable's name."},"value":{"type":"string","description":"set: the value (one line)."},"file":{"type":"string","description":"import: absolute path of the env file."},"keys":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string","description":"The key in the file."},"name":{"type":"string","description":"The variable's name (default: the key)."}},"required":["key"],"additionalProperties":false},"description":"import: the keys to copy."}},"additionalProperties":false}"#
                 .into(),
         },
         AgentTool {
