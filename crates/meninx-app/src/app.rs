@@ -4567,9 +4567,10 @@ impl App {
         if matches!(self.modal, Some(Modal::PickRoot(_))) {
             // Keys the focused path input handles (Enter = open the typed path) are captured
             // and skip the list's keys.
+            // `modified_key`: `key` ignores NumLock (numpad 8 / 2 would move the list).
             subs.push(event::listen_with(|e, status, _| match e {
                 Event::Keyboard(keyboard::Event::KeyPressed {
-                    key: keyboard::Key::Named(named),
+                    modified_key: keyboard::Key::Named(named),
                     ..
                 }) if status == event::Status::Ignored => match named {
                     keyboard::key::Named::ArrowDown => Some(Message::PickMove(1)),
@@ -4582,11 +4583,11 @@ impl App {
         } else if matches!(self.modal, Some(Modal::QuickOpen(_))) {
             subs.push(event::listen_with(|e, _, _| match e {
                 Event::Keyboard(keyboard::Event::KeyPressed {
-                    key: keyboard::Key::Named(keyboard::key::Named::ArrowDown),
+                    modified_key: keyboard::Key::Named(keyboard::key::Named::ArrowDown),
                     ..
                 }) => Some(Message::QuickMove(1)),
                 Event::Keyboard(keyboard::Event::KeyPressed {
-                    key: keyboard::Key::Named(keyboard::key::Named::ArrowUp),
+                    modified_key: keyboard::Key::Named(keyboard::key::Named::ArrowUp),
                     ..
                 }) => Some(Message::QuickMove(-1)),
                 _ => None,
