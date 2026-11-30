@@ -37,7 +37,11 @@ it has. `~/.meninx/server-path` (`%USERPROFILE%\.meninx\server-path`) names that
 - **The daemon**: a relay that finds no daemon starts the named file, so the daemon is the
   newest build whichever program a client ran. A running daemon is never replaced: the newer
   build runs from the next start (the daemon ends after 10 idle minutes; 서버 재시작; an
-  incompatible install's restart).
+  incompatible install's restart). A daemon a relay started over SSH inherits sshd's
+  `SSH_CONNECTION` / `SSH_CLIENT` / `SSH_TTY`; the runner removes them from terminal processes
+  (`runner::SSH_SESSION_VARS`): Claude Code on Windows otherwise reads "Windows over SSH" and
+  turns its fullscreen UI (mouse clicks) off in every session of that daemon, the host's own app
+  included.
 - Not with a separate data dir (`MENINX_DATA_DIR`: tests, a second instance) unless
   `MENINX_INSTALL_DIR` gives it its own install dir too (`install::enabled`).
 - Same layout on every OS (a file in the home folder, no registry, no `PATH`: non-interactive
