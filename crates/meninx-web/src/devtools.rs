@@ -33,7 +33,7 @@ pub struct ConsoleEntry {
 }
 
 /// `cef::Registration` keeps the observer registered while it lives.
-pub(crate) struct SendRegistration(#[allow(dead_code)] Registration);
+pub(crate) struct SendRegistration(#[allow(dead_code)] pub(crate) Registration);
 // SAFETY: a CEF registration is a ref-counted CEF object (atomic counts); dropping the last
 // reference removes the observer, which CEF does on its UI thread itself. It is only moved and
 // dropped here, never used otherwise.
@@ -52,6 +52,8 @@ pub(crate) struct CdpState {
     console: Mutex<VecDeque<ConsoleEntry>>,
     /// Live [`Awake`] guards: the page paints although the app hid it.
     pub(crate) awake: AtomicU32,
+    /// Docked DevTools front ends connected to this page (`inspector.rs`).
+    pub(crate) bridge: crate::inspector::Bridge,
 }
 
 impl CdpState {
@@ -108,8 +110,13 @@ wrap_task! {
     }
 }
 
+/// A DevTools message id no other request of this process uses.
+pub(crate) fn next_message_id() -> i32 {
+    NEXT_MESSAGE.fetch_add(1, Relaxed)
+}
+
 /// Runs `job` on CEF's UI thread (now when already there).
-fn on_ui(job: impl FnOnce() + Send + 'static) {
+pub(crate) fn on_ui(job: impl FnOnce() + Send + 'static) {
     if currently_on(ThreadId::UI) == 1 {
         job();
         return;

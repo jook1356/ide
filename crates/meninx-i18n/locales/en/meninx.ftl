@@ -74,6 +74,13 @@ tab-web = Web
 web-back = Back
 web-forward = Forward
 web-reload = Reload
+devtools-toggle = Developer tools (F12)
+devtools-place = Where developer tools open
+devtools-title = Developer tools
+devtools-dock-bottom = Dock below
+devtools-dock-right = Dock right
+devtools-dock-window = Open in a separate window
+devtools-close = Close developer tools
 url-placeholder = Enter a URL
 no-session = No session
 
@@ -175,7 +182,6 @@ new-scope-global-hint = Opens without a session. Stays when you switch or delete
 new-web = Web
 new-web-open = Open web page
 new-widgets = Widgets
-widget-devtools = Developer tools
 widget-grant-note = Its page can then call them by itself. A widget written by the agent runs with your permissions in Meninx.
 new-web-placeholder = Address or search (e.g. localhost:5173)
 uterm-in-home = Home folder
@@ -183,12 +189,16 @@ uterm-pick-folder = Choose folder…
 uterm-start-in = Start in
 uterm-default-shell = Default shell
 uterm-make-default = Make default
+uterm-open-admin = Open as administrator (asks UAC)
+uterm-admin-setup = To open as administrator, turn on sudo in Windows Settings → System → For developers and set it to Inline, or install gsudo (winget install gerardog.gsudo).
+uterm-admin = Admin
 pick-term-title = Terminal start folder
 pick-skill-title = Import a skill folder
 new-running-servers = { $count ->
     [one] Running server · 1
    *[other] Running servers · { $count }
 }
+new-running-servers-remote = Ports of the server ({ $server }): this PC opens them only through a port forward.
 global-item-tip = Shared (no session · stays when the session is deleted)
 common-current = current
 common-pin = Pin as a common tab (shown in every session)
@@ -206,6 +216,7 @@ uterm-remove = Remove from list
 uterm-stop-remove = Stop and remove from list
 uterm-copy-command = Copy command
 err-uterm-no-shell = No shell was found on the server.
+err-uterm-admin-unavailable = “{ $shell }” cannot be opened as administrator: install gsudo or turn on Windows sudo in Inline mode.
 err-uterm-not-found = The terminal is gone: { $id }
 item-copied-command = Command copied
 scripts-title = Scripts
@@ -312,7 +323,8 @@ server-testing = Checking…
 server-installing = Installing the server…
 server-missing = No Meninx server on this server ({ $platform }).
 server-no-build = This app has no Meninx server for { $platform }.
-server-differs = Another build is installed ({ $version }). Updating replaces the file; a running server keeps going until it is idle.
+server-differs = An older build is installed ({ $version }). Updating installs this app's build beside it; a running server switches when it is idle.
+server-newer = This server runs a newer build ({ $version }) that does not work with this app. Update this Meninx.
 server-incompatible = The installed server ({ $version }) does not work with this app. Updating restarts it: its sessions stop.
 server-install = Install
 server-update = Update
@@ -441,6 +453,7 @@ explore-copied-done = { $count ->
    *[other] Copied { $count } items
 }
 explore-reveal-remote = The files are on the remote server: they cannot be shown in this machine's file manager.
+remote-files-note = Files of the server ({ $server }): this PC cannot open them.
 explore-paste-remote = Files from this machine cannot be pasted on a remote server yet.
 explore-paste-other-repo = Cut or copied in another repository: paste it there.
 explore-remote-url-copied = Copied the remote file URL
@@ -1649,7 +1662,6 @@ auto-answer-trust-added-dir-note = The agent asks before it uses a folder added 
 
 ## Previews (docs/previews.md)
 preview-tip = A preview from the session's agent
-preview-devtools = Developer tools
 err-preview = Preview: { $detail }
 
 ## Terminals (agent terminal tools: approvals_ui.rs)
@@ -1661,3 +1673,19 @@ approval-browser-act = The agent of “{ $who }” wants to use the site { $whom
 approval-browser-read = The agent of “{ $who }” wants to read the site { $whom } in the Meninx browser (its text, console or a screenshot).
 approval-cap-browser-act = use the site in the browser
 approval-cap-browser-read = read the site in the browser
+
+## SSH questions (askpass: docs/ssh-askpass.md)
+askpass-title-secret = SSH sign-in
+askpass-title-host-key = Unknown host
+askpass-title-notice = SSH
+askpass-server = Server: { $server }
+askpass-remember = Remember until Meninx closes
+askpass-remember-hint = Kept in memory only, never written to disk.
+askpass-host-key-body = This host's key is not known yet. Connect only if the fingerprint is the server's own (ask its owner if unsure). It is then remembered in known_hosts.
+askpass-fingerprint = Fingerprint
+askpass-more = { $count ->
+    [one] One more question is waiting.
+   *[other] { $count } more questions are waiting.
+}
+askpass-ok = OK
+askpass-connect = Connect

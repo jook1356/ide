@@ -788,6 +788,8 @@ pub enum Message {
     ServerFormAuto(bool),
     /// The server dialog's 연결 테스트, 설치 / 업데이트, and the result of check `n`.
     ServerTest,
+    /// ssh's question dialog (`askpass_ui.rs`): handled by the shell, which owns it.
+    Askpass(crate::askpass_ui::AskMsg),
     ServerInstall,
     ServerTested(u64, crate::server_menu::ServerTest, Option<String>),
     SettingsSshName(String),
@@ -957,6 +959,8 @@ pub enum Message {
     Browser(crate::browser::BrowserMsg),
     Widget(crate::widgets_ui::WidgetMsg),
     Preview(crate::previews_ui::PreviewMsg),
+    /// 개발자 도구 of browser tabs (`devtools_ui.rs`).
+    DevTools(crate::devtools_ui::DevToolsMsg),
     Approval(crate::approvals_ui::ApprovalMsg),
     AutoAnswer(crate::auto_answers_ui::AutoAnswerMsg),
     /// The input box under an agent terminal.
@@ -1054,9 +1058,11 @@ pub fn build_target(pref: &ServerPref, remote_override: Option<&str>) -> Target 
     };
     if let Some(remote) = remote_override {
         return match remote.strip_prefix("ssh:") {
+            // `MENINX_REMOTE_COMMAND`: the server command there (tests: a daemon with its own
+            // data dir, beside the host's normal one).
             Some(host) if !host.is_empty() => reach(&ServerPref::Ssh {
                 host: host.to_owned(),
-                command: String::new(),
+                command: std::env::var("MENINX_REMOTE_COMMAND").unwrap_or_default(),
             }),
             _ => Target {
                 transport: Err(format!("MENINX_REMOTE={remote:?} (expected ssh:<host>)")),
@@ -1098,6 +1104,8 @@ pub struct App {
     pub ui_file: PathBuf,
     /// Every server for the title bar's menu (the shell sets it; `shell.rs`).
     pub servers_brief: Vec<crate::shell::ServerBrief>,
+    /// The shown ssh question, if any (the shell sets it; for the script).
+    pub askpass: Option<crate::askpass_ui::AskBrief>,
     /// The title bar's server menu is open.
     pub server_menu: bool,
     /// This server is the shown one (another server's `App` keeps no detail window).
@@ -1151,6 +1159,12 @@ pub struct App {
     pub list_dragging: bool,
     /// The 스크립트 section's top edge is dragged: (pointer y at the first move, height then).
     pub scripts_drag: Option<(Option<f32>, f32)>,
+    /// The split between this browser tab's page and its docked DevTools is dragged.
+    pub devtools_drag: Option<u32>,
+    /// The browser tab whose DevTools place menu (`▾`) is open.
+    pub devtools_menu: Option<u32>,
+    /// Windows of browser tabs' DevTools: window and tab (`devtools_ui.rs`).
+    pub devtools_windows: Vec<(window::Id, u32)>,
     pub modal: Option<Modal>,
     /// Accounts, configurations, repos and settings pages.
     pub settings: SettingsForm,
@@ -1191,6 +1205,9 @@ pub struct App {
     /// The app window has the keyboard focus (agent notices also flash the taskbar without).
     pub focused: bool,
     pub script: Option<Script>,
+    /// Texts terminals put on the clipboard with OSC 52 (script mode records them instead of
+    /// writing the OS clipboard, which is the user's).
+    pub osc52_copies: Vec<String>,
     /// Test hook: keep drawing the web view under modals (reproduces the z-order bug).
     pub modal_web_unsafe: bool,
     /// `Welcome::server_instance` of the last connection: terminal offsets are only valid
@@ -1311,6 +1328,7 @@ impl App {
             server_name,
             ui_file,
             servers_brief: Vec::new(),
+            askpass: None,
             server_menu: false,
             shown: true,
             target,
@@ -1344,6 +1362,9 @@ impl App {
             side_dragging: false,
             list_dragging: false,
             scripts_drag: None,
+            devtools_drag: None,
+            devtools_menu: None,
+            devtools_windows: Vec::new(),
             modal: None,
             settings,
             font_pickers,
@@ -1364,6 +1385,7 @@ impl App {
             delete_seq: 0,
             focused: true,
             script: None,
+            osc52_copies: Vec::new(),
             modal_web_unsafe: false,
             server_instance: None,
             open_items: false,
@@ -1411,6 +1433,7 @@ impl App {
             }
         };
         self.link = None;
+        meninx_client::askpass::unmute(&self.target.remote);
         let switch = Switchable::new(transport);
         let client = Client::new(
             switch.clone(),
@@ -1469,6 +1492,9 @@ impl App {
     pub fn title(&self, window: window::Id) -> String {
         if Some(window) == self.detail_window {
             return self.detail_window_title();
+        }
+        if self.devtools_window_tab(window).is_some() {
+            return self.devtools_window_title(window);
         }
         "Meninx".into()
     }
@@ -1641,6 +1667,7 @@ impl App {
             }
         }
         self.save_ui();
+        let rehome = self.rehome_global_widgets();
         let key = NoticeKey::Other(key);
         let n = if failed.is_empty() {
             let count = deleted.len() as i64;
@@ -1656,7 +1683,7 @@ impl App {
                 .toast()
         };
         self.notify(n.key(key));
-        self.after_select()
+        Task::batch([self.after_select(), rehome])
     }
 
     pub(crate) fn live_mut(&mut self, id: &str) -> Option<&mut Live> {
@@ -2018,18 +2045,33 @@ impl App {
             }
             ClientEvent::Notify(n) => self.on_notify(n),
             ClientEvent::Term(chunk) => {
-                if self.uterm_chunk(&chunk) {
-                    return Task::none();
-                }
-                if let Some(l) = self.live_mut(&chunk.session) {
+                let copied = if let Some(copied) = self.uterm_chunk(&chunk) {
+                    copied
+                } else if let Some(l) = self.live_mut(&chunk.session) {
                     if chunk.reset {
                         l.term.reset();
                     }
                     if !chunk.bytes.is_empty() {
                         l.term.feed(chunk.offset, &chunk.bytes);
                     }
+                    l.term.take_clipboard()
+                } else {
+                    None
+                };
+                // OSC 52 from the program (Claude Code's own selection on a remote server, where
+                // it has no clipboard): the app's clipboard is the user's.
+                match copied {
+                    Some(text) if crate::script::enabled() => {
+                        crate::script::log(&format!("terminal osc52 copy (recorded): {text:?}"));
+                        self.osc52_copies.push(text);
+                        Task::none()
+                    }
+                    Some(text) => {
+                        tracing::debug!(chars = text.chars().count(), "terminal osc52 copy");
+                        iced::clipboard::write(text).discard()
+                    }
+                    None => Task::none(),
                 }
-                Task::none()
             }
             ClientEvent::AttachFailed { session, error } => {
                 crate::script::log(&format!("attach {session} failed: {error}"));
@@ -2202,8 +2244,9 @@ impl App {
         // Toasts the detail panes asked for go to the notification centre.
         self.take_detail_toasts();
         self.sync_state_notices();
-        // The detail window follows the state (detached, shown, a session to show).
-        Task::batch([task, self.sync_detail_window()])
+        // The detail window follows the state (detached, shown, a session to show), and so
+        // do the DevTools windows.
+        Task::batch([task, self.sync_detail_window(), self.sync_devtools_windows()])
     }
 
     fn update_inner(&mut self, message: Message) -> Task<Message> {
@@ -3545,6 +3588,8 @@ impl App {
                 }
             },
             Message::Retry => {
+                // A cancelled ssh question may be asked again.
+                meninx_client::askpass::unmute(&self.target.remote);
                 match &self.link {
                     Some(l) => l.client.reconnect(),
                     None => self.connect(),
@@ -3792,12 +3837,19 @@ impl App {
                 Task::none()
             }
             Message::WindowDrag(id, p) => {
+                if self.devtools_drag.is_some() {
+                    self.devtools_drag_to(id, p);
+                    return Task::none();
+                }
                 if Some(id) == self.window {
                     return self.update_inner(Message::DragMoved(p));
                 }
                 Task::none()
             }
             Message::DragEnd => {
+                if self.devtools_drag.take().is_some() {
+                    self.save_ui();
+                }
                 if self.dragging
                     || self.side_dragging
                     || self.list_dragging
@@ -3859,13 +3911,19 @@ impl App {
                 Task::none()
             }
             Message::WindowCloseRequest(id) => {
-                if Some(id) == self.detail_window {
+                if let Some(tab) = self.devtools_window_tab(id) {
+                    self.close_devtools(tab);
+                    Task::none()
+                } else if Some(id) == self.detail_window {
                     self.on_detail_window_close()
                 } else if Some(id) == self.window {
                     self.on_close_requested()
                 } else {
                     Task::none()
                 }
+            }
+            Message::WindowClosed(id) if self.devtools_window_tab(id).is_some() => {
+                self.on_devtools_window_closed(id)
             }
             Message::WindowClosed(id) => self.on_window_closed(id),
             Message::DetailWindow(m) => self.on_detail_window(m),
@@ -3893,6 +3951,7 @@ impl App {
             Message::Browser(m) => self.on_browser(m),
             Message::Widget(m) => self.on_widget(m),
             Message::Preview(m) => self.on_preview(m),
+            Message::DevTools(m) => self.on_devtools(m),
             Message::Approval(m) => self.on_approval(m),
             Message::AutoAnswer(m) => self.on_auto_answer(m),
             Message::Composer(m) => self.on_composer(m),
@@ -4005,6 +4064,8 @@ impl App {
                 self.save_ui();
                 Task::none()
             }
+            // The shell takes these before they reach an `App`.
+            Message::Askpass(_) => Task::none(),
             Message::ServerMenu(_)
             | Message::PickServer(_)
             | Message::ServerRetry(_)
@@ -4395,8 +4456,10 @@ impl App {
     }
 
     fn on_web(&mut self, ev: WebViewEvent) {
-        // Every page is a browser tab's (`browser.rs`).
-        self.browser_web_event(&ev);
+        // Every page is a browser tab's (`browser.rs`) or its DevTools' (`devtools_ui.rs`).
+        if !self.devtools_web_event(&ev) {
+            self.browser_web_event(&ev);
+        }
     }
 
     // ------------------------------------------------------------------ subscriptions
@@ -4445,8 +4508,14 @@ impl App {
                 _ => None,
             }));
         }
-        if self.dragging || self.side_dragging || self.list_dragging || self.scripts_drag.is_some() {
-            // The dividers are in the app window: the detail window's pointer does not drive them.
+        if self.dragging
+            || self.side_dragging
+            || self.list_dragging
+            || self.scripts_drag.is_some()
+            || self.devtools_drag.is_some()
+        {
+            // The dividers are in the app window: the detail window's pointer does not drive them
+            // (but the split of a browser tab's DevTools is where the pane is).
             subs.push(event::listen_with(|e, _, id| match e {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => {
                     Some(Message::WindowDrag(id, position))
@@ -4526,7 +4595,7 @@ impl App {
                 _ => None,
             }));
         }
-        // Window-wide shortcuts: Ctrl+P (quick open), Ctrl+Shift+F (find in files). The
+        // Window-wide shortcuts: Ctrl+P (quick open), Ctrl+Shift+F (find in files), F12. The
         // physical key is used so they also work with the Korean input mode on.
         subs.push(event::listen_with(|e, _, _| match e {
             Event::Keyboard(keyboard::Event::KeyPressed {
@@ -4541,8 +4610,25 @@ impl App {
                     _ => None,
                 }
             }
+            // A page lets F12 through (`meninx_web`'s widget): the shown browser tab's DevTools.
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(keyboard::key::Named::F12),
+                modifiers,
+                ..
+            }) if modifiers.is_empty() => Some(Message::DevTools(
+                crate::devtools_ui::DevToolsMsg::ToggleShown,
+            )),
             _ => None,
         }));
+        if self.devtools_menu.is_some() {
+            subs.push(event::listen_with(|e, _, _| match e {
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Message::DevTools(crate::devtools_ui::DevToolsMsg::Menu(None))),
+                _ => None,
+            }));
+        }
         if self.notices.has_toast() {
             subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Expire));
         }

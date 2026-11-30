@@ -3851,6 +3851,8 @@ struct UTermEntry {
     cwd: PathBuf,
     /// The shell's name for numbering shells (`None` for a command).
     shell: Option<String>,
+    /// Started elevated (`program` is gsudo / sudo).
+    admin: bool,
     host: Arc<TermHost>,
 }
 
@@ -3866,6 +3868,8 @@ struct OpenArgs {
     start: Option<String>,
     /// Any folder to start in, ahead of the above (a widget's `term.open`, `docs/widgets.md`).
     dir: Option<PathBuf>,
+    /// Run elevated ([`elevator`]).
+    admin: bool,
 }
 
 /// A shell user terminals can run.
@@ -3877,6 +3881,75 @@ struct Shell {
     args: Vec<String>,
     /// Arguments before a command line it runs (`-c`, `-Command`, ...).
     run: Vec<String>,
+}
+
+/// What [`elevator`] found: the program, or that one has to be set up first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Elevator {
+    Ready(PathBuf),
+    NeedsSetup,
+}
+
+/// The program that starts a shell elevated inside the terminal's own console (Windows):
+/// gsudo when installed, else Windows' sudo when it is on in inline mode (Settings → For
+/// developers; its other modes open a new window or take no input). `None` on other systems.
+fn elevator() -> Option<Elevator> {
+    if !cfg!(windows) {
+        return None;
+    }
+    if let Some(p) = meninx_core::which("gsudo") {
+        return Some(Elevator::Ready(p));
+    }
+    let sudo = std::env::var_os("SystemRoot")
+        .map(|r| PathBuf::from(r).join("System32").join("sudo.exe"))
+        .filter(|p| p.is_file());
+    Some(match sudo {
+        Some(p) if windows_sudo_mode() == Some(3) => Elevator::Ready(p),
+        _ => Elevator::NeedsSetup,
+    })
+}
+
+/// Windows' sudo mode (`HKLM\...\CurrentVersion\Sudo` value `Enabled`: 0 off, 1 new window,
+/// 2 input disabled, 3 inline), read with `reg.exe` (no console window).
+fn windows_sudo_mode() -> Option<u32> {
+    let mut cmd = std::process::Command::new("reg");
+    cmd.args([
+        "query",
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Sudo",
+        "/v",
+        "Enabled",
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().ok().filter(|o| o.status.success())?;
+    parse_sudo_mode(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The `Enabled` value in `reg query`'s output (`    Enabled    REG_DWORD    0x3`).
+fn parse_sudo_mode(out: &str) -> Option<u32> {
+    out.lines().find_map(|l| {
+        let mut w = l.split_whitespace();
+        if w.next()? != "Enabled" || w.next()? != "REG_DWORD" {
+            return None;
+        }
+        u32::from_str_radix(w.next()?.trim_start_matches("0x"), 16).ok()
+    })
+}
+
+/// Whether `shell` can be opened elevated, given [`elevator`]'s answer. WSL is left out:
+/// elevating `wsl.exe` does not make its Linux user root.
+fn shell_elevation(shell: &Shell, elevator: Option<&Elevator>) -> meninx_proto::Elevation {
+    use meninx_proto::Elevation;
+    match elevator {
+        _ if shell.id == "wsl" => Elevation::Unsupported,
+        None => Elevation::Unsupported,
+        Some(Elevator::Ready(_)) => Elevation::Available,
+        Some(Elevator::NeedsSetup) => Elevation::NeedsSetup,
+    }
 }
 
 fn strings(v: &[&str]) -> Vec<String> {
@@ -4006,6 +4079,7 @@ impl UserCtx {
             cwd: t.cwd.display().to_string(),
             state: t.host.state(),
             end: t.host.end(),
+            admin: t.admin,
         }
     }
 
@@ -4058,6 +4132,7 @@ impl UserCtx {
             shell,
             start,
             dir,
+            admin,
         } = a;
         let session = session.as_str();
         // An empty session: a 공용 terminal (no session; starts in the home folder).
@@ -4104,6 +4179,21 @@ impl UserCtx {
             Some(c) => sh.run.iter().cloned().chain([c.clone()]).collect(),
             None => sh.args.clone(),
         };
+        // 관리자: the shell started by gsudo / Windows' sudo, which asks UAC and runs it in
+        // this terminal's console. 다시 실행 keeps `program` and so asks again.
+        let (program, args) = if admin {
+            let el = elevator();
+            match (shell_elevation(sh, el.as_ref()), el) {
+                (meninx_proto::Elevation::Available, Some(Elevator::Ready(e))) => {
+                    (e, [program.display().to_string()].into_iter().chain(args).collect())
+                }
+                _ => {
+                    return Err(ProtoError::new("uterm-admin-unavailable").arg("shell", shell_name.as_str()));
+                }
+            }
+        } else {
+            (program, args)
+        };
         let mut u = self.uterms.lock().unwrap();
         u.seq += 1;
         let id = match &s {
@@ -4136,6 +4226,7 @@ impl UserCtx {
             args,
             cwd,
             shell: command.is_none().then_some(shell),
+            admin,
             host,
         };
         let info = Self::uterm_info(&entry);
@@ -4246,6 +4337,7 @@ impl UserCtx {
                 title,
                 shell,
                 cwd,
+                admin,
             } => self
                 .uterm_open(OpenArgs {
                     session,
@@ -4256,18 +4348,23 @@ impl UserCtx {
                     shell,
                     start: cwd,
                     dir: None,
+                    admin,
                 })
                 .map(Response::UTerm),
-            Request::UTermShells => Ok(Response::Shells(
-                shells()
-                    .into_iter()
-                    .map(|s| meninx_proto::ShellInfo {
-                        id: s.id,
-                        name: s.name,
-                        path: s.program.display().to_string(),
-                    })
-                    .collect(),
-            )),
+            Request::UTermShells => {
+                let el = elevator();
+                Ok(Response::Shells(
+                    shells()
+                        .into_iter()
+                        .map(|s| meninx_proto::ShellInfo {
+                            admin: shell_elevation(&s, el.as_ref()),
+                            id: s.id,
+                            name: s.name,
+                            path: s.program.display().to_string(),
+                        })
+                        .collect(),
+                ))
+            }
             Request::UTermPorts { session } => {
                 let mut roots: Vec<u32> = Vec::new();
                 if !session.is_empty() {
@@ -4385,5 +4482,36 @@ mod attach_tests {
         assert_eq!(unique_name(&t, "x.png"), "x-3.png");
         assert_eq!(unique_name(&t, "y"), "y");
         let _ = std::fs::remove_dir_all(&t);
+    }
+}
+
+#[cfg(test)]
+mod elevation_tests {
+    use super::*;
+    use meninx_proto::Elevation;
+
+    #[test]
+    fn sudo_mode_from_reg_output() {
+        let out = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Sudo\r\n    Enabled    REG_DWORD    0x3\r\n\r\n";
+        assert_eq!(parse_sudo_mode(out), Some(3));
+        assert_eq!(parse_sudo_mode("    Enabled    REG_DWORD    0x1"), Some(1));
+        assert_eq!(parse_sudo_mode("    Other    REG_DWORD    0x3"), None);
+        assert_eq!(parse_sudo_mode(""), None);
+    }
+
+    #[test]
+    fn shell_elevation_by_shell_and_elevator() {
+        let sh = |id: &str| Shell {
+            id: id.into(),
+            name: id.into(),
+            program: PathBuf::from(id),
+            args: Vec::new(),
+            run: Vec::new(),
+        };
+        let ready = Elevator::Ready(PathBuf::from("gsudo.exe"));
+        assert_eq!(shell_elevation(&sh("pwsh"), Some(&ready)), Elevation::Available);
+        assert_eq!(shell_elevation(&sh("cmd"), Some(&Elevator::NeedsSetup)), Elevation::NeedsSetup);
+        assert_eq!(shell_elevation(&sh("wsl"), Some(&ready)), Elevation::Unsupported);
+        assert_eq!(shell_elevation(&sh("zsh"), None), Elevation::Unsupported);
     }
 }

@@ -8,7 +8,7 @@ use std::time::Duration;
 use bytes::BytesMut;
 use meninx_proto::{
     AgentHello, Attached, Mux, MuxConfig, Notify, PROTO_VERSION, ProtoError, Request, Response,
-    Role, RpcMessage, RpcReceiver, SearchSummary, Stream, TextSearch, UserInfo, VERSION, Welcome,
+    Role, RpcMessage, RpcReceiver, SearchSummary, Stream, TextSearch, UserInfo, Welcome,
     encode_chunk,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -220,7 +220,7 @@ where
         id,
         Ok(Response::Welcome(Welcome {
             proto_version: PROTO_VERSION,
-            server_version: VERSION.to_owned(),
+            server_version: crate::build().short(),
             user: user.clone(),
             capabilities: [
                 "providers",
@@ -394,7 +394,7 @@ async fn serve_agent(
         id,
         Ok(Response::Welcome(Welcome {
             proto_version: PROTO_VERSION,
-            server_version: VERSION.to_owned(),
+            server_version: crate::build().short(),
             user: ctx.user().clone(),
             capabilities: vec!["agent".to_owned()],
             resume_token: meninx_proto::ResumeToken(String::new()),

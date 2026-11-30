@@ -8,6 +8,7 @@ page lists what each piece does there and what is still open.
 | Server ↔ app socket | named pipe | Unix socket | Unix socket |
 | Daemon start (detached) | `CREATE_NO_WINDOW` | own process group | own process group |
 | Shells (`uterm.shells`) | pwsh, powershell, cmd, Git Bash, WSL | `$SHELL`, `/etc/shells` | same |
+| Admin terminals (`uterm.open` `admin`) | gsudo, else Windows sudo in inline mode (`reg query ...\Sudo`) | not offered (`Elevation::Unsupported`) | same |
 | Ports (`uterm.ports`) | `listeners` + `sysinfo` | same | same |
 | Browse roots | drive letters + home | `/` + home | same |
 | Reveal / open URL | `explorer.exe` | `open -R` / `open` | `xdg-open` |
@@ -70,6 +71,11 @@ Checked on this machine: `cargo check --target aarch64-apple-darwin` and
   time). Assumption: Codex's rollouts and `session_meta.cwd` look the same as on Windows.
   Check: start a Codex session, send one prompt, restart the server, open the session: it
   shows `codex resume <uuid>` with the conversation.
+- [ ] **ssh questions (askpass)** (`meninx-client/src/askpass.rs` `prepare`, `docs/ssh-askpass.md`):
+  `SSH_ASKPASS` + `SSH_ASKPASS_REQUIRE=force`, and `DISPLAY=:0` when unset (assumption: OpenSSH before
+  8.4 then uses askpass without a terminal; with 8.4+ `force` alone does). The app is started from a
+  desktop, so ssh has no terminal. Check: an SSH server whose key has a passphrase asks in the app;
+  with an X server, ssh does not start an X11 askpass of its own.
 - [ ] **Scrollback after a server restart** (`meninx-server/tests/restart_scrollback_e2e.rs`). The
   output log is OS-neutral; the test's Unix branch prints with an `sh` `while` loop (assumption:
   the shell provider's `sh` runs it as typed through the PTY). Check: `cargo test -p meninx-server
@@ -123,6 +129,10 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
   CEF's DevTools messages, `post_task(UI)` and `Input.dispatch*Event` behave as on Windows, and
   `Page.captureScreenshot` of a hidden OSR view works after `was_hidden(false)`. Check:
   `MENINX_APP_SCRIPT_ONLY=browser` (all `browser call` lines pass; also on Linux).
+- [ ] **Browser developer tools (`meninx-web/src/inspector.rs`, `docs/browser-devtools.md`).**
+  Assumption: the CEF build ships the DevTools front end (`devtools://devtools/bundled/devtools_app.html`)
+  and lets an off-screen view load it, a loopback WebSocket works, and a second iced window can show
+  a web view, as on Windows. Check: `MENINX_APP_SCRIPT_ONLY=browser` (all `devtools` lines pass).
 
 - [ ] **Dock attention for agent notices** (`meninx-app/src/notice_view.rs` `attention`):
   `window::request_user_attention(.., Informational)`. Assumption: winit makes it one Dock icon
@@ -215,6 +225,10 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 Newest first; one line per change that touched another OS's code, so the Mac pass knows what to
 look at.
 
+- 2026-11-30: ssh asks through the app (`askpass.rs`: `SSH_ASKPASS`, `DISPLAY=:0` when unset off Windows);
+  checked on Windows only.
+- 2026-11-30: admin terminals (`service.rs` `elevator`): Windows only; elsewhere `uterm.shells` reports
+  `Elevation::Unsupported` and the popover shows no shield (no `sudo` wrapping off Windows by design).
 - 2026-11-29: connections (`connections.rs`): the built-in WSL connection only on Windows; Tailscale SSH
   and Docker built in everywhere, run as `tailscale` / `docker` from `PATH`; unchecked on macOS / Linux.
 - 2026-11-28: static Linux builds of `meninx-server` (musl, `cargo zigbuild`, profile `remote`) shipped
@@ -229,6 +243,7 @@ look at.
   `first_prompt_args`): left out on Windows when the CLI is a batch file run through `cmd.exe`;
   elsewhere always passed as one argv entry (assumed safe: no shell in between). Unchecked on
   macOS / Linux.
+- 2026-11-26: browser developer tools (`inspector.rs`: Chrome's bundled front end in an off-screen view, CDP over a 127.0.0.1 WebSocket; DevTools windows are iced windows): no OS-specific code, checked on Windows only.
 - 2026-11-24: previews: CEF custom scheme `meninx-preview://` next to `meninx-widget://` (same list in
   `main`); checked on Windows only.
 - 2026-11-24: browser control by agents (`meninx-web` `devtools.rs`: CDP through `send_dev_tools_message`, `post_task` to CEF's UI thread; `browser_agent.rs`): no OS-specific code, checked on Windows only.

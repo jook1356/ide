@@ -63,7 +63,8 @@ key.
   gives up on the hook (a hook that times out lets the tool run). A Codex account installed with
   the older 330 s limit shows its integration as outdated until installed again.
 - The app shows one question at a time (a modal); questions arriving meanwhile wait in a queue.
-  Closing the dialog refuses and shows the next waiting question.
+  Closing the dialog (거절 or Escape) refuses and shows the next waiting question; a click on the
+  backdrop beside it does nothing, so a stray click never answers.
 - When a question is over (answered, perhaps in another window; timed out; its app gone) the
   daemon sends `Notify::AgentRequestEnded {request, timed_out}`; the apps drop it from the
   dialog or the queue (a shown question that timed out leaves a toast).

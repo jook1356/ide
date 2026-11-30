@@ -14,6 +14,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod askpass_ui;
 mod branch_badge;
 mod browser;
 mod browser_agent;
@@ -24,6 +25,7 @@ mod detail;
 mod detail_rail;
 mod detail_view;
 mod detail_window;
+mod devtools_ui;
 mod explore_actions;
 mod footer;
 mod footer_view;

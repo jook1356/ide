@@ -2,11 +2,15 @@
 //! `meninx_browser_*` tools as the server hands them over (after its approval), on real CEF
 //! pages: open a local fixture page, list, the site question, read text / DOM / console, type,
 //! click, key, scroll, wait, evaluate (value, promise, error), a screenshot of the shown tab and
-//! of the hidden session page, a page that moved to another site, navigate. Screenshot
-//! `browser_01_tab`. A child module of `script.rs`: it uses the script's helpers.
+//! of the hidden session page, a page that moved to another site, navigate. Then the tab's
+//! 개발자 도구 (`devtools_ui.rs`): F12 docks them below, moved right, into a window, back
+//! below and closed; docked ones must paint. Screenshots `browser_01_tab`,
+//! `browser_02_devtools_bottom`, `browser_03_devtools_right`. A child module of `script.rs`: it uses the script's helpers.
 
 use super::*;
 use crate::browser_agent::{SCRIPT_REQUESTS, script_reply};
+use crate::devtools_ui::DevToolsMsg;
+use crate::ui_state::DevToolsDock;
 
 #[derive(Debug, Clone)]
 pub(super) enum BStep {
@@ -18,6 +22,19 @@ pub(super) enum BStep {
     Expect(u64, bool, &'static str, u64),
     /// Keep the tab id of call `n`'s answer as `$TAB`.
     SaveTab(u64),
+    /// 개발자 도구 of the shown browser tab.
+    DevTools(DtAct),
+    /// Wait until the shown tab's DevTools are at this place (`None`: closed); docked ones must
+    /// sit below / right of the page and have painted their UI.
+    WaitDevTools(Option<DevToolsDock>, u64),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum DtAct {
+    /// F12.
+    Key,
+    Dock(DevToolsDock),
+    Close,
 }
 
 fn b(x: BStep) -> Step {
@@ -152,6 +169,28 @@ fn steps() -> Vec<Step> {
         b(Expect(24, true, "moved here", t)),
         b(Call(25, "meninx_browser_read", r#"{"tab":"tab-999999","what":"text","origin":"data:"}"#)),
         b(Expect(25, false, "no tab", t)),
+        Log("--- browser developer tools: below, right, window, closed"),
+        b(DevTools(DtAct::Dock(DevToolsDock::Bottom))),
+        b(DevTools(DtAct::Close)),
+        b(WaitDevTools(None, t)),
+        b(DevTools(DtAct::Key)),
+        b(WaitDevTools(Some(DevToolsDock::Bottom), t)),
+        Wait(300),
+        Shot("browser_02_devtools_bottom"),
+        b(DevTools(DtAct::Dock(DevToolsDock::Right))),
+        b(WaitDevTools(Some(DevToolsDock::Right), t)),
+        Wait(300),
+        Shot("browser_03_devtools_right"),
+        b(DevTools(DtAct::Dock(DevToolsDock::Window))),
+        b(WaitDevTools(Some(DevToolsDock::Window), t)),
+        // The window stays (no CEF DevTools window: those crashed CEF's GPU process).
+        Wait(2_000),
+        b(WaitDevTools(Some(DevToolsDock::Window), t)),
+        Shot("browser_04_devtools_window"),
+        b(DevTools(DtAct::Dock(DevToolsDock::Bottom))),
+        b(WaitDevTools(Some(DevToolsDock::Bottom), t)),
+        b(DevTools(DtAct::Key)),
+        b(WaitDevTools(None, t)),
     ]
 }
 
@@ -207,6 +246,76 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: BStep, el: Duration) -> (b
             STATE.lock().unwrap().1 = tab;
             true
         }
+        BStep::DevTools(act) => {
+            let id = app.shown_browser();
+            sc.check(id.is_some(), &format!("devtools {act:?}: a browser tab is shown"));
+            if let Some(id) = id {
+                let m = match act {
+                    DtAct::Key => DevToolsMsg::ToggleShown,
+                    DtAct::Dock(d) => DevToolsMsg::Dock(id, d),
+                    DtAct::Close => DevToolsMsg::Close(id),
+                };
+                task = app.on_devtools(m);
+            }
+            true
+        }
+        BStep::WaitDevTools(want, ms) => match devtools_state(app, want) {
+            Ok(what) => {
+                sc.check(true, &format!("devtools {want:?}: {what}"));
+                true
+            }
+            Err(why) if el > Duration::from_millis(ms) => {
+                sc.check(false, &format!("timeout: devtools {want:?}: {why}"));
+                true
+            }
+            Err(_) => false,
+        },
     };
     (next, task)
+}
+
+/// Whether the shown tab's DevTools are at `want` (and docked ones painted), or why not.
+fn devtools_state(app: &mut App, want: Option<DevToolsDock>) -> Result<String, String> {
+    let id = app.shown_browser().ok_or("no browser tab shown")?;
+    let has_window = app.devtools_windows.iter().any(|(_, t)| *t == id);
+    let b = app.browser_mut(id).ok_or("no tab")?;
+    let at = b.devtools.as_ref().map(|d| d.dock);
+    if at != want {
+        return Err(format!("at {at:?}"));
+    }
+    let (Some(page), Some(open)) = (&b.view, &b.devtools) else {
+        return Ok("closed".into());
+    };
+    let dt = &open.view;
+    if !dt.is_created() {
+        return Err("front end not created yet".into());
+    }
+    let (Some(p), Some(d)) = (page.last_bounds(), dt.last_bounds()) else {
+        return Err("not drawn yet".into());
+    };
+    let placed = match open.dock {
+        DevToolsDock::Right => d.x >= p.x + p.width - 1.0 && (d.y - p.y).abs() < 40.0,
+        DevToolsDock::Bottom => d.y >= p.y + p.height - 1.0 && (d.x - p.x).abs() < 1.0,
+        // Drawn in its own window: its layout starts at that window's corner.
+        DevToolsDock::Window => {
+            has_window && d.x < 1.0 && d.y < 1.0
+        }
+    };
+    if !placed {
+        return Err(format!("page {p:?}, devtools {d:?}"));
+    }
+    // DevTools' UI has many colours; a blank or still loading front end has a few.
+    let colours = dt.take_frame_dump().map(|f| {
+        let mut seen = std::collections::HashSet::new();
+        for px in f.bgra.as_chunks::<4>().0.iter().step_by(7) {
+            seen.insert([px[0], px[1], px[2]]);
+        }
+        seen.len()
+    });
+    dt.request_frame_dump();
+    match colours {
+        Some(n) if n >= 24 => Ok(format!("page {p:?}, devtools {d:?}, {n} colours")),
+        Some(n) => Err(format!("only {n} colours painted")),
+        None => Err("no frame yet".into()),
+    }
 }

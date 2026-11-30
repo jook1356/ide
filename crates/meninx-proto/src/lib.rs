@@ -5,9 +5,11 @@
 //! See `docs/server-architecture.md`.
 
 pub mod agents;
+pub mod askpass;
 #[doc(hidden)]
 pub mod bin;
 pub mod browser;
+pub mod build_id;
 pub mod error;
 pub mod files;
 pub mod frame;
@@ -22,6 +24,7 @@ pub use agents::{
     McpServerInfo, ModeCaps, ProviderCaps, SkillInfo,
     ProviderDetection, ProviderInfo, AutoAnswerInfo, RepoInfo, BaseRuleInfo, BaseRulePreview, SessionKind, SessionMode, SessionRepo, Support,
 };
+pub use build_id::BuildId;
 pub use error::ProtoError;
 pub use files::{
     AheadBehind, BrowseEntry, BrowseListing, ByteRange, ChangeKind, CommitInfo, DefResult,
@@ -42,7 +45,7 @@ pub use mux::{
 };
 pub use rpc::{
     AGENT_TOOL_SESSION, AGENT_TOOL_SHOW_MESSAGE, AGENT_TOOL_WIDGET, AGENT_TOOL_PREVIEW, APPROVAL_REQUEST, ApprovalInfo, WidgetDataOp, WidgetInfo, AgentActivity, MergeResult, RepoMerge, AgentHello, AgentHookEvent, AgentTool, AgentToolResult, Attached, ChildAgent, HandoffMethod, HandoffPhase, HandoffResult, HandoffStatus, Hello, NewSession, Notify, PROTO_VERSION, ATTACH_CHUNK, ATTACH_MAX, RepoFailureInfo, Request, Response,
-    BranchBadge, BranchState, Landed, ResumeToken, RpcMessage, PortInfo, ScriptGroup, ScriptItem, SessionInfo, ShellInfo, SessionState, UserInfo, UserTerm, Welcome,
+    BranchBadge, BranchState, Elevation, Landed, ResumeToken, RpcMessage, PortInfo, ScriptGroup, ScriptItem, SessionInfo, ShellInfo, SessionState, UserInfo, UserTerm, Welcome,
 };
 pub use term::{ChunkDecoder, TermChunk, encode_chunk};
 // --- pull requests and agent prompts

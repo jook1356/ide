@@ -173,15 +173,26 @@ pub fn spawn_daemon(exe: &std::path::Path) -> std::io::Result<u32> {
     cmd.spawn().map(|c| c.id())
 }
 
-/// `--stdio` relay: connect to the per-user daemon (starting it if needed) and copy
+/// `--stdio` relay: name this file the host's server unless a newer one is (`install.rs`),
+/// connect to the per-user daemon (starting the named server if none runs) and copy
 /// stdin -> socket and socket -> stdout until either side closes.
 pub async fn relay_stdio(name: &str) -> anyhow::Result<()> {
+    let exe = std::env::current_exe().context("current exe")?;
+    let server = if crate::install::enabled() {
+        let mine = exe.clone();
+        tokio::task::spawn_blocking(move || crate::install::register(&mine, &crate::build()))
+            .await
+            .ok()
+            .and_then(|r| r.inspect_err(|e| tracing::warn!("server-path: {e}")).ok())
+            .unwrap_or_else(|| exe.clone())
+    } else {
+        exe.clone()
+    };
     let io = match connect(name).await {
         Ok(io) => io,
         Err(_) => {
-            let exe = std::env::current_exe().context("current exe")?;
-            let pid = spawn_daemon(&exe).context("start daemon")?;
-            tracing::info!("started daemon pid {pid}");
+            let pid = spawn_daemon(&server).context("start daemon")?;
+            tracing::info!("started daemon pid {pid} ({})", server.display());
             let t = Instant::now();
             loop {
                 match connect(name).await {
