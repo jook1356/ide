@@ -216,6 +216,11 @@ impl App {
                 false,
             ),
             entry(tr::session_copy_id(), act(SessionAct::CopyId), false),
+        ]);
+        if has_root && !self.target.local {
+            items.push(crate::item_menu::remote_note(&self.server_name));
+        }
+        items.extend([
             rule(),
             entry(
                 tr::session_settings(),

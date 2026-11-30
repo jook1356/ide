@@ -205,12 +205,19 @@ pub fn find(id: &str) -> Option<Connection> {
 pub fn ssh(host: &str, command: &str) -> Ssh {
     let mut s = Ssh::new(host);
     if !command.is_empty() {
-        s.server_command = command.to_owned();
+        s.server_command = current_command(command);
     }
     if let Some(f) = std::env::var_os("MENINX_SSH_CONFIG").filter(|v| !v.is_empty()) {
         s.extra_args = vec!["-F".into(), f.to_string_lossy().into_owned()];
     }
     s
+}
+
+/// A saved server command, with the Windows one of older entries replaced by the current one
+/// (`server-path`, `docs/remote-install.md`).
+fn current_command(command: &str) -> String {
+    use meninx_client::remote_install as ri;
+    if ri::is_windows_command(command) { ri::WINDOWS_SERVER_COMMAND.to_owned() } else { command.to_owned() }
 }
 
 /// How to reach the server of `pref` (`Err`: an unknown connection; not for Local).
@@ -222,7 +229,7 @@ pub fn remote_for(pref: &ServerPref) -> Result<Remote, String> {
             let c = find(via).filter(|c| !c.run.is_empty()).ok_or_else(|| tr::err_connection_unknown(via))?;
             let mut e = Exec::new(c.id, c.run, host.as_str());
             if !command.is_empty() {
-                e.server_command = command.clone();
+                e.server_command = current_command(command);
             }
             Ok(Remote::Exec(e))
         }

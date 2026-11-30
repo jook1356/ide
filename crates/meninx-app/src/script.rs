@@ -62,6 +62,9 @@ mod browser_steps;
 /// New-session dialog with many repos (`script_new_repos.rs`).
 #[path = "script_new_repos.rs"]
 mod new_repos_steps;
+/// Terminal OSC 52 copy steps (`script_osc52.rs`).
+#[path = "script_osc52.rs"]
+mod osc52_steps;
 
 /// Session index meaning "the phase 2 session" (created through the folder browser).
 const P2: usize = 99;
@@ -235,6 +238,18 @@ enum Step {
     WaitServerUp(&'static str, u64),
     /// Run a command on the `MENINX_APP_TEST_REMOTE` server (through its connection), not waited for.
     RemoteShell(&'static str),
+    /// ssh's question dialog (`askpass_ui.rs`): a message to it through the shell, like a click
+    /// or typing (typed text is not logged).
+    Ask(crate::askpass_ui::AskMsg),
+    /// The dialog shows a question of this kind (`secret`, `hostkey`) whose server (connection)
+    /// contains the text.
+    WaitAskpass(&'static str, &'static str, u64),
+    /// No question is shown (and none came up in the last `ms`).
+    ExpectNoAskpass(u64),
+    /// An app message through the shell (which takes some first, e.g. another server's retry).
+    ViaShell(Message),
+    /// Forget remembered passphrases / passwords.
+    AskpassForget,
     ApplyServer,
     /// Show this server (through the shell, like the title bar's menu).
     ShowServer(&'static str),
@@ -388,6 +403,7 @@ enum Step {
     Widget(widget_steps::WStep),
     Preview(preview_steps::PStep),
     Browser(browser_steps::BStep),
+    Osc52(osc52_steps::OStep),
     NewRepos(new_repos_steps::NStep),
 }
 
@@ -419,6 +435,8 @@ pub struct Script {
     data: PathBuf,
     pass: u32,
     fail: u32,
+    /// The ssh question the script last answered (its brief lingers until the shell runs the answer).
+    ask_answered: Option<u64>,
     done: bool,
     pids_before: Vec<(String, u32)>,
     /// Mean brightness of the detail area per screenshot.
@@ -512,6 +530,8 @@ impl Script {
         let only_new_repos = only == "newrepos";
         // `MENINX_APP_SCRIPT_ONLY=servers`: startup, the server list checks and the server stop.
         let only_servers = only == "servers";
+        // `MENINX_APP_SCRIPT_ONLY=osc52`: startup, the terminal OSC 52 copy checks and the server stop.
+        let only_osc52 = only == "osc52";
         log(&format!(
             "script {mode:?}: data dir {}, repo {}, evidence {}, claude {claude}",
             data.display(),
@@ -519,8 +539,11 @@ impl Script {
             evidence.display()
         ));
         Some(Script {
+            ask_answered: None,
             steps: {
-                let mut s = if only_servers {
+                let mut s = if only_osc52 {
+                    osc52_steps::steps_only()
+                } else if only_servers {
                     steps_servers_only()
                 } else if only_new_repos {
                     new_repos_steps::steps_only()
@@ -537,7 +560,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers {
+                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -1146,6 +1169,18 @@ fn test_remote() -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// A Windows host's older build named (`remote_install_steps`): a `.cmd` that says 0.0.1 and runs
+/// the installed server (the pointer and the `.cmd` in the OEM code page, as `cmd.exe` reads them).
+const OLDER_BUILD_WIN: &str = r#"$ErrorActionPreference = 'Stop'
+$m = Join-Path $env:USERPROFILE '.meninx'
+$oem = [Text.Encoding]::GetEncoding([int](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage').OEMCP)
+$real = [IO.File]::ReadAllText((Join-Path $m 'server-path'), $oem).Split([char]10)[0].Trim()
+$d = Join-Path $m 'bin\older'
+New-Item -ItemType Directory -Force -Path $d | Out-Null
+$w = Join-Path $d 'meninx-server.cmd'
+[IO.File]::WriteAllText($w, "@echo off`r`nif `"%~1`"==`"--version`" (echo meninx-server 0.0.1& exit /b 0)`r`n`"$real`" %*`r`n", $oem)
+[IO.File]::WriteAllText((Join-Path $m 'server-path'), $w, $oem)"#;
+
 fn remote_install_steps(via: &'static str, host: &'static str) -> Vec<Step> {
     use Step::*;
     let id: &'static str = Box::leak(crate::ui_state::new_server_id(host, &[]).into_boxed_str());
@@ -1155,13 +1190,14 @@ fn remote_install_steps(via: &'static str, host: &'static str) -> Vec<Step> {
     let (reset, other_build, cleanup) = if windows {
         (
             r#"powershell -NoProfile -Command "Remove-Item -Recurse -Force (Join-Path $env:USERPROFILE '.meninx') -ErrorAction SilentlyContinue""#,
-            r#"powershell -NoProfile -Command "$b = Join-Path $env:USERPROFILE '.meninx\bin\meninx-server.exe'; Copy-Item $b ($b + '.tmp'); Add-Content -Path ($b + '.tmp') -Value x -NoNewline; Move-Item $b ($b + '.test.old') -Force; Move-Item ($b + '.tmp') $b -Force""#,
+            &*Box::leak(meninx_client::remote_install::powershell(OLDER_BUILD_WIN).into_boxed_str()),
             "ver",
         )
     } else {
         (
             "rm -rf ~/.meninx",
-            "b=~/.meninx/bin/meninx-server; cp $b $b.tmp && printf x >> $b.tmp && mv -f $b.tmp $b",
+            // An older build named: a wrapper that says 0.0.1 and runs the installed server.
+            r#"p=$(cat ~/.meninx/server-path); d=~/.meninx/bin/older; mkdir -p $d; printf '#!/bin/sh\n[ "$1" = --version ] && { echo "meninx-server 0.0.1"; exit 0; }\nexec "%s" "$@"\n' "$p" > $d/meninx-server; chmod 755 $d/meninx-server; printf %s $d/meninx-server > ~/.meninx/server-path"#,
             "p=${XDG_DATA_HOME:-$HOME/.local/share}/meninx; [ -f $p/meninx-server.pid ] && kill $(cat $p/meninx-server.pid); sleep 1; rm -rf ~/.meninx $p",
         )
     };
@@ -1201,6 +1237,84 @@ fn remote_install_steps(via: &'static str, host: &'static str) -> Vec<Step> {
     ]
 }
 
+/// `MENINX_APP_TEST_ASKPASS=<ssh host>` + `MENINX_APP_TEST_ASKPASS_PASS=<its key's passphrase>`
+/// (`docs/ssh-askpass.md`): a host whose key has a passphrase and whose host key is not known yet
+/// (its `UserKnownHostsFile` emptied before the run). The same account as
+/// `MENINX_APP_TEST_REMOTE` (its connection cleans up).
+fn test_askpass() -> Option<(&'static str, &'static str)> {
+    let host = std::env::var("MENINX_APP_TEST_ASKPASS").ok().filter(|v| !v.is_empty())?;
+    let pass = std::env::var("MENINX_APP_TEST_ASKPASS_PASS").ok().filter(|v| !v.is_empty())?;
+    Some((Box::leak(host.into_boxed_str()), Box::leak(pass.into_boxed_str())))
+}
+
+/// ssh's questions in the app: an unknown host key (no, then yes), a passphrase (cancel, wrong,
+/// right + remembered), the install and a background connection without questions, then a
+/// background reconnect that asks again (shown while Local is shown).
+fn askpass_steps(host: &'static str, pass: &'static str) -> Vec<Step> {
+    use crate::askpass_ui::AskMsg as A;
+    use Step::*;
+    let id: &'static str = Box::leak(crate::ui_state::new_server_id(host, &[]).into_boxed_str());
+    vec![
+        Log("--- ssh questions (askpass): unknown host key -> no"),
+        AskpassForget,
+        App(Message::Page(Page::Settings)),
+        SettingsServer("ssh", host),
+        App(Message::ServerTest),
+        WaitAskpass("hostkey", host, 30_000),
+        Wait(300),
+        Shot("40_askpass_host_key"),
+        Pause("askpass_host_key"),
+        Ask(A::Cancel),
+        WaitServerTest("failed", 30_000),
+        ExpectNoAskpass(1000),
+        Log("--- host key yes, passphrase cancelled: fails, asked once"),
+        App(Message::ServerTest),
+        WaitAskpass("hostkey", host, 30_000),
+        Ask(A::Submit),
+        WaitAskpass("secret", host, 30_000),
+        Wait(300),
+        Shot("41_askpass_passphrase"),
+        Pause("askpass_passphrase"),
+        Ask(A::Cancel),
+        WaitServerTest("failed", 30_000),
+        ExpectNoAskpass(1000),
+        Log("--- a wrong passphrase, then the right one (remembered): no build there yet"),
+        App(Message::ServerTest),
+        WaitAskpass("secret", host, 30_000),
+        Ask(A::Input("wrong".into())),
+        Ask(A::Submit),
+        WaitAskpass("secret", host, 30_000),
+        Ask(A::Input(pass.into())),
+        Ask(A::Remember(true)),
+        Ask(A::Submit),
+        WaitServerTest("missing", 60_000),
+        ExpectNoAskpass(0),
+        Log("--- install and connect in the background with the remembered passphrase"),
+        InstallIfSafe,
+        WaitServerTest("ok", 300_000),
+        ExpectNoAskpass(0),
+        ApplyServer,
+        WaitServerUp(id, 60_000),
+        ExpectNoAskpass(0),
+        ExpectShown(LOCAL_SERVER),
+        Log("--- forgotten: a background reconnect asks again, over Local"),
+        AskpassForget,
+        ViaShell(Message::ServerRetry(id.into())),
+        WaitAskpass("secret", host, 30_000),
+        Wait(300),
+        Shot("42_askpass_background"),
+        Ask(A::Input(pass.into())),
+        Ask(A::Submit),
+        WaitServerUp(id, 60_000),
+        ExpectNoAskpass(1000),
+        App(Message::ServerRemove(id.into())),
+        RemoteShell(
+            "p=${XDG_DATA_HOME:-$HOME/.local/share}/meninx; [ -f $p/meninx-server.pid ] && kill $(cat $p/meninx-server.pid); sleep 1; rm -rf ~/.meninx $p",
+        ),
+        Wait(3000),
+    ]
+}
+
 /// Startup, the server list and the server stop (`MENINX_APP_SCRIPT_ONLY=servers`).
 fn steps_servers_only() -> Vec<Step> {
     use Step::*;
@@ -1213,6 +1327,9 @@ fn steps_servers_only() -> Vec<Step> {
     s.extend(server_list_steps());
     if let Some((via, host)) = test_remote() {
         s.extend(remote_install_steps(via, host));
+    }
+    if let Some((host, pass)) = test_askpass() {
+        s.extend(askpass_steps(host, pass));
     }
     s.extend([
         GoPage(Page::Settings),
@@ -3994,6 +4111,57 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                     other => sc.check(false, &format!("no test remote: {other:?}")),
                 }
             }
+            Step::Ask(m) => {
+                use crate::askpass_ui::AskMsg as A;
+                let what = match &m {
+                    A::Input(_) => "Input(..)".to_owned(),
+                    m => format!("{m:?}"),
+                };
+                log(&format!("askpass <- {what}"));
+                if matches!(m, A::Submit | A::Cancel) {
+                    sc.ask_answered = app.askpass.as_ref().map(|b| b.id);
+                }
+                // Through the shell, which owns the dialog.
+                tasks.push(Task::done(Message::Askpass(m)));
+            }
+            Step::WaitAskpass(kind, who, ms) => {
+                // The answered one lingers until the shell has run the answer.
+                let shown = app.askpass.as_ref().filter(|b| Some(b.id) != sc.ask_answered);
+                match shown {
+                    Some(b) if b.kind == kind && b.who.contains(who) => {
+                        let first = b.text.lines().next().unwrap_or_default();
+                        sc.check(true, &format!("askpass {kind} from {}: {first:?} (+{} queued)", b.who, b.queued));
+                    }
+                    Some(b) if b.kind != kind => {
+                        let m = format!("askpass {} from {}: {:?}, expected {kind}", b.kind, b.who, b.text);
+                        sc.check(false, &m);
+                    }
+                    b => {
+                        if timeout(ms) {
+                            let m = format!("askpass {b:?}, expected {kind} from {who}");
+                            sc.check(false, &m);
+                        } else {
+                            next = false;
+                        }
+                    }
+                }
+            }
+            Step::ExpectNoAskpass(ms) => match app.askpass.as_ref().filter(|b| Some(b.id) != sc.ask_answered) {
+                Some(b) => {
+                    let m = format!("askpass shown: {} from {}: {:?}", b.kind, b.who, b.text);
+                    sc.check(false, &m);
+                }
+                None if timeout(ms) => sc.check(true, "no askpass question"),
+                None => next = false,
+            },
+            Step::ViaShell(m) => {
+                log(&format!("shell <- {m:?}"));
+                tasks.push(Task::done(m));
+            }
+            Step::AskpassForget => {
+                log("askpass: forget remembered answers");
+                meninx_client::askpass::forget();
+            }
             Step::ShowServer(id) => tasks.push(Task::done(Message::PickServer(id.into()))),
             Step::ExpectShown(id) => {
                 let shown = &app.ui.current_server;
@@ -4136,6 +4304,11 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
             }
             Step::Browser(x) => {
                 let (n, t) = browser_steps::run(sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
+            Step::Osc52(x) => {
+                let (n, t) = osc52_steps::run(sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }

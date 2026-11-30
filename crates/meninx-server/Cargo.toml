@@ -39,5 +39,9 @@ ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 listeners = "0.6"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
+[target.'cfg(windows)'.dependencies]
+# install.rs: `~/.meninx/server-path` in the OEM code page (what `cmd.exe` reads).
+windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
+
 [dev-dependencies]
 meninx-client.workspace = true

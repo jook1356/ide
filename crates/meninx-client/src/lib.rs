@@ -18,6 +18,7 @@
 //! # Ok(()) }
 //! ```
 
+pub mod askpass;
 mod client;
 pub mod remote_install;
 pub mod transport;

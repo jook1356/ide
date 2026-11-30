@@ -783,6 +783,8 @@ pub enum Message {
     ServerFormAuto(bool),
     /// The server dialog's 연결 테스트, 설치 / 업데이트, and the result of check `n`.
     ServerTest,
+    /// ssh's question dialog (`askpass_ui.rs`): handled by the shell, which owns it.
+    Askpass(crate::askpass_ui::AskMsg),
     ServerInstall,
     ServerTested(u64, crate::server_menu::ServerTest, Option<String>),
     SettingsSshName(String),
@@ -1051,9 +1053,11 @@ pub fn build_target(pref: &ServerPref, remote_override: Option<&str>) -> Target 
     };
     if let Some(remote) = remote_override {
         return match remote.strip_prefix("ssh:") {
+            // `MENINX_REMOTE_COMMAND`: the server command there (tests: a daemon with its own
+            // data dir, beside the host's normal one).
             Some(host) if !host.is_empty() => reach(&ServerPref::Ssh {
                 host: host.to_owned(),
-                command: String::new(),
+                command: std::env::var("MENINX_REMOTE_COMMAND").unwrap_or_default(),
             }),
             _ => Target {
                 transport: Err(format!("MENINX_REMOTE={remote:?} (expected ssh:<host>)")),
@@ -1095,6 +1099,8 @@ pub struct App {
     pub ui_file: PathBuf,
     /// Every server for the title bar's menu (the shell sets it; `shell.rs`).
     pub servers_brief: Vec<crate::shell::ServerBrief>,
+    /// The shown ssh question, if any (the shell sets it; for the script).
+    pub askpass: Option<crate::askpass_ui::AskBrief>,
     /// The title bar's server menu is open.
     pub server_menu: bool,
     /// This server is the shown one (another server's `App` keeps no detail window).
@@ -1194,6 +1200,9 @@ pub struct App {
     /// The app window has the keyboard focus (agent notices also flash the taskbar without).
     pub focused: bool,
     pub script: Option<Script>,
+    /// Texts terminals put on the clipboard with OSC 52 (script mode records them instead of
+    /// writing the OS clipboard, which is the user's).
+    pub osc52_copies: Vec<String>,
     /// Test hook: keep drawing the web view under modals (reproduces the z-order bug).
     pub modal_web_unsafe: bool,
     /// `Welcome::server_instance` of the last connection: terminal offsets are only valid
@@ -1314,6 +1323,7 @@ impl App {
             server_name,
             ui_file,
             servers_brief: Vec::new(),
+            askpass: None,
             server_menu: false,
             shown: true,
             target,
@@ -1370,6 +1380,7 @@ impl App {
             delete_seq: 0,
             focused: true,
             script: None,
+            osc52_copies: Vec::new(),
             modal_web_unsafe: false,
             server_instance: None,
             open_items: false,
@@ -1417,6 +1428,7 @@ impl App {
             }
         };
         self.link = None;
+        meninx_client::askpass::unmute(&self.target.remote);
         let switch = Switchable::new(transport);
         let client = Client::new(
             switch.clone(),
@@ -2028,18 +2040,33 @@ impl App {
             }
             ClientEvent::Notify(n) => self.on_notify(n),
             ClientEvent::Term(chunk) => {
-                if self.uterm_chunk(&chunk) {
-                    return Task::none();
-                }
-                if let Some(l) = self.live_mut(&chunk.session) {
+                let copied = if let Some(copied) = self.uterm_chunk(&chunk) {
+                    copied
+                } else if let Some(l) = self.live_mut(&chunk.session) {
                     if chunk.reset {
                         l.term.reset();
                     }
                     if !chunk.bytes.is_empty() {
                         l.term.feed(chunk.offset, &chunk.bytes);
                     }
+                    l.term.take_clipboard()
+                } else {
+                    None
+                };
+                // OSC 52 from the program (Claude Code's own selection on a remote server, where
+                // it has no clipboard): the app's clipboard is the user's.
+                match copied {
+                    Some(text) if crate::script::enabled() => {
+                        crate::script::log(&format!("terminal osc52 copy (recorded): {text:?}"));
+                        self.osc52_copies.push(text);
+                        Task::none()
+                    }
+                    Some(text) => {
+                        tracing::debug!(chars = text.chars().count(), "terminal osc52 copy");
+                        iced::clipboard::write(text).discard()
+                    }
+                    None => Task::none(),
                 }
-                Task::none()
             }
             ClientEvent::AttachFailed { session, error } => {
                 crate::script::log(&format!("attach {session} failed: {error}"));
@@ -3554,6 +3581,8 @@ impl App {
                 }
             },
             Message::Retry => {
+                // A cancelled ssh question may be asked again.
+                meninx_client::askpass::unmute(&self.target.remote);
                 match &self.link {
                     Some(l) => l.client.reconnect(),
                     None => self.connect(),
@@ -4028,6 +4057,8 @@ impl App {
                 self.save_ui();
                 Task::none()
             }
+            // The shell takes these before they reach an `App`.
+            Message::Askpass(_) => Task::none(),
             Message::ServerMenu(_)
             | Message::PickServer(_)
             | Message::ServerRetry(_)

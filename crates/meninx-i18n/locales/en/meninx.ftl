@@ -195,6 +195,7 @@ new-running-servers = { $count ->
     [one] Running server · 1
    *[other] Running servers · { $count }
 }
+new-running-servers-remote = Ports of the server ({ $server }): this PC opens them only through a port forward.
 global-item-tip = Shared (no session · stays when the session is deleted)
 common-current = current
 common-pin = Pin as a common tab (shown in every session)
@@ -318,7 +319,8 @@ server-testing = Checking…
 server-installing = Installing the server…
 server-missing = No Meninx server on this server ({ $platform }).
 server-no-build = This app has no Meninx server for { $platform }.
-server-differs = Another build is installed ({ $version }). Updating replaces the file; a running server keeps going until it is idle.
+server-differs = An older build is installed ({ $version }). Updating installs this app's build beside it; a running server switches when it is idle.
+server-newer = This server runs a newer build ({ $version }) that does not work with this app. Update this Meninx.
 server-incompatible = The installed server ({ $version }) does not work with this app. Updating restarts it: its sessions stop.
 server-install = Install
 server-update = Update
@@ -440,6 +442,7 @@ explore-copied-done = { $count ->
    *[other] Copied { $count } items
 }
 explore-reveal-remote = The files are on the remote server: they cannot be shown in this machine's file manager.
+remote-files-note = Files of the server ({ $server }): this PC cannot open them.
 explore-paste-remote = Files from this machine cannot be pasted on a remote server yet.
 explore-paste-other-repo = Cut or copied in another repository: paste it there.
 explore-remote-url-copied = Copied the remote file URL
@@ -1642,3 +1645,19 @@ approval-browser-act = The agent of “{ $who }” wants to use the site { $whom
 approval-browser-read = The agent of “{ $who }” wants to read the site { $whom } in the Meninx browser (its text, console or a screenshot).
 approval-cap-browser-act = use the site in the browser
 approval-cap-browser-read = read the site in the browser
+
+## SSH questions (askpass: docs/ssh-askpass.md)
+askpass-title-secret = SSH sign-in
+askpass-title-host-key = Unknown host
+askpass-title-notice = SSH
+askpass-server = Server: { $server }
+askpass-remember = Remember until Meninx closes
+askpass-remember-hint = Kept in memory only, never written to disk.
+askpass-host-key-body = This host's key is not known yet. Connect only if the fingerprint is the server's own (ask its owner if unsure). It is then remembered in known_hosts.
+askpass-fingerprint = Fingerprint
+askpass-more = { $count ->
+    [one] One more question is waiting.
+   *[other] { $count } more questions are waiting.
+}
+askpass-ok = OK
+askpass-connect = Connect

@@ -375,18 +375,16 @@ impl App {
         )
     }
 
-    /// Output of a user terminal (`false`: not one).
-    pub(crate) fn uterm_chunk(&mut self, chunk: &TermChunk) -> bool {
-        let Some(t) = self.uterm_mut(&chunk.session) else {
-            return false;
-        };
+    /// Output of a user terminal (`None`: not one), with the text it copied with OSC 52.
+    pub(crate) fn uterm_chunk(&mut self, chunk: &TermChunk) -> Option<Option<String>> {
+        let t = self.uterm_mut(&chunk.session)?;
         if chunk.reset {
             t.term.reset();
         }
         if !chunk.bytes.is_empty() {
             t.term.feed(chunk.offset, &chunk.bytes);
         }
-        true
+        Some(t.term.take_clipboard())
     }
 
     /// A user terminal's state or title changed (`false`: not one).
@@ -640,19 +638,31 @@ impl App {
             // 실행 중인 서버 (ports listening in this session's / the 공용 terminals).
             if !self.ports.is_empty() {
                 col = col.push(label(tr::new_running_servers(i18n::count(self.ports.len()))));
+                // The ports listen on the server's machine: `localhost` is this PC's only with a
+                // local server, so another server's are listed (not opened) with a hint.
+                let local = self.target.local;
+                if !local {
+                    col = col.push(
+                        container(text(tr::new_running_servers_remote(&self.server_name)).size(11).color(style::FAINT))
+                            .padding([0, 10])
+                            .boxed(),
+                    );
+                }
                 for p in &self.ports {
-                    let url = format!("http://localhost:{}", p.port);
-                    col = col.push(row_btn(
-                        row![
-                            text("●").size(9).color(style::GREEN),
-                            text(format!("localhost:{}", p.port)).size(13).width(Fill),
-                            text(p.process.clone()).size(11).color(style::FAINT),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center)
-                        .boxed(),
-                        Message::Browser(BrowserMsg::Open { global, url }),
-                    ));
+                    let content = row![
+                        text("●").size(9).color(if local { style::GREEN } else { style::FAINT }),
+                        text(format!("localhost:{}", p.port)).size(13).width(Fill),
+                        text(p.process.clone()).size(11).color(style::FAINT),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .boxed();
+                    col = col.push(if local {
+                        let url = format!("http://localhost:{}", p.port);
+                        row_btn(content, Message::Browser(BrowserMsg::Open { global, url }))
+                    } else {
+                        container(content).padding([5, 10]).width(Fill).boxed()
+                    });
                 }
             }
             // Web: 즐겨찾기, then the address.
