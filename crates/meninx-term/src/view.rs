@@ -461,7 +461,15 @@ impl<'a, Message> TerminalView<'a, Message> {
                 shell.capture_event();
                 shell.request_redraw();
             }
-            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. }) if state.focused => {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modified_key,
+                location,
+                modifiers,
+                text,
+                ..
+            }) if state.focused => {
+                let key = crate::keys::numpad_aware(key, modified_key, *location);
                 if !state.preedit.is_empty() {
                     // The IME owns keys while composing (Backspace edits the preedit, not the PTY).
                     shell.capture_event();

@@ -1,6 +1,13 @@
 //! Keyboard -> VT byte encoding (xterm conventions).
 use iced::keyboard::{self, Key, key::Named};
 
+/// The key to act on for a key press. iced's `key` ignores NumLock (winit's
+/// `key_without_modifiers`), so with NumLock on numpad 8 arrives as `ArrowUp` and only
+/// `modified_key` says `"8"`. Numpad keys therefore use `modified_key`; others keep `key`.
+pub fn numpad_aware<'a>(key: &'a Key, modified_key: &'a Key, location: keyboard::Location) -> &'a Key {
+    if location == keyboard::Location::Numpad { modified_key } else { key }
+}
+
 /// Keyboard -> VT bytes (xterm conventions).
 pub fn key_bytes(key: &Key, mods: keyboard::Modifiers, text: Option<&str>, app_cursor: bool) -> Option<Vec<u8>> {
     let m = 1 + mods.shift() as u8 + 2 * mods.alt() as u8 + 4 * mods.control() as u8;
@@ -83,6 +90,19 @@ mod tests {
 
     fn named(n: Named, m: M) -> Option<Vec<u8>> {
         key_bytes(&Key::Named(n), m, None, false)
+    }
+
+    #[test]
+    fn numpad_digits_with_numlock() {
+        let up = Key::Named(Named::ArrowUp);
+        let eight = Key::Character("8".into());
+        let k = numpad_aware(&up, &eight, keyboard::Location::Numpad);
+        assert_eq!(key_bytes(k, M::empty(), Some("8"), false), Some(b"8".to_vec()));
+        // NumLock off: both are ArrowUp.
+        let k = numpad_aware(&up, &up, keyboard::Location::Numpad);
+        assert_eq!(key_bytes(k, M::empty(), None, false), Some(b"\x1b[A".to_vec()));
+        // Outside the numpad `key` stays (layout-independent Ctrl combos).
+        assert_eq!(numpad_aware(&up, &eight, keyboard::Location::Standard), &up);
     }
 
     #[test]

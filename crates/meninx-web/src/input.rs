@@ -143,6 +143,7 @@ fn vk_from_key(key: &Key) -> Option<i32> {
             Named::Shift => 0x10,
             Named::Control => 0x11,
             Named::Alt => 0x12,
+            Named::Clear => 0x0C, // numpad 5 with NumLock off
             Named::Escape => 0x1B,
             Named::Space => 0x20,
             Named::PageUp => 0x21,
@@ -176,6 +177,28 @@ fn vk_from_key(key: &Key) -> Option<i32> {
 
 fn is_keypad(physical: &Physical) -> bool {
     matches!(physical, Physical::Code(c) if format!("{c:?}").starts_with("Numpad"))
+}
+
+/// `(windows_key_code, native_key_code)` of a key event. The virtual key comes from the
+/// physical key (layout independent), except for numpad keys with NumLock off: `modified_key`
+/// (NumLock applied; iced's `key` ignores NumLock) is then a navigation key (numpad 8 =
+/// ArrowUp, 5 = Clear, ...) and the page should see that key, as in Chrome, while the native
+/// code stays the numpad key's (`KeyboardEvent.code` = "Numpad8").
+fn key_codes(key: &Key, modified_key: &Key, physical: &Physical) -> Option<(i32, i32)> {
+    let code = match physical {
+        Physical::Code(c) => Some(*c),
+        _ => None,
+    };
+    let phys_vk = code.and_then(vk_from_code);
+    if let Some(pvk) = phys_vk
+        && is_keypad(physical)
+        && let Key::Named(_) = modified_key
+        && let Some(vk) = vk_from_key(modified_key)
+    {
+        return Some((vk, native_key_code(pvk, code)));
+    }
+    let vk = phys_vk.or_else(|| vk_from_key(key))?;
+    Some((vk, native_key_code(vk, code)))
 }
 
 /// `KeyEvent::native_key_code` of a key: CEF derives `KeyboardEvent.code` from it, in the OS's
@@ -259,6 +282,7 @@ pub(crate) fn send_key(host: &BrowserHost, ev: &keyboard::Event) {
     match ev {
         keyboard::Event::KeyPressed {
             key,
+            modified_key,
             physical_key,
             modifiers,
             text,
@@ -268,21 +292,13 @@ pub(crate) fn send_key(host: &BrowserHost, ev: &keyboard::Event) {
             if is_keypad(physical_key) {
                 flags |= EF_IS_KEY_PAD;
             }
-            let code = match physical_key {
-                Physical::Code(c) => Some(*c),
-                _ => None,
-            };
-            let vk = match physical_key {
-                Physical::Code(c) => vk_from_code(*c),
-                _ => None,
-            }
-            .or_else(|| vk_from_key(key));
-            if let Some(vk) = vk {
+            let codes = key_codes(key, modified_key, physical_key);
+            if let Some((vk, native)) = codes {
                 host.send_key_event(Some(&KeyEvent {
                     type_: KeyEventType::RAWKEYDOWN,
                     modifiers: flags,
                     windows_key_code: vk,
-                    native_key_code: native_key_code(vk, code),
+                    native_key_code: native,
                     is_system_key: modifiers.alt() as _,
                     ..Default::default()
                 }));
@@ -307,7 +323,7 @@ pub(crate) fn send_key(host: &BrowserHost, ev: &keyboard::Event) {
                         type_: KeyEventType::CHAR,
                         modifiers: flags,
                         windows_key_code: u as i32,
-                        native_key_code: vk.map(|vk| native_key_code(vk, code)).unwrap_or(0),
+                        native_key_code: codes.map_or(0, |(_, native)| native),
                         character: u,
                         unmodified_character: u,
                         ..Default::default()
@@ -317,25 +333,21 @@ pub(crate) fn send_key(host: &BrowserHost, ev: &keyboard::Event) {
         }
         keyboard::Event::KeyReleased {
             key,
+            modified_key,
             physical_key,
             modifiers,
             ..
         } => {
-            let code = match physical_key {
-                Physical::Code(c) => Some(*c),
-                _ => None,
-            };
-            let vk = match physical_key {
-                Physical::Code(c) => vk_from_code(*c),
-                _ => None,
+            let mut flags = modifier_flags(*modifiers);
+            if is_keypad(physical_key) {
+                flags |= EF_IS_KEY_PAD;
             }
-            .or_else(|| vk_from_key(key));
-            if let Some(vk) = vk {
+            if let Some((vk, native)) = key_codes(key, modified_key, physical_key) {
                 host.send_key_event(Some(&KeyEvent {
                     type_: KeyEventType::KEYUP,
-                    modifiers: modifier_flags(*modifiers),
+                    modifiers: flags,
                     windows_key_code: vk,
-                    native_key_code: native_key_code(vk, code),
+                    native_key_code: native,
                     is_system_key: modifiers.alt() as _,
                     ..Default::default()
                 }));
@@ -348,6 +360,25 @@ pub(crate) fn send_key(host: &BrowserHost, ev: &keyboard::Event) {
 #[cfg(test)]
 mod native_tests {
     use super::*;
+
+    #[test]
+    fn numpad_keys_follow_numlock() {
+        let up = Key::Named(Named::ArrowUp);
+        let eight = Key::Character("8".into());
+        let np8 = Physical::Code(Code::Numpad8);
+        // NumLock on: VK_NUMPAD8 (iced's `key` still says ArrowUp).
+        assert_eq!(key_codes(&up, &eight, &np8).map(|c| c.0), Some(0x68));
+        // NumLock off: VK_UP, the native code stays the numpad key's.
+        let (vk, native) = key_codes(&up, &up, &np8).unwrap();
+        assert_eq!(vk, 0x26);
+        assert_eq!(native, native_key_code(0x68, Some(Code::Numpad8)));
+        let five = Physical::Code(Code::Numpad5);
+        assert_eq!(key_codes(&Key::Named(Named::Clear), &Key::Named(Named::Clear), &five).map(|c| c.0), Some(0x0C));
+        // Numpad Enter and the real arrow keys are unchanged.
+        let enter = Key::Named(Named::Enter);
+        assert_eq!(key_codes(&enter, &enter, &Physical::Code(Code::NumpadEnter)).map(|c| c.0), Some(0x0D));
+        assert_eq!(key_codes(&up, &up, &Physical::Code(Code::ArrowUp)).map(|c| c.0), Some(0x26));
+    }
 
     #[test]
     fn native_key_codes_of_other_platforms() {

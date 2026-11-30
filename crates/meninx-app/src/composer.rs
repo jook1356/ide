@@ -819,13 +819,18 @@ impl App {
                     && !k.modifiers.alt()
                     && !k.modifiers.logo();
                 let msg = |m: ComposerMsg| Some(Binding::Custom(Message::Composer(m)));
-                match &k.key {
+                // Paste: files and images become chips (`paste_from_clipboard`).
+                if k.modifiers.command()
+                    && !k.modifiers.alt()
+                    && matches!(&k.key, Key::Character(c) if c.as_str() == "v")
+                {
+                    return msg(ComposerMsg::PasteKey(sid.clone()));
+                }
+                // `modified_key`, not `key`: `key` ignores NumLock, so numpad 8 / 2 would read
+                // as ArrowUp / ArrowDown (history) instead of typing a digit.
+                match &k.modified_key {
                     Key::Named(Named::Enter) if plain => msg(ComposerMsg::Send(sid.clone())),
                     Key::Named(Named::Enter) if k.modifiers.shift() => Some(Binding::Enter),
-                    // Paste: files and images become chips (`paste_from_clipboard`).
-                    Key::Character(c) if k.modifiers.command() && !k.modifiers.alt() && c.as_str() == "v" => {
-                        msg(ComposerMsg::PasteKey(sid.clone()))
-                    }
                     Key::Named(Named::Insert) if k.modifiers.shift() => {
                         msg(ComposerMsg::PasteKey(sid.clone()))
                     }

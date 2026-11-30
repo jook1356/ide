@@ -281,9 +281,9 @@ conn-read-only = Not connected: the terminal is read-only.
 conn-local = Local
 server-label = SERVER
 server-note = Sessions keep running in the background server when this window closes.
-stop-server = Stop server…
+stop-server = Stop…
 stop-server-confirm = Stop server
-stop-server-title = Stop the server?
+stop-server-title = Stop the server “{ $name }”?
 stop-server-body = Every session (agents and shells) is stopped and the background server exits. Worktrees stay on disk.
 stopping = Stopping…
 

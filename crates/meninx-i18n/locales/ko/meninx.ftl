@@ -262,9 +262,9 @@ conn-read-only = 연결되지 않았어요. 터미널은 읽기 전용이에요.
 conn-local = 로컬
 server-label = 서버
 server-note = 창을 닫아도 세션은 백그라운드 서버에서 계속 실행돼요.
-stop-server = 서버 중지…
+stop-server = 중지…
 stop-server-confirm = 서버 중지
-stop-server-title = 서버를 중지할까요?
+stop-server-title = “{ $name }” 서버를 중지할까요?
 stop-server-body = 모든 세션(에이전트와 셸)을 중지하고 백그라운드 서버를 종료해요. worktree는 디스크에 남아요.
 stopping = 중지하는 중…
 
