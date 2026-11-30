@@ -375,7 +375,7 @@ impl App {
                 if self.server_outdated {
                     n.action(
                         Text::tr(tr::old_server_confirm),
-                        Message::OldServer(crate::old_server::OldServerMsg::Ask),
+                        Message::OldServer(crate::old_server::OldServerMsg::Ask(self.server_id.clone())),
                         ActionStyle::Primary,
                     )
                 } else {

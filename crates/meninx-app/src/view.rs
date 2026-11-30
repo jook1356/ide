@@ -830,7 +830,7 @@ impl App {
         ]
         .spacing(6)
         .align_y(Alignment::Center);
-        // An incompatible server: the row below offers 서버 재시작 instead.
+        // An incompatible server: its row in Settings -> servers offers 서버 재시작 instead.
         if retry && !self.server_outdated && self.target.transport.is_ok() {
             r = r.push(
                 button(text(tr::conn_retry()).size(12))
@@ -2121,28 +2121,8 @@ impl App {
     fn server_section<'a>(&'a self, _f: &'a SettingsForm, _online: bool) -> El<'a> {
         let mut c = column![label(tr::server_label()), self.connection_status()].spacing(10);
         c = c.push(self.server_list());
-        // An incompatible server cannot be asked to stop: the row offers 서버 재시작.
-        let stop_row = if self.server_outdated {
-            row![
-                text(tr::old_server_note())
-                    .size(12)
-                    .color(style::RED)
-                    .width(Fill),
-                button(text(tr::old_server_confirm()).size(13))
-                    .padding([5, 12])
-                    .style(style::danger)
-                    .on_press(Message::OldServer(crate::old_server::OldServerMsg::Ask)),
-            ]
-        } else {
-            // Each server's row has its own 중지 button (`server_list`).
-            row![
-                text(tr::server_note())
-                    .size(12)
-                    .color(style::DIM)
-                    .width(Fill),
-            ]
-        };
-        c = c.push(stop_row.spacing(8).align_y(Alignment::Center).boxed());
+        // Each server's row has its own 중지 (or, another build's server, 서버 재시작) button.
+        c = c.push(text(tr::server_note()).size(12).color(style::DIM).boxed());
         c.boxed()
     }
 
