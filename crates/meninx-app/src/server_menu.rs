@@ -719,6 +719,7 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (Ser
     };
     // The user asked: ssh may ask again after a cancelled question.
     meninx_client::askpass::unmute(&meninx_client::Transport::describe(&remote));
+    let restarted = install.as_ref().is_some_and(|(_, r)| *r);
     if let Some((platform, restart)) = install {
         let Some(path) = bundled_server(&platform) else {
             return failed(tr::server_no_build(&platform));
@@ -815,6 +816,13 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (Ser
             incompatible: true,
         },
         (_, Err(e)) => ServerTest::Failed(crate::i18n::proto_error(&e)),
+    };
+    // Still an older daemon right after its restart: something on the host started it again
+    // (seen 2026-11-30: the host's own Meninx app of a build before `server-path`, whose
+    // relay starts its own server). Restarting again cannot help; that app needs the update.
+    let test = match test {
+        ServerTest::Stale { proto, .. } if restarted => ServerTest::Failed(tr::server_stale_again(&proto)),
+        t => t,
     };
     (test, windows)
 }

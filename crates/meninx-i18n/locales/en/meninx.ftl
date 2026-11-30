@@ -325,6 +325,7 @@ server-no-build = This app has no Meninx server for { $platform }.
 server-differs = An older build is installed ({ $version }). Updating installs this app's build beside it; a running server switches when it is idle.
 server-newer = This server runs a newer build ({ $version }) that does not work with this app. Update this Meninx.
 server-incompatible = The installed server ({ $version }) does not work with this app. Updating restarts it: its sessions stop.
+server-stale-again = The older server (protocol { $proto }) started again right after the restart: an older Meninx app running on that host starts its own server. Update the Meninx on that host.
 server-stale = The installed server ({ $version }) is up to date, but the running server is an older one (protocol { $proto }). Restarting starts the installed one: its sessions stop.
 server-install = Install
 server-update = Update
