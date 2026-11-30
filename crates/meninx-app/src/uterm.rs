@@ -622,7 +622,7 @@ impl App {
                                 tr::uterm_make_default()
                             },
                         );
-                        col = col.push(row![open, star].align_y(Alignment::Center));
+                        col = col.push(row![open, star].align_y(Alignment::Center).boxed());
                     }
                 }
                 None => {
