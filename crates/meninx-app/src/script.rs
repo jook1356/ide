@@ -295,6 +295,8 @@ enum Step {
     D(DetailMsg),
     /// An app message.
     App(Message),
+    /// Scroll a scrollable (by id) to a relative position (0 = top, 1 = bottom).
+    SnapTo(&'static str, f32),
     TreeReveal(&'static str),
     TreeKey(Named),
     /// Ctrl+<char> on the tree (copy / cut / paste).
@@ -512,6 +514,8 @@ impl Script {
         let only_new_repos = only == "newrepos";
         // `MENINX_APP_SCRIPT_ONLY=servers`: startup, the server list checks and the server stop.
         let only_servers = only == "servers";
+        // `MENINX_APP_SCRIPT_ONLY=secrets`: startup, the profile secrets section and the server stop.
+        let only_secrets = only == "secrets";
         log(&format!(
             "script {mode:?}: data dir {}, repo {}, evidence {}, claude {claude}",
             data.display(),
@@ -522,6 +526,8 @@ impl Script {
             steps: {
                 let mut s = if only_servers {
                     steps_servers_only()
+                } else if only_secrets {
+                    steps_secrets_only()
                 } else if only_new_repos {
                     new_repos_steps::steps_only()
                 } else if only_preview {
@@ -1223,6 +1229,52 @@ fn steps_servers_only() -> Vec<Step> {
         Exit,
     ]);
     s
+}
+
+/// Startup, the profile secrets section and the server stop (`MENINX_APP_SCRIPT_ONLY=secrets`):
+/// set a secret through the section's fields, a refused name, then delete with the confirm.
+fn steps_secrets_only() -> Vec<Step> {
+    use crate::profile_secrets_ui::SecretsMsg as S;
+    use Step::*;
+    let sec = |m: S| App(Message::ProfileSecrets(m));
+    vec![
+        Log("--- startup (profile secrets only)"),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+        WaitReady(30_000),
+        MarkDaemon,
+        GoPage(Page::Configurations),
+        Wait(800),
+        sec(S::Name("DEPLOY_PASSWORD".into())),
+        sec(S::Value("hunter2".into())),
+        SnapTo(crate::app::PROFILE_PAGE_ID, 0.75),
+        Wait(300),
+        Shot("secrets_01_typed"),
+        sec(S::Set),
+        Wait(1500),
+        sec(S::Name("9BAD".into())),
+        sec(S::Value("x".into())),
+        sec(S::Set),
+        Wait(1500),
+        Shot("secrets_02_saved_and_refused"),
+        Pause("secrets_saved"),
+        sec(S::DeleteArm(Some("DEPLOY_PASSWORD".into()))),
+        Wait(300),
+        Shot("secrets_03_delete_confirm"),
+        sec(S::Delete("DEPLOY_PASSWORD".into())),
+        Wait(1500),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        Wait(500),
+        SnapTo(crate::app::PROFILE_PAGE_ID, 0.75),
+        Wait(300),
+        Shot("secrets_04_ko_empty"),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+        GoPage(Page::Settings),
+        AskStopServer,
+        ConfirmStopServer,
+        WaitDisconnected(15_000),
+        WaitDaemonGone(10_000),
+        Exit,
+    ]
 }
 
 /// Startup, phase 2 and the server stop (`MENINX_APP_SCRIPT_ONLY=p2`).
@@ -2467,6 +2519,14 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
         Step::App(m) => {
             log(&format!("app <- {m:?}"));
             task = app.update(m);
+            true
+        }
+        Step::SnapTo(id, y) => {
+            task = iced::widget::operation::scrollable::snap_to(
+                id,
+                iced::widget::operation::scrollable::RelativeOffset { x: None, y: Some(y) },
+                iced::widget::operation::Animation::Instant,
+            );
             true
         }
         Step::TreeReveal(p) => {
@@ -4054,6 +4114,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
             | Step::MarkP2
             | Step::D(_)
             | Step::App(_)
+            | Step::SnapTo(..)
             | Step::TreeReveal(_)
             | Step::TreeKey(_)
             | Step::TreeCtrl(_)

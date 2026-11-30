@@ -2425,6 +2425,22 @@ impl UserCtx {
             Request::ConfigurationRestore { slug, id } => self
                 .configuration_restore(&slug, &id)
                 .map(Response::Configuration),
+            Request::SecretList { slug } => self.secret_names(&slug).map(Response::SecretNames),
+            Request::SecretSet { slug, name, value } => self
+                .secret_request(&slug, meninx_core::secrets::SecretChange::Set { name, value })
+                .map(Response::SecretNames),
+            Request::SecretImport { slug, file, keys } => self
+                .secret_request(
+                    &slug,
+                    meninx_core::secrets::SecretChange::Import {
+                        file: file.trim().into(),
+                        keys,
+                    },
+                )
+                .map(Response::SecretNames),
+            Request::SecretDelete { slug, name } => self
+                .secret_request(&slug, meninx_core::secrets::SecretChange::Delete { name })
+                .map(Response::SecretNames),
             Request::ConfigurationDelete { slug } => {
                 let sessions = self.sessions.lock().unwrap();
                 let mut configs = self.configs.lock().unwrap();

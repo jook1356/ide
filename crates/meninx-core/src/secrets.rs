@@ -39,36 +39,73 @@ const RESERVED: &[&str] = &[
 /// Prefixes of names Meninx and the agent CLIs use for themselves.
 const RESERVED_PREFIXES: &[&str] = &["MENINX_", "CLAUDE_CODE_"];
 
-/// Why `name` cannot be a secret's name (`None`: it can). A name is an environment variable
-/// every shell can use: a letter or `_`, then letters, digits and `_`.
-pub fn invalid_name(name: &str) -> Option<String> {
+/// Why a secret change was refused (nothing changed). `Display` is English, for the agent;
+/// the server maps it to a protocol error for the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretError {
+    /// Not an environment variable name (a letter or `_`, then letters, digits and `_`).
+    BadName(String),
+    /// A name Meninx or the agent uses itself.
+    Reserved(String),
+    /// The value of `name` is empty, has a line break or is too large.
+    BadValue(String),
+    /// More than [`MAX_SECRETS`].
+    TooMany,
+    /// An import's key is not in the file.
+    KeyMissing { key: String, file: String },
+    /// No secret of that name (delete).
+    NotFound(String),
+    /// Reading or writing a file failed.
+    Io(String),
+}
+
+impl std::fmt::Display for SecretError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SecretError::BadName(n) => write!(
+                f,
+                "`{n}`: a secret's name is an environment variable name: a letter or _, then \
+                 letters, digits and _ (e.g. DEPLOY_PASSWORD; `249_PASSWORD` would be SERVER_249_PASSWORD)"
+            ),
+            SecretError::Reserved(n) => {
+                write!(f, "`{n}` is used by Meninx or the agent itself: pick another name")
+            }
+            SecretError::BadValue(n) => write!(
+                f,
+                "`{n}`: the value must be one line, not empty, at most {} KiB",
+                MAX_VALUE / 1024
+            ),
+            SecretError::TooMany => write!(f, "a profile has at most {MAX_SECRETS} secrets"),
+            SecretError::KeyMissing { key, file } => write!(f, "`{key}` is not in `{file}`"),
+            SecretError::NotFound(n) => write!(f, "the profile has no secret `{n}`"),
+            SecretError::Io(d) => f.write_str(d),
+        }
+    }
+}
+
+impl std::error::Error for SecretError {}
+
+/// Whether `name` can be a secret's name. A name is an environment variable every shell can
+/// use: a letter or `_`, then letters, digits and `_`.
+pub fn check_name(name: &str) -> std::result::Result<(), SecretError> {
     let mut chars = name.chars();
     let first_ok = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
     if !first_ok || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') || name.len() > 128 {
-        return Some(format!(
-            "`{name}`: a secret's name is an environment variable name: a letter or _, then \
-             letters, digits and _ (e.g. DEPLOY_PASSWORD; `249_PASSWORD` would be SERVER_249_PASSWORD)"
-        ));
+        return Err(SecretError::BadName(name.to_owned()));
     }
     let upper = name.to_ascii_uppercase();
     if RESERVED.contains(&upper.as_str()) || RESERVED_PREFIXES.iter().any(|p| upper.starts_with(p)) {
-        return Some(format!("`{name}` is used by Meninx or the agent itself: pick another name"));
+        return Err(SecretError::Reserved(name.to_owned()));
     }
-    None
+    Ok(())
 }
 
-/// Why `value` cannot be a secret's value (`None`: it can).
-pub fn invalid_value(value: &str) -> Option<String> {
-    if value.is_empty() {
-        return Some("the value is empty".into());
+/// Whether `value` can be the value of secret `name`.
+pub fn check_value(name: &str, value: &str) -> std::result::Result<(), SecretError> {
+    if value.is_empty() || value.contains(['\n', '\r', '\0']) || value.len() > MAX_VALUE {
+        return Err(SecretError::BadValue(name.to_owned()));
     }
-    if value.contains(['\n', '\r', '\0']) {
-        return Some("the value has a line break or NUL (one line only)".into());
-    }
-    if value.len() > MAX_VALUE {
-        return Some(format!("the value is larger than {} KiB", MAX_VALUE / 1024));
-    }
-    None
+    Ok(())
 }
 
 /// The secrets in `file` (`NAME=value` lines, in file order); a missing file has none.
@@ -82,7 +119,7 @@ pub fn load(file: &Path) -> Result<Vec<(String, String)>> {
     let mut out: Vec<(String, String)> = Vec::new();
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
-        if invalid_name(k).is_some() || v.is_empty() {
+        if check_name(k).is_err() || v.is_empty() {
             continue;
         }
         match out.iter_mut().find(|(n, _)| n == k) {
@@ -117,23 +154,6 @@ fn save(file: &Path, secrets: &[(String, String)]) -> Result<()> {
     std::fs::rename(&tmp, file).map_err(|e| Error::io(IoAction::Writing, file, e))
 }
 
-/// Why a [`set`] was refused (`Display` is English, for the agent).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SecretError {
-    Invalid(String),
-    Io(String),
-}
-
-impl std::fmt::Display for SecretError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SecretError::Invalid(s) | SecretError::Io(s) => f.write_str(s),
-        }
-    }
-}
-
-impl std::error::Error for SecretError {}
-
 fn io_err(e: Error) -> SecretError {
     SecretError::Io(e.to_string())
 }
@@ -142,12 +162,8 @@ fn io_err(e: Error) -> SecretError {
 /// an existing value.
 pub fn set(file: &Path, pairs: &[(String, String)]) -> std::result::Result<Vec<bool>, SecretError> {
     for (k, v) in pairs {
-        if let Some(why) = invalid_name(k) {
-            return Err(SecretError::Invalid(why));
-        }
-        if let Some(why) = invalid_value(v) {
-            return Err(SecretError::Invalid(format!("`{k}`: {why}")));
-        }
+        check_name(k)?;
+        check_value(k, v)?;
     }
     let mut all = load(file).map_err(io_err)?;
     let mut replaced = Vec::new();
@@ -164,10 +180,75 @@ pub fn set(file: &Path, pairs: &[(String, String)]) -> std::result::Result<Vec<b
         }
     }
     if all.len() > MAX_SECRETS {
-        return Err(SecretError::Invalid(format!("a profile has at most {MAX_SECRETS} secrets")));
+        return Err(SecretError::TooMany);
     }
     save(file, &all).map_err(io_err)?;
     Ok(replaced)
+}
+
+/// Copy the values of `keys` (`(key in src, secret name)`) from the user's env file `src` into
+/// `file`, all or none, without them leaving Meninx; the names set. The last of a repeated key
+/// counts, as when a shell reads the file.
+pub fn import(
+    file: &Path,
+    src: &Path,
+    keys: &[(String, String)],
+) -> std::result::Result<Vec<String>, SecretError> {
+    let text = std::fs::read_to_string(src)
+        .map_err(|e| SecretError::Io(format!("`{}` not read: {e}", src.display())))?;
+    let entries = parse_env_file(&text);
+    let mut pairs = Vec::new();
+    for (key, name) in keys {
+        let (_, value) = entries.iter().rev().find(|(k, _)| k == key).ok_or_else(|| {
+            SecretError::KeyMissing {
+                key: key.clone(),
+                file: src.display().to_string(),
+            }
+        })?;
+        pairs.push((name.clone(), value.clone()));
+    }
+    set(file, &pairs)?;
+    Ok(pairs.into_iter().map(|(k, _)| k).collect())
+}
+
+/// What a change of a profile's secrets does (`apply`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretChange {
+    Set { name: String, value: String },
+    /// From the user's env file: `(key, name)` pairs.
+    Import { file: std::path::PathBuf, keys: Vec<(String, String)> },
+    Delete { name: String },
+}
+
+impl SecretChange {
+    /// English, names only (the audit line and the user's notice).
+    pub fn summary(&self) -> String {
+        match self {
+            SecretChange::Set { name, .. } => format!("Saved secret {name}"),
+            SecretChange::Import { file, keys } => {
+                let n: Vec<&str> = keys.iter().map(|(_, n)| n.as_str()).collect();
+                format!("Imported secret {} from {}", n.join(", "), file.display())
+            }
+            SecretChange::Delete { name } => format!("Deleted secret {name}"),
+        }
+    }
+}
+
+/// Apply `change` to the secrets in `file`.
+pub fn apply(file: &Path, change: &SecretChange) -> std::result::Result<(), SecretError> {
+    match change {
+        SecretChange::Set { name, value } => set(file, &[(name.clone(), value.clone())]).map(drop),
+        SecretChange::Import { file: src, keys } => {
+            if !src.is_absolute() {
+                return Err(SecretError::Io(format!("`{}` is not an absolute path", src.display())));
+            }
+            import(file, src, keys).map(drop)
+        }
+        SecretChange::Delete { name } => match remove(file, name).map_err(io_err)? {
+            true => Ok(()),
+            false => Err(SecretError::NotFound(name.clone())),
+        },
+    }
 }
 
 /// Remove secret `name` from `file`; whether it was there.
@@ -215,14 +296,17 @@ mod tests {
 
     #[test]
     fn names_and_values() {
-        assert!(invalid_name("DEPLOY_PASSWORD").is_none());
-        assert!(invalid_name("_x1").is_none());
-        for bad in ["", "249_PASSWORD", "A-B", "A B", "PATH", "path", "MENINX_X", "CLAUDE_CODE_X"] {
-            assert!(invalid_name(bad).is_some(), "{bad}");
+        assert!(check_name("DEPLOY_PASSWORD").is_ok());
+        assert!(check_name("_x1").is_ok());
+        for bad in ["", "249_PASSWORD", "A-B", "A B"] {
+            assert_eq!(check_name(bad), Err(SecretError::BadName(bad.into())), "{bad}");
         }
-        assert!(invalid_value("p@ss=word").is_none());
-        assert!(invalid_value("").is_some());
-        assert!(invalid_value("a\nb").is_some());
+        for reserved in ["PATH", "path", "MENINX_X", "CLAUDE_CODE_X"] {
+            assert!(matches!(check_name(reserved), Err(SecretError::Reserved(_))), "{reserved}");
+        }
+        assert!(check_value("A", "p@ss=word").is_ok());
+        assert!(check_value("A", "").is_err());
+        assert!(check_value("A", "a\nb").is_err());
     }
 
     #[test]

@@ -495,6 +495,51 @@ impl Client {
         )
     }
 
+    /// `secret.list`: the names of a configuration's secrets.
+    pub async fn secret_names(&self, slug: &str) -> Result<Vec<String>, ProtoError> {
+        expect_secret_names(self.call(Request::SecretList { slug: slug.into() }).await)
+    }
+
+    /// `secret.set`: add or replace a secret; the names after it.
+    pub async fn secret_set(&self, slug: &str, name: &str, value: &str) -> Result<Vec<String>, ProtoError> {
+        expect_secret_names(
+            self.call(Request::SecretSet {
+                slug: slug.into(),
+                name: name.into(),
+                value: value.into(),
+            })
+            .await,
+        )
+    }
+
+    /// `secret.import`: copy `(key, name)` values from an env file on the server's machine.
+    pub async fn secret_import(
+        &self,
+        slug: &str,
+        file: &str,
+        keys: Vec<(String, String)>,
+    ) -> Result<Vec<String>, ProtoError> {
+        expect_secret_names(
+            self.call(Request::SecretImport {
+                slug: slug.into(),
+                file: file.into(),
+                keys,
+            })
+            .await,
+        )
+    }
+
+    /// `secret.delete`.
+    pub async fn secret_delete(&self, slug: &str, name: &str) -> Result<Vec<String>, ProtoError> {
+        expect_secret_names(
+            self.call(Request::SecretDelete {
+                slug: slug.into(),
+                name: name.into(),
+            })
+            .await,
+        )
+    }
+
     /// `attach.put`: store `data` as an attachment of `session` (in pieces of
     /// [`meninx_proto::ATTACH_CHUNK`]); returns its absolute path on the server.
     pub async fn attach_file(
@@ -2603,6 +2648,13 @@ fn expect_account(r: Result<Response, ProtoError>) -> Result<AccountInfo, ProtoE
 fn expect_configuration(r: Result<Response, ProtoError>) -> Result<ConfigurationInfo, ProtoError> {
     expect(r, |r| match r {
         Response::Configuration(c) => Some(c),
+        _ => None,
+    })
+}
+
+fn expect_secret_names(r: Result<Response, ProtoError>) -> Result<Vec<String>, ProtoError> {
+    expect(r, |r| match r {
+        Response::SecretNames(n) => Some(n),
         _ => None,
     })
 }

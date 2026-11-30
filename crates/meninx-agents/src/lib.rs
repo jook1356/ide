@@ -747,7 +747,7 @@ pub fn assemble(
     if !skills.is_empty() && !prepared.skills {
         provider.apply_skills(&mut plan, &skills)?;
     }
-    let mut servers = cfg.mcp_servers.clone();
+    let mut servers = resolve_secret_refs(&cfg.mcp_servers, &input.secrets, &mut plan.notes);
     let mut bridge_text = None;
     if let Some(b) = &input.bridge {
         plan.env.extend(b.env.iter().cloned());
@@ -833,6 +833,66 @@ pub fn assemble(
         conversation,
         prompt_in_args,
     })
+}
+
+/// `${secret:NAME}` in an MCP server's args and env values: the profile secret's value.
+pub const SECRET_REF: &str = "${secret:";
+
+/// `text` with every `${secret:NAME}` replaced, or the first name that is not a secret.
+fn fill_secrets(text: &str, secrets: &[(String, String)]) -> std::result::Result<String, String> {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(SECRET_REF) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + SECRET_REF.len()..];
+        let Some(end) = after.find('}') else {
+            // No closing brace: not a reference.
+            out.push_str(&rest[i..]);
+            return Ok(out);
+        };
+        let name = &after[..end];
+        let value = secrets
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v)
+            .ok_or_else(|| name.to_owned())?;
+        out.push_str(value);
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// The configuration's MCP servers with their `${secret:NAME}` references filled in (in args
+/// and env values, so the committed profile files hold only the names). A server that refers
+/// to a missing secret is left out, with a note.
+fn resolve_secret_refs(
+    servers: &[McpServer],
+    secrets: &[(String, String)],
+    notes: &mut Vec<String>,
+) -> Vec<McpServer> {
+    let mut out = Vec::new();
+    for s in servers {
+        let args: std::result::Result<Vec<String>, String> =
+            s.args.iter().map(|a| fill_secrets(a, secrets)).collect();
+        let env: std::result::Result<Vec<(String, String)>, String> = s
+            .env
+            .iter()
+            .map(|(k, v)| fill_secrets(v, secrets).map(|v| (k.clone(), v)))
+            .collect();
+        match (args, env) {
+            (Ok(args), Ok(env)) => out.push(McpServer {
+                args,
+                env,
+                ..s.clone()
+            }),
+            (Err(name), _) | (_, Err(name)) => notes.push(format!(
+                "mcp: the configuration's server \"{}\" is left out: it uses the secret {name}, which the profile does not have",
+                s.name
+            )),
+        }
+    }
+    out
 }
 
 /// The secrets part of the instructions: the names only (`None`: no secrets).

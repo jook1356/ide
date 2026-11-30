@@ -726,8 +726,12 @@ fn core_tools() -> Vec<AgentTool> {
                           `env`); skills/<name>/SKILL.md (front matter `name` and `description`, \
                           then instructions) and files it refers to; memory/<topic>.md (front \
                           matter `name` and a one-line `description`, then the facts; at most 16 \
-                          KiB; never a secret's value). Secrets in `env` are stored in the \
-                          profile's files. `reason`: one line for the user, what changed \
+                          KiB; never a secret's value). A token or password of an MCP server \
+                          goes in as `${secret:NAME}` in `args` or an `env` value (e.g. `env` \
+                          [[\"AUTH\", \"Bearer ${secret:API_TOKEN}\"]]): a profile secret (see \
+                          meninx_profile_secret) Meninx fills in at launch, so the profile's \
+                          committed files hold only its name; a server whose secret is missing \
+                          is left out. `reason`: one line for the user, what changed \
                           and why."
                 .into(),
             input_schema: r#"{"type":"object","properties":{"reason":{"type":"string","description":"One line: what you changed and why (shown to the user and kept in the history)."},"ops":{"type":"array","minItems":1,"items":{"type":"object","properties":{"op":{"type":"string","enum":["patch","write","delete"]},"path":{"type":"string"},"old":{"type":"string","description":"patch: the exact text to replace (unique in the file)."},"new":{"type":"string","description":"patch: its replacement."},"content":{"type":"string","description":"write: the whole file."},"rev":{"type":"string","description":"write (replacing) / delete: the revision you read."}},"required":["op","path"],"additionalProperties":false}}},"required":["reason","ops"],"additionalProperties":false}"#

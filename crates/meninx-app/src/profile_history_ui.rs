@@ -41,8 +41,13 @@ pub struct HistoryState {
 }
 
 impl App {
-    /// Read the shown profile's history again (only while the profiles page is open).
+    /// Read the shown profile's history again, and its secret names (only while the profiles
+    /// page is open).
     pub(crate) fn load_profile_history(&self) -> Task<Message> {
+        Task::batch([self.load_history_only(), self.load_profile_secrets()])
+    }
+
+    fn load_history_only(&self) -> Task<Message> {
         if self.ui.page != crate::ui_state::Page::Configurations {
             return Task::none();
         }

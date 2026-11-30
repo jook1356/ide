@@ -468,6 +468,21 @@ async fn profile_tools_edit_with_checks() {
     assert!(!r.is_error, "{}", r.text);
     let spec = ctx.launch_spec(&ctx.resolve_session(&s.id).unwrap()).unwrap();
     assert_eq!(env_of(&spec.env, "API_TOKEN"), None);
+    // The profiles page: the same store through `secret.*`, names only, typed errors.
+    assert_eq!(app.secret_names("default").await.unwrap(), ["SERVER_PASSWORD"]);
+    let e = app.secret_set("default", "9X", "v").await.unwrap_err();
+    assert_eq!(e.id, "invalid-secret-name");
+    let e = app.secret_set("default", "PATH", "v").await.unwrap_err();
+    assert_eq!(e.id, "reserved-secret-name");
+    let names = app.secret_set("default", "UI_TOKEN", "u").await.unwrap();
+    assert_eq!(names, ["SERVER_PASSWORD", "UI_TOKEN"]);
+    let file = env_file.display().to_string();
+    let e = app.secret_import("default", &file, vec![("NOPE".into(), "NOPE".into())]).await.unwrap_err();
+    assert_eq!(e.id, "secret-key-missing");
+    let names = app.secret_import("default", &file, vec![("OTHER".into(), "OTHER".into())]).await.unwrap();
+    assert_eq!(names, ["OTHER", "SERVER_PASSWORD", "UI_TOKEN"]);
+    assert_eq!(app.secret_delete("default", "UI_TOKEN").await.unwrap(), ["OTHER", "SERVER_PASSWORD"]);
+    assert_eq!(app.secret_delete("default", "UI_TOKEN").await.unwrap_err().id, "secret-not-found");
 
     // History: the agent's changes with session and reason; restore the first version.
     let h = app.configuration_history("default", 50).await.unwrap();

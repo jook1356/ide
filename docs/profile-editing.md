@@ -138,9 +138,22 @@ folder, so they are never committed, restored, copied into a session folder or s
   | `set` | `name`, `value` | for a value the user typed to the agent anyway |
   | `delete` | `name` | |
 
-  Every change is audited with the names only (`profile.secret <slug>: ...`) and shown to the
-  user (`Notify::ConfigurationEdited`, no files). Writers are serialized by the configuration
-  store's lock. Running sessions get a change on their next start.
+  Every change is audited with the names only (`profile.secret <slug>: ...`); an agent's is
+  shown to the user (`Notify::ConfigurationEdited`, no files), then `ConfigurationsChanged`.
+  Writers (tool and page, `service/profile.rs::secret_change`) are serialized by the
+  configuration store's lock. Running sessions get a change on their next start.
+- **MCP servers**: `${secret:NAME}` in a server's `args` or `env` values is filled in from the
+  secrets at launch (`meninx_agents::resolve_secret_refs`), so the committed `mcp/<name>.json`
+  holds only the name; other `${...}` stay as written (e.g. for `mcp-remote`'s own `${AUTH}`).
+  A server that refers to a missing secret is left out with a session note naming the server
+  and the secret. The filled-in values reach only the generated launch (`<scratch>/mcp.json`,
+  Codex `-c mcp_servers...`), as `env` values did before.
+- **Profiles page** (`meninx-app/src/profile_secrets_ui.rs`, section 비밀값 / Secrets after MCP):
+  the names with 바꾸기 (fills the name field) and 삭제 (inline confirm), a name + masked value
+  row with 저장, and 가져오기: an env file path on the server's machine, the key, the name to
+  save as. Applies at once (not with the page's 저장); refusals show under the section
+  (`invalid-secret-name`, `reserved-secret-name`, `invalid-secret-value`, `too-many-secrets`,
+  `secret-key-missing`, `secret-not-found`, `secret-io`). App script: `MENINX_APP_SCRIPT_ONLY=secrets`.
 - Why an import: an agent that read the user's `.env` to remember a server's login printed a
   password whose name starts with a digit, which its own masking regex missed (2026-11-30).
   With the import the value goes from the file to the store inside Meninx.
@@ -186,6 +199,10 @@ interleave.
 |---|---|
 | `configuration.history { slug, limit }` | `ConfigurationHistory(Vec<ConfigurationChange { id, time, source, summary, session, session_title, files }>)`, newest first (limit 1..=500) |
 | `configuration.restore { slug, id }` | `Configuration` (the restored profile) |
+| `secret.list { slug }` | `SecretNames(Vec<String>)` (sorted; values never sent) |
+| `secret.set { slug, name, value }` / `secret.import { slug, file, keys: [(key, name)] }` / `secret.delete { slug, name }` | `SecretNames` after the change |
+
+`PROTO_VERSION` 24 added the `secret.*` requests.
 
 ## UI (`meninx-app/src/profile_history_ui.rs`)
 
@@ -200,7 +217,6 @@ picked profile changes and on every configuration change.
   proposals were discussed and left out; history + undo is the safety net.
 - Item locks (`lock` a skill or instruction against agent edits).
 - Diff view of a change in the history (only the changed file names are shown).
-- MCP `env` values from the secret store (an MCP server's env is still a committed file).
-- A secrets section on the profiles page (names, set a value, import, delete): today only the
-  agent tool changes them.
+- Plain MCP `env` values are still committed as typed: the page does not warn when a value
+  looks like a token instead of a `${secret:NAME}` reference.
 - A memory view on the profiles page (memory files show up in the history only).

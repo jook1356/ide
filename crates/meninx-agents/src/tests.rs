@@ -1070,6 +1070,43 @@ fn secrets_in_env_names_in_instructions() {
     assert_eq!(env_of(&out.spec, "DEPLOY_PASSWORD"), Some("s3cr=t"));
 }
 
+/// `${secret:NAME}` in an MCP server's args and env: filled in from the profile's secrets; a
+/// server whose secret is missing is left out with a note.
+#[test]
+fn mcp_secret_references() {
+    let f = fixture("agents-mcp-secrets");
+    let mut cfg = Configuration::empty("team", "Team");
+    cfg.mcp_servers = vec![
+        McpServer {
+            name: "remote".into(),
+            command: "npx".into(),
+            args: vec!["mcp-remote".into(), "--header".into(), "Authorization:Bearer ${secret:API_TOKEN}".into()],
+            env: vec![("KEY".into(), "${secret:API_TOKEN}-${secret:REGION}".into()), ("PLAIN".into(), "${AUTH}".into())],
+        },
+        McpServer {
+            name: "missing".into(),
+            command: "x".into(),
+            args: Vec::new(),
+            env: vec![("K".into(), "${secret:NOPE}".into())],
+        },
+    ];
+    let inp = input(&f, None, &cfg)
+        .with_secrets(vec![("API_TOKEN".into(), "tok".into()), ("REGION".into(), "eu".into())]);
+    let out = assemble(&Claude, &inp, &f.env).unwrap();
+    let v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(inp.ctx.scratch.join("mcp.json")).unwrap()).unwrap();
+    let remote = &v["mcpServers"]["remote"];
+    assert_eq!(remote["args"][2], "Authorization:Bearer tok");
+    assert_eq!(remote["env"]["KEY"], "tok-eu");
+    assert_eq!(remote["env"]["PLAIN"], "${AUTH}", "other references stay for the program");
+    assert!(v["mcpServers"].get("missing").is_none());
+    assert!(
+        out.notes.iter().any(|n| n.contains("\"missing\"") && n.contains("NOPE") && !n.contains("tok")),
+        "{:?}",
+        out.notes
+    );
+}
+
 /// Claude hooks: `--settings <scratch>/settings.json` with exec-form entries (the hook program
 /// plus `hook --provider claude <event>`), only with a hook program; hook input -> events;
 /// a deny -> Claude's PreToolUse JSON, anything else -> silent exit 0.
