@@ -65,6 +65,28 @@ another server is a later addition.
 - Every other page shows the current server's data, as before (repos, accounts, profiles,
   widgets, the session list).
 
+## Another machine's sessions (what stays on this PC)
+
+The window, keyboard, clipboard and browser are this PC's; files, processes and ports are the
+server's.
+
+- **Terminal copy**: the terminal widget's own selection (drag, Ctrl+C / Ctrl+Shift+C; Shift+drag
+  while the program reports the mouse) works for every server. A program that reports the
+  mouse and copies itself (Claude Code's own selection) has no clipboard on a remote host and
+  sends OSC 52 (`ESC ] 52 ; c ; <base64>`): the client's terminal model (`meninx-term`
+  `TermModel::take_clipboard`) hands it to the app, which writes the PC's clipboard, only within
+  10 s of the user's input to that terminal (a replayed scrollback does not overwrite it).
+  Loads (`?`) are denied. Test: `MENINX_APP_SCRIPT_ONLY=osc52` (Local, or a remote with
+  `MENINX_REMOTE=ssh:<host>` + `MENINX_REMOTE_COMMAND` for a test daemon with its own data dir).
+- **Paste, drop, clipboard images**: files of this PC are sent to the server (`attach.put`);
+  a folder cannot be (a notice).
+- **탐색기에서 열기, VS Code로 열기, 작업 폴더 열기**: off for another server, with a line saying the
+  files are the server's. Explore's copy does not put the server's files on the OS clipboard.
+- **실행 중인 서버** (ports of the session's terminals): listed but not opened for another server
+  (its `localhost` is not this PC's), with a hint about a port forward.
+- **Focus**: the window's focus is shared with every server's `App` (only the shown one hears
+  it), so a background server's agent notice flashes the taskbar while the window is unfocused.
+
 ## Later
 
 - One session list with every server's sessions (grouped by server): the per-server `App`s

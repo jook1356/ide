@@ -398,6 +398,9 @@ impl App {
                 // The server's disk is this computer's only with a local server.
                 items.push(entry(reveal_os_label(), local.then(|| Message::ItemAct(ItemAct::RevealOs))));
                 items.push(entry(tr::item_open_vscode(), local.then(|| Message::ItemAct(ItemAct::OpenVsCode))));
+                if !local {
+                    items.push(remote_note(&self.server_name));
+                }
             }
         }
         let others = live.detail.items.iter().any(|(k, _)| *k != m.key);
@@ -443,6 +446,15 @@ impl App {
             .height(Fill)
             .boxed()
     }
+}
+
+/// The faint line under menu entries that need the files on this PC (탐색기에서 열기, VS Code,
+/// 작업 폴더 열기), shown when the server is another machine: why they are off.
+pub(crate) fn remote_note<'a>(server: &str) -> Element<'a, Message> {
+    container(text(tr::remote_files_note(server)).size(11).color(style::FAINT))
+        .padding([3, 10])
+        .width(Fill)
+        .boxed()
 }
 
 /// `path` with the platform's separators.

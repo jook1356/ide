@@ -189,6 +189,7 @@ new-running-servers = { $count ->
     [one] Running server · 1
    *[other] Running servers · { $count }
 }
+new-running-servers-remote = Ports of the server ({ $server }): this PC opens them only through a port forward.
 global-item-tip = Shared (no session · stays when the session is deleted)
 common-current = current
 common-pin = Pin as a common tab (shown in every session)
@@ -435,6 +436,7 @@ explore-copied-done = { $count ->
    *[other] Copied { $count } items
 }
 explore-reveal-remote = The files are on the remote server: they cannot be shown in this machine's file manager.
+remote-files-note = Files of the server ({ $server }): this PC cannot open them.
 explore-paste-remote = Files from this machine cannot be pasted on a remote server yet.
 explore-paste-other-repo = Cut or copied in another repository: paste it there.
 explore-remote-url-copied = Copied the remote file URL
