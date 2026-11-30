@@ -200,12 +200,12 @@ pub fn find(id: &str) -> Option<Connection> {
     all().into_iter().find(|c| c.id == id)
 }
 
-/// The `ssh` of a server entry (`command` empty = `DEFAULT_REMOTE_COMMAND`).
+/// The `ssh` of a server entry (`command`: [`server_command`]).
 /// `MENINX_SSH_CONFIG=<file>` adds `-F <file>` (tests: a scratch ssh config).
-pub fn ssh(host: &str, command: &str) -> Ssh {
+pub fn ssh(host: &str, command: &str, windows: bool) -> Ssh {
     let mut s = Ssh::new(host);
-    if !command.is_empty() {
-        s.server_command = current_command(command);
+    if let Some(c) = server_command(command, windows) {
+        s.server_command = c;
     }
     if let Some(f) = std::env::var_os("MENINX_SSH_CONFIG").filter(|v| !v.is_empty()) {
         s.extra_args = vec!["-F".into(), f.to_string_lossy().into_owned()];
@@ -213,23 +213,29 @@ pub fn ssh(host: &str, command: &str) -> Ssh {
     s
 }
 
-/// A saved server command, with the Windows one of older entries replaced by the current one
-/// (`server-path`, `docs/remote-install.md`).
-fn current_command(command: &str) -> String {
+/// The server command of an entry, `None` = the transport's default (`DEFAULT_REMOTE_COMMAND`,
+/// for `sh`). Empty runs the host's newest server (`server-path`, `docs/remote-install.md`):
+/// on a Windows host through `cmd.exe` (`WINDOWS_SERVER_COMMAND`). A Windows command Meninx
+/// used to save counts as empty on a Windows host.
+pub fn server_command(command: &str, windows: bool) -> Option<String> {
     use meninx_client::remote_install as ri;
-    if ri::is_windows_command(command) { ri::WINDOWS_SERVER_COMMAND.to_owned() } else { command.to_owned() }
+    let command = command.trim();
+    if command.is_empty() || ri::is_windows_command(command) {
+        return (windows || !command.is_empty()).then(|| ri::WINDOWS_SERVER_COMMAND.to_owned());
+    }
+    Some(command.to_owned())
 }
 
 /// How to reach the server of `pref` (`Err`: an unknown connection; not for Local).
 pub fn remote_for(pref: &ServerPref) -> Result<Remote, String> {
     match pref {
         ServerPref::Local => Err("local".into()),
-        ServerPref::Ssh { host, command } => Ok(Remote::Ssh(ssh(host, command))),
-        ServerPref::Exec { via, host, command } => {
+        ServerPref::Ssh { host, command, windows } => Ok(Remote::Ssh(ssh(host, command, *windows))),
+        ServerPref::Exec { via, host, command, windows } => {
             let c = find(via).filter(|c| !c.run.is_empty()).ok_or_else(|| tr::err_connection_unknown(via))?;
             let mut e = Exec::new(c.id, c.run, host.as_str());
-            if !command.is_empty() {
-                e.server_command = current_command(command);
+            if let Some(c) = server_command(command, *windows) {
+                e.server_command = c;
             }
             Ok(Remote::Exec(e))
         }
@@ -248,6 +254,18 @@ pub fn describe(pref: &ServerPref) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_commands() {
+        use meninx_client::remote_install as ri;
+        // Empty: the transport's (`sh`) default, or `cmd.exe`'s on a Windows host.
+        assert_eq!(server_command("", false), None);
+        assert_eq!(server_command(" ", true).as_deref(), Some(ri::WINDOWS_SERVER_COMMAND));
+        // A Windows command saved before: the current one, whatever the flag says.
+        assert_eq!(server_command(ri::WINDOWS_SERVER_COMMAND_V1, false).as_deref(), Some(ri::WINDOWS_SERVER_COMMAND));
+        // The user's own command runs as it is.
+        assert_eq!(server_command(" /opt/m --stdio ", true).as_deref(), Some("/opt/m --stdio"));
+    }
 
     #[test]
     fn files() {

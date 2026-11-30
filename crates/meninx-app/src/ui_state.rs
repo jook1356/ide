@@ -134,11 +134,16 @@ pub enum ServerPref {
     /// `meninx-server --stdio` next to `meninx.exe` (attaches to or starts the local daemon).
     #[default]
     Local,
-    /// `ssh <host> <command>` (command empty = `meninx_client::transport::DEFAULT_REMOTE_COMMAND`: the installed server, else `meninx-server` on `PATH`).
+    /// `ssh <host> <command>` (command empty = the host's newest installed server:
+    /// `meninx_client::transport::DEFAULT_REMOTE_COMMAND`, or
+    /// `meninx_client::remote_install::WINDOWS_SERVER_COMMAND` on a `windows` host).
     Ssh {
         host: String,
         #[serde(default)]
         command: String,
+        /// The host is Windows (OpenSSH, `cmd.exe`): found by the server dialog's check.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        windows: bool,
     },
     /// A connection of `connections.rs` (`via`: `tailscale`, `wsl`, `docker` or one of
     /// `<data>/connections/*.toml`) to `host`; `command` as for SSH.
@@ -147,6 +152,8 @@ pub enum ServerPref {
         host: String,
         #[serde(default)]
         command: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        windows: bool,
     },
 }
 
@@ -453,17 +460,27 @@ impl UiState {
     /// The one server of an older file becomes the list's entry, shown; entries that are
     /// Local, without an id or repeated are dropped; an unknown current server is Local.
     fn migrate_servers(&mut self) {
-        if let ServerPref::Ssh { host, command } = std::mem::take(&mut self.server)
+        if let ServerPref::Ssh { host, command, windows } = std::mem::take(&mut self.server)
             && self.servers.is_empty()
         {
             let id = new_server_id(&host, &[]);
             self.servers.push(ServerEntry {
                 id: id.clone(),
                 name: host.clone(),
-                pref: ServerPref::Ssh { host, command },
+                pref: ServerPref::Ssh { host, command, windows },
                 auto_connect: true,
             });
             self.current_server = id;
+        }
+        // The Windows server commands Meninx used to save with an entry: the entry is a
+        // Windows host with the default command (chosen when connecting).
+        for e in &mut self.servers {
+            if let ServerPref::Ssh { command, windows, .. } | ServerPref::Exec { command, windows, .. } = &mut e.pref
+                && meninx_client::remote_install::is_windows_command(command.trim())
+            {
+                command.clear();
+                *windows = true;
+            }
         }
         let mut seen = BTreeSet::new();
         self.servers.retain(|e| {
@@ -553,6 +570,7 @@ mod tests {
             pref: ServerPref::Ssh {
                 host: id.into(),
                 command: String::new(),
+                windows: false,
             },
             auto_connect: true,
         };
@@ -574,7 +592,8 @@ mod tests {
                 name: "me@h".into(),
                 pref: ServerPref::Ssh {
                     host: "me@h".into(),
-                    command: "x".into()
+                    command: "x".into(),
+                    windows: false,
                 },
                 auto_connect: true,
             }]
@@ -596,6 +615,29 @@ mod tests {
         assert_eq!(s.servers.len(), 1);
         assert_eq!((s.servers[0].name.as_str(), s.servers[0].auto_connect), ("A", true));
         assert_eq!(s.current_server, LOCAL_SERVER);
+
+        // A saved Windows server command (older and current) becomes a Windows host with the
+        // default command; another command stays.
+        let v1 = meninx_client::remote_install::WINDOWS_SERVER_COMMAND_V1;
+        let v2 = meninx_client::remote_install::WINDOWS_SERVER_COMMAND;
+        let mut s: UiState = serde_json::from_value(serde_json::json!({"servers": [
+            {"id": "a", "name": "A", "kind": "ssh", "host": "h", "command": v1},
+            {"id": "b", "name": "B", "kind": "exec", "via": "tailscale", "host": "h", "command": v2},
+            {"id": "c", "name": "C", "kind": "ssh", "host": "h", "command": "x"}]}))
+        .unwrap();
+        s.migrate_servers();
+        let got: Vec<_> = s.servers.iter().map(|e| e.pref.clone()).collect();
+        assert_eq!(
+            got,
+            [
+                ServerPref::Ssh { host: "h".into(), command: String::new(), windows: true },
+                ServerPref::Exec { via: "tailscale".into(), host: "h".into(), command: String::new(), windows: true },
+                ServerPref::Ssh { host: "h".into(), command: "x".into(), windows: false },
+            ]
+        );
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["servers"][0]["windows"], true);
+        assert!(json["servers"][2].get("windows").is_none());
 
         // Globals copy over; per-server fields stay.
         let mut a = UiState {
@@ -653,6 +695,7 @@ mod tests {
                 pref: ServerPref::Ssh {
                     host: "me@devbox".into(),
                     command: "/opt/meninx/meninx-server --stdio".into(),
+                    windows: false,
                 },
                 auto_connect: false,
             }],

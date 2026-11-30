@@ -70,7 +70,6 @@ composer-placeholder = Message (Enter to send, Shift+Enter for a new line, ↑ f
 composer-send-tip = Send (Enter): paste into the terminal and press Enter
 attach-to-input = Attach to input
 attach-no-folder-remote = A folder cannot be sent to a remote server; drop its files instead.
-tab-web = Web
 web-back = Back
 web-forward = Forward
 web-reload = Reload
@@ -290,7 +289,7 @@ stopping = Stopping…
 
 conn-target = Server: { $target }
 ssh-host-placeholder = user@host
-ssh-command-placeholder = Server command (default: meninx-server --stdio)
+ssh-command-placeholder = Empty: the host's newest Meninx server (Linux or Windows)
 server-env-override = MENINX_REMOTE={ $value } replaces the server list.
 conn-off = Not connected (auto-connect is off).
 server-state-off = not connected
@@ -326,6 +325,7 @@ server-no-build = This app has no Meninx server for { $platform }.
 server-differs = An older build is installed ({ $version }). Updating installs this app's build beside it; a running server switches when it is idle.
 server-newer = This server runs a newer build ({ $version }) that does not work with this app. Update this Meninx.
 server-incompatible = The installed server ({ $version }) does not work with this app. Updating restarts it: its sessions stop.
+server-stale = The installed server ({ $version }) is up to date, but the running server is an older one (protocol { $proto }). Restarting starts the installed one: its sessions stop.
 server-install = Install
 server-update = Update
 server-test-failed = Could not connect: { $detail }

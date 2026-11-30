@@ -791,7 +791,7 @@ pub enum Message {
     /// ssh's question dialog (`askpass_ui.rs`): handled by the shell, which owns it.
     Askpass(crate::askpass_ui::AskMsg),
     ServerInstall,
-    ServerTested(u64, crate::server_menu::ServerTest, Option<String>),
+    ServerTested(u64, crate::server_menu::ServerTest, Option<bool>),
     SettingsSshName(String),
     SettingsSshHost(String),
     SettingsSshCommand(String),
@@ -1063,6 +1063,7 @@ pub fn build_target(pref: &ServerPref, remote_override: Option<&str>) -> Target 
             Some(host) if !host.is_empty() => reach(&ServerPref::Ssh {
                 host: host.to_owned(),
                 command: std::env::var("MENINX_REMOTE_COMMAND").unwrap_or_default(),
+                windows: false,
             }),
             _ => Target {
                 transport: Err(format!("MENINX_REMOTE={remote:?} (expected ssh:<host>)")),

@@ -58,7 +58,7 @@ another server is a later addition.
 - **Settings -> 서버**: the list (Local first, then SSH servers): auto-connect, edit, remove, and
   서버 추가. Adding and editing open a dialog: the connection (`docs/connections.md`), its target and a
   name with hints, the server command
-  under 고급, auto-connect, 연결 테스트 (a throwaway client: the server version or why not). A change rebuilds that server's `App`
+  under 고급 (empty by default: the host's newest server, for Linux or Windows hosts as the check found; `docs/remote-install.md`), auto-connect, 연결 테스트 (a throwaway client: the server version or why not). A change rebuilds that server's `App`
   (its sessions keep running on the server).
 - ssh's questions (key passphrase, password, unknown host key) of any server, a background one too,
   open one at a time over the window with the server's name (`docs/ssh-askpass.md`).

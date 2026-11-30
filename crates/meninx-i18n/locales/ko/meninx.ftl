@@ -66,7 +66,6 @@ composer-placeholder = 메시지 입력 (Enter 전송, Shift+Enter 줄바꿈, �
 composer-send-tip = 보내기 (Enter): 터미널에 붙여넣고 Enter를 눌러요
 attach-to-input = 입력창에 첨부
 attach-no-folder-remote = 원격 서버로는 폴더를 보낼 수 없어요. 안의 파일을 끌어다 놓아 주세요.
-tab-web = 웹
 web-back = 뒤로
 web-forward = 앞으로
 web-reload = 새로고침
@@ -271,7 +270,7 @@ stopping = 중지하는 중…
 
 conn-target = 서버: { $target }
 ssh-host-placeholder = user@host
-ssh-command-placeholder = 서버 명령 (기본값: meninx-server --stdio)
+ssh-command-placeholder = 비우면 자동: 호스트의 최신 Meninx 서버 (Linux, Windows)
 server-env-override = MENINX_REMOTE={ $value } 환경 변수가 서버 목록을 대신해요.
 conn-off = 연결 안 됨 (자동 연결 꺼짐)
 server-state-off = 연결 안 됨
@@ -307,6 +306,7 @@ server-no-build = 이 앱에는 { $platform }용 Meninx 서버가 없어요.
 server-differs = 더 오래된 빌드가 설치돼 있어요({ $version }). 업데이트하면 이 앱의 빌드를 옆에 설치하고, 실행 중인 서버는 쉬게 되면 바뀌어요.
 server-newer = 이 서버는 더 새 빌드({ $version })를 쓰고 있어서 이 앱과 맞지 않아요. 이 Meninx를 업데이트해 주세요.
 server-incompatible = 설치된 서버({ $version })가 이 앱과 맞지 않아요. 업데이트하면 서버를 다시 시작해서 그 서버의 세션이 멈춰요.
+server-stale = 설치된 서버({ $version })는 최신인데, 실행 중인 서버가 예전 빌드(프로토콜 { $proto })예요. 다시 시작하면 설치된 서버로 바뀌고, 그 서버의 세션이 멈춰요.
 server-install = 설치
 server-update = 업데이트
 server-test-failed = 연결하지 못했어요: { $detail }
