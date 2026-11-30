@@ -271,7 +271,7 @@ stopping = 중지하는 중…
 
 conn-target = 서버: { $target }
 ssh-host-placeholder = user@host
-ssh-command-placeholder = 서버 명령 (기본값: meninx-server --stdio)
+ssh-command-placeholder = 비우면 자동: 호스트의 최신 Meninx 서버 (Linux, Windows)
 server-env-override = MENINX_REMOTE={ $value } 환경 변수가 서버 목록을 대신해요.
 conn-off = 연결 안 됨 (자동 연결 꺼짐)
 server-state-off = 연결 안 됨

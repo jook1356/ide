@@ -290,7 +290,7 @@ stopping = Stopping…
 
 conn-target = Server: { $target }
 ssh-host-placeholder = user@host
-ssh-command-placeholder = Server command (default: meninx-server --stdio)
+ssh-command-placeholder = Empty: the host's newest Meninx server (Linux or Windows)
 server-env-override = MENINX_REMOTE={ $value } replaces the server list.
 conn-off = Not connected (auto-connect is off).
 server-state-off = not connected

@@ -144,17 +144,14 @@ impl App {
                 }
                 self.save_ui();
             }
-            Message::ServerTested(n, t, command) => {
+            Message::ServerTested(n, t, windows) => {
                 if let Some(Modal::Server(f)) = &mut self.modal
                     && f.test.run() == Some(n)
                 {
                     f.test = t;
-                    // A Windows host: its server command, shown under 고급 and saved with the entry.
-                    if let Some(c) = command
-                        && f.command.trim().is_empty()
-                    {
-                        f.command = c;
-                        f.advanced = true;
+                    // The host's OS, saved with the entry: an empty server command follows it.
+                    if let Some(w) = windows {
+                        f.windows = w;
                     }
                 }
             }
@@ -174,6 +171,8 @@ impl App {
                 f.host = v;
                 f.error = None;
                 f.test = ServerTest::Idle;
+                // Another host: its OS is found again by the check.
+                f.windows = false;
             }
             Message::SettingsSshCommand(v) => {
                 f.command = v;
@@ -183,6 +182,7 @@ impl App {
                 f.via = v;
                 f.error = None;
                 f.test = ServerTest::Idle;
+                f.windows = false;
             }
             Message::ServerFormAdvanced => f.advanced = !f.advanced,
             Message::ServerFormAuto(on) => f.auto_connect = on,
@@ -631,6 +631,9 @@ pub struct ServerForm {
     pub name: String,
     pub host: String,
     pub command: String,
+    /// The host is Windows (the check found it, or the entry says so): an empty command runs
+    /// the server through `cmd.exe`.
+    pub windows: bool,
     pub auto_connect: bool,
     /// 고급 (the server command) is unfolded.
     pub advanced: bool,
@@ -702,9 +705,8 @@ pub fn bundled_server(platform: &str) -> Option<std::path::PathBuf> {
 
 /// Check server `pref` (installing first when `install` names the platform, restarting the
 /// daemon too when the installed one was incompatible): what is installed, whether this app
-/// can talk to it, and the server command to use when the form has none and the host needs
-/// another than the default (a Windows host: `WINDOWS_SERVER_COMMAND`).
-async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (ServerTest, Option<String>) {
+/// can talk to it, and whether the host is Windows (`None`: not probed, a custom command).
+async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (ServerTest, Option<bool>) {
     use meninx_client::remote_install as ri;
     let failed = |e: String| (ServerTest::Failed(e), None);
     let command = match &pref {
@@ -741,12 +743,10 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (Ser
     } else {
         None
     };
-    let suggest = probe
-        .as_ref()
-        .filter(|p| p.windows() && (command.is_empty() || command == ri::WINDOWS_SERVER_COMMAND_V1))
-        .map(|_| ri::WINDOWS_SERVER_COMMAND.to_owned());
-    let remote = match &suggest {
-        Some(c) => match crate::connections::remote_for(&with_command(&pref, c)) {
+    // The default command follows the host found (`connections::server_command`).
+    let windows = probe.as_ref().map(ri::Probe::windows);
+    let remote = match windows {
+        Some(w) => match crate::connections::remote_for(&with_windows(&pref, w)) {
             Ok(r) => r,
             Err(e) => return failed(e),
         },
@@ -816,7 +816,7 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (Ser
         },
         (_, Err(e)) => ServerTest::Failed(crate::i18n::proto_error(&e)),
     };
-    (test, suggest)
+    (test, windows)
 }
 
 /// A `proto-version` refusal came from a daemon speaking an older protocol than this app.
@@ -857,11 +857,11 @@ fn short_version(line: &str) -> String {
     meninx_proto::BuildId::parse(line).map(|b| b.short()).unwrap_or_else(|| line.to_owned())
 }
 
-/// `pref` with server command `command`.
-fn with_command(pref: &ServerPref, command: &str) -> ServerPref {
+/// `pref` on a Windows host (`windows`) or not.
+fn with_windows(pref: &ServerPref, windows: bool) -> ServerPref {
     let mut p = pref.clone();
-    if let ServerPref::Ssh { command: c, .. } | ServerPref::Exec { command: c, .. } = &mut p {
-        *c = command.to_owned();
+    if let ServerPref::Ssh { windows: w, .. } | ServerPref::Exec { windows: w, .. } = &mut p {
+        *w = windows;
     }
     p
 }
@@ -877,12 +877,12 @@ impl ServerForm {
         if let Some(e) = entry {
             f.name = e.name.clone();
             f.auto_connect = e.auto_connect;
-            let (via, host, command) = match &e.pref {
-                ServerPref::Ssh { host, command } => (crate::connections::SSH, host, command),
-                ServerPref::Exec { via, host, command } => (via.as_str(), host, command),
-                ServerPref::Local => (crate::connections::SSH, &f.host, &f.command),
+            let (via, host, command, windows) = match &e.pref {
+                ServerPref::Ssh { host, command, windows } => (crate::connections::SSH, host, command, *windows),
+                ServerPref::Exec { via, host, command, windows } => (via.as_str(), host, command, *windows),
+                ServerPref::Local => (crate::connections::SSH, &f.host, &f.command, false),
             };
-            (f.via, f.host, f.command) = (via.to_owned(), host.clone(), command.clone());
+            (f.via, f.host, f.command, f.windows) = (via.to_owned(), host.clone(), command.clone(), windows);
             f.advanced = !f.command.is_empty();
         }
         f
@@ -898,14 +898,15 @@ impl ServerForm {
                 _ => tr::err_ssh_host(),
             });
         }
-        let (host, command) = (host.to_owned(), self.command.trim().to_owned());
+        let (host, command, windows) = (host.to_owned(), self.command.trim().to_owned(), self.windows);
         Ok(if ssh {
-            ServerPref::Ssh { host, command }
+            ServerPref::Ssh { host, command, windows }
         } else {
             ServerPref::Exec {
                 via: self.via.clone(),
                 host,
                 command,
+                windows,
             }
         })
     }

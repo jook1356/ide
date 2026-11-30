@@ -4154,9 +4154,9 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 log(&format!("remote: {cmd}"));
                 let remote = test_remote().map(|(via, host)| {
                     let pref = if via == crate::connections::SSH {
-                        crate::ui_state::ServerPref::Ssh { host: host.into(), command: String::new() }
+                        crate::ui_state::ServerPref::Ssh { host: host.into(), command: String::new(), windows: false }
                     } else {
-                        crate::ui_state::ServerPref::Exec { via: via.into(), host: host.into(), command: String::new() }
+                        crate::ui_state::ServerPref::Exec { via: via.into(), host: host.into(), command: String::new(), windows: false }
                     };
                     crate::connections::remote_for(&pref)
                 });
