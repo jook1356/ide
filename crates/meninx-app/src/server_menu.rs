@@ -200,6 +200,8 @@ impl App {
                     (Message::ServerInstall, ServerTest::Differs { platform, incompatible, .. }) => {
                         Some((platform.clone(), *incompatible))
                     }
+                    // The installed build is kept; the restart lets the next connection start it.
+                    (Message::ServerInstall, ServerTest::Stale { platform, .. }) => Some((platform.clone(), true)),
                     (Message::ServerInstall, _) => return Task::none(),
                     _ => None,
                 };
@@ -560,6 +562,9 @@ impl App {
             ServerTest::Differs { version, incompatible: true, .. } => {
                 (style::RED, tr::server_incompatible(version), Some(tr::server_update()))
             }
+            ServerTest::Stale { version, proto, .. } => {
+                (style::RED, tr::server_stale(version, proto), Some(tr::restart()))
+            }
             ServerTest::Failed(e) => (style::RED, tr::server_test_failed(e), None),
         };
         let testing = f.test.run().is_some();
@@ -653,6 +658,14 @@ pub enum ServerTest {
         platform: String,
         version: String,
         incompatible: bool,
+    },
+    /// The installed build is not older than the app's, but the running daemon (started
+    /// before it was installed / named) speaks an older protocol `proto`: restarting it lets
+    /// the next connection start the installed one (its sessions stop).
+    Stale {
+        platform: String,
+        version: String,
+        proto: String,
     },
     Failed(String),
 }
@@ -777,6 +790,21 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (Ser
                 bundled,
             }
         }
+        // The installed build is current but the running daemon is an older one (a running
+        // daemon is never replaced): the installed file says nothing about it, the protocol
+        // the daemon answered with does.
+        (Some(p), Err(e))
+            if e.id == "proto-version"
+                && !older(&p)
+                && p.installed.is_some()
+                && daemon_older(&e) =>
+        {
+            ServerTest::Stale {
+                version: p.installed.map(|i| short_version(&i.version)).unwrap_or_default(),
+                platform: p.platform,
+                proto: e.get("server").unwrap_or_default().to_owned(),
+            }
+        }
         // A newer server this app cannot talk to: this app is the one to update.
         (Some(p), Err(e)) if e.id == "proto-version" && !older(&p) && p.installed.is_some() => {
             ServerTest::Failed(tr::server_newer(&p.installed.map(|i| short_version(&i.version)).unwrap_or_default()))
@@ -789,6 +817,13 @@ async fn check_server(pref: ServerPref, install: Option<(String, bool)>) -> (Ser
         (_, Err(e)) => ServerTest::Failed(crate::i18n::proto_error(&e)),
     };
     (test, suggest)
+}
+
+/// A `proto-version` refusal came from a daemon speaking an older protocol than this app.
+fn daemon_older(e: &meninx_proto::ProtoError) -> bool {
+    e.get("server")
+        .and_then(|v| v.parse::<u32>().ok())
+        .is_some_and(|v| v < meninx_proto::PROTO_VERSION)
 }
 
 /// The build of the app's server for `platform` at `path`: a Windows build of this PC asks
