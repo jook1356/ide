@@ -59,6 +59,7 @@ pub trait AgentProvider: Send + Sync {
     fn account_env(&self, acct: &AccountDir) -> Vec<(String, String)> { vec![] }
     fn login_args(&self) -> Option<Vec<String>> { None }          // see login_spec()
     fn account_status(&self, acct: &AccountDir, env: &HostEnv) -> AccountStatus { Unknown }
+    fn usage(&self, acct: Option<&AccountDir>, env: &HostEnv) -> Option<Usage> { None } // docs/usage.md
     fn account_home(&self, acct: &AccountDir, ctx: &SessionContext) -> Result<PathBuf>; // default: acct.dir
     fn after_exit(&self, ctx: &SessionContext, acct: Option<&AccountDir>) {}   // default: nothing
     // Conversations (only with Caps::resume, see "Resume and restart" below)

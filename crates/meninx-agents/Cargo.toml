@@ -13,3 +13,5 @@ tracing.workspace = true
 toml = "1"
 # Screen rules (screen.rs).
 regex = "1"
+# usage.rs: Claude's usage endpoint over HTTPS (rustls, no gzip; as meninx-server).
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }

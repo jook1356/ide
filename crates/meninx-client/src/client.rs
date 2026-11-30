@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use meninx_proto::{
-    AccountInfo, AccountState, Attached, ChildAgent, HandoffMethod, BrowseListing, ChunkDecoder,
+    AccountInfo, AccountState, Attached, ChildAgent, HandoffMethod, BrowseListing, ChunkDecoder, UsageInfo,
     ConfigurationInfo, DefResult, DiffAgainst, DiffFile, FileContent, FileMatch, FsEntry, FsStat, PathMatches,
     GitChange, GitLog, GitRev, GitStatus, Hello, Mux, MuxConfig, MuxError, NewSession, Notify, PROTO_VERSION,
     BaseRuleInfo, BaseRulePreview, ProtoError, ProviderInfo, RepoFailureInfo, RepoMerge, RepoInfo, Request, Response, ResumeToken, Role, RpcMessage, RpcReceiver,
@@ -398,6 +398,27 @@ impl Client {
                 remove_files,
             })
             .await,
+        )
+    }
+
+    /// `account.usage`: what an account (`slug` `None`: the provider's default login) has used.
+    pub async fn account_usage(
+        &self,
+        provider: &str,
+        slug: Option<&str>,
+        refresh: bool,
+    ) -> Result<Option<UsageInfo>, ProtoError> {
+        expect(
+            self.call(Request::AccountUsage {
+                provider: provider.into(),
+                slug: slug.map(String::from),
+                refresh,
+            })
+            .await,
+            |r| match r {
+                Response::Usage(u) => Some(u),
+                _ => None,
+            },
         )
     }
 

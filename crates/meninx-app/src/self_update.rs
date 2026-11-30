@@ -322,6 +322,10 @@ impl App {
         let mut r = row![server, space().width(Fill)]
             .spacing(8)
             .align_y(Alignment::Center);
+        // The selected session's account usage (`usage_ui.rs`).
+        if let Some(chip) = self.usage_chip() {
+            r = r.push(chip);
+        }
         let s = self.update_status.as_ref();
         if self.update_available {
             let small = |i: Icon, c, msg: Option<Message>, label: String| {

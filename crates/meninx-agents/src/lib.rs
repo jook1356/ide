@@ -33,7 +33,9 @@
 //! ```
 
 mod claude;
+mod claude_usage;
 mod codex;
+mod codex_usage;
 pub mod declarative;
 mod detect;
 pub mod fallback;
@@ -46,6 +48,7 @@ mod registry;
 mod shell;
 mod skills;
 pub mod title;
+pub mod usage;
 
 use std::path::{Path, PathBuf};
 
@@ -65,6 +68,7 @@ pub use prompt::{
 };
 pub use registry::Providers;
 pub use shell::Shell;
+pub use usage::{TokenUsage, Usage, UsageProblem, UsageWindow};
 pub use skills::Skill;
 
 /// The environment programs are resolved in (`PATH`, `PATHEXT`, `COMSPEC`, `SHELL`).
@@ -281,6 +285,12 @@ pub trait AgentProvider: Send + Sync {
     /// Logged in? Asks the CLI (blocking, local only); default [`AccountStatus::Unknown`].
     fn account_status(&self, _acct: &AccountDir, _env: &HostEnv) -> AccountStatus {
         AccountStatus::Unknown
+    }
+    /// What the login has used: subscription windows or recent tokens (blocking: may read
+    /// the CLI's logs or ask the provider over HTTPS). `acct` `None`: the CLI's default home.
+    /// Default `None`: not known for this provider (`docs/usage.md`).
+    fn usage(&self, _acct: Option<&AccountDir>, _env: &HostEnv) -> Option<Usage> {
+        None
     }
 
     /// The config home the CLI uses for this session (default: the account dir). A provider

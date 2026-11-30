@@ -464,6 +464,9 @@ impl AgentProvider for Codex {
             _ => AccountStatus::Unknown,
         }
     }
+    fn usage(&self, acct: Option<&AccountDir>, _env: &HostEnv) -> Option<crate::Usage> {
+        Some(crate::codex_usage::usage(&codex_home(acct)?))
+    }
 
     fn begin(&self, plan: &mut LaunchPlan, acct: Option<&AccountDir>) {
         if let Some(a) = acct {
