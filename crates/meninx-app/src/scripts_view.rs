@@ -34,6 +34,8 @@ const MAX_H: f32 = 640.0;
 /// `visibility: hidden`).
 const RUN_W: f32 = 24.0;
 const SEARCH_ID: &str = "meninx-scripts-search";
+/// Open-state key of the 즐겨찾기 group (its files: `fav:<file>`).
+const FAV_KEY: &str = "fav";
 
 /// Tech stack of each script file kind (Desk's `STACKS`): label and a file name whose icon
 /// represents it, in Desk's order.
@@ -85,6 +87,9 @@ pub enum ScriptsMsg {
     SetOpen(Vec<(String, bool)>),
     /// Run a script of a file (its folder) in a new terminal, or open its running terminal.
     Run { folder: String, name: String, command: String },
+    /// Add a script of a file (its path in the repo) to the repo's 즐겨찾기, or take it out
+    /// (`ui.json`).
+    ToggleFavorite { file: String, name: String },
     /// The top edge is pressed (height drag).
     ResizePressed,
 }
@@ -210,13 +215,34 @@ impl App {
             self.scripts_drag = Some((None, self.ui.scripts_height));
             return Task::none();
         }
+        if let ScriptsMsg::ToggleFavorite { file, name } = m {
+            let Some(repo) = self.detail(sid).map(|d| d.repo.clone()).filter(|r| !r.is_empty())
+            else {
+                return Task::none();
+            };
+            let files = self.ui.script_favorites.entry(repo.clone()).or_default();
+            let names = files.entry(file.clone()).or_default();
+            if !names.remove(&name) {
+                names.insert(name);
+            }
+            if names.is_empty() {
+                files.remove(&file);
+            }
+            if files.is_empty() {
+                self.ui.script_favorites.remove(&repo);
+            }
+            self.save_ui();
+            return Task::none();
+        }
         let Some(d) = self.detail_mut(sid) else {
             return Task::none();
         };
         let repo = d.repo.clone();
         let s = &mut d.scripts;
         match m {
-            ScriptsMsg::ToggleSection | ScriptsMsg::ResizePressed => Task::none(),
+            ScriptsMsg::ToggleSection
+            | ScriptsMsg::ResizePressed
+            | ScriptsMsg::ToggleFavorite { .. } => Task::none(),
             ScriptsMsg::ToggleSearch => {
                 s.searching = !s.searching;
                 s.query.clear();
@@ -443,9 +469,21 @@ impl App {
             .map(|r| r.path.as_str())
             .unwrap_or("");
         let mut list = Column::<El<'a>>::new();
-        let group_rows = |list: Column<El<'a>>, g: &'a ScriptGroup, hits: &[&'a ScriptItem], level: f32| -> Column<El<'a>> {
+        let favs = self.ui.script_favorites.get(&d.repo);
+        let is_fav = |g: &ScriptGroup, x: &ScriptItem| -> bool {
+            favs.and_then(|f| f.get(&g.file)).is_some_and(|n| n.contains(&x.name))
+        };
+        // A file and its scripts; `key`: its open state (the 즐겨찾기 tree folds its files on
+        // its own).
+        let group_rows = |list: Column<El<'a>>,
+                          g: &'a ScriptGroup,
+                          hits: &[&'a ScriptItem],
+                          level: f32,
+                          key: String,
+                          default: bool|
+         -> Column<El<'a>> {
             let mut list = list;
-            let open = is_open(&g.file, g.folder.is_empty());
+            let open = is_open(&key, default);
             let name = g.file.rsplit('/').next().unwrap_or(&g.file).to_owned();
             let mut r = Row::<El<'a>>::new()
                 .push(icon(
@@ -478,7 +516,7 @@ impl App {
                     })
                     .width(Fill)
                     .style(style::row(false))
-                    .on_press(sm(sid, ScriptsMsg::SetOpen(vec![(g.file.clone(), !open)])))
+                    .on_press(sm(sid, ScriptsMsg::SetOpen(vec![(key, !open)])))
                     .boxed(),
                 g.file.clone(),
             ));
@@ -490,7 +528,7 @@ impl App {
                         format!("{}/{}", repo_path.trim_end_matches(['/', '\\']), g.folder)
                     };
                     let term = running_at(self.term_live(live), &cwd, &x.run);
-                    list = list.push(script_row(sid, g, x, term, level));
+                    list = list.push(script_row(sid, g, x, term, level, is_fav(g, x)));
                 }
             }
             list
@@ -502,61 +540,112 @@ impl App {
         } else if groups.is_some() && stacks.is_empty() {
             let note = if q.is_empty() { tr::scripts_none() } else { tr::scripts_no_match() };
             list = list.push(container(text(note).size(12).color(style::DIM)).padding([6, 12]).boxed());
-        } else if stacks.len() == 1 {
-            for (g, hits) in &stacks[0].3 {
-                list = group_rows(list, g, hits, 0.0);
-            }
-        } else {
-            for st in &stacks {
-                let key = format!("stack:{}", st.1);
-                let open = is_open(&key, true);
-                let count = st.3.len();
-                let mut r = Row::<El<'a>>::new()
+        } else if !stacks.is_empty() {
+            // 즐겨찾기 first: its files (in the tree's order) with their favourite scripts.
+            let fav_files: Vec<(&ScriptGroup, Vec<&ScriptItem>)> = stacks
+                .iter()
+                .flat_map(|st| st.3.iter())
+                .filter_map(|(g, hits)| {
+                    let f: Vec<&ScriptItem> = hits.iter().copied().filter(|x| is_fav(g, x)).collect();
+                    (!f.is_empty()).then_some((*g, f))
+                })
+                .collect();
+            if !fav_files.is_empty() {
+                let open = is_open(FAV_KEY, true);
+                let count: usize = fav_files.iter().map(|(_, f)| f.len()).sum();
+                let r = Row::<El<'a>>::new()
                     .push(icon(
                         if open { Icon::ChevronDown } else { Icon::ChevronRight },
                         12.0,
                         style::DIM,
                     ))
-                    .push(meninx_views::icons::file_icon(st.2))
-                    .push(text(st.1.to_owned()).size(12).font(style::bold()).wrapping(text::Wrapping::None).boxed())
-                .spacing(6)
-                .align_y(Alignment::Center);
-                r = r.push(
-                    text(if count > 1 { tr::scripts_stack_files(count as i64) } else { String::new() })
-                        .size(12)
-                        .color(style::DIM)
+                    .push(icon(Icon::StarFilled, 14.0, style::YELLOW))
+                    .push(
+                        text(tr::scripts_favorites())
+                            .size(12)
+                            .font(style::bold())
+                            .wrapping(text::Wrapping::None)
+                            .boxed(),
+                    )
+                    .push(count_badge(count))
+                    .push(space().width(Fill).boxed())
+                    .spacing(6)
+                    .align_y(Alignment::Center);
+                list = list.push(
+                    button(r)
+                        .padding([3, 8])
                         .width(Fill)
+                        .style(style::row(false))
+                        .on_press(sm(sid, ScriptsMsg::SetOpen(vec![(FAV_KEY.to_owned(), !open)])))
                         .boxed(),
                 );
-                let base = button(r)
-                    .padding([3, 8])
-                    .width(Fill)
-                    .style(style::row(false))
-                    .on_press(sm(sid, ScriptsMsg::SetOpen(vec![(key.clone(), !open)])))
-                    .boxed();
-                let collapse_files: Vec<(String, bool)> =
-                    st.3.iter().map(|(g, _)| (g.file.clone(), false)).collect();
-                list = list.push(crate::changes_view::row_actions(
-                    base,
-                    vec![
-                        tool(
-                            Icon::ChevronsDown,
-                            tr::scripts_stack_expand(st.1),
-                            Some(fold_all(&[st], true)),
-                            false,
-                        ),
-                        tool(
-                            Icon::ChevronsUp,
-                            tr::scripts_stack_collapse(st.1),
-                            Some(sm(sid, ScriptsMsg::SetOpen(collapse_files))),
-                            false,
-                        ),
-                    ],
-                    6.0,
-                ));
                 if open {
-                    for (g, hits) in &st.3 {
-                        list = group_rows(list, g, hits, 1.0);
+                    for (g, f) in fav_files {
+                        list = group_rows(list, g, &f, 1.0, format!("{FAV_KEY}:{}", g.file), true);
+                    }
+                }
+                list = list.push(
+                    container(container(space()).height(1).width(Fill).style(style::bg(style::BORDER)))
+                        .padding([4, 8])
+                        .boxed(),
+                );
+            }
+            if stacks.len() == 1 {
+                for (g, hits) in &stacks[0].3 {
+                    list = group_rows(list, g, hits, 0.0, g.file.clone(), g.folder.is_empty());
+                }
+            } else {
+                for st in &stacks {
+                    let key = format!("stack:{}", st.1);
+                    let open = is_open(&key, true);
+                    let count = st.3.len();
+                    let mut r = Row::<El<'a>>::new()
+                        .push(icon(
+                            if open { Icon::ChevronDown } else { Icon::ChevronRight },
+                            12.0,
+                            style::DIM,
+                        ))
+                        .push(meninx_views::icons::file_icon(st.2))
+                        .push(text(st.1.to_owned()).size(12).font(style::bold()).wrapping(text::Wrapping::None).boxed())
+                    .spacing(6)
+                    .align_y(Alignment::Center);
+                    r = r.push(
+                        text(if count > 1 { tr::scripts_stack_files(count as i64) } else { String::new() })
+                            .size(12)
+                            .color(style::DIM)
+                            .width(Fill)
+                            .boxed(),
+                    );
+                    let base = button(r)
+                        .padding([3, 8])
+                        .width(Fill)
+                        .style(style::row(false))
+                        .on_press(sm(sid, ScriptsMsg::SetOpen(vec![(key.clone(), !open)])))
+                        .boxed();
+                    let collapse_files: Vec<(String, bool)> =
+                        st.3.iter().map(|(g, _)| (g.file.clone(), false)).collect();
+                    list = list.push(crate::changes_view::row_actions(
+                        base,
+                        vec![
+                            tool(
+                                Icon::ChevronsDown,
+                                tr::scripts_stack_expand(st.1),
+                                Some(fold_all(&[st], true)),
+                                false,
+                            ),
+                            tool(
+                                Icon::ChevronsUp,
+                                tr::scripts_stack_collapse(st.1),
+                                Some(sm(sid, ScriptsMsg::SetOpen(collapse_files))),
+                                false,
+                            ),
+                        ],
+                        6.0,
+                    ));
+                    if open {
+                        for (g, hits) in &st.3 {
+                            list = group_rows(list, g, hits, 1.0, g.file.clone(), g.folder.is_empty());
+                        }
                     }
                 }
             }
@@ -632,15 +721,24 @@ fn running(live: &Live, repo: &str, folder: &str, command: &str) -> Option<Strin
     running_at(live, &cwd, command)
 }
 
-/// A script row: bullet (a pulsing dot while running), name, what it does, ▶ (shown on hover
-/// or while running). A double click runs it; a click opens its running terminal.
+/// A script row: bullet (a pulsing dot while running), name, what it does, ☆ (shown on hover;
+/// a yellow ★ always while a favourite), ▶ (shown on hover or while running). A double click
+/// runs it; a click opens its running terminal.
 fn script_row<'a>(
     sid: &str,
     g: &ScriptGroup,
     x: &ScriptItem,
     term: Option<String>,
     level: f32,
+    fav: bool,
 ) -> El<'a> {
+    let fav_msg = sm(
+        sid,
+        ScriptsMsg::ToggleFavorite {
+            file: g.file.clone(),
+            name: x.name.clone(),
+        },
+    );
     let run_msg = sm(
         sid,
         ScriptsMsg::Run {
@@ -695,6 +793,23 @@ fn script_row<'a>(
         } else {
             space().width(RUN_W).boxed()
         };
+        let star: El<'a> = if fav || hovered {
+            tip(
+                button(icon(
+                    if fav { Icon::StarFilled } else { Icon::Star },
+                    12.0,
+                    if fav { style::YELLOW } else { style::DIM },
+                ))
+                .padding(4)
+                .width(RUN_W)
+                .style(style::icon)
+                .on_press(fav_msg.clone())
+                .boxed(),
+                if fav { tr::scripts_favorite_remove() } else { tr::scripts_favorite_add() },
+            )
+        } else {
+            space().width(RUN_W).boxed()
+        };
         let body = row![
             mark,
             text(x.name.clone()).size(12).wrapping(text::Wrapping::None).boxed(),
@@ -705,7 +820,7 @@ fn script_row<'a>(
                 .ellipsis(text::Ellipsis::End)
                 .width(Fill)
                 .boxed(),
-            run,
+            row![star, run].spacing(0),
         ]
         .spacing(8)
         .align_y(Alignment::Center);

@@ -67,11 +67,15 @@ pub enum Icon {
     Eye,
     // User terminals opened as administrator (uterm.rs).
     Shield,
+    // Script favourites (scripts_view.rs).
+    Star,
+    /// Tabler's filled star (no stroke).
+    StarFilled,
     // Running work (notice_view.rs), turned by [`spinner`].
     Loader,
 }
 
-const SOURCES: [&str; 47] = [
+const SOURCES: [&str; 49] = [
     include_str!("../assets/icons/messages.svg"),
     include_str!("../assets/icons/key.svg"),
     include_str!("../assets/icons/stack-2.svg"),
@@ -118,6 +122,8 @@ const SOURCES: [&str; 47] = [
     include_str!("../assets/icons/puzzle.svg"),
     include_str!("../assets/icons/eye.svg"),
     include_str!("../assets/icons/shield.svg"),
+    include_str!("../assets/icons/star.svg"),
+    include_str!("../assets/icons/star-filled.svg"),
     include_str!("../assets/icons/loader-2.svg"),
 ];
 
@@ -182,7 +188,7 @@ mod tests {
     fn icons_are_tabler_outlines_with_thin_strokes() {
         for (i, s) in SOURCES.iter().enumerate() {
             assert!(s.contains("viewBox=\"0 0 24 24\""));
-            if [Icon::PinFilled, Icon::PlayerPlayFilled].map(|x| x as usize).contains(&i) {
+            if [Icon::PinFilled, Icon::PlayerPlayFilled, Icon::StarFilled].map(|x| x as usize).contains(&i) {
                 assert!(s.contains("fill=\"currentColor\"") && !s.contains("stroke=\"currentColor\""));
                 continue;
             }
