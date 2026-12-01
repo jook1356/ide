@@ -53,8 +53,34 @@ pub const RAIL_ACTIVE_ICON: Color = ACCENT_TEXT;
 
 pub use meninx_views::theme::{bold, mono, ui};
 
-/// Width of one line of `s` in `font` at `size` (measured, as the text widget lays it out).
+/// Entries [`text_width`] keeps before it starts over (composer chips can bring many labels).
+const TEXT_WIDTH_CACHE_MAX: usize = 1024;
+
+thread_local! {
+    /// [`text_width`]'s results by text, size (bits) and font. `view` asks for the same
+    /// widths on every redraw; the UI font only changes with a restart.
+    static TEXT_WIDTHS: std::cell::RefCell<std::collections::HashMap<(String, u32, iced::Font), f32>> =
+        std::cell::RefCell::default();
+}
+
+/// Width of one line of `s` in `font` at `size` (measured, as the text widget lays it out;
+/// cached).
 pub fn text_width(s: &str, size: f32, font: iced::Font) -> f32 {
+    let key = (s.to_owned(), size.to_bits(), font);
+    if let Some(w) = TEXT_WIDTHS.with_borrow(|m| m.get(&key).copied()) {
+        return w;
+    }
+    let w = measure_text_width(s, size, font);
+    TEXT_WIDTHS.with_borrow_mut(|m| {
+        if m.len() >= TEXT_WIDTH_CACHE_MAX {
+            m.clear();
+        }
+        m.insert(key, w);
+    });
+    w
+}
+
+fn measure_text_width(s: &str, size: f32, font: iced::Font) -> f32 {
     use iced::advanced::text::{self as t, Paragraph as _};
     iced::advanced::graphics::text::Paragraph::with_text(t::Text {
         content: s,
