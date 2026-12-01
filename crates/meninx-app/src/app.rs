@@ -834,6 +834,8 @@ pub enum Message {
     WebBack,
     WebForward,
     WebReload,
+    /// A remote server's browser proxy started (`remote_browser.rs`).
+    RemoteNet(Result<std::sync::Arc<meninx_client::browser_proxy::BrowserProxy>, String>),
 
     ToggleDetail,
     DividerPressed,
@@ -1080,16 +1082,24 @@ pub fn build_target(pref: &ServerPref, remote_override: Option<&str>) -> Target 
         },
     };
     if let Some(remote) = remote_override {
-        return match remote.strip_prefix("ssh:") {
-            // `MENINX_REMOTE_COMMAND`: the server command there (tests: a daemon with its own
-            // data dir, beside the host's normal one).
-            Some(host) if !host.is_empty() => reach(&ServerPref::Ssh {
+        // `MENINX_REMOTE_COMMAND`: the server command there (tests: a daemon with its own
+        // data dir, beside the host's normal one).
+        let command = std::env::var("MENINX_REMOTE_COMMAND").unwrap_or_default();
+        return match remote.split_once(':') {
+            Some(("ssh", host)) if !host.is_empty() => reach(&ServerPref::Ssh {
                 host: host.to_owned(),
-                command: std::env::var("MENINX_REMOTE_COMMAND").unwrap_or_default(),
+                command,
+                windows: false,
+            }),
+            // Another connection (`wsl:Ubuntu`, `docker:<container>`; `connections.rs`).
+            Some((via, host)) if !via.is_empty() && !host.is_empty() => reach(&ServerPref::Exec {
+                via: via.to_owned(),
+                host: host.to_owned(),
+                command,
                 windows: false,
             }),
             _ => Target {
-                transport: Err(format!("MENINX_REMOTE={remote:?} (expected ssh:<host>)")),
+                transport: Err(format!("MENINX_REMOTE={remote:?} (expected ssh:<host> or <connection>:<target>)")),
                 local: false,
                 remote: remote.to_owned(),
             },
@@ -1128,6 +1138,10 @@ pub struct App {
     pub ui_file: PathBuf,
     /// Every server for the title bar's menu (the shell sets it; `shell.rs`).
     pub servers_brief: Vec<crate::shell::ServerBrief>,
+    /// The browser network of a remote server (`remote_browser.rs`).
+    pub(crate) remote_net: crate::remote_browser::RemoteNet,
+    /// The route badge's popover is open for this browser tab.
+    pub(crate) route_menu: Option<u32>,
     /// The shown ssh question, if any (the shell sets it; for the script).
     pub askpass: Option<crate::askpass_ui::AskBrief>,
     /// The title bar's server menu is open.
@@ -1358,6 +1372,8 @@ impl App {
             server_name,
             ui_file,
             servers_brief: Vec::new(),
+            remote_net: crate::remote_browser::RemoteNet::Off,
+            route_menu: None,
             askpass: None,
             server_menu: false,
             blink_dim: false,
@@ -2090,6 +2106,7 @@ impl App {
                     self.ensure_attached(),
                     self.sync_detail(),
                     self.load_repos(),
+                    self.start_remote_net(),
                 ])
             }
             ClientEvent::Disconnected { error } => {
@@ -4068,6 +4085,7 @@ impl App {
             Message::ItemDrag(m) => self.on_item_drag(m),
             Message::UTerm(m) => self.on_uterm(m),
             Message::Browser(m) => self.on_browser(m),
+            Message::RemoteNet(r) => self.on_remote_net(r),
             Message::Widget(m) => self.on_widget(m),
             Message::Preview(m) => self.on_preview(m),
             Message::DevTools(m) => self.on_devtools(m),
@@ -4410,7 +4428,7 @@ impl App {
     }
 
     /// Run `f` on the browser tab shown in the selected session's pane.
-    fn with_web(&mut self, f: impl FnOnce(&WebView)) -> Task<Message> {
+    pub(crate) fn with_web(&mut self, f: impl FnOnce(&WebView)) -> Task<Message> {
         let view = match (self.shown_browser(), self.shown_live()) {
             (Some(id), Some(l)) => self.browser(l, id).and_then(|b| b.view.as_ref()),
             _ => None,

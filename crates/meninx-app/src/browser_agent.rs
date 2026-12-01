@@ -116,8 +116,17 @@ impl App {
     fn browser_view(&mut self, session: &str, tab: &str) -> Result<WebView, String> {
         let owner = self.workspace_owner(session);
         let runtime = self.runtime.clone();
+        // A remote server's tabs use its browser context (`remote_browser.rs`).
+        let context = self
+            .web_context()
+            .map_err(|()| "the browser is still connecting to the server; call again".to_owned())?;
         let make = |url: &str| {
-            WebView::new(&runtime, url, Size::new(800.0, 600.0), 1.0).map_err(|e| format!("could not open the page: {e:#}"))
+            let options = meninx_web::ViewOptions {
+                size: Size::new(800.0, 600.0),
+                context: context.clone(),
+                ..Default::default()
+            };
+            WebView::with_options(&runtime, url, options).map_err(|e| format!("could not open the page: {e:#}"))
         };
         let view = {
             let id: u32 = tab

@@ -48,6 +48,7 @@ mod notice_view;
 mod notices;
 mod usage_ui;
 mod uterm;
+mod remote_browser;
 mod script;
 mod scripts_view;
 mod session_edit;

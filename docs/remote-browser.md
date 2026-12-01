@@ -1,7 +1,7 @@
 # The browser of another machine's sessions
 
-Status: design (2026-12-01). Phases 1 (CEF spike + `meninx_web::BrowserContext`) and 2
-(`net.connect` + the browser proxy) done; the app does not use them yet. Related: `docs/multi-server.md` ("Another machine's
+Status: design (2026-12-01). Phases 1 (CEF spike + `meninx_web::BrowserContext`), 2
+(`net.connect` + the browser proxy) and 3 (the app, badge A) done; 4 and 5 not yet. Related: `docs/multi-server.md` ("Another machine's
 sessions"), `docs/server-architecture.md` (framing, "Preview/mod HTTP ... no per-transport port
 forwarding"), `docs/connections.md`, `docs/browser-control.md`.
 
@@ -77,8 +77,9 @@ Then answer success or the matching SOCKS error (`net-refused` -> connection ref
 rules can be replaced while the proxy runs (`set_rules`; new connections use them). The proxy
 counts tunnels per route (`stats`). It stops when dropped (with the connection's `App`).
 
-The route hosts are stored per server in the app (`ui.json` server entry `browser_routes`
-`{all, hosts}`), not on the server: they describe this PC's browser.
+The route hosts are stored per server in the app (the server's own UI state
+`<data>/servers/<id>/ui.json`, field `browser_routes {all, hosts}`, a per-server field of
+`UiState`), not on the server: they describe this PC's browser.
 
 Chromium sends names unresolved (SOCKS5 with a domain), so `localhost` is resolved by the
 server. IPv6 literals arrive as a domain without brackets (`::1`, seen in the spike).
@@ -187,10 +188,15 @@ token, socket) into session terminals (`bridge.rs::for_session`). Add:
    SOCKS5 parsing), `meninx-server/tests/net_e2e.rs` (700 KB echo through a tunnel, close on EOF,
    refused / unknown hosts, the proxy's routes and `set_rules` over an in-process server). Not
    yet tried over a real SSH / WSL connection (phase 3's app script does that).
-3. Per-server request context + proxy in the app, the A badge, 실행 중인 서버 opens remote
-   ports. App script
-   `MENINX_APP_SCRIPT_ONLY=remote_browser` against `MENINX_REMOTE=...` with a test daemon: start a
-   listener in a session terminal, open `http://localhost:<p>` in a tab, check the page text.
+3. App (`meninx-app/src/remote_browser.rs`): on connecting to a remote server with
+   `net-connect`, `App` starts its `BrowserProxy` and makes `BrowserContext` `server-<id>`;
+   tab views (`sync_browsers`, the agent's `browser_view`) wait while it starts and then use
+   it; the A badge (button + popover) in the browser header; 실행 중인 서버 opens remote ports.
+   `MENINX_REMOTE` now also takes `<connection>:<target>` (`wsl:Ubuntu`). App script
+   `MENINX_APP_SCRIPT_ONLY=rbrowser` (`script_remote_browser.rs`, Korean UI): this PC and the
+   server (a 공용 terminal running `python3 -m http.server`) serve different pages on the same
+   port; the server's tab must show the server's, the badge says server, a badge choice is
+   stored in the server's `ui.json` and reaches the proxy. Passed 2026-12-01 against `wsl:Ubuntu` (the server's audit log shows the `net.connect`s). The script adds the tab without a session (a fresh data dir has none), so the badge's drawing is not in a screenshot yet.
 4. `open-url` + `BROWSER` / `xdg-open` shim. Test: a fake CLI in the session terminal that runs
    `$BROWSER http://localhost:<p>/callback?code=x` against its own listener and checks it got
    the request (the full login loop, no real provider).

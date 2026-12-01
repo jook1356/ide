@@ -3,7 +3,7 @@
 //! PR links and by agents; 공용 ones belong to no session. And the 즐겨찾기 (bookmarks,
 //! `ui.json`, shared by every session), toggled with ☆ in a page's header.
 
-use iced::widget::{button, container, image, row, text, text_input};
+use iced::widget::{button, container, image, text, text_input};
 use iced::{Alignment, Element, Fill, Size, Task, Widget as _};
 use meninx_web::{WebView, WebViewWidget};
 
@@ -100,6 +100,10 @@ pub enum BrowserMsg {
     BookmarkEdit(String),
     BookmarkEditInput(String),
     BookmarkEditDone,
+    /// A remote server's tab: open / close the route badge's popover (`remote_browser.rs`).
+    RouteMenu(Option<u32>),
+    /// The badge's choice for a host: through the server or from this PC.
+    Route { host: String, server: bool },
 }
 
 /// What the address field means (Desk's `addressToUrl`): a web address (http for local hosts
@@ -196,7 +200,11 @@ impl App {
         // Another server is shown: every tab of this one stays hidden (`shell.rs`).
         let shown = shown.filter(|_| self.shown);
         let runtime = self.runtime.clone();
+        // A remote server's tabs wait for its browser proxy (`remote_browser.rs`): created
+        // now they would open on this PC's network.
+        let context = self.web_context();
         if let Some(id) = shown
+            && let Ok(context) = context
             && let Some(b) = self.browser_mut(id)
             && b.view.is_none()
         {
@@ -205,7 +213,12 @@ impl App {
             } else {
                 address_to_url(&b.url_input).unwrap_or_else(|| crate::app::DEFAULT_URL.into())
             };
-            match WebView::new(&runtime, &url, Size::new(640.0, 600.0), 1.0) {
+            let options = meninx_web::ViewOptions {
+                size: Size::new(640.0, 600.0),
+                context,
+                ..Default::default()
+            };
+            match WebView::with_options(&runtime, &url, options) {
                 Ok(v) => b.view = Some(v),
                 Err(e) => b.error = Some(tr::err_web_view(&format!("{e:#}"))),
             }
@@ -468,6 +481,8 @@ impl App {
                 }
                 Task::none()
             }
+            BrowserMsg::RouteMenu(id) => self.on_route_menu(id),
+            BrowserMsg::Route { host, server } => self.on_route(host, server),
         }
     }
 
@@ -508,11 +523,15 @@ impl App {
         if let Some(p) = b.preview.as_ref().filter(|p| p.is_page()) {
             return self.preview_identity(b, p);
         }
-        row![
+        let mut items: Vec<El<'a>> = vec![
             icon_button("←", b.can_back.then_some(Message::WebBack), tr::web_back()),
             icon_button("→", b.can_forward.then_some(Message::WebForward), tr::web_forward()),
             icon_button("⟳", Some(Message::WebReload), tr::web_reload()),
-            container(b.icon(14.0)).center(18),
+        ];
+        // A remote server's tab: where the page opened (`remote_browser.rs`).
+        items.extend(self.route_badge(b));
+        items.extend([
+            container(b.icon(14.0)).center(18).boxed(),
             text_input(tr::url_placeholder(), &b.url_input)
                 .id(URL_ID)
                 .on_input(Message::UrlInput)
@@ -520,13 +539,15 @@ impl App {
                 .size(12)
                 .padding([4, 8])
                 .style(style::input)
-                .width(Fill),
+                .width(Fill)
+                .boxed(),
             self.bookmark_star(&b.url_input, &b.title),
             self.devtools_buttons(b),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center)
-        .boxed()
+        ]);
+        iced::widget::Row::with_children(items)
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .boxed()
     }
 
     /// The pane's body for a browser tab.
