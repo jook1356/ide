@@ -35,6 +35,8 @@ mod events;
 mod gpu;
 mod input;
 mod inspector;
+#[cfg(target_os = "macos")]
+mod mac;
 mod owner;
 mod placement;
 mod runtime;
@@ -53,6 +55,8 @@ pub use scheme::{
     set_scheme_handler,
 };
 pub use runtime::{RuntimeSettings, WebRuntime, initialize, maybe_run_subprocess};
+#[cfg(target_os = "macos")]
+pub use runtime::run_mac_helper;
 pub use view::{FrameDump, RenderStats, ViewOptions, WebView};
 pub use widget::{DEFAULT_DIM, WebViewWidget, web_view};
 

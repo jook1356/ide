@@ -2757,8 +2757,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cef",
+ "dispatch2",
  "getrandom 0.3.4",
  "iced",
+ "objc2",
+ "objc2-app-kit",
  "png",
  "serde_json",
  "tracing",
