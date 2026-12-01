@@ -5,9 +5,14 @@
 //! The Linux builds need zig (on `PATH`, or `<toolchain>/zig/zig.exe` beside `CARGO_HOME`) and
 //! `cargo-zigbuild`; without them, or when they fail, the app build still counts (a warning
 //! says what is left out). `--no-remote` skips them.
+//!
+//! `cargo xtask package` (alias `cargo package-app`): the built app as one folder with CEF's
+//! runtime files, optionally a `.tar.gz` (`package.rs`, docs/platforms.md "Packaging").
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+
+mod package;
 
 /// (Rust target, folder under `remote/`).
 const REMOTE: [(&str, &str); 2] = [
@@ -17,32 +22,65 @@ const REMOTE: [(&str, &str); 2] = [
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let flag = |f: &str| args.iter().any(|a| a == f);
     match args.first().map(String::as_str) {
-        Some("app") => app(args.iter().any(|a| a == "--release"), args.iter().any(|a| a == "--no-remote")),
+        Some("app") => app(flag("--release"), flag("--no-remote")),
+        Some("package") => {
+            let out = args
+                .iter()
+                .position(|a| a == "--out")
+                .and_then(|i| args.get(i + 1))
+                .map(PathBuf::from);
+            match package::run(&package::Options {
+                release: !flag("--debug"),
+                build: !flag("--no-build"),
+                no_remote: flag("--no-remote"),
+                tar: flag("--tar"),
+                out,
+            }) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(why) => {
+                    eprintln!("error: {why}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         _ => {
-            eprintln!("usage: cargo xtask app [--release] [--no-remote]  (aliases: cargo app, cargo app-debug)");
+            eprintln!(
+                "usage: cargo xtask app [--release] [--no-remote]  (aliases: cargo app, cargo app-debug)\n       \
+                 cargo xtask package [--debug] [--no-build] [--no-remote] [--tar] [--out <dir>]  (alias: cargo package-app)"
+            );
             ExitCode::FAILURE
         }
     }
 }
 
 fn app(release: bool, no_remote: bool) -> ExitCode {
+    if build_app(release, no_remote) {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// `cargo app`: false when the app or its server failed to build.
+fn build_app(release: bool, no_remote: bool) -> bool {
     let mut build = cargo();
     build.args(["build", "-p", "meninx-app", "-p", "meninx-server"]);
     if release {
         build.arg("--release");
     }
     if !run(build) {
-        return ExitCode::FAILURE;
+        return false;
     }
     if no_remote {
-        return ExitCode::SUCCESS;
+        return true;
     }
     let out = target_dir().join(if release { "release" } else { "debug" }).join("remote");
     if let Err(why) = remote_servers(&out) {
         eprintln!("warning: Linux servers for SSH installs not built: {why} (docs/remote-install.md)");
     }
-    ExitCode::SUCCESS
+    true
 }
 
 /// Build and copy the Linux servers into `out/<folder>/meninx-server`.

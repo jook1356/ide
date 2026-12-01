@@ -3,3 +3,6 @@
 # Linux servers it installs on SSH hosts (`crates/xtask`, docs/remote-install.md; `cargo app --no-remote` skips them).
 app = "run -q -p xtask -- app --release"
 app-debug = "run -q -p xtask -- app"
+# The built app, its server and CEF's runtime files in one folder (`--tar` adds a .tar.gz);
+# made for Linux (docs/platforms.md "Packaging"), works on Windows too.
+package-app = "run -q -p xtask -- package"
