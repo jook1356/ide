@@ -392,6 +392,8 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
                 *SESSION.lock().unwrap() = id.clone();
                 sc.check(true, &format!("session {id} of the server"));
                 app.ui.detail_collapsed = false;
+                // A wide detail pane, so the screenshots show the address field as used.
+                app.ui.split_ratio = 0.3;
                 task = app.update(Message::Select(id));
                 true
             }

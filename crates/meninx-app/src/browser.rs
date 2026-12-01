@@ -3,7 +3,7 @@
 //! PR links and by agents; 공용 ones belong to no session. And the 즐겨찾기 (bookmarks,
 //! `ui.json`, shared by every session), toggled with ☆ in a page's header.
 
-use iced::widget::{button, container, image, text, text_input};
+use iced::widget::{container, image, text, text_input};
 use iced::{Alignment, Element, Fill, Size, Task, Widget as _};
 use meninx_web::{WebView, WebViewWidget};
 
@@ -12,12 +12,11 @@ use crate::detail::ItemKey;
 use crate::i18n::tr;
 use crate::style;
 use crate::ui_state::Bookmark;
-use crate::view::{icon_button, tip};
+use crate::icons::Icon;
+use crate::view::svg_button;
 
 type El<'a> = Element<'a, Message>;
 
-/// A browser tab's icon while it has no favicon.
-pub(crate) const GLOBE: &str = "◍";
 
 /// Google search for what is not an address (Desk's `SEARCH_URL`).
 const SEARCH_URL: &str = "https://www.google.com/search?q=";
@@ -70,7 +69,7 @@ impl Browser {
     pub fn icon<'a>(&self, size: f32) -> El<'a> {
         match &self.favicon {
             Some(h) => image(h.clone()).width(size).height(size).boxed(),
-            None => text(GLOBE).size(size).color(style::DIM).boxed(),
+            None => globe(size),
         }
     }
 
@@ -512,27 +511,19 @@ impl App {
     /// ☆ / ★ of a page's header: the address in 즐겨찾기 or not.
     pub(crate) fn bookmark_star<'a>(&self, url: &str, title: &str) -> El<'a> {
         let on = self.ui.bookmarks.iter().any(|b| b.url == url);
-        let b = button(
-            text(if on { "★" } else { "☆" })
-                .size(14)
-                .color(if on { style::YELLOW } else { style::DIM }),
-        )
-        .padding([2, 6])
-        .style(style::icon)
-        .on_press_maybe((!url.trim().is_empty()).then(|| {
+        let (icon, color) = if on {
+            (crate::icons::Icon::StarFilled, style::YELLOW)
+        } else {
+            (crate::icons::Icon::Star, style::DIM)
+        };
+        let msg = (!url.trim().is_empty()).then(|| {
             Message::Browser(BrowserMsg::BookmarkToggle {
                 url: url.to_owned(),
                 title: title.to_owned(),
             })
-        }));
-        tip(
-            b.boxed(),
-            if on {
-                tr::bookmark_remove()
-            } else {
-                tr::bookmark_add()
-            },
-        )
+        });
+        let label = if on { tr::bookmark_remove() } else { tr::bookmark_add() };
+        crate::view::svg_button(icon, color, msg, label)
     }
 
     /// The pane's header for a browser tab: back, forward, reload, the address, ☆.
@@ -546,31 +537,57 @@ impl App {
         if let Some(p) = b.preview.as_ref().filter(|p| p.is_page()) {
             return self.preview_identity(b, p);
         }
-        let mut items: Vec<El<'a>> = vec![
-            icon_button("←", b.can_back.then_some(Message::WebBack), tr::web_back()),
-            icon_button("→", b.can_forward.then_some(Message::WebForward), tr::web_forward()),
-            icon_button("⟳", Some(Message::WebReload), tr::web_reload()),
-        ];
-        // A remote server's tab: where the page opened (`remote_browser.rs`).
-        items.extend(self.route_badge(b));
-        items.extend([
-            container(b.icon(14.0)).center(18).boxed(),
+        // The address field holds, on its left, the route badge of a remote server's tab
+        // (`remote_browser.rs`) and the page's icon (like a browser's site button): drawn over
+        // the field's left padding, so the field keeps its focus border.
+        // Every icon sits in an ICON_BOX square, ADDRESS_INSET from the field's top, bottom and
+        // left edges alike (the field is ADDRESS_H tall: fixed line height + padding).
+        let badge = self.route_badge(b);
+        let boxes = 1.0 + f32::from(u8::from(badge.is_some()));
+        let left = ADDRESS_INSET + boxes * (ICON_BOX + ADDRESS_GAP);
+        let mut icons: Vec<El<'a>> = Vec::new();
+        icons.extend(badge);
+        icons.push(container(b.icon(14.0)).center(ICON_BOX).boxed());
+        let pad_y = (ADDRESS_H - ADDRESS_LINE) / 2.0;
+        let field = iced::widget::stack![
             text_input(tr::url_placeholder(), &b.url_input)
                 .id(URL_ID)
                 .on_input(Message::UrlInput)
                 .on_submit(Message::UrlSubmit)
-                .size(12)
-                .padding([4, 8])
+                .size(13)
+                .line_height(iced::widget::text::LineHeight::Absolute(ADDRESS_LINE.into()))
+                .padding(iced::Padding {
+                    top: pad_y,
+                    bottom: pad_y,
+                    left,
+                    right: 10.0,
+                })
                 .style(style::input)
-                .width(Fill)
-                .boxed(),
+                .width(Fill),
+            container(
+                iced::widget::Row::with_children(icons)
+                    .spacing(ADDRESS_GAP)
+                    .align_y(Alignment::Center)
+            )
+            .padding(iced::Padding {
+                left: ADDRESS_INSET,
+                ..iced::Padding::ZERO
+            })
+            .height(Fill)
+            .center_y(Fill),
+        ]
+        .width(Fill);
+        iced::widget::Row::with_children([
+            svg_button(Icon::ArrowLeft, style::DIM, b.can_back.then_some(Message::WebBack), tr::web_back()),
+            svg_button(Icon::ArrowRight, style::DIM, b.can_forward.then_some(Message::WebForward), tr::web_forward()),
+            svg_button(Icon::Refresh, style::DIM, Some(Message::WebReload), tr::web_reload()),
+            field.boxed(),
             self.bookmark_star(&b.url_input, &b.title),
             self.devtools_buttons(b),
-        ]);
-        iced::widget::Row::with_children(items)
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .boxed()
+        ])
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .boxed()
     }
 
     /// The pane's body for a browser tab.
@@ -598,6 +615,22 @@ impl App {
         }
     }
 }
+
+/// A page's icon while it has no favicon: Tabler's globe, drawn centred in its box (a "◍"
+/// glyph sat high on the font's baseline).
+pub(crate) fn globe<'a>(size: f32) -> El<'a> {
+    crate::icons::icon(crate::icons::Icon::World, size, style::DIM)
+}
+
+/// The address field: its height (a fixed line height plus equal top / bottom padding), the
+/// square box of each icon inside it on the left (the route badge, `remote_browser.rs`, and
+/// the page's icon), the inset of the first box from the field's edges (the same at the top,
+/// bottom and left: `(height - box) / 2`) and the gap after each box.
+const ADDRESS_H: f32 = 32.0;
+const ADDRESS_LINE: f32 = 18.0;
+const ICON_BOX: f32 = crate::remote_browser::ROUTE_BADGE;
+const ADDRESS_INSET: f32 = (ADDRESS_H - ICON_BOX) / 2.0;
+const ADDRESS_GAP: f32 = 6.0;
 
 /// The bookmark name field of "+ 새로 열기".
 pub const BOOKMARK_EDIT_ID: &str = "meninx-bookmark-edit";

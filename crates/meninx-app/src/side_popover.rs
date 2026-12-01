@@ -3,7 +3,8 @@
 //! popover and moves its overlay (the popup is laid out by the popover in a first pass, see
 //! `overlay`):
 //! - `side_popover`: right of the button, its top level with the button's top;
-//! - `end_popover`: below the button, its right edge level with the button's right edge.
+//! - `end_popover`: below the button, its right edge level with the button's right edge;
+//! - `start_popover`: below the button, its left edge level with the button's left edge.
 //!
 //! The popover's own snapping is off and its clip is the window: both are the enclosing
 //! scrollable's (the rail list) otherwise, which pushes the popup back over the button or hides
@@ -58,12 +59,34 @@ pub fn end_popover<'a, Message: Clone + 'a>(
     .boxed()
 }
 
+/// `popover(trigger, popup)` opening below `trigger`, left-aligned with it (it opens towards
+/// the right; the route badge at the address field's left).
+pub fn start_popover<'a, Message: Clone + 'a>(
+    trigger: impl Widget<Message, iced::Theme, iced::Renderer> + 'a,
+    popup: Option<impl Widget<Message, iced::Theme, iced::Renderer> + 'a>,
+    gap: f32,
+    on_close: Message,
+) -> Element<'a, Message> {
+    let inner = iced::widget::popover(trigger, popup)
+        .position(Position::Bottom)
+        .gap(gap)
+        .snap_within_viewport(false)
+        .on_close(on_close);
+    Aligned {
+        inner: inner.boxed(),
+        align: Align::BottomStart(gap),
+    }
+    .boxed()
+}
+
 #[derive(Clone, Copy)]
 enum Align {
     /// Right of the button, top-aligned.
     SideTop,
     /// Below the button (with the popover's gap), right-aligned.
     BottomEnd(f32),
+    /// Below the button (with the popover's gap), left-aligned.
+    BottomStart(f32),
 }
 
 /// Shares the popover's tree (like `Widget::map`); only `overlay` differs.
@@ -170,6 +193,16 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Aligned<'_, Messa
                 let centred = base.y + (base.height - popup.height) / 2.0;
                 let top = base.y.min(window.height - popup.height).max(0.0);
                 Vector::new(0.0, top - centred)
+            }
+            Align::BottomStart(gap) => {
+                // `Position::Bottom` centres it on the button: move it so its left edge is the
+                // button's, to the left when it would leave the window's right edge, and up
+                // when it would leave the bottom.
+                let centred = base.x + (base.width - popup.width) / 2.0;
+                let left = base.x.min(window.width - popup.width).max(0.0);
+                let below = base.y + base.height + gap;
+                let top = below.min(window.height - popup.height).max(0.0);
+                Vector::new(left - centred, top - below)
             }
             Align::BottomEnd(gap) => {
                 // `Position::Bottom` centres it on the button: move it so its right edge is the

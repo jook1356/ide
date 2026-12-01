@@ -18,13 +18,11 @@ use crate::history::{self, CommitFiles};
 use crate::i18n::{self, tr};
 use crate::icons::Icon;
 use crate::style;
-use crate::view::{icon_button, tip};
+use crate::view::{icon_button, svg_button, tip};
 
 type El<'a> = Element<'a, Message>;
 
-const I_COLLAPSE: &str = "»";
 pub(crate) const I_CLOSE: &str = "✕";
-const I_CHEVRON: &str = "▾";
 const I_DIFF: &str = "±";
 const I_RELOAD_DISK: &str = "↻";
 const I_OVERWRITE: &str = "⤓";
@@ -164,9 +162,9 @@ pub(crate) fn item_icon<'a>(app: &App, live: &Live, key: &ItemKey) -> El<'a> {
         // A page: its favicon (the globe until it is loaded or when it has none).
         ItemKey::Browser(id) => match app.browser(live, *id) {
             Some(b) => b.icon(14.0),
-            None => text(crate::browser::GLOBE).size(14).color(style::DIM).boxed(),
+            None => crate::browser::globe(14.0),
         },
-        ItemKey::Nothing => text(crate::browser::GLOBE).size(14).color(style::DIM).boxed(),
+        ItemKey::Nothing => crate::browser::globe(14.0),
         // A terminal opened as administrator: the shield.
         ItemKey::Terminal(id) if live.uterm(id).is_some_and(|t| t.info.admin) => {
             crate::icons::icon(Icon::Shield, 13.0, style::AMBER)
@@ -205,7 +203,7 @@ impl App {
                 container(
                     row![
                         space().width(Fill),
-                        icon_button(I_COLLAPSE, Some(Message::ToggleDetail), tr::hide_detail()),
+                        svg_button(Icon::ChevronsRight, style::DIM, Some(Message::ToggleDetail), tr::hide_detail()),
                         popout_button(),
                     ]
                     .align_y(Alignment::Center)
@@ -325,8 +323,9 @@ impl App {
         }
         if !in_window {
             header_row = header_row
-                .push(icon_button(
-                    I_COLLAPSE,
+                .push(svg_button(
+                    Icon::ChevronsRight,
+                    style::DIM,
                     Some(Message::ToggleDetail),
                     tr::hide_detail(),
                 ))
@@ -417,7 +416,7 @@ impl App {
         let total = d.items.len();
         let trigger = button(
             row![
-                text(I_CHEVRON).size(11).color(style::DIM),
+                crate::icons::icon(Icon::ChevronDown, 12.0, style::DIM),
                 text(tr::open_items()).size(12),
                 container(text(total.to_string()).size(10).font(style::bold()))
                     .padding([0, 5])

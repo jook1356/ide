@@ -14,7 +14,12 @@ use meninx_web::{BrowserContext, Proxy};
 use crate::app::{App, Message};
 use crate::browser::{Browser, BrowserMsg};
 use crate::i18n::tr;
+use crate::icons::{self, Icon};
 use crate::style;
+
+/// The route badge: a square of this side with an icon of this size (`route_badge`).
+pub(crate) const ROUTE_BADGE: f32 = 24.0;
+const ROUTE_ICON: f32 = 15.0;
 
 type El<'a> = Element<'a, Message>;
 
@@ -236,16 +241,17 @@ impl App {
         let url = b.view.as_ref().map(|v| v.url()).unwrap_or_else(|| b.url_input.clone());
         let (host, route) = self.page_route(&url)?;
         let server = route == Route::Server;
-        // A dot only: the header is narrow when the detail pane is (a name squeezed the address
-        // field away, seen in the `rbrowser` screenshots); the tooltip and popover name it.
-        let (color, bg) = if server {
-            (style::TEAL, style::TEAL_BG)
+        // A square with where the page came from: a server (teal) or this PC's laptop (grey).
+        // No name: the header is narrow when the detail pane is (a name squeezed the address
+        // field away); the tooltip and popover name the server.
+        let (icon, color, bg) = if server {
+            (Icon::Server, style::TEAL, style::TEAL_BG)
         } else {
-            (style::DIM, style::HOVER)
+            (Icon::DeviceLaptop, style::DIM, style::HOVER)
         };
         let open = self.route_menu == Some(b.id);
-        let chip = button(container(text("●").size(10).color(color)).center_y(16))
-        .padding([1, 6])
+        let chip = button(container(icons::icon(icon, ROUTE_ICON, color)).center(ROUTE_BADGE))
+        .padding(0)
         .style(style::badge(bg))
         .on_press_maybe((!open).then_some(Message::Browser(BrowserMsg::RouteMenu(Some(b.id)))));
         let tip_text = if server {
@@ -255,13 +261,14 @@ impl App {
         };
         let chip = crate::view::tip(chip.boxed(), tip_text);
         let popup = open.then(|| self.route_popup(host, route));
-        Some(
-            iced::widget::popover(chip, popup)
-                .position(iced::widget::popover::Position::Bottom)
-                .gap(4.0)
-                .on_close(Message::Browser(BrowserMsg::RouteMenu(None)))
-                .boxed(),
-        )
+        // Below the badge and opening to the right (the badge is at the field's left edge;
+        // centred, the popup hung over the buttons left of the field).
+        Some(crate::side_popover::start_popover(
+            container(chip),
+            popup.map(container),
+            4.0,
+            Message::Browser(BrowserMsg::RouteMenu(None)),
+        ))
     }
 
     fn route_popup<'a>(&'a self, host: String, route: Route) -> El<'a> {

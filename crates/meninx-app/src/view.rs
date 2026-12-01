@@ -103,6 +103,21 @@ pub(crate) fn icon_button<'a>(glyph: &'a str, msg: Option<Message>, label: Strin
     tip(b.boxed(), label)
 }
 
+/// The side of [`svg_button`]'s square and of its icon.
+pub(crate) const SVG_BUTTON: f32 = 24.0;
+pub(crate) const SVG_BUTTON_ICON: f32 = 16.0;
+
+/// Like [`icon_button`] with a Tabler icon in `color` (dimmer while disabled), centred in a
+/// square: glyphs sat above or below the header's centre on the font's baseline.
+pub(crate) fn svg_button<'a>(icon: Icon, color: Color, msg: Option<Message>, label: String) -> El<'a> {
+    let color = if msg.is_some() { color } else { style::FAINT };
+    let b = button(container(icons::icon(icon, SVG_BUTTON_ICON, color)).center(SVG_BUTTON))
+        .padding(0)
+        .style(style::icon)
+        .on_press_maybe(msg);
+    tip(b.boxed(), label)
+}
+
 pub(crate) fn label<'a>(s: String) -> El<'a> {
     text(s).size(11).color(style::DIM).boxed()
 }

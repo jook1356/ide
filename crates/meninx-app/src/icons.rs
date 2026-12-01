@@ -73,11 +73,21 @@ pub enum Icon {
     StarFilled,
     // Agents page (agents_page.rs).
     Robot,
+    // A remote server's browser tab: its page went through the server / opened from this PC
+    // (the route badge, remote_browser.rs).
+    Server,
+    DeviceLaptop,
+    // A page without a favicon (browser.rs `globe`).
+    World,
+    // The detail header's buttons (view.rs `svg_button`): back, developer tools, hide.
+    ArrowLeft,
+    Code,
+    ChevronsRight,
     // Running work (notice_view.rs), turned by [`spinner`].
     Loader,
 }
 
-const SOURCES: [&str; 50] = [
+const SOURCES: [&str; 56] = [
     include_str!("../assets/icons/messages.svg"),
     include_str!("../assets/icons/key.svg"),
     include_str!("../assets/icons/stack-2.svg"),
@@ -127,6 +137,12 @@ const SOURCES: [&str; 50] = [
     include_str!("../assets/icons/star.svg"),
     include_str!("../assets/icons/star.svg"),
     include_str!("../assets/icons/robot.svg"),
+    include_str!("../assets/icons/server.svg"),
+    include_str!("../assets/icons/device-laptop.svg"),
+    include_str!("../assets/icons/world.svg"),
+    include_str!("../assets/icons/arrow-left.svg"),
+    include_str!("../assets/icons/code.svg"),
+    include_str!("../assets/icons/chevrons-right.svg"),
     include_str!("../assets/icons/loader-2.svg"),
 ];
 
