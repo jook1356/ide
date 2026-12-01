@@ -76,6 +76,9 @@ Checked on this machine: `cargo check --target aarch64-apple-darwin` and
   8.4 then uses askpass without a terminal; with 8.4+ `force` alone does). The app is started from a
   desktop, so ssh has no terminal. Check: an SSH server whose key has a passphrase asks in the app;
   with an X server, ssh does not start an X11 askpass of its own.
+- [ ] **Unix socket path length** (`user.rs` `unix_socket_path`, see the macOS item): limit 107
+  bytes, fallback in `$XDG_RUNTIME_DIR` (per user, `0700`). Check: a `MENINX_DATA_DIR` of ~110
+  characters; the daemon listens in `/run/user/<uid>`.
 - [ ] **Login-shell environment** (`meninx-core/src/login_env.rs`, see the macOS item): also on
   Linux, where a desktop launcher's environment usually already has the profile's `PATH` (then
   few or no variables differ). Assumption: `bash -i` without a terminal only warns about job
@@ -164,9 +167,15 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
   variables differ` with Homebrew's `PATH` in `<data>/logs/meninx-server.log`, and start a Claude
   session and a PR from the footer; with a shell rc that prints a banner the parse still works.
   Unit test `reads_real_login_shell` runs the real shell (`cargo test -p meninx-core login_env`).
-- [ ] **Unix socket path length.** `sun_path` is 104 bytes on macOS. The socket is
-  `<data>/meninx-server.sock` (`meninx-server/src/user.rs` `socket_name`); the default data dir fits, a
-  deep `MENINX_DATA_DIR` may not. If it does not fit, fall back to `$TMPDIR/meninx-<hash>.sock`.
+- [ ] **Unix socket path length** (`meninx-server/src/user.rs` `unix_socket_path`). `sun_path` is 104
+  bytes on macOS (108 on Linux). The socket is `<data>/meninx-server.sock`; when that is longer than
+  103 bytes (107 on Linux) it moves to `meninx-<user>-<fnv hash of the data dir>.sock` in the first of
+  `$XDG_RUNTIME_DIR`, `$TMPDIR` (per user on macOS), `/tmp` where it fits (daemon log: `socket path
+  ... is longer than ...`). The app's `--stdio` relay computes the same name (same function).
+  Assumption: the default data dir (`~/Library/Application Support/dev.meninx.meninx`) fits; `/tmp`
+  is shared, so another user could squat the name there (only reached when neither variable is
+  set). Check: `MENINX_DATA_DIR=<a path of ~100 characters>` starts the app and its daemon, which
+  listens in `$TMPDIR`; a second long data dir gets its own daemon.
 - [ ] **Title bar** (`meninx-app/src/frame.rs`): transparent, full-size title bar with the native
   traffic lights. Check that the 78 px left gap (`TRAFFIC_LIGHTS_W`) clears them; that they sit
   vertically centred in the 36 px bar (`BAR_H`; the native bar is about 28 px, so their position
@@ -246,6 +255,8 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 Newest first; one line per change that touched another OS's code, so the Mac pass knows what to
 look at.
 
+- 2026-12-01: Unix socket moves to `$XDG_RUNTIME_DIR` / `$TMPDIR` / `/tmp` when `<data>/meninx-server.sock`
+  exceeds `sun_path` (`user.rs` `unix_socket_path`); unit-tested on Windows only, unrun on macOS / Linux.
 - 2026-12-01: login-shell environment off Windows (`login_env.rs`: `$SHELL -i -l -c env` once, 10 s
   timeout; used for program lookup, git, `gh`, agents and terminals); unrun on macOS / Linux, Windows
   unchanged (off).
