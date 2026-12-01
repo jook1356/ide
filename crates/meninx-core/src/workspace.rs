@@ -338,6 +338,27 @@ pub fn attach_repo(s: &mut Session, r: &RegisteredRepo, base: Option<&str>) -> R
     add_worktree(s, r, false, base)
 }
 
+/// [`attach_repo`] in the background: record `r` as a [`Session::pending`] worktree (no
+/// refresh, `base` = the picked base) and rewrite [`PENDING_MARKER`]; the caller creates it with
+/// [`add_worktree`]. Returns `false` when it is already attached or pending.
+pub fn attach_repo_pending(s: &mut Session, r: &RegisteredRepo, base: Option<&str>) -> Result<bool> {
+    if !s.is_workspace() {
+        return Err(Error::NotAWorkspaceSession(s.id.to_string()));
+    }
+    if s.worktree(&r.id).is_some() || s.pending.iter().any(|p| p.repo == r.id) {
+        return Ok(false);
+    }
+    let name = free_name(s, &r.name);
+    s.pending.push(crate::session::PendingWorktree {
+        repo: r.id.clone(),
+        name,
+        pick: base.map(str::trim).filter(|b| !b.is_empty()).map(Into::into),
+        refresh: false,
+    });
+    write_pending_marker(s)?;
+    Ok(true)
+}
+
 /// Desk `setSessionBase`: the session's base for one repository (`None` = back to the
 /// repository's default). Must be one of origin's branches as of the last fetch. Only what the
 /// session is measured against changes; its branch is not rebased.

@@ -362,6 +362,9 @@ pub struct SessionInfo {
     /// Its worktrees are still being created in the background (`NewSession::background`).
     #[serde(default)]
     pub preparing: bool,
+    /// Ids of the repos whose worktrees are still being created (`preparing`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_repos: Vec<String>,
     /// Writes outside the session are not guarded: the provider's hooks come from an account
     /// integration (`AccountIntegration`) that is missing or outdated (`docs/write-guard.md`).
     #[serde(default)]
@@ -745,6 +748,11 @@ pub enum Request {
         /// Base branch for the new worktree (origin's branch; `None` = the repo's default).
         #[serde(default)]
         base: Option<String>,
+        /// Answer at once and create the worktree in the background (as `NewSession::background`:
+        /// `SessionInfo::preparing` meanwhile, `Notify::SessionPrepared` at the end). Allowed
+        /// while the session is preparing. Children attach synchronously.
+        #[serde(default)]
+        background: bool,
     },
     /// Remove a repo's worktree from a workspace session (uncommitted changes are discarded;
     /// the branch is kept).
