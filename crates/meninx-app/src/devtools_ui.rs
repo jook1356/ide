@@ -277,14 +277,30 @@ impl App {
     /// `{ }` and `▾` of a tab's header.
     pub(crate) fn devtools_buttons<'a>(&'a self, b: &'a Browser) -> El<'a> {
         let open = b.devtools.as_ref().map(|o| o.dock);
-        let toggle = button(text("{}").size(13).width(Length::Fixed(14.0)).align_x(Alignment::Center))
-            .padding([3, 5])
-            .style(style::icon_toggle(open.is_some()))
-            .on_press_maybe(b.view.is_some().then_some(Message::DevTools(DevToolsMsg::Toggle(b.id))));
+        // Icons centred in their boxes like the header's other buttons (`view::svg_button`).
+        let on = b.view.is_some();
+        let toggle_color = match (on, open.is_some()) {
+            (false, _) => style::FAINT,
+            (true, true) => style::ACCENT_TEXT,
+            (true, false) => style::DIM,
+        };
+        let size = crate::view::SVG_BUTTON;
+        let toggle = button(
+            container(crate::icons::icon(crate::icons::Icon::Code, crate::view::SVG_BUTTON_ICON, toggle_color))
+                .center(size),
+        )
+        .padding(0)
+        .style(style::icon_toggle(open.is_some()))
+        .on_press_maybe(on.then_some(Message::DevTools(DevToolsMsg::Toggle(b.id))));
         let menu_open = self.devtools_menu == Some(b.id);
-        let caret = button(text("▾").size(10))
-            .padding([4, 3])
-            .style(style::icon)
+        let caret_color = if on { style::DIM } else { style::FAINT };
+        let caret = button(
+            container(crate::icons::icon(crate::icons::Icon::ChevronDown, 12.0, caret_color))
+                .center_x(14)
+                .center_y(size),
+        )
+        .padding(0)
+        .style(style::icon)
             // Open: the popover's outside press closes it (see `side_popover`).
             .on_press_maybe(
                 (b.view.is_some() && !menu_open)

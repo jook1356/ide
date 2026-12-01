@@ -79,11 +79,15 @@ pub enum Icon {
     DeviceLaptop,
     // A page without a favicon (browser.rs `globe`).
     World,
+    // The detail header's buttons (view.rs `svg_button`): back, developer tools, hide.
+    ArrowLeft,
+    Code,
+    ChevronsRight,
     // Running work (notice_view.rs), turned by [`spinner`].
     Loader,
 }
 
-const SOURCES: [&str; 53] = [
+const SOURCES: [&str; 56] = [
     include_str!("../assets/icons/messages.svg"),
     include_str!("../assets/icons/key.svg"),
     include_str!("../assets/icons/stack-2.svg"),
@@ -136,6 +140,9 @@ const SOURCES: [&str; 53] = [
     include_str!("../assets/icons/server.svg"),
     include_str!("../assets/icons/device-laptop.svg"),
     include_str!("../assets/icons/world.svg"),
+    include_str!("../assets/icons/arrow-left.svg"),
+    include_str!("../assets/icons/code.svg"),
+    include_str!("../assets/icons/chevrons-right.svg"),
     include_str!("../assets/icons/loader-2.svg"),
 ];
 

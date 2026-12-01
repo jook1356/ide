@@ -3,7 +3,7 @@
 //! PR links and by agents; 공용 ones belong to no session. And the 즐겨찾기 (bookmarks,
 //! `ui.json`, shared by every session), toggled with ☆ in a page's header.
 
-use iced::widget::{button, container, image, text, text_input};
+use iced::widget::{container, image, text, text_input};
 use iced::{Alignment, Element, Fill, Size, Task, Widget as _};
 use meninx_web::{WebView, WebViewWidget};
 
@@ -12,7 +12,8 @@ use crate::detail::ItemKey;
 use crate::i18n::tr;
 use crate::style;
 use crate::ui_state::Bookmark;
-use crate::view::{icon_button, tip};
+use crate::icons::Icon;
+use crate::view::svg_button;
 
 type El<'a> = Element<'a, Message>;
 
@@ -510,27 +511,19 @@ impl App {
     /// ☆ / ★ of a page's header: the address in 즐겨찾기 or not.
     pub(crate) fn bookmark_star<'a>(&self, url: &str, title: &str) -> El<'a> {
         let on = self.ui.bookmarks.iter().any(|b| b.url == url);
-        let b = button(
-            text(if on { "★" } else { "☆" })
-                .size(14)
-                .color(if on { style::YELLOW } else { style::DIM }),
-        )
-        .padding([2, 6])
-        .style(style::icon)
-        .on_press_maybe((!url.trim().is_empty()).then(|| {
+        let (icon, color) = if on {
+            (crate::icons::Icon::StarFilled, style::YELLOW)
+        } else {
+            (crate::icons::Icon::Star, style::DIM)
+        };
+        let msg = (!url.trim().is_empty()).then(|| {
             Message::Browser(BrowserMsg::BookmarkToggle {
                 url: url.to_owned(),
                 title: title.to_owned(),
             })
-        }));
-        tip(
-            b.boxed(),
-            if on {
-                tr::bookmark_remove()
-            } else {
-                tr::bookmark_add()
-            },
-        )
+        });
+        let label = if on { tr::bookmark_remove() } else { tr::bookmark_add() };
+        crate::view::svg_button(icon, color, msg, label)
     }
 
     /// The pane's header for a browser tab: back, forward, reload, the address, ☆.
@@ -585,9 +578,9 @@ impl App {
         ]
         .width(Fill);
         iced::widget::Row::with_children([
-            icon_button("←", b.can_back.then_some(Message::WebBack), tr::web_back()),
-            icon_button("→", b.can_forward.then_some(Message::WebForward), tr::web_forward()),
-            icon_button("⟳", Some(Message::WebReload), tr::web_reload()),
+            svg_button(Icon::ArrowLeft, style::DIM, b.can_back.then_some(Message::WebBack), tr::web_back()),
+            svg_button(Icon::ArrowRight, style::DIM, b.can_forward.then_some(Message::WebForward), tr::web_forward()),
+            svg_button(Icon::Refresh, style::DIM, Some(Message::WebReload), tr::web_reload()),
             field.boxed(),
             self.bookmark_star(&b.url_input, &b.title),
             self.devtools_buttons(b),
