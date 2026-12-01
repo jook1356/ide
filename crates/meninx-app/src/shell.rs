@@ -357,6 +357,10 @@ impl Shell {
         for s in &mut self.slots {
             if s.app.servers_brief != briefs {
                 s.app.servers_brief = briefs.clone();
+                // No question any more: the next one starts bright.
+                if !s.app.others_asking() {
+                    s.app.blink_dim = false;
+                }
             }
         }
     }

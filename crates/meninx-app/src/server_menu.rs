@@ -27,6 +27,10 @@ const TABS_DRAG_ROOM: f32 = 160.0;
 const TAB_GAP: f32 = 2.0;
 const TABS_MENU_W: f32 = 28.0;
 
+/// The question badge's blink: one step (bright or faded) this long, faded to this alpha.
+pub(crate) const BLINK_STEP: std::time::Duration = std::time::Duration::from_millis(600);
+const BLINK_DIM_ALPHA: f32 = 0.3;
+
 /// Gap between the window's edge and a popover kept inside it.
 const EDGE_GAP: f32 = 8.0;
 
@@ -192,6 +196,8 @@ impl App {
             Message::ServerMenu(open) => self.server_menu = open,
             Message::PickServer(_) => self.server_menu = false,
             Message::GoServer(id) => return Task::done(Message::PickServer(id)),
+            // A late step after the questions ended stays bright.
+            Message::Blink => self.blink_dim = !self.blink_dim && self.others_asking(),
             Message::ServerRetry(id) => {
                 self.server_menu = false;
                 if id == self.server_id {
@@ -381,7 +387,7 @@ impl App {
             .align_y(Alignment::Center);
             let badge = tab_badge(b, shown);
             if let Some((n, color)) = badge {
-                line = line.push(count_pill(n, color));
+                line = line.push(count_pill(n, self.blinked(color)));
             }
             // A fixed width ([`tab_w`], the name in bold), the content centred in it.
             let tab = button(container(line).center_x(Fill))
@@ -415,9 +421,25 @@ impl App {
         .boxed()
     }
 
+    /// Another connected server has agent questions: its red badge blinks (`Message::Blink`).
+    pub(crate) fn others_asking(&self) -> bool {
+        self.servers_brief
+            .iter()
+            .any(|b| b.id != self.server_id && b.state == LinkState::Connected && b.asking > 0)
+    }
+
+    /// A badge colour as drawn now: the questions' red fades every other blink step.
+    fn blinked(&self, color: Color) -> Color {
+        if color == style::RED && self.blink_dim {
+            Color { a: BLINK_DIM_ALPHA, ..color }
+        } else {
+            color
+        }
+    }
+
     /// The drop-down button: the shown server's name and connection, and a count badge for
-    /// the other servers: amber with the sessions waiting for the user, else green with the new
-    /// answers.
+    /// the other servers: red with their agent questions (blinking), else amber with the
+    /// sessions waiting for the user, else green with the new answers.
     fn server_dropdown(&self) -> El<'_> {
         let (asking, waiting, fresh) = self
             .servers_brief
@@ -444,7 +466,7 @@ impl App {
             None
         };
         if let Some((n, color)) = badge {
-            r = r.push(count_pill(n, color));
+            r = r.push(count_pill(n, self.blinked(color)));
         }
         let b = button(r)
             .padding([3, 8])

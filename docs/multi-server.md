@@ -72,7 +72,9 @@ another server is a later addition.
   under 고급 (empty by default: the host's newest server, for Linux or Windows hosts as the check found; `docs/remote-install.md`), auto-connect, 연결 테스트 (a throwaway client: the server version or why not). A change rebuilds that server's `App`
   (its sessions keep running on the server).
 - Approvals stay per server: their dialog shows over the asking server only (`docs/approvals.md`).
-  A question of another server gives its tab the red count and the shown screen a toast with
+  A question of another server gives its tab the red count (blinking: bright / faded every
+  600 ms, `Message::Blink`, a timer only while the window shows a server and another asks)
+  and the shown screen a toast with
   전환 (`Message::GoServer`), gone when the questions are over or that server is shown.
 - ssh's questions (key passphrase, password, unknown host key) of any server, a background one too,
   open one at a time over the window with the server's name (`docs/ssh-askpass.md`).

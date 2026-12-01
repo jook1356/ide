@@ -789,6 +789,9 @@ pub enum Message {
     /// Show server `id` from inside the `App` (a notice's button, which `update` runs in place):
     /// sent on as a `PickServer` task so the shell sees it.
     GoServer(String),
+    /// A blink step of the other servers' question badge (only while one asks and this
+    /// server is shown).
+    Blink,
     /// Reconnect server `id` from the server menu (the shell routes it to that server).
     ServerRetry(String),
     /// The server menu's 서버 관리: the settings page.
@@ -1126,6 +1129,8 @@ pub struct App {
     pub askpass: Option<crate::askpass_ui::AskBrief>,
     /// The title bar's server menu is open.
     pub server_menu: bool,
+    /// The other servers' question badge is in its faded blink step (`server_menu.rs`).
+    pub blink_dim: bool,
     /// This server is the shown one (another server's `App` keeps no detail window).
     pub shown: bool,
     pub target: Target,
@@ -1352,6 +1357,7 @@ impl App {
             servers_brief: Vec::new(),
             askpass: None,
             server_menu: false,
+            blink_dim: false,
             shown: true,
             target,
             link: None,
@@ -4135,6 +4141,7 @@ impl App {
             Message::ServerMenu(_)
             | Message::PickServer(_)
             | Message::GoServer(_)
+            | Message::Blink
             | Message::ServerRetry(_)
             | Message::ServerManage
             | Message::ServerEdit(_)
@@ -4563,6 +4570,9 @@ impl App {
             return Subscription::batch(background);
         }
         let mut subs = background;
+        if self.others_asking() {
+            subs.push(iced::time::every(crate::server_menu::BLINK_STEP).map(|_| Message::Blink));
+        }
         subs.extend([
             window::resize_events().map(|(id, s)| Message::WindowResized(id, s)),
             window::close_requests().map(Message::WindowCloseRequest),
