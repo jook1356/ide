@@ -60,7 +60,9 @@ impl UserCtx {
     /// otherwise blocked the session until the worktree was made (seen 2026-11-25: 14 s).
     fn own_folders(&self, s: &Session) -> Vec<PathBuf> {
         let repos = self.repos.lock().unwrap();
-        let mut v = vec![s.root.clone()];
+        // The handoff folder is passed to every agent of the session (`--add-dir`,
+        // `docs/session-handoff.md`), so its "Adding a new directory" dialog is Meninx's own.
+        let mut v = vec![s.root.clone(), meninx_core::handoff::dir(&self.paths.session_dir(s.id.as_str()))];
         for w in &s.worktrees {
             v.push(PathBuf::from(&w.path));
             if let Some(r) = repos.get(&w.repo) {
