@@ -76,6 +76,15 @@ A major-version mismatch is a clear error shown to the user.
 - Attach: `term.attach{session, from_offset?}` -> the server replays from `from_offset` if still in the
   ring, otherwise from the ring start with a `reset` flag (the client clears its model first), then
   streams live bytes. Each data chunk carries its start offset, so resume after a reconnect is exact.
+  When the ring already dropped older output, that replay ends in a **screen snapshot** of the
+  server-side Term (`snapshot.rs`, `TermHost::replay_snapshot`) sent in place of the newest ring bytes
+  (same offsets, so old clients take it as plain output): screen, cursor, pen and every mode the
+  client tracks (mouse reporting, bracketed paste, cursor keys, alternate screen, kitty keyboard).
+  Raw bytes from the middle of the stream alone would start inside a sequence or a redraw frame and
+  miss the mode switches the program sent once at start: stacked copies of the agent's status lines
+  and clicks taken as local selection (Claude Code's buttons stop working). A synchronized update
+  (`?2026`) still open at that point is left open by the snapshot and its bytes follow it from the
+  ring. Both Terms also apply a synchronized update whose timeout passed before newer output.
 - Input: `term.write{session, bytes}` (committed IME text, keys, paste), `term.resize{session, cols, rows}`.
   IME composition stays client-side. PTY size follows the most recently active client.
 - Title, bell and exit status are server events (`Notify`), available without a client.

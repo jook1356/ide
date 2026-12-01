@@ -119,6 +119,15 @@ struct Core {
     term: Term<Proxy>,
 }
 
+/// A synchronized update (`ESC[?2026h`) whose timeout passed while no output came: apply what
+/// it buffered now, as a terminal would on the timeout, before newer output or a snapshot.
+fn flush_stale_sync(core: &mut Core) {
+    use alacritty_terminal::vte::ansi::Timeout;
+    if core.parser.sync_bytes_count() > 0 && !core.parser.sync_timeout().pending_timeout() {
+        core.parser.stop_sync(&mut core.term);
+    }
+}
+
 /// Row `r` of the grid as text (0 = the screen's top, negative = scrollback), trailing blanks
 /// trimmed.
 fn row_text(term: &Term<Proxy>, r: i32) -> String {
@@ -301,12 +310,13 @@ impl TermHost {
 
     /// Feed process output: parse (answering queries) and append to the ring (and the log).
     pub fn ingest(&self, data: &[u8]) {
-        {
+        let end = {
+            // The core lock is held until the bytes are in the ring too: a snapshot
+            // ([`TermHost::replay_snapshot`]) then always matches a ring offset.
             let mut guard = self.core.lock().unwrap();
             let core = &mut *guard;
+            flush_stale_sync(core);
             core.parser.advance(&mut core.term, data);
-        }
-        let end = {
             let mut ring = self.ring.lock().unwrap();
             ring.push(data);
             // Under the ring lock: the log keeps the ring's order.
@@ -314,6 +324,34 @@ impl TermHost {
             ring.end()
         };
         self.end_tx.send_replace(end);
+    }
+
+    /// For a client whose replay restarts at ring offset `from` after the ring dropped older
+    /// output: `(offset, bytes)` to send at `offset` instead of the ring bytes from there up to
+    /// the ring's current end (minus a synchronized update still open, which the client gets
+    /// from the ring after the snapshot). The snapshot ([`crate::snapshot::screen`]) restores
+    /// the screen and the modes the program set in the dropped part. `None` when nothing was
+    /// dropped (a replay from the first byte rebuilds everything) or the ring holds too
+    /// little after `from` to make room for it.
+    pub fn replay_snapshot(&self, from: u64) -> Option<(u64, Vec<u8>)> {
+        let mut guard = self.core.lock().unwrap();
+        let core = &mut *guard;
+        flush_stale_sync(core);
+        let ring = self.ring.lock().unwrap();
+        if ring.start() == 0 {
+            return None;
+        }
+        use alacritty_terminal::vte::ansi::Timeout;
+        let in_sync = core.parser.sync_timeout().pending_timeout();
+        // Bytes of an open synchronized update are in the ring but not applied yet.
+        let pending = if in_sync { core.parser.sync_bytes_count() as u64 } else { 0 };
+        let bytes = crate::snapshot::screen(&core.term, in_sync);
+        let at = ring
+            .end()
+            .checked_sub(pending)?
+            .checked_sub(bytes.len() as u64)?;
+        (at >= from && at >= ring.start() && bytes.len() <= meninx_proto::term::MAX_CHUNK)
+            .then_some((at, bytes))
     }
 
     fn log_append(&self, data: &[u8]) {
@@ -619,6 +657,59 @@ impl Drop for TermHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A client that replays a ring whose start was dropped (mode switches included) ends with
+    /// the server's screen and modes: ring bytes up to the snapshot, the snapshot, then the
+    /// ring after it, including a synchronized update that was still open.
+    #[test]
+    fn replay_snapshot_restores_dropped_modes_and_screen() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::grid::Dimensions;
+        let (ev, _ev_rx) = broadcast::channel(16);
+        let host = TermHost::with_capacity("s1", 40, 6, ev, 4096);
+        assert!(host.replay_snapshot(0).is_none(), "nothing dropped yet");
+        host.ingest(b"\x1b[?1000h\x1b[?1006h\x1b[?2004h");
+        for i in 0..400 {
+            host.ingest(format!("line {i} \u{1b}[1A\u{1b}[2K\u{1b}[1B\r\n").as_bytes());
+        }
+        // An open synchronized frame (Ink-like: up, erase, redraw).
+        host.ingest("\u{1b}[?2026h\u{1b}[2A\u{1b}[2K상태 7m".as_bytes());
+        let start = host.read(0, 0).offset;
+        assert!(start > 0);
+        let (at, snap) = host.replay_snapshot(start).expect("snapshot");
+        let end = host.end();
+
+        let mut term = Term::new(
+            AlacConfig::default(),
+            &TermSize::new(40, 6),
+            VoidListener,
+        );
+        let mut p: Processor = Processor::new();
+        p.advance(&mut term, &host.read(start, (at - start) as usize).bytes);
+        p.advance(&mut term, &snap);
+        let after = at + snap.len() as u64;
+        p.advance(&mut term, &host.read(after, (end - after) as usize).bytes);
+        // The frame ends.
+        host.ingest(b" done\x1b[?2026l");
+        p.advance(&mut term, b" done\x1b[?2026l");
+
+        let rows: Vec<String> = (0..term.screen_lines() as i32)
+            .map(|r| {
+                let g = term.grid();
+                let s: String = (0..g.columns())
+                    .map(|c| &g[alacritty_terminal::index::Line(r)][alacritty_terminal::index::Column(c)])
+                    .filter(|c| !c.flags.contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER))
+                    .map(|c| c.c)
+                    .collect();
+                s.trim_end().to_owned()
+            })
+            .collect();
+        assert_eq!(rows, host.screen_text());
+        use alacritty_terminal::term::TermMode;
+        assert!(term.mode().contains(TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE | TermMode::BRACKETED_PASTE));
+        let server = host.core.lock().unwrap().term.grid().cursor.point;
+        assert_eq!(term.grid().cursor.point, server);
+    }
 
     #[test]
     fn answers_queries_without_a_client() {

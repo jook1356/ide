@@ -303,6 +303,15 @@ impl TermModel {
         let t = Instant::now();
         {
             let mut term = self.0.term.lock();
+            // A synchronized update (`ESC[?2026h`) whose timeout passed before the rest came:
+            // apply what it buffered first, as a terminal does on the timeout (otherwise it
+            // would be applied after newer output).
+            {
+                use alacritty_terminal::vte::ansi::Timeout;
+                if fs.parser.sync_bytes_count() > 0 && !fs.parser.sync_timeout().pending_timeout() {
+                    fs.parser.stop_sync(&mut *term);
+                }
+            }
             fs.parser.advance(&mut *term, data);
         }
         fs.end = Some(end);

@@ -28,6 +28,7 @@ pub mod ring;
 pub mod runner;
 pub mod scripts;
 pub mod search;
+pub mod snapshot;
 pub mod service;
 pub mod user;
 pub mod watch;
