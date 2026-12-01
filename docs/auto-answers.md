@@ -28,6 +28,7 @@ path_after = "accessing workspace:"  # the folder: the first paragraph after the
 contains = ["accessing workspace:", "no, exit", "yes, i trust this folder"]
 any = [{ contains = ["enter to confirm"] }, { contains = ["then enter"] }]
 choose = "yes, i trust this folder"  # the list entry to pick (moves, then Enter on a later read)
+# disabled = true                 # kept but never used: not answered, not listed in the settings
 # or: keys = ["\u001b[B", "\r"]     # fixed writes, one after the other, 150 ms apart
 ```
 
@@ -68,8 +69,12 @@ the session). A provider answering the same kind reuses the id; a new kind needs
 
 | Agent | Id | Dialog | Keys |
 |---|---|---|---|
-| Claude Code | `trust_workspace` | "Accessing workspace: <folder> … ❯ No, exit / Yes, I trust this folder" (v: seen 2026-11-24) | `choose` (Down; Enter once on Yes) |
-| Claude Code | `trust_added_dir` | "Adding a new directory: <folder> … ❯ No, exit / Yes, add it" (an `--add-dir` folder such as a repository's git dir; one per repository; footers "Enter to confirm · Esc to cancel" or "Esc to exit · … press ↓ to Yes, then Enter") (v) | `choose` (Down; Enter once on Yes) |
+| Claude Code | `trust_workspace` (disabled) | "Accessing workspace: <folder> … ❯ No, exit / Yes, I trust this folder" (v: seen 2026-11-24) | `choose` (Down; Enter once on Yes) |
+| Claude Code | `trust_added_dir` (disabled) | "Adding a new directory: <folder> … ❯ No, exit / Yes, add it" (an `--add-dir` folder such as a repository's git dir; one per repository; footers "Enter to confirm · Esc to cancel" or "Esc to exit · … press ↓ to Yes, then Enter") (v) | `choose` (Down; Enter once on Yes) |
+
+Claude Code's two rules are disabled (2026-12-01): the account integration trusts Meninx's
+folders (`docs/agent-bridge.md`, "Account integration"), so these dialogs no longer show. They
+are kept in the manifest for when they show again (e.g. a session without an account).
 
 Codex: its trust question ("Do you trust the contents of this directory?", numbered choices)
 has no rule yet: the folder is not on a line of its own and the keys were not checked.

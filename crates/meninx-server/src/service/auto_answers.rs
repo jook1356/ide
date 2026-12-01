@@ -32,6 +32,7 @@ impl UserCtx {
         let choices = self.auto_answers.lock().unwrap();
         m.answers
             .iter()
+            .filter(|a| !a.disabled)
             .map(|a| AutoAnswerInfo {
                 id: a.id.clone(),
                 enabled: choices.enabled(p.id(), &a.id, a.default),
@@ -42,7 +43,10 @@ impl UserCtx {
     /// `provider.set_auto_answer`.
     pub(crate) fn set_auto_answer(&self, provider: &str, answer: &str, enabled: bool) -> Result<Response, ProtoError> {
         let p = self.provider(provider)?;
-        let Some(a) = p.screen_manifest().and_then(|m| m.answers.iter().find(|a| a.id == answer)) else {
+        let Some(a) = p
+            .screen_manifest()
+            .and_then(|m| m.answers.iter().find(|a| a.id == answer && !a.disabled))
+        else {
             return Err(ProtoError::new("bad-request").arg("method", "provider.set_auto_answer"));
         };
         self.auto_answers

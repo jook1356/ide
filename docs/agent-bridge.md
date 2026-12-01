@@ -113,8 +113,23 @@ provider's file:
 
 ## Account integration (protocol 15)
 
-For CLIs whose hooks can only live in their config home (Codex). Only on the user's request
-(accounts page: 설치 / 갱신 / 제거), the one exception to "accounts are never written":
+For what a CLI can only be told in its config home. Only on the user's request (accounts page:
+설치 / 갱신 / 제거), the one exception to "accounts are never written":
+
+- Claude Code (2026-12-01): Meninx's folders trusted in the account's `.claude.json`
+  (`projects.<folder>.hasTrustDialogAccepted`, `meninx-agents/src/claude_trust.rs`), so sessions
+  start without "Accessing workspace" / "Adding a new directory" (handoff files, repositories'
+  git dirs). The folders (`HookTargets::trust_dirs`, server `integration_targets`): the data
+  folder (session folders, `sessions/<id>/handoff`), then every registered repository; Claude
+  Code takes a trusted parent for its children (checked with the real CLI). Status: missing (data
+  folder not trusted), outdated (a repository not trusted), installed. Entries Meninx changed get
+  `meninxTrusted: true`; uninstall sets their trust back to false and leaves the user's own.
+  The file is written next to itself and moved over (Claude Code rewrites it while running).
+  Needs no hook program and no approval in the CLI (`integration_hooks` = false), so registering
+  a repository brings installed (outdated) integrations up to date by itself
+  (`integration_follows_folders`, `refresh_integrations`). It is not a write guard
+  integration: Claude's sessions are never `unguarded` for it. Claude's trust auto answers
+  (`docs/auto-answers.md`) are disabled since.
 
 - `AgentProvider::integration_status / integration_install / integration_uninstall`
   (`meninx-agents/src/integration.rs`); `Caps.integration` says a provider has one. Codex writes

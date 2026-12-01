@@ -42,6 +42,7 @@ mod widgets;
 mod write_guard;
 mod previews;
 mod handoff;
+mod integrations;
 mod profile;
 mod wait;
 
@@ -1716,6 +1717,7 @@ impl UserCtx {
                 );
                 // A folder registered again (e.g. after `init`): detect its base afresh.
                 self.detected_bases.lock().unwrap().remove(&r.path);
+                self.refresh_integrations();
                 self.notify(Notify::ReposChanged);
                 Ok(Response::Repo(self.repo_info(&r)))
             }
@@ -2268,8 +2270,8 @@ impl UserCtx {
                     .require(&provider, &slug)
                     .map_err(core)?
                     .clone();
-                let targets = self.bridge.hook_targets();
-                if action != A::Status && targets.program.is_none() {
+                let targets = self.integration_targets();
+                if action != A::Status && p.integration_hooks() && targets.program.is_none() {
                     return Err(ProtoError::new("bad-request")
                         .arg("detail", "the integration needs the Meninx daemon"));
                 }

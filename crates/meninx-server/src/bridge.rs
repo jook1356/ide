@@ -198,6 +198,7 @@ impl BridgeState {
         HookTargets {
             program: self.config.as_ref().map(|c| c.exe.clone()),
             trusted_mcp: None,
+            trust_dirs: Vec::new(),
         }
     }
 
@@ -229,6 +230,7 @@ impl BridgeState {
             hooks: HookTargets {
                 program: Some(c.exe.clone()),
                 trusted_mcp: Some(MCP_NAME.to_owned()),
+                trust_dirs: Vec::new(),
             },
         })
     }
