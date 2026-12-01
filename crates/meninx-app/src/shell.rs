@@ -15,6 +15,7 @@ use meninx_web::{ViewId, WebRuntime, WebViewEvent};
 
 use crate::app::{App, Message, build_target};
 use crate::i18n::tr;
+use crate::notices::{ActionStyle, Notice, NoticeKey, Text};
 use crate::old_server::OldServerMsg;
 use crate::ui_state::{CloseAction, LOCAL_SERVER, ServerEntry, ServerPref, UiState};
 
@@ -42,6 +43,9 @@ pub struct ServerBrief {
     pub working: usize,
     pub waiting: usize,
     pub fresh: usize,
+    /// Agent questions of this server not answered yet (`App::approvals_asking`): their dialog
+    /// shows only while this server is shown, so the other tabs and a toast tell the user.
+    pub asking: usize,
     /// The running server is from another Meninx build: its row offers 서버 재시작.
     pub outdated: bool,
 }
@@ -63,6 +67,8 @@ struct Slot {
     /// The list entry (`None` for Local, or the one server of `MENINX_REMOTE`).
     entry: Option<ServerEntry>,
     app: App,
+    /// Its agent questions as last seen (`asking_toasts`).
+    asking: usize,
 }
 
 pub struct Shell {
@@ -149,6 +155,7 @@ impl Shell {
             serial: self.next_serial,
             entry,
             app,
+            asking: 0,
         }
     }
 
@@ -295,8 +302,38 @@ impl Shell {
             }
             tasks.push(self.reconcile());
         }
+        self.asking_toasts();
         self.refresh_briefs();
         Task::batch(tasks)
+    }
+
+    /// A server that is not shown asks the user (an approval, a widget's registration): its
+    /// dialog waits until it is shown, so the shown `App` gets a toast with 전환. The toast goes
+    /// when the questions are answered or that server is shown.
+    fn asking_toasts(&mut self) {
+        for i in 0..self.slots.len() {
+            let now = self.slots[i].app.approvals_asking();
+            let before = std::mem::replace(&mut self.slots[i].asking, now);
+            let key = asking_key(&self.slots[i].app.server_id);
+            if i == self.cur || now == 0 {
+                if before > 0 {
+                    for s in &mut self.slots {
+                        s.app.notices.remove_key(&key);
+                    }
+                }
+                continue;
+            }
+            if now > before {
+                let (id, name) = (self.slots[i].app.server_id.clone(), self.slots[i].app.display_name());
+                let n = now as i64;
+                let notice = Notice::warning(Text::tr(move || tr::server_asking_toast(&name, n)))
+                    .key(key)
+                    .action(Text::tr(tr::server_asking_switch), Message::GoServer(id), ActionStyle::Primary)
+                    .toast();
+                crate::script::log(&format!("server {} asks ({now}): toast", self.slots[i].app.server_id));
+                self.slots[self.cur].app.notify(notice);
+            }
+        }
     }
 
     /// Copy the globals to every `App` but `from` and record them in Local's `ui.json`.
@@ -357,6 +394,8 @@ impl Shell {
             self.share_globals(k);
             self.slots[k].app.save_ui();
         }
+        // Its questions are on screen now: its toast goes.
+        self.asking_toasts();
         self.refresh_briefs();
         Task::batch([hidden, shown])
     }
@@ -464,6 +503,11 @@ impl Shell {
         }
         Subscription::batch(subs)
     }
+}
+
+/// The key of server `id`'s "asks the user" toast.
+fn asking_key(id: &str) -> NoticeKey {
+    NoticeKey::Other(format!("server-asking:{id}"))
 }
 
 /// The window as `from` has it (id, size, maximised / minimised, modifiers).

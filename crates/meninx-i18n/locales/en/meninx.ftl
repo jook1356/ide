@@ -297,6 +297,17 @@ server-count-working = { NUMBER($n) } working
 server-count-waiting = { NUMBER($n) } waiting
 server-count-fresh = { NUMBER($n) } new
 server-badge-tip = Other servers: { NUMBER($waiting) } waiting for you, { NUMBER($fresh) } new answers
+server-count-asking = { NUMBER($n) } asking
+server-badge-asking-tip = Other servers: { $n ->
+    [one] { NUMBER($n) } question waits for your approval
+   *[other] { NUMBER($n) } questions wait for your approval
+}
+server-tab-asking-tip = { $n ->
+    [one] { NUMBER($n) } question waits for your approval
+   *[other] { NUMBER($n) } questions wait for your approval
+}
+server-asking-toast = Server “{ $server }” asks for your approval ({ NUMBER($n) })
+server-asking-switch = Switch
 server-manage = Manage servers…
 server-tab-badge-tip = { NUMBER($waiting) } waiting for you, { NUMBER($fresh) } new answers
 server-menu-tip = Servers

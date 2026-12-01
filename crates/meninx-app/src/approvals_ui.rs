@@ -110,6 +110,13 @@ impl App {
         Task::none()
     }
 
+    /// Agent questions not answered yet: the approvals waiting and the one shown (an approval or
+    /// a widget's registration). Another server's tab and the shell's toast count them.
+    pub(crate) fn approvals_asking(&self) -> usize {
+        let shown = matches!(self.modal, Some(Modal::Approval(_) | Modal::WidgetRegister(_)));
+        self.approvals.queue.len() + usize::from(shown)
+    }
+
     /// Show the next waiting question when no dialog is open.
     pub(crate) fn next_approval(&mut self) {
         if self.modal.is_none()

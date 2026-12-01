@@ -786,6 +786,9 @@ pub enum Message {
     ServerMenu(bool),
     /// Show server `id` (the shell switches; `shell.rs`).
     PickServer(String),
+    /// Show server `id` from inside the `App` (a notice's button, which `update` runs in place):
+    /// sent on as a `PickServer` task so the shell sees it.
+    GoServer(String),
     /// Reconnect server `id` from the server menu (the shell routes it to that server).
     ServerRetry(String),
     /// The server menu's 서버 관리: the settings page.
@@ -4131,6 +4134,7 @@ impl App {
             Message::Askpass(_) => Task::none(),
             Message::ServerMenu(_)
             | Message::PickServer(_)
+            | Message::GoServer(_)
             | Message::ServerRetry(_)
             | Message::ServerManage
             | Message::ServerEdit(_)
