@@ -234,6 +234,9 @@ scripts-stack-files = { $count ->
 }
 scripts-none = No scripts to run were found
 scripts-no-match = No matching scripts
+scripts-favorites = Favorites
+scripts-favorite-add = Add to favorites
+scripts-favorite-remove = Remove from favorites
 rail-pin = Pin the tab list
 rail-unpin = Unpin the tab list
 rail-empty = No open items

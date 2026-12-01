@@ -263,6 +263,10 @@ pub struct UiState {
     /// `scripts-collapsed` / `scripts-height`).
     pub scripts_collapsed: bool,
     pub scripts_height: f32,
+    /// The 스크립트 section's 즐겨찾기 per repo: script file (its path in the repo) → script
+    /// names.
+    #[serde(deserialize_with = "lenient")]
+    pub script_favorites: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
     /// Explore's 파일 찾기 leaves gitignored files and folders out (Desk's
     /// `explore-search-hide-ignored`, on by default).
     pub explore_hide_ignored: bool,
@@ -410,6 +414,7 @@ impl Default for UiState {
             list_width: crate::app::SIDEBAR_W,
             scripts_collapsed: false,
             scripts_height: crate::scripts_view::DEFAULT_H,
+            script_favorites: BTreeMap::new(),
             explore_hide_ignored: true,
             bookmarks: Vec::new(),
             devtools: DevToolsPrefs::default(),
@@ -515,7 +520,7 @@ impl UiState {
 /// The PC-wide fields: every server's `App` has the same values (the shell copies a change
 /// to the others, `shell.rs`). The rest is per server: `selected`, `configuration`,
 /// `last_repo`, `detail`, `folded_groups`, `archive_open`, `folded_families`,
-/// `default_shell`, `recent_term_dirs` (and the old `server`).
+/// `default_shell`, `recent_term_dirs`, `script_favorites` (and the old `server`).
 macro_rules! globals {
     ($($f:ident),* $(,)?) => {
         impl UiState {
