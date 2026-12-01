@@ -344,7 +344,7 @@ impl App {
         // Frameless window (`frame.rs`): the title bar stays usable above modals.
         if let Some(id) = self.window {
             let max = self.window_maximized;
-            let bar = crate::frame::title_bar(id, "Meninx".into(), self.server_button(), space().boxed(), max);
+            let bar = crate::frame::title_bar(id, crate::frame::APP_TITLE.into(), self.server_button(), space().boxed(), max);
             // The item menu is placed in window coordinates: a layer over the whole window.
             let window = stack![
                 column![bar, root],

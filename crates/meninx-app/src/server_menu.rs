@@ -17,8 +17,46 @@ type El<'a> = Element<'a, Message>;
 
 const DOT: &str = "●";
 const MENU_W: f32 = 300.0;
-/// Where the menu opens: under the title bar, below its button.
-const MENU_X: f32 = 64.0;
+/// Where the server button or tabs start in the app window's title bar.
+fn lead_x() -> f32 {
+    crate::frame::lead_x(crate::frame::APP_TITLE)
+}
+/// Title bar room the server tabs leave free on the right: a place to drag the window by.
+const TABS_DRAG_ROOM: f32 = 160.0;
+/// The server tabs' spacing, and the width of the menu button after them.
+const TAB_GAP: f32 = 2.0;
+const TABS_MENU_W: f32 = 28.0;
+
+/// Gap between the window's edge and a popover kept inside it.
+const EDGE_GAP: f32 = 8.0;
+
+/// The count pill's label: "9+" over nine.
+fn pill_label(n: usize) -> String {
+    if n > 9 { "9+".to_owned() } else { n.to_string() }
+}
+
+/// The count badge of server `b`'s tab (not the shown one's): amber with the sessions waiting
+/// for the user, else green with the new answers.
+fn tab_badge(b: &ServerBrief, shown: bool) -> Option<(usize, Color)> {
+    if shown || b.state != LinkState::Connected {
+        None
+    } else if b.waiting > 0 {
+        Some((b.waiting, style::AMBER))
+    } else if b.fresh > 0 {
+        Some((b.fresh, style::GREEN))
+    } else {
+        None
+    }
+}
+
+/// A server tab's width as [`App::server_tabs`] lays it out: padding, dot, name and badge.
+fn tab_w(b: &ServerBrief, shown: bool) -> f32 {
+    let font = if shown { style::bold() } else { style::ui() };
+    let badge = tab_badge(b, shown).map_or(0.0, |(n, _)| {
+        6.0 + 2.0 * 5.0 + style::text_width(&pill_label(n), 10.0, style::bold())
+    });
+    2.0 * 8.0 + style::text_width(DOT, 9.0, style::ui()) + 6.0 + style::text_width(&b.name, 12.0, font) + badge
+}
 
 fn state_color(s: LinkState) -> Color {
     match s {
@@ -31,8 +69,7 @@ fn state_color(s: LinkState) -> Color {
 
 /// The title bar's count badge: a filled pill, "9+" over nine (like the bell's).
 fn count_pill<'a>(n: usize, color: Color) -> El<'a> {
-    let label = if n > 9 { "9+".to_owned() } else { n.to_string() };
-    container(text(label).size(10).color(style::BG).font(style::bold()))
+    container(text(pill_label(n)).size(10).color(style::BG).font(style::bold()))
         .padding([0, 5])
         .style(move |_| container::Style {
             background: Some(color.into()),
@@ -292,10 +329,82 @@ impl App {
 
     // ------------------------------------------------------------------ title bar
 
-    /// The title bar's button: the shown server's name and connection, and a count badge for
+    /// The server tabs' width, when there are two servers or more and they fit the title bar
+    /// beside the brand, the window's buttons and some room to drag it by; else `None` (the
+    /// drop-down button).
+    fn tabs_w(&self) -> Option<f32> {
+        if self.servers_brief.len() < 2 {
+            return None;
+        }
+        let tabs: f32 = self
+            .servers_brief
+            .iter()
+            .map(|b| tab_w(b, b.id == self.server_id) + TAB_GAP)
+            .sum();
+        let w = tabs + TABS_MENU_W;
+        let room = self.window_size.width - lead_x() - crate::frame::WINDOW_BUTTONS_W - TABS_DRAG_ROOM;
+        (w <= room).then_some(w)
+    }
+
+    /// The title bar's server control: tabs when the window is wide enough
+    /// ([`App::server_tabs`]), else the drop-down button.
+    pub(crate) fn server_button(&self) -> El<'_> {
+        if self.tabs_w().is_some() {
+            self.server_tabs()
+        } else {
+            self.server_dropdown()
+        }
+    }
+
+    /// One tab per server (its connection dot, its name, and for the others a count badge),
+    /// then a button that opens the server menu (counts, retry, 서버 관리).
+    fn server_tabs(&self) -> El<'_> {
+        let mut r = row![].spacing(TAB_GAP).align_y(Alignment::Center);
+        for b in &self.servers_brief {
+            let shown = b.id == self.server_id;
+            let mut line = row![
+                text(DOT).size(9).color(state_color(b.state)),
+                text(b.name.as_str())
+                    .size(12)
+                    .color(if shown { style::TEXT } else { style::DIM })
+                    .font(if shown { style::bold() } else { iced::Font::default() })
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            let badge = tab_badge(b, shown);
+            if let Some((n, color)) = badge {
+                line = line.push(count_pill(n, color));
+            }
+            let tab = button(line)
+                .padding([3, 8])
+                .style(style::row(shown))
+                .on_press_maybe((!shown).then(|| Message::PickServer(b.id.clone())))
+                .boxed();
+            r = r.push(if badge.is_some() {
+                crate::view::tip(tab, tr::server_tab_badge_tip(b.waiting as i64, b.fresh as i64))
+            } else {
+                tab
+            });
+        }
+        let menu = button(icons::icon(Icon::ChevronDown, 12.0, style::DIM))
+            .width(TABS_MENU_W)
+            .padding([5, 8])
+            .style(style::row(self.server_menu))
+            .on_press(Message::ServerMenu(!self.server_menu))
+            .boxed();
+        r.push(if self.server_menu {
+            menu
+        } else {
+            crate::view::tip(menu, tr::server_menu_tip())
+        })
+        .boxed()
+    }
+
+    /// The drop-down button: the shown server's name and connection, and a count badge for
     /// the other servers: amber with the sessions waiting for the user, else green with the new
     /// answers.
-    pub(crate) fn server_button(&self) -> El<'_> {
+    fn server_dropdown(&self) -> El<'_> {
         let (waiting, fresh) = self
             .servers_brief
             .iter()
@@ -435,9 +544,24 @@ impl App {
         let backdrop = mouse_area(space().width(Fill).height(Fill))
             .on_press(Message::ServerMenu(false))
             .on_right_press(Message::ServerMenu(false));
+        // Under the drop-down button, or under the tabs' menu button: its left edge on the
+        // button's left edge, or (no room for that before the window's right edge) its right
+        // edge on the button's right edge.
+        let lead = lead_x();
+        let x = match self.tabs_w() {
+            Some(w) => {
+                let (left, right) = (lead + w - TABS_MENU_W, lead + w);
+                if left + MENU_W <= self.window_size.width - EDGE_GAP {
+                    left
+                } else {
+                    (right - MENU_W).max(EDGE_GAP)
+                }
+            }
+            None => lead,
+        };
         stack![
             backdrop,
-            pin(card).x(MENU_X).y(crate::frame::BAR_H).width(Fill).height(Fill)
+            pin(card).x(x).y(crate::frame::BAR_H).width(Fill).height(Fill)
         ]
         .width(Fill)
         .height(Fill)

@@ -59,6 +59,12 @@ another server is a later addition.
   settings page). A count badge on the button for the other connected servers: amber with the
   sessions waiting for the user, else green with the new answers ("9+" over nine; the tooltip
   gives both). A new answer clears when its session is opened (`App::new_answers`).
+  With two servers or more and a window wide enough (the tabs leave
+  160 px of the bar to drag by; widths measured from the names), the button becomes **tabs**: one per server with its dot and
+  name (the shown one bold), the others with the same count badge for their own sessions, and a
+  chevron after them that opens the same menu (its left edge on the chevron's, or its right edge
+  on the chevron's when the window has no room on the right). A narrower window goes
+  back to the drop-down.
 - **Settings -> 서버**: the list (Local first, then SSH servers): auto-connect, edit, remove, and
   서버 추가. Adding and editing open a dialog: the connection (`docs/connections.md`), its target and a
   name with hints, the server command

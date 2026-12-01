@@ -104,21 +104,7 @@ pub(crate) fn ref_label(s: &str) -> String {
 
 /// Width of `s` in the app's font at `size`.
 fn text_width(s: &str, size: f32) -> f32 {
-    use iced::advanced::text::{self as t, Paragraph as _};
-    iced::advanced::graphics::text::Paragraph::with_text(t::Text {
-        content: s,
-        bounds: iced::Size::INFINITE,
-        size: iced::Pixels(size),
-        line_height: t::LineHeight::default(),
-        font: style::ui(),
-        align_x: t::Alignment::Default,
-        align_y: iced::alignment::Vertical::Top,
-        shaping: t::Shaping::Advanced,
-        wrapping: t::Wrapping::None,
-        ellipsis: t::Ellipsis::None,
-        hint_factor: None,
-    })
-    .min_width()
+    style::text_width(s, size, style::ui())
 }
 
 /// Width of one [`PAD`] at the text size (a chip label's inset), measured once.
