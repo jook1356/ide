@@ -15,12 +15,12 @@ use iced::{Alignment, Border, Color, Element, Fill, Shadow, Task, Vector, Widget
 
 use crate::app::{App, Live, Message};
 use crate::detail::{CloseSet, DetailMsg, Item, ItemKey, file_name};
-use crate::detail_view::{I_CLOSE, item_icon, item_names};
+use crate::detail_view::{item_icon, item_names};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::style;
 use crate::ui_state::{RailMode, RailSide};
-use crate::view::{icon_button, tip};
+use crate::view::{close_button, tip};
 
 type El<'a> = Element<'a, Message>;
 
@@ -507,9 +507,8 @@ fn rail_row<'a>(
         ItemKey::Terminal(_) => tr::uterm_remove(),
         _ => tr::close(),
     };
-    let close: El<'a> = icon_button(
-        I_CLOSE,
-        Some(Message::Detail(sid.to_owned(), DetailMsg::Close(k.clone()))),
+    let close: El<'a> = close_button(
+        Message::Detail(sid.to_owned(), DetailMsg::Close(k.clone())),
         close_tip,
     );
     // The close button sits inside the row (one hover background) and shows while it is hovered.
