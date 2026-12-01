@@ -1285,7 +1285,7 @@ impl UserCtx {
     /// One session's part of [`Self::screen_tick`].
     fn screen_read(&self, id: &str, host: &TermHost, seen: &mut HashMap<String, (u64, String)>) {
         let key = (host.end(), host.title());
-        if seen.get(id) == Some(&key) {
+        if seen.get(id) == Some(&key) && !self.bridge.screen_overdue(id) {
             return;
         }
         seen.insert(id.to_owned(), key.clone());
