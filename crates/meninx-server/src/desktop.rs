@@ -29,16 +29,21 @@ pub const OPT_OUT_ENV: &str = "MENINX_DESKTOP_DAEMON";
 /// Prefix of the environment variables passed on to a daemon started through the desktop.
 pub const FORWARD_PREFIX: &str = "MENINX_";
 
-/// Start `exe --daemon` in this user's desktop session if the relay runs outside it.
-/// `Ok(true)`: asked the desktop to start it (its pid is not known); `Ok(false)`: not
-/// applicable (already on the desktop, no desktop of this user, turned off); `Err`: tried and
+/// Start `exe --daemon` in this user's desktop session if the relay runs outside it, listening on
+/// `socket` (the relay's [`crate::socket_name`]: passed on as `MENINX_SERVER_SOCKET`, since the
+/// daemon would compute it from an environment of its own, e.g. another `TMPDIR` for a long Unix
+/// socket path). `Ok(true)`: asked the desktop to start it (its pid is not known); `Ok(false)`:
+/// not applicable (already on the desktop, no desktop of this user, turned off); `Err`: tried and
 /// failed.
-pub fn spawn_daemon(exe: &Path) -> io::Result<bool> {
+pub fn spawn_daemon(exe: &Path, socket: &str) -> io::Result<bool> {
     if !enabled() {
         return Ok(false);
     }
     let mut args = vec!["--daemon".to_owned()];
-    args.extend(env_args(std::env::vars_os()));
+    let vars = std::env::vars_os()
+        .filter(|(k, _)| k != crate::SOCKET_ENV)
+        .chain([(crate::SOCKET_ENV.into(), socket.into())]);
+    args.extend(env_args(vars));
     imp::spawn(exe, &args)
 }
 

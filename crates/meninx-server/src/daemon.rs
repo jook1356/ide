@@ -195,7 +195,7 @@ pub async fn relay_stdio(name: &str) -> anyhow::Result<()> {
         Err(_) => {
             // Over SSH, the desktop of the same user starts it when there is one
             // (`desktop.rs`): terminals and agents then reach that desktop (browsers, clipboard).
-            let mut desktop = match crate::desktop::spawn_daemon(&server) {
+            let mut desktop = match crate::desktop::spawn_daemon(&server, name) {
                 Ok(true) => {
                     tracing::info!(
                         "asked the desktop session to start the daemon ({})",

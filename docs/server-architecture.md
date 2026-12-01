@@ -191,7 +191,8 @@ Deviations and details fixed during implementation:
   `systemd-run --user` when the user manager has `DISPLAY` / `WAYLAND_DISPLAY`, macOS with a
   LaunchAgent (`launchctl bootstrap` / `kickstart` in `gui/<uid>`) when `SSH_CONNECTION` is set. The
   relay's `MENINX_*` settings go along as `--env NAME=VALUE` (no secrets, no session / agent
-  variables). No daemon within 8 s, or any error: the relay starts it detached itself, as before.
+  variables), plus the relay's socket name as `MENINX_SERVER_SOCKET` (a long Unix socket path's
+  temp-dir fallback depends on the environment). No daemon within 8 s, or any error: the relay starts it detached itself, as before.
   `MENINX_DESKTOP_DAEMON=0` turns it off; off inside a Meninx session (`MENINX_SESSION_ID`) and with
   `MENINX_TEST_TMP`. A daemon already running outside the desktop stays there until it exits.
 - **Wire types** are the protocol's own (`SessionInfo` with string paths, `Agent`), not `meninx-core`
