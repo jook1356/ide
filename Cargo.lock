@@ -2760,6 +2760,7 @@ dependencies = [
  "cef",
  "getrandom 0.3.4",
  "iced",
+ "objc2",
  "png",
  "serde_json",
  "tracing",

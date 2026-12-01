@@ -20,6 +20,10 @@ getrandom = "0.3"
 # (placement.rs); no input injection.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The detail window as an NSWindow child window (owner.rs): two messages to AppKit, no input.
+objc2 = "0.6"
+
 [dev-dependencies]
 png = "0.18"
 tracing-subscriber.workspace = true

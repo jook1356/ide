@@ -16,7 +16,7 @@ page lists what each piece does there and what is still open.
 | CEF frames (GPU) | D3D11 shared texture | IOSurface | dmabuf |
 | CEF frames (fallback) | software `on_paint` | same | same |
 | Title bar (`frame.rs`) | frameless, drawn caption buttons, snap layout | native traffic lights over a transparent, full-size title bar; the app leaves 78 px for them and draws no caption buttons or grips | frameless, drawn caption buttons, grips |
-| Detail window pin | owned window (`set_window_owner`) | always on top | always on top |
+| Detail window pin | owned window (`set_window_owner`) | child window (`set_window_owner`, `addChildWindow:ordered:`) | always on top |
 | Detail window place (`ui.json`) | restored rectangle in physical px + DPI + maximised (`meninx_web::window_placement` / `place_window`), clamped onto a monitor | logical px from `Moved` / resize | same as macOS |
 | Web key codes (`native_key_code`) | scan code (`MapVirtualKeyW`) | `kVK_*` from the physical key | X11 keycode (evdev + 8) |
 | Shortcuts in web views | Ctrl | Ctrl or Cmd | Ctrl |
@@ -65,6 +65,10 @@ Checked on this machine: `cargo check --target aarch64-apple-darwin` and
   winit maps it to the urgency hint on X11 and to `xdg_activation` on Wayland (some compositors
   ignore it). Check: unfocus the app, let an agent finish, and see whether the taskbar entry is
   marked.
+
+- [ ] **Detail window pin** (`detail_window.rs` `apply_pin`): still `AlwaysOnTop` (X11 / Wayland
+  offer no owner for a live window through winit), so it floats over every app. Check: pin, switch
+  to another app.
 
 - [ ] **Restart an incompatible server.** `old_server::kill_tree` ends the daemon's process
   group with `kill -TERM -<pid>` (assumes `spawn_daemon` made it a group leader). Check: run an
@@ -187,9 +191,19 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
   Resize grips are off on macOS (the native frame resizes).
 - [ ] **Full screen.** The green button enters native full screen: check the layout and that the
   traffic-light gap does not look odd there.
-- [ ] **Detail window pin** (`meninx-app/src/detail_window.rs` `apply_pin`): `AlwaysOnTop` instead
-  of an owned window, so it floats over every app, not just Meninx. A closer match is an `NSWindow`
-  child window (`addChildWindow:ordered:`) through `raw_window_handle`.
+- [ ] **Detail window pin** (`meninx-app/src/detail_window.rs` `apply_pin`, `frame.rs`
+  `owner_handle_of`, `meninx-web/src/owner.rs` `mac`): pinned = the detail window becomes a child
+  window of the app window (`[appWindow addChildWindow:detailWindow ordered:NSWindowAbove]` on the
+  `NSView`s' windows from raw-window-handle, via `objc2::msg_send!`); unpinned =
+  `removeChildWindow:`. Log: `detail window pin: child window of ...` in the app log.
+  Assumptions: winit's `ns_view` is the window's `contentView` (`window_owner` compares the parent's
+  `contentView` with the app's view: the `MENINX_APP_SCRIPT_ONLY=pop` owner check); a child window
+  moves with its parent (unlike Windows), is minimised with it, and stays hidden when the detail
+  area is hidden (AppKit may re-show ordered-out child windows when the parent comes forward:
+  watch for that); full screen of the app window may need the child removed first. Check:
+  `MENINX_APP_SCRIPT_ONLY=pop` (owner lines pass), pin, switch to another app (the detail window
+  must not float over it), minimise the app window, move it, hide / show the area, enter full
+  screen.
 - [ ] **GPU frames** (`meninx-web/src/gpu.rs`, `lib.rs` `backend`): IOSurface import on Metal. Check
   that pages render, resizing is clean, and `MENINX_WEB_FORCE_CPU=1` (software frames) works as the
   fallback.
@@ -270,6 +284,8 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 Newest first; one line per change that touched another OS's code, so the Mac pass knows what to
 look at.
 
+- 2026-12-01: detail window pin on macOS as an `NSWindow` child window (`owner.rs` `mac`, `objc2`);
+  cross-checked with `cargo check --target aarch64-apple-darwin` (`--features cef/dox`), unrun.
 - 2026-12-01: VS Code on macOS falls back to `open -a "Visual Studio Code"` when `code` is missing
   (`item_menu.rs` `open_vscode_app`); cross-checked with `cargo check --target aarch64-apple-darwin`, unrun.
 - 2026-12-01: terminal default font per OS (`meninx-term` `DEFAULT_FONT_FAMILY`: Consolas / Menlo /
