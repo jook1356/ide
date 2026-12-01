@@ -1,7 +1,7 @@
 //! Screen reading (`docs/agent-bridge.md`, "Screen detection"): what an agent CLI is doing,
 //! read from its terminal screen and title by rules in a per-provider TOML manifest
-//! (`crates/meninx-agents/screens/<provider>.toml`). Works without hooks; providers with hooks use
-//! it to see permission prompts at once and as a fallback.
+//! (`crates/meninx-agents/screens/<provider>.toml`). A provider with a manifest gets its turn
+//! state from the screen alone; its hooks only add hints (`docs/agent-bridge.md`, "Activity").
 //!
 //! The approach and the rule model (regions of the screen, prioritized rules of `contains` /
 //! `regex` / `line_regex` gates with `all` / `any` / `not`, idle when nothing matches) follow
@@ -10,8 +10,7 @@
 //!
 //! A rule matches when all its gates match its region. The matching rule with the highest
 //! `priority` wins (the earlier one on a tie); `state = "unknown"` keeps the previous state
-//! (e.g. a transcript viewer covers the screen). No match: idle. `state = "interrupted"`: idle
-//! after the user interrupted the turn ([`ScreenState::Interrupted`]).
+//! (e.g. a transcript viewer covers the screen). No match: idle.
 
 use serde::Deserialize;
 
@@ -22,9 +21,6 @@ pub enum ScreenState {
     Working,
     /// An approval, question or other dialog waits for the user.
     Blocked,
-    /// At the input after the user cut the turn short (Esc / Ctrl+C): a turn end a CLI may not
-    /// report through hooks (Claude Code fires no `Stop`).
-    Interrupted,
 }
 
 /// What a rule reads.
@@ -146,7 +142,7 @@ fn path_after(lines: &[String], needle: &str) -> Option<String> {
 #[serde(deny_unknown_fields)]
 pub struct Rule {
     pub id: String,
-    /// `idle` / `working` / `blocked` / `interrupted` / `unknown` (keep the previous state).
+    /// `idle` / `working` / `blocked` / `unknown` (keep the previous state).
     pub state: String,
     #[serde(default)]
     pub priority: i32,
@@ -225,7 +221,7 @@ impl ScreenManifest {
     pub fn parse(text: &str) -> Result<Self, String> {
         let m: ScreenManifest = toml::from_str(text).map_err(|e| e.to_string())?;
         for r in &m.rules {
-            if !["idle", "working", "blocked", "interrupted", "unknown"].contains(&r.state.as_str()) {
+            if !["idle", "working", "blocked", "unknown"].contains(&r.state.as_str()) {
                 return Err(format!("rule {}: unknown state {:?}", r.id, r.state));
             }
             if !r.gate.positive() {
@@ -283,13 +279,11 @@ impl ScreenManifest {
             "working" => Some(ScreenState::Working),
             "blocked" => Some(ScreenState::Blocked),
             "idle" => Some(ScreenState::Idle),
-            "interrupted" => Some(ScreenState::Interrupted),
             _ => None,
         })
     }
 
-    /// The CLI waits at its input with nothing covering it: an explicit `idle` (or
-    /// `interrupted`) rule wins and
+    /// The CLI waits at its input with nothing covering it: an explicit `idle` rule wins and
     /// no dialog Meninx answers is shown. A queued prompt is typed in only then: a start dialog
     /// (folder trust, one per added folder) would take its keys. The no-match fallback is not
     /// enough (the blank screen between two start dialogs matches nothing).
@@ -297,7 +291,7 @@ impl ScreenManifest {
         self.answer(input).is_none()
             && self
                 .winner(input)
-                .is_some_and(|r| r.state == "idle" || r.state == "interrupted")
+                .is_some_and(|r| r.state == "idle")
     }
 
     /// The winning rule (diagnostics, tests).
@@ -352,8 +346,7 @@ fn join(lines: &[String]) -> String {
 /// - `after_last_rule`: after the last horizontal rule (else the screen).
 /// - `prompt_box`: between the prompt box's top border (the second rule from the bottom) and
 ///   the next rule; `above_prompt_box`: before that border.
-/// - `last_exchange`: above the prompt box, after the last prompt line there (the answer to
-///   the last prompt; else all above the box; no box: empty).
+/// - `last_above_prompt_box`: the last non-blank row above the prompt box (no box: empty).
 pub fn region(spec: &str, input: &ScreenInput<'_>) -> Option<String> {
     let lines = input.lines;
     let n_arg = |name: &str| -> Option<usize> {
@@ -399,11 +392,12 @@ pub fn region(spec: &str, input: &ScreenInput<'_>) -> Option<String> {
             Some(t) => join(&lines[..t]),
             None => String::new(),
         },
-        "last_exchange" => match box_top {
-            Some(t) => {
-                let from = (0..t).rev().find(|&i| is_prompt(&lines[i])).map_or(0, |p| p + 1);
-                join(&lines[from..t])
-            }
+        "last_above_prompt_box" => match box_top {
+            Some(t) => (0..t)
+                .rev()
+                .find(|&i| !lines[i].trim().is_empty())
+                .map(|i| lines[i].clone())
+                .unwrap_or_default(),
             None => String::new(),
         },
         _ => {
@@ -554,6 +548,8 @@ regex=['(']").is_err());
         assert_eq!(detect(c, &["hello"], ""), Some(ScreenState::Idle), "nothing matched");
     }
 
+    /// An interrupted turn (Esc / Ctrl+C) is a plain idle screen: the screen alone ends turns,
+    /// whatever is left above the input (a task list, an interrupted edit).
     #[test]
     fn claude_interrupted() {
         let c = &crate::Claude;
@@ -567,36 +563,23 @@ regex=['(']").is_err());
             "────────────────────────────────",
             "  ? for shortcuts",
         ];
-        assert_eq!(detect(c, &interrupted, "✳ Claude Code"), Some(ScreenState::Interrupted));
+        assert_eq!(detect(c, &interrupted, "✳ Claude Code"), Some(ScreenState::Idle));
         let lines = screen(&interrupted);
         let m = c.screen_manifest().unwrap();
         assert!(m.at_input(&ScreenInput { lines: &lines, title: "" }));
-        let old = ["> pr", "  ⎿  Interrupted by user", "", "────", "> ", "────"];
-        assert_eq!(detect(c, &old, ""), Some(ScreenState::Interrupted), "older text");
-        // The next prompt: the interrupt belongs to the turn before.
-        let next = [
-            "> fix the build",
+        let edit_with_tasks = [
+            "> write the docs",
+            "⏺ Write(docs/a.md)",
             "  ⎿  Interrupted · What should Claude do instead?",
             "",
-            "> go on",
-            "⏺ Done.",
-            "",
+            "  ◼ Write the docs",
+            "  ◻ Update the index",
             "────────────────────────────────",
             "> ",
             "────────────────────────────────",
+            "  Press Ctrl-C again to exit",
         ];
-        assert_eq!(detect(c, &next, "✳ Claude Code"), Some(ScreenState::Idle));
-        // A subagent's interrupted tool call inside a turn that goes on.
-        let inside = [
-            "> fix the build",
-            "⏺ Task(check)",
-            "  ⎿  Interrupted by user",
-            "⏺ Fixed it.",
-            "────",
-            "> ",
-            "────",
-        ];
-        assert_eq!(detect(c, &inside, ""), Some(ScreenState::Idle));
+        assert_eq!(detect(c, &edit_with_tasks, "✳ Claude Code"), Some(ScreenState::Idle));
         let working = [
             "> fix the build",
             "  ⎿  Interrupted · What should Claude do instead?",
@@ -606,6 +589,50 @@ regex=['(']").is_err());
             "────",
         ];
         assert_eq!(detect(c, &working, ""), Some(ScreenState::Working));
+    }
+
+    /// Work that outlives the turn, as Claude Code shows it above its input.
+    #[test]
+    fn claude_background_work() {
+        let c = &crate::Claude;
+        let agents = [
+            "⏺ Started two reviewers.",
+            "",
+            "✻ Waiting for 2 background agents to finish",
+            "────",
+            "> ",
+            "────",
+        ];
+        assert_eq!(detect(c, &agents, "✳ Claude Code"), Some(ScreenState::Working));
+        // Only the last row above the input: an old line in the scrollback says nothing.
+        let old = [
+            "✻ Waiting for 1 background agent to finish",
+            "⏺ Both reviews are in.",
+            "────",
+            "> ",
+            "────",
+        ];
+        assert_eq!(detect(c, &old, "✳ Claude Code"), Some(ScreenState::Idle));
+        let mcp = [
+            "⏺ Indexed.",
+            "",
+            "✻ Worked for 3s · 1 MCP task still running",
+            "────",
+            "> ",
+            "────",
+        ];
+        assert_eq!(detect(c, &mcp, "✳ Claude Code"), Some(ScreenState::Working));
+        let old_mcp = [
+            "✻ Worked for 3s · 1 MCP task still running",
+            "⏺ Indexed again.",
+            "────",
+            "> ",
+            "────",
+        ];
+        assert_eq!(detect(c, &old_mcp, "✳ Claude Code"), Some(ScreenState::Idle), "scrollback");
+        // The same words typed in the input are not the status.
+        let typed = ["⏺ Done.", "────", "> why is 1 MCP task still running", "────"];
+        assert_eq!(detect(c, &typed, "✳ Claude Code"), Some(ScreenState::Idle));
     }
 
     #[test]

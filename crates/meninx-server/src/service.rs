@@ -956,11 +956,8 @@ impl UserCtx {
             return;
         };
         match self.send_prompt(session, &msg.text) {
-            Ok(()) => {
-                // Typed in: the turn starts (hooks / the screen confirm it).
-                self.at_input.lock().unwrap().remove(session);
-                self.set_activity(session, AgentActivity::Working);
-            }
+            // Typed in: the turn starts (the screen confirms it).
+            Ok(()) => self.begin_turn(session),
             // Not ready, or not running (yet / any more): it waits for the next start.
             Err(e) if e.id == "prompt-not-ready" || e.id == "session-not-running" => {
                 self.bridge.requeue(session, msg)
@@ -1086,6 +1083,7 @@ impl UserCtx {
         // the next start resumes that one.
         if let meninx_proto::AgentHookEvent::SessionStart {
             conversation: Some(c),
+            ..
         } = &event
             && let Ok(id) = SessionId::parse(session)
         {
@@ -1095,7 +1093,7 @@ impl UserCtx {
                 .unwrap()
                 .set_conversation(&id, Some(c.clone()));
         }
-        if let Some(a) = self.bridge.hook_activity(session, &event) {
+        if let Some(a) = self.bridge.hook_activity(session, &event, self.screen_led(session)) {
             self.set_activity(session, a);
         }
         self.auto_title(session, &event);
@@ -1103,6 +1101,24 @@ impl UserCtx {
             meninx_proto::AgentHookEvent::PreEdit { paths, .. } => self.edit_refusal(session, paths),
             _ => None,
         }
+    }
+
+    /// `session`'s provider has screen rules: its screen alone decides its turn state
+    /// (`docs/agent-bridge.md`, "Activity"; `BridgeState::hook_activity`).
+    fn screen_led(&self, session: &str) -> bool {
+        self.resolve_session(session).is_ok_and(|s| {
+            self.providers
+                .get(&s.provider)
+                .and_then(|p| p.screen_manifest())
+                .is_some()
+        })
+    }
+
+    /// Meninx typed a prompt into `session`: its turn starts (`BridgeState::begin_turn`).
+    pub(crate) fn begin_turn(&self, session: &str) {
+        self.at_input.lock().unwrap().remove(session);
+        self.bridge.begin_turn(session);
+        self.set_activity(session, meninx_proto::AgentActivity::Working);
     }
 
     /// Automatic session titles (`docs/session-titles.md`): a session with a default title is
@@ -1332,10 +1348,19 @@ impl UserCtx {
         let Some(state) = m.detect(&input) else {
             return;
         };
-        if let Some(a) = self
-            .bridge
-            .screen_says(id, state)
+        if let Some(a) = self.bridge.screen_says(id, state) {
+            self.set_activity(id, a);
+        }
+        // The turn ended without the CLI's `Stop` (an interrupt): what still runs, from the
+        // CLI's own record.
+        if self.bridge.take_unstopped_end(id)
+            && let Some(transcript) = self.bridge.transcript(id)
+            && let Some(running) = self
+                .providers
+                .get(&s.provider)
+                .and_then(|p| p.background_running(&transcript))
         {
+            let a = self.bridge.replace_background(id, running);
             self.set_activity(id, a);
         }
     }
@@ -2627,7 +2652,7 @@ impl UserCtx {
         };
         h.write(bytes)?;
         // The user answered a permission prompt / question: the turn goes on.
-        if self.bridge.activity(session) == meninx_proto::AgentActivity::NeedsInput {
+        if self.bridge.answering(session) {
             self.set_activity(session, meninx_proto::AgentActivity::Working);
         }
         Ok(())

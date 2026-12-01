@@ -71,10 +71,24 @@ provider's file:
   process: same session id / token / socket as the MCP server), the provider prints the answer.
   It never breaks the agent: no env, no daemon, a timeout (5 s) or an unknown event = no
   opinion. `meninx-server` usage errors exit 1, never 2 (CLIs read 2 as "block").
-- Activity (`SessionInfo.activity`, `Notify::Activity`; also set by screen detection): Unknown until the process reports
-  (reset on every start, Unknown while not running); SessionStart / Stop -> Idle; prompt / tool
-  use -> Working (Desk's 답변 중); permission prompt / question -> NeedsInput (Desk's 응답 필요);
-  the user typing in the terminal while NeedsInput -> Working (the answer).
+- Activity (`SessionInfo.activity`, `Notify::Activity`): Unknown until the process reports
+  (reset on every start, Unknown while not running); Working = Desk's 답변 중, NeedsInput =
+  Desk's 응답 필요; the user typing in the terminal while NeedsInput -> Working (the answer).
+  **One authority per provider** (2026-12-02, like herdr 0.6.7, which made Claude Code's and
+  Codex's integrations report session identity only):
+  - *Screen-led* (a provider with screen rules: Claude Code, Codex): the screen alone decides
+    the turn (`BridgeState::screen_says`, "Screen detection" below). Hooks only start a turn
+    (`PromptSubmitted`; a prompt Meninx types does the same, `begin_turn`), count background
+    work, guard writes and name sessions; `Stop` has the screen read again. Why: these CLIs do
+    not report every turn end through hooks (Claude Code fires no `Stop` when the user
+    interrupts with Esc / Ctrl+C), and a turn only a hook can end stays 답변 중 for good when
+    that hook never comes: an interrupted session kept a shared folder's write access
+    (`meninx_request_write_access` refuses a working holder) until it was restarted. Earlier
+    the screen only patched that with an `interrupted` rule (`⎿ Interrupted` ending the last
+    answer exactly), which any text below it (a task list) defeated.
+  - *Hook-led* (hooks, no screen rules): SessionStart / Stop -> Idle; prompt / tool use ->
+    Working; permission prompt / question -> NeedsInput. For a CLI whose hooks report every
+    turn end.
 - Background work (`HookEvent::BackgroundStarted / BackgroundEnded {id}`, provider-agnostic;
   `BridgeState::hook_activity`): work that can outlive the turn (Claude Code: background
   agents). A Stop while some id runs keeps Working; the last end after the Stop -> Idle; an
@@ -84,7 +98,13 @@ provider's file:
   Contract: a provider that reports a start reports its end for the same id, or reports
   `StoppedRunning {background}` at the turn's end: the CLI's own list of what still runs, which
   replaces the counted ids (work whose end no hook reports). SessionStart and
-  a new process forget running ids (a lost end cannot hold a session for good).
+  a new process forget running ids (a lost end cannot hold a session for good). A screen-led
+  turn that ends on the screen without its `Stop` (an interrupt) drops the ids started in it
+  (a foreground subagent goes with the turn, maybe without its `SubagentStop`), then the
+  provider reads what still runs from the conversation's transcript
+  (`AgentProvider::background_running`, path from `SessionStart {transcript}`; Claude Code:
+  the hook input's `transcript_path`, absolute `.jsonl` only), so a background agent that
+  outlives the interrupt keeps the session working.
 - Claude Code's background tasks (v: 2.1.331 transcripts): no hook reports a background
   shell (`run_in_background`, or a command moved to the background at its timeout) or its end;
   `SubagentStart` / `SubagentStop` cover agents only. The transcript has both: the tool
@@ -95,9 +115,10 @@ provider's file:
   (no `UserPromptSubmit`; tool calls and `Stop` fire), so the next `Stop` carries the new
   list and the last end turns the session idle. Sidechains (subagents' own records) are not
   read. Not covered: a background agent resumed by a message after it finished (only
-  `SubagentStart` / `SubagentStop`), Monitor / Workflow tasks. Screen rules were not used: the
-  footer's task count text is unchecked and changes between versions; the transcript is the
-  CLI's own record. The app shows the
+  `SubagentStart` / `SubagentStop`), Monitor / Workflow tasks. The transcript is the CLI's own
+  record; the screen rules add what Claude Code shows above its input while such work runs
+  ("Waiting for N background agents to finish", "… · N MCP tasks still running", taken from
+  herdr's manifest). The app shows the
   phase on the session row and Desk's 새 답변 for a turn that ended while another session was
   shown (cleared when selected).
 - Decisions: `agent.hook` answers `Some(reason)` to refuse a tool call: the shared folder's write
@@ -181,27 +202,28 @@ fires only after a few seconds).
   `regex` (all match the region), `line_regex` (each matches some line), `all` / `any` /
   `not` of nested gates. No match: idle.
 - Regions: `title` (OSC title), `whole`, `bottom(N)`, `bottom_non_empty(N)`,
-  `top_non_empty(N)`, `after_last_prompt`, `before_current_prompt`, `without_current_prompt`, `last_exchange` (above the prompt box,
-  after the last prompt line there)
+  `top_non_empty(N)`, `after_last_prompt`, `before_current_prompt`, `without_current_prompt`, `last_above_prompt_box` (the
+  last non-blank row above the prompt box)
   (a prompt line is `>` / `›` alone or followed by a space, also in a `│` box, or `❯`; the
   current one has no response line `•` / `■` / `✗` / `✓` / `⏺` after it), `after_last_rule`
   (`───`), `prompt_box` (between the second rule from the bottom and the next),
   `above_prompt_box`.
 - Server: `TermHost::screen_text()` (the server-side terminal model's visible rows);
   `bridge::spawn_screen_watch` reads running agent sessions (not login terminals) every
-  0.7 s when their output or title changed. Without hooks since the process started, the
-  screen decides the activity; with hooks it only adds a visible dialog (-> NeedsInput) and
-  its end (NeedsInput -> what the screen shows), and a turn the user interrupted.
-- Interrupted turns: Claude Code fires no `Stop` when the user interrupts a turn (Esc /
-  Ctrl+C), so a hooked session stayed 답변 중. A rule with `state = "interrupted"` (Claude:
-  `⎿  Interrupted …` ending the answer to the last prompt, region `last_exchange`) ends a
-  Working turn (Idle, or Working while background work runs) when the screen turns to it,
-  not on every read: right after the next prompt's hook the old screen may still show it.
-- Prompts cut short before their turn is drawn (Esc / Ctrl+C at once: Claude Code puts the
-  prompt back in the input, the screen may look as before and no hook reports it): when the
-  screen still shows the input (idle or interrupted) `UNSEEN_LIMIT` (2 s) after the prompt's
-  hook, with no working screen, dialog or tool hook since, the turn ends; that screen is read
-  again then even if it did not change.
+  0.7 s when their output or title changed. The screen decides the activity of these
+  sessions (screen-led, "Activity" above): working and dialogs (-> NeedsInput) at once.
+- Turn ends: an idle screen ends a running turn when it stays idle for `IDLE_CONFIRM` (1 s;
+  the screen is read again on the next tick even if unchanged): one frame read mid-redraw,
+  without its status line, is not an end (herdr holds such a plain idle for a few reads too).
+  Interrupted turns (Esc / Ctrl+C, no hook) end like any other.
+- Turn starts: right after a prompt (its hook, or Meninx typing it) the screen may still show
+  the old input: idle within `UNSEEN_LIMIT` (2 s) of the start does not end the turn. Still idle
+  after that (the prompt was cut short before its turn was drawn: Claude Code puts it back in
+  the input, the screen may not change), it ends; the unchanged screen is read again then.
+- What this costs: a working screen the rules miss reads as idle (after 1 s), and a stale
+  working line keeps a session working; both are fixed in the manifest (herdr keeps its
+  manifests current for the same reason). Claude Code's title spinner (OSC title) is the
+  strongest working signal.
 - Answers: `[[answers]]` rules type keys into dialogs the user left on, e.g. Claude Code's folder
   trust questions (`docs/auto-answers.md`).
 - (a) The rules are not yet checked against the real CLIs' screens here (tests use screens

@@ -63,6 +63,12 @@ pub(crate) fn is_session_id(id: &str) -> bool {
             .all(|(p, n)| p.len() == n && p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// A conversation transcript path from a hook input (not trusted): absolute, a `.jsonl` file.
+pub(crate) fn is_transcript_path(p: &str) -> bool {
+    let path = std::path::Path::new(p);
+    path.is_absolute() && path.extension().is_some_and(|e| e == "jsonl")
+}
+
 /// A random version-4 UUID (std only: two `RandomState` hashes of the time and a counter).
 fn new_session_id() -> String {
     use std::hash::{BuildHasher, Hasher};
@@ -624,6 +630,15 @@ impl AgentProvider for Claude {
         Some(&SCREEN)
     }
 
+    fn background_running(&self, transcript: &std::path::Path) -> Option<Vec<String>> {
+        if !is_transcript_path(&transcript.to_string_lossy()) {
+            return None;
+        }
+        std::fs::read_to_string(transcript)
+            .ok()
+            .map(|jsonl| background_running(&jsonl))
+    }
+
     fn hook_caps(&self) -> HookCaps {
         HookCaps {
             status: Support::Native,
@@ -683,6 +698,9 @@ impl AgentProvider for Claude {
             "SessionStart" => Some(HookEvent::SessionStart {
                 conversation: Some(s("session_id"))
                     .filter(|id| is_session_id(id))
+                    .map(str::to_owned),
+                transcript: Some(s("transcript_path"))
+                    .filter(|p| is_transcript_path(p))
                     .map(str::to_owned),
             }),
             "UserPromptSubmit" => Some(HookEvent::PromptSubmitted {

@@ -216,9 +216,10 @@ impl UserCtx {
                 }
                 match self.send_prompt(id, &core_handoff::request_prompt(&doc)) {
                     Ok(()) => {
-                        self.at_input.lock().unwrap().remove(id);
                         if tracked {
-                            self.set_activity(id, AgentActivity::Working);
+                            self.begin_turn(id);
+                        } else {
+                            self.at_input.lock().unwrap().remove(id);
                         }
                         if let Some(h) = self.handoffs.lock().unwrap().get_mut(id) {
                             h.phase = HandoffPhase::Writing;
