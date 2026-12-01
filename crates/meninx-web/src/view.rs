@@ -10,6 +10,10 @@ use crate::events::{ConsoleLevel, Favicon, RenderMode, ViewId, WebEvent, emit};
 use crate::gpu::{self, PendingResize};
 use crate::runtime::{self, LIVE_BROWSERS};
 
+/// cef-rs has no `CursorHandle` alias on macOS (`NSCursor*` is a plain `*mut u8` there).
+#[cfg(target_os = "macos")]
+type CursorHandle = *mut u8;
+
 /// `cef::Browser` is a ref-counted, thread-safe CEF object; the Rust wrapper is just not marked so.
 pub(crate) struct SendBrowser(pub Browser);
 // SAFETY: CEF browser objects are ref-counted with atomic counts and CefBrowser/CefBrowserHost
