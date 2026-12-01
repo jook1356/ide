@@ -4,7 +4,7 @@
 
 use std::sync::LazyLock;
 
-use iced::widget::{button, column, container, mouse_area, row, space, stack, svg, text};
+use iced::widget::{button, column, container, image, mouse_area, row, space, stack, svg, text};
 use iced::{
     Alignment, Border, Element, Fill, Length, Shadow, Task, Theme, Widget as _, color, mouse,
     window,
@@ -80,11 +80,26 @@ pub const APP_TITLE: &str = "Meninx";
 /// The title bar row's spacing and its title's horizontal padding ([`title_bar`]).
 const BAR_SPACING: f32 = 4.0;
 const TITLE_PAD: f32 = 12.0;
+/// The app icon left of the title (`assets/meninx-32.png`, drawn at 16 px so it stays sharp at
+/// 200 %), its left padding, and the title's left padding after it.
+const TITLE_ICON: f32 = 16.0;
+const TITLE_ICON_PAD: f32 = 10.0;
+const TITLE_PAD_AFTER_ICON: f32 = 4.0;
+static TITLE_ICON_PNG: LazyLock<image::Handle> =
+    LazyLock::new(|| image::Handle::from_bytes(&include_bytes!("../assets/meninx-32.png")[..]));
 
 /// Where [`title_bar`] puts its `lead` (the server menu button or tabs) for title `label`.
 pub fn lead_x(label: &str) -> f32 {
     let lights = if NATIVE_BUTTONS { TRAFFIC_LIGHTS_W } else { 0.0 };
-    lights + BAR_SPACING + 2.0 * TITLE_PAD + style::text_width(label, 12.0, style::ui()) + BAR_SPACING
+    lights
+        + BAR_SPACING
+        + TITLE_ICON_PAD
+        + TITLE_ICON
+        + BAR_SPACING
+        + TITLE_PAD_AFTER_ICON
+        + style::text_width(label, 12.0, style::ui())
+        + TITLE_PAD
+        + BAR_SPACING
 }
 
 /// `settings` without the OS title bar: Windows and Linux lose the frame (DWM's shadow and
@@ -257,7 +272,9 @@ pub fn title_bar<'a>(
         container(
             row![
                 space().width(if NATIVE_BUTTONS { TRAFFIC_LIGHTS_W } else { 0.0 }),
-                container(title).padding([0.0, TITLE_PAD]),
+                container(image(TITLE_ICON_PNG.clone()).width(TITLE_ICON).height(TITLE_ICON))
+                    .padding(iced::Padding::ZERO.left(TITLE_ICON_PAD)),
+                container(title).padding(iced::Padding::ZERO.left(TITLE_PAD_AFTER_ICON).right(TITLE_PAD)),
                 lead,
                 space().width(Fill),
                 actions,
