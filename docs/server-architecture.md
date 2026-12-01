@@ -182,6 +182,17 @@ Deviations and details fixed during implementation:
   or until idle (no connections, no running sessions) for `--idle-exit SECS` /
   `MENINX_SERVER_IDLE_EXIT_SECS` (default 600; 0 = never). Writes `<data>/meninx-server.pid`; logs to
   `<data>/logs/meninx-server.log` (`MENINX_SERVER_LOG` filter); audit to `<data>/audit.log` (JSON lines).
+- **Daemon start from outside the desktop** (`desktop.rs`): the daemon is shared by every client of
+  the user, so a daemon an SSH relay started used to run outside the desktop (Windows session 0:
+  a browser `gh auth login` opened never showed). When the relay is outside the desktop and the same
+  user is logged in there, it asks the desktop to start the daemon: Windows through explorer
+  (`ShellWindows` COM, only from session 0 and when the console session is this user's), Linux with
+  `systemd-run --user` when the user manager has `DISPLAY` / `WAYLAND_DISPLAY`, macOS with a
+  LaunchAgent (`launchctl bootstrap` / `kickstart` in `gui/<uid>`) when `SSH_CONNECTION` is set. The
+  relay's `MENINX_*` settings go along as `--env NAME=VALUE` (no secrets, no session / agent
+  variables). No daemon within 8 s, or any error: the relay starts it detached itself, as before.
+  `MENINX_DESKTOP_DAEMON=0` turns it off; off inside a Meninx session (`MENINX_SESSION_ID`) and with
+  `MENINX_TEST_TMP`. A daemon already running outside the desktop stays there until it exits.
 - **Wire types** are the protocol's own (`SessionInfo` with string paths, `Agent`), not `meninx-core`
   structs, so a Unix server can serve a Windows client.
 - **PTY size**: the most recent `term.resize` wins (no separate activity tracking).

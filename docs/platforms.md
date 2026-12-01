@@ -7,6 +7,7 @@ page lists what each piece does there and what is still open.
 |---|---|---|---|
 | Server ↔ app socket | named pipe | Unix socket | Unix socket |
 | Daemon start (detached) | `CREATE_NO_WINDOW` | own process group | own process group |
+| Daemon start from SSH into the desktop (`desktop.rs`) | explorer `ShellWindows` COM (from session 0) | LaunchAgent + `launchctl kickstart gui/<uid>` | `systemd-run --user` |
 | Shells (`uterm.shells`) | pwsh, powershell, cmd, Git Bash, WSL | `$SHELL`, `/etc/shells` | same |
 | Admin terminals (`uterm.open` `admin`) | gsudo, else Windows sudo in inline mode (`reg query ...\Sudo`) | not offered (`Elevation::Unsupported`) | same |
 | Ports (`uterm.ports`) | `listeners` + `sysinfo` | same | same |
@@ -62,6 +63,15 @@ Checked on this machine: `cargo check --target aarch64-apple-darwin` and
   winit maps it to the urgency hint on X11 and to `xdg_activation` on Wayland (some compositors
   ignore it). Check: unfocus the app, let an agent finish, and see whether the taskbar entry is
   marked.
+
+- [ ] **Daemon start from SSH into the desktop** (`meninx-server/src/desktop.rs`, Linux branch):
+  a relay without `DISPLAY` / `WAYLAND_DISPLAY` whose `systemctl --user show-environment` has one
+  starts the daemon with `systemd-run --user --collect` (else detached as before). Assumptions: the
+  desktop imported its display into the user manager (GNOME / KDE do; some window managers do not),
+  and a transient user service keeps the daemon's PTYs and agents alive. Check: log in on the desktop,
+  connect from another machine over SSH with no daemon running, open a terminal in Meninx and run
+  `xdg-open https://example.com`: the browser opens on the desktop; `systemctl --user status` shows
+  a `run-*.service`. Headless host: the daemon starts as before.
 
 - [ ] **Restart an incompatible server.** `old_server::kill_tree` ends the daemon's process
   group with `kill -TERM -<pid>` (assumes `spawn_daemon` made it a group leader). Check: run an
@@ -213,6 +223,17 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 - [ ] **Session menu "작업 폴더 열기".** `session_menu::open_folder` runs `open <folder>`.
   Assumption: `open` on a directory opens it in Finder. Check: right-click a session, open its folder.
 
+- [ ] **Daemon start from SSH into the desktop** (`meninx-server/src/desktop.rs`, macOS branch):
+  with `SSH_CONNECTION` set and a `gui/<uid>` launchd domain, the relay writes
+  `~/Library/LaunchAgents/dev.meninx.server.<hash>.plist` (the command line incl. `--env`; no
+  `RunAtLoad`), `launchctl bootstrap`s it and `kickstart`s it (else detached as before). Assumptions:
+  an SSH login of the same user may bootstrap / kickstart in its own `gui/<uid>` domain (Homebrew
+  reports "125: Domain does not support specified action" for `bootstrap` over SSH on some versions:
+  then the fallback runs; a plist already loaded at login can still be kickstarted). Plists of old
+  command lines stay in `~/Library/LaunchAgents`. Check: log in on the Mac, ssh in with no daemon
+  running, open a terminal in Meninx, run `open https://example.com` and `pbcopy`; `launchctl print
+  gui/$(id -u)/dev.meninx.server.<hash>` shows the job.
+
 ### 3. Shipping
 
 - [ ] **Signing and notarisation.** Sign the app, the framework and every helper (hardened
@@ -231,6 +252,9 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 Newest first; one line per change that touched another OS's code, so the Mac pass knows what to
 look at.
 
+- 2026-12-01: daemon start from SSH into the desktop (`desktop.rs`): Windows via explorer `ShellWindows`
+  (checked: session 0 relay -> daemon in session 1); Linux `systemd-run --user`, macOS LaunchAgent +
+  `launchctl kickstart`: unbuilt and unrun there.
 - 2026-11-30: account usage (`docs/usage.md`): Claude's login read from `.credentials.json`; on macOS
   reported as unavailable (keychain, unread). Unbuilt on macOS / Linux.
 - 2026-11-30: ssh asks through the app (`askpass.rs`: `SSH_ASKPASS`, `DISPLAY=:0` when unset off Windows);

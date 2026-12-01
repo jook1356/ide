@@ -13,6 +13,7 @@ pub mod bridge;
 mod conn;
 pub mod daemon;
 pub mod def;
+pub mod desktop;
 pub mod fsops;
 pub mod git;
 pub mod git_actions;
