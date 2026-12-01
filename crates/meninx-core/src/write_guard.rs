@@ -8,7 +8,9 @@
 //! shells and PowerShell, also inside `bash -c` / `powershell -Command` / `cmd /c`. It cannot
 //! be complete (variables, scripts, programs that write files themselves): it is a guard
 //! against the common cases, not a sandbox. [`needs`] then checks each write against a
-//! [`Scope`].
+//! [`Scope`]. Each write has an action ([`Write::action`]: `file`, `git push`, `git worktree`,
+//! ...): an approval covers a folder for one action, so allowing `git push` there does not
+//! allow another kind of write.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -29,6 +31,20 @@ pub enum Write {
         /// argument that is a branch only if such a local branch exists (`git checkout x`).
         branches: Vec<(String, bool)>,
     },
+}
+
+/// The action of a file write ([`Write::action`]).
+pub const ACTION_FILE: &str = "file";
+
+impl Write {
+    /// What kind of write it is, the key an approval is kept under with the folder:
+    /// [`ACTION_FILE`] for files, `git <subcommand>` for git.
+    pub fn action(&self) -> String {
+        match self {
+            Write::Path(_) => ACTION_FILE.to_owned(),
+            Write::Git { command, .. } => command.split_whitespace().take(2).collect::<Vec<_>>().join(" "),
+        }
+    }
 }
 
 /// Where a session may write without asking.
@@ -57,6 +73,8 @@ pub struct ScopeRepo {
 pub struct Need {
     /// The folder to approve (a repository's top level, else the nearest existing folder).
     pub folder: PathBuf,
+    /// The kind of write ([`Write::action`]); approved per folder and action.
+    pub action: String,
     /// What is written, in a line.
     pub what: String,
 }
@@ -642,17 +660,20 @@ pub fn folder_of(p: &Path) -> PathBuf {
         .unwrap_or_else(|| p.parent().map_or_else(|| p.to_path_buf(), Path::to_path_buf))
 }
 
-/// The writes that leave `scope`, one per folder (in order of appearance).
+/// The writes that leave `scope`, one per folder and action (in order of appearance).
 pub fn needs(scope: &Scope, writes: &[Write]) -> Vec<Need> {
     let mut out: Vec<Need> = Vec::new();
-    let mut push = |folder: PathBuf, what: String| {
-        if let Some(n) = out.iter_mut().find(|n| crate::repo::same_path(&n.folder, &folder)) {
+    let mut push = |folder: PathBuf, action: String, what: String| {
+        if let Some(n) = out
+            .iter_mut()
+            .find(|n| n.action == action && crate::repo::same_path(&n.folder, &folder))
+        {
             if !n.what.contains(&what) {
                 n.what.push('\n');
                 n.what.push_str(&what);
             }
         } else {
-            out.push(Need { folder, what });
+            out.push(Need { folder, action, what });
         }
     };
     let free = |p: &Path| scope.free.iter().any(|f| covers(f, p));
@@ -660,7 +681,7 @@ pub fn needs(scope: &Scope, writes: &[Write]) -> Vec<Need> {
         match w {
             Write::Path(p) => {
                 if !free(p) {
-                    push(folder_of(p), p.display().to_string().replace('\\', "/"));
+                    push(folder_of(p), w.action(), p.display().to_string().replace('\\', "/"));
                 }
             }
             Write::Git { dir, command, branches } => {
@@ -669,13 +690,13 @@ pub fn needs(scope: &Scope, writes: &[Write]) -> Vec<Need> {
                 match repo {
                     Some(r) => {
                         if let Some(b) = other_branch(r, branches) {
-                            push(r.repo_path.clone(), format!("{command}  (branch {b})"));
+                            push(r.repo_path.clone(), w.action(), format!("{command}  (branch {b})"));
                         }
                     }
                     // A repository inside the session folder that is none of its worktrees
                     // (made by the agent): free.
                     None if free(&top) => {}
-                    None => push(top, command.clone()),
+                    None => push(top, w.action(), command.clone()),
                 }
             }
         }
@@ -860,10 +881,16 @@ mod tests {
         // `git checkout main` only counts because a local main exists.
         assert_eq!(run("git checkout main", &wt).len(), 1);
         assert!(run("git checkout src/lib.rs", &wt).is_empty());
-        // The original checkout itself: asked, once per folder.
-        let n = run("git merge meninx/s1 && git commit -m x && echo > README.md", &orig);
-        assert_eq!(n.len(), 1, "{n:?}");
-        assert!(same(&n[0].folder, &orig));
+        // The original checkout itself: asked once per folder and action.
+        let n = run("git merge meninx/s1 && git commit -m x && git commit -m y && echo > README.md", &orig);
+        let actions: Vec<&str> = n.iter().map(|n| n.action.as_str()).collect();
+        assert_eq!(actions, ["git merge", "git commit", "file"], "{n:?}");
+        assert!(n.iter().all(|n| same(&n.folder, &orig)));
+        // A new worktree on another branch is its own action: allowing `git push` does not
+        // cover it.
+        let n = run("git push origin HEAD:main && git worktree add -b x ../x origin/main", &wt);
+        let actions: Vec<&str> = n.iter().map(|n| n.action.as_str()).collect();
+        assert_eq!(actions, ["git push", "git worktree"], "{n:?}");
         // A plain folder outside: that folder.
         let n = run(&format!("echo hi > {}/new/a.txt", other.display().to_string().replace('\\', "/")), &ws);
         assert!(same(&n[0].folder, &other), "{n:?}");

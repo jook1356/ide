@@ -98,7 +98,10 @@ repositories / worktrees and the panels around it. The `meninx-bridge` MCP serve
 Meninx. Use its tools (names start with `meninx_`) instead of guessing about this session or \
 Meninx: `meninx_session` describes this session (folder, repositories, branches, base branches); \
 `meninx_show_message` shows a short note to the user in Meninx. Child sessions \
-(`meninx_create_child_session`) take parallel work; talk to related sessions with \
+(`meninx_create_child_session`) take parallel work and any work that needs its own checkout \
+(another branch or base, a second pull request, a clean checkout to verify on): never create \
+extra worktrees, clones or copies of a repository yourself (`git worktree add`, ...): Meninx \
+does not track them. Talk to related sessions with \
 `meninx_send_to_session`. To show the user something richer than text (a board, a form, a \
 chart, a small tool), build a widget: call `meninx_widget` with action `guide` first. To show \
 the user a page, a Markdown document, an image or a site, use `meninx_preview` (action `guide` \

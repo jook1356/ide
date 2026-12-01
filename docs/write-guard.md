@@ -1,7 +1,8 @@
 # Write guard
 
 Status: implemented. An agent writes freely only inside its own session; writing anywhere else
-needs the user's approval, per folder, through Meninx's approval system (`docs/approvals.md`).
+needs the user's approval, per folder and kind of write, through Meninx's approval system
+(`docs/approvals.md`).
 Code: `meninx-core/src/write_guard.rs` (what a tool call writes, what leaves the session),
 `meninx-server/src/service/write_guard.rs` (scope, asking), hooks in `meninx-agents` (Claude, Codex).
 
@@ -36,10 +37,25 @@ the user.
 Git reads are never asked for (`status`, `log`, `diff`, `show`, `fetch`, `branch` listing,
 `worktree list`, `config <key>`, ...).
 
-One grant covers a folder and everything below it, so allowing the repository once also covers
-"push to main" from the worktree. Answers are the approval system's: 거절, 이번만, 이 세션
-동안, 항상 (`approvals.json`); Settings -> 권한 lists folder grants as `폴더에 쓰기` with the
-folder as target.
+## Kinds of write
+
+Every write has an action (`write_guard::Write::action`): `file` for file edits and file
+commands, `git <subcommand>` for git (`git push`, `git merge`, `git worktree`, `git branch`, ...).
+A grant covers one action in a folder and everything below it: allowing `git push` on the
+repository also covers "push to main" from the worktree, but not `git worktree add`, `git branch
+-D` or file edits there; each new kind is asked once. One question per folder and action.
+
+Why: a grant used to cover every write in the folder, so a session allowed to push could then
+create worktrees and branches of the repository that Meninx does not track (its changes, branch
+badge, merge and cleanup only know the session's own worktrees), without another question.
+The standing instructions (workspace `CLAUDE.md`, bridge instructions) tell agents never to
+create extra worktrees, clones or copies and to use a child session
+(`meninx_create_child_session`) for work that needs its own checkout or branch; a refusal says
+the same. Folder grants kept before actions existed (no `action` in `approvals.json`) allow
+nothing and are asked again.
+
+Answers are the approval system's: 거절, 이번만, 이 세션 동안, 항상 (`approvals.json`);
+Settings -> 권한 lists folder grants as `폴더에 쓰기` with `<folder> · <action>` as target.
 
 ## How
 
