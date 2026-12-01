@@ -30,6 +30,7 @@
 
 mod caption;
 pub mod cdp;
+mod context;
 mod devtools;
 mod events;
 mod gpu;
@@ -46,6 +47,7 @@ mod view;
 mod widget;
 
 pub use caption::enable_snap_layout;
+pub use context::{BrowserContext, Proxy};
 pub use devtools::{Awake, ConsoleEntry, DevTools};
 pub use events::{ConsoleLevel, Favicon, RenderMode, ViewId, WebEvent, WebViewEvent, events};
 pub use owner::{set_window_owner, window_owner};

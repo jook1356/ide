@@ -166,6 +166,14 @@ pub(crate) struct RuntimeOptions {
 
 pub(crate) static OPTIONS: std::sync::OnceLock<RuntimeOptions> = std::sync::OnceLock::new();
 
+/// CEF's `root_cache_path` (`<data>/cef`); request contexts keep their caches below it.
+static CACHE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The root cache folder, once [`initialize`] ran.
+pub(crate) fn cache_root() -> Option<PathBuf> {
+    CACHE_ROOT.get().cloned()
+}
+
 /// The initialised CEF runtime (a cheap, clonable handle). Create views with
 /// [`crate::WebView::new`]; call [`WebRuntime::shutdown`] after the iced event loop returned
 /// (it also runs when the last handle is dropped).
@@ -191,8 +199,14 @@ pub fn initialize(settings: RuntimeSettings) -> Result<WebRuntime> {
     if INITIALIZED.swap(true, Ordering::SeqCst) {
         bail!("meninx_web::initialize called twice");
     }
+    // One separator spelling: CEF compares request contexts' cache paths with this root as
+    // strings ("not a child of the root_cache_path" for `C:/x\cef` vs `C:\x\cef\server-1`).
+    #[cfg(windows)]
+    let root = PathBuf::from(settings.data_dir.to_string_lossy().replace('/', "\\")).join("cef");
+    #[cfg(not(windows))]
     let root = settings.data_dir.join("cef");
     let cache = root.join("default");
+    let _ = CACHE_ROOT.set(root.clone());
     std::fs::create_dir_all(&cache).with_context(|| format!("creating {}", cache.display()))?;
     let path_str = |p: &std::path::Path| CefString::from(p.to_string_lossy().as_ref());
 

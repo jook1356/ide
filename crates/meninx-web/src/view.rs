@@ -111,6 +111,8 @@ pub(crate) struct InputState {
 
 pub(crate) struct ViewShared {
     pub id: ViewId,
+    /// The request context the browser is created in (`None`: the global one).
+    pub context: Option<crate::BrowserContext>,
     pub browser: Mutex<Option<SendBrowser>>,
     /// Page background: CEF's `background_color` and the fill where no frame pixels are yet
     /// (while a resize is in flight).
@@ -239,7 +241,7 @@ impl ViewShared {
             Some(&url.into()),
             Some(&browser_settings),
             None,
-            None,
+            self.context.as_ref().map(|c| c.raw()).as_mut(),
         );
         created == 1
     }
@@ -790,6 +792,9 @@ pub struct ViewOptions {
     /// Page background (opaque): what CEF paints before/behind the page, and the fill for the
     /// part of the widget a frame does not cover yet while a resize is in flight. Default white.
     pub background: Color,
+    /// Request context of its own (cookies, cache, proxy; `docs/remote-browser.md`). `None`:
+    /// CEF's global context.
+    pub context: Option<crate::BrowserContext>,
 }
 
 impl Default for ViewOptions {
@@ -799,6 +804,7 @@ impl Default for ViewOptions {
             scale_factor: 1.0,
             caret_probe: true,
             background: Color::WHITE,
+            context: None,
         }
     }
 }
@@ -893,6 +899,7 @@ impl WebView {
             last_bounds: Mutex::new(None),
             counters: Counters::default(),
             cdp: Default::default(),
+            context: options.context.clone(),
         });
         if !shared.create_browser(url) {
             anyhow::bail!("browser_host_create_browser failed");
