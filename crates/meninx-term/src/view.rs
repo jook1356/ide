@@ -63,6 +63,10 @@ pub enum ViewEvent {
 struct Metrics {
     cw: f32,
     ch: f32,
+    /// The font has a bold face ([`crate::config::has_bold_face`]). Without one, bold is the
+    /// regular face drawn twice, a little apart: cosmic-text would otherwise take another
+    /// family's bold.
+    bold_face: bool,
 }
 
 /// Smallest scale a grid larger than the widget is drawn at (text stays readable); a grid that
@@ -302,7 +306,11 @@ impl<'a, Message> TerminalView<'a, Message> {
             hint_factor: key.hint,
         });
         let b = p.min_bounds();
-        Metrics { cw: b.width / 40.0, ch: key.line_height.max(b.height.round()) }
+        Metrics {
+            cw: b.width / 40.0,
+            ch: key.line_height.max(b.height.round()),
+            bold_face: crate::config::has_bold_face(&key.family),
+        }
     }
 
     /// How the model's grid fits `bounds` ([`Fit`]).
@@ -898,25 +906,29 @@ impl<Message> TerminalView<'_, Message> {
         let sel = content.selection;
         let cursor = content.cursor;
 
+        // Synthetic bold for a family without a bold face: the regular glyphs again, this far
+        // to the right (about one pixel at the default size, at least one physical pixel).
+        let fake_bold = (cfg.font_size / 14.0).max(1.0 / scale);
         let draw_text = |renderer: &mut Renderer, s: String, col: usize, row: usize, cols: usize, fg: Color, bold: bool, italic: bool, advanced: bool| {
-            renderer.fill_text(
-                text::Text {
-                    content: s,
-                    bounds: Size::new(m.cw * (cols as f32 + 1.0), m.ch),
-                    size: Pixels(cfg.font_size),
-                    line_height: text::LineHeight::Absolute(Pixels(m.ch)),
-                    font: font_of(bold, italic),
-                    align_x: text::Alignment::Left,
-                    align_y: alignment::Vertical::Top,
-                    shaping: if advanced { text::Shaping::Advanced } else { text::Shaping::Basic },
-                    wrapping: text::Wrapping::None,
-                    ellipsis: text::Ellipsis::None,
-                    hint_factor: hint,
-                },
-                Point::new(ox + col as f32 * m.cw, oy + row as f32 * m.ch),
-                fg,
-                clip,
-            );
+            let fake = bold && !m.bold_face;
+            let t = text::Text {
+                content: s,
+                bounds: Size::new(m.cw * (cols as f32 + 1.0), m.ch),
+                size: Pixels(cfg.font_size),
+                line_height: text::LineHeight::Absolute(Pixels(m.ch)),
+                font: font_of(bold && !fake, italic),
+                align_x: text::Alignment::Left,
+                align_y: alignment::Vertical::Top,
+                shaping: if advanced { text::Shaping::Advanced } else { text::Shaping::Basic },
+                wrapping: text::Wrapping::None,
+                ellipsis: text::Ellipsis::None,
+                hint_factor: hint,
+            };
+            let at = Point::new(ox + col as f32 * m.cw, oy + row as f32 * m.ch);
+            if fake {
+                renderer.fill_text(t.clone(), Point::new(at.x + fake_bold, at.y), fg, clip);
+            }
+            renderer.fill_text(t, at, fg, clip);
         };
         let flush = |renderer: &mut Renderer, run: &mut Option<Run>, row: usize| {
             if let Some(r) = run.take() {

@@ -2741,6 +2741,7 @@ dependencies = [
  "meninx-proto",
  "png",
  "portable-pty",
+ "skrifa 0.44.0",
  "tracing",
  "unicode-width",
 ]
