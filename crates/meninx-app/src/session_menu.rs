@@ -144,6 +144,14 @@ impl App {
             .is_some_and(|t| t != sid && self.can_attach(t));
         items.push(entry(tr::attach_to_input(), attach.then(|| act(SessionAct::Attach)).flatten(), false));
         items.push(rule());
+        // Stop and start the process again (an agent resumes its conversation): a screen that
+        // went wrong comes back drawn afresh.
+        items.push(entry(
+            tr::session_restart(),
+            online.then(|| Message::SessionMenuThen(Box::new(Message::Restart(sid.to_owned())))),
+            false,
+        ));
+        items.push(rule());
         // An archived session cannot be pinned (Desk's `canPin`).
         if !s.archived {
             items.push(entry(

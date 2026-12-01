@@ -778,6 +778,7 @@ usage-updated = 갱신: { $when }
 usage-refresh = 새로고침
 usage-all-accounts = 전체 계정
 usage-default-login = { $provider } (기본)
+session-restart = 세션 재시작
 session-pin = 고정
 session-unpin = 고정 해제
 session-archive = 보관함으로 이동

@@ -866,6 +866,7 @@ usage-updated = Updated { $when }
 usage-refresh = Refresh
 usage-all-accounts = All accounts
 usage-default-login = { $provider } (default)
+session-restart = Restart session
 session-pin = Pin
 session-unpin = Unpin
 session-archive = Move to archive
