@@ -1,0 +1,2 @@
+# Shell scripts run on Linux / macOS (scripts/meninx-update.sh): never with CRLF.
+*.sh text eol=lf

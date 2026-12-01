@@ -22,11 +22,15 @@ page lists what each piece does there and what is still open.
 | Web key codes (`native_key_code`) | scan code (`MapVirtualKeyW`) | `kVK_*` from the physical key | X11 keycode (evdev + 8) |
 | Shortcuts in web views | Ctrl | Ctrl or Cmd | Ctrl |
 | Windowing (iced features) | — | — | X11 + Wayland (`wayland-dlopen`) |
+| Self-update script (`self_update.rs`) | `scripts/meninx-update.ps1` | `scripts/meninx-update.sh` (`/bin/sh`, own process group) | same as macOS |
+| Packaging (`cargo package-app`, `crates/xtask/src/package.rs`) | folder next to `libcef.dll` | refused: needs an app bundle | folder; `libcef.so` found through the `$ORIGIN` rpath (`meninx-app/build.rs`) |
+| Data dir (`ProjectDirs::from("dev", "meninx", "meninx")`) | `%APPDATA%\meninx\meninx\data` | `~/Library/Application Support/dev.meninx.meninx` | `$XDG_DATA_HOME/meninx` (`~/.local/share/meninx`) |
 
 Checked on this machine: `cargo check --target aarch64-apple-darwin` and
 `--target x86_64-unknown-linux-gnu` for `meninx-proto`, `meninx-core`, `meninx-agents`, `meninx-i18n`,
-`meninx-term`, `meninx-views`, `meninx-client`. `meninx-server` (`ring`, a C build) and `meninx-web` / `meninx-app`
-(the CEF wrapper, CMake + CEF binaries of the target) need that OS's toolchain.
+`meninx-term`, `meninx-views`, `meninx-client`, `xtask` (2026-12-01, with `--all-targets` for `meninx-core` and `xtask`). `meninx-server` (`ring`, a C build) and `meninx-web` / `meninx-app`
+(the CEF wrapper, CMake + CEF binaries of the target) need that OS's toolchain: the CI workflow
+`.github/workflows/unix-check.yml` builds them on macOS and Linux runners (see "CI" below).
 
 ## Linux: to do
 
@@ -43,7 +47,20 @@ Checked on this machine: `cargo check --target aarch64-apple-darwin` and
 - [ ] **CEF.** Should work with `multi_threaded_message_loop` and `libcef.so` next to the
   executable (`CEF_PATH` of the Linux build); never run. The dmabuf import needs the Vulkan device
   feature `VULKAN_EXTERNAL_MEMORY_DMA_BUF`; without it a view falls back to software frames.
-- [ ] **Packaging.** The binaries with `libcef.so` and its resources in one folder.
+- [ ] **Packaging** (`cargo package-app [--tar] [--no-build] [--out <dir>]`, `crates/xtask/src/package.rs`).
+  `cargo app`, then `meninx`, `meninx-server`, CEF's runtime files (`lib*.so*`, `*.pak`, `icudtl.dat`,
+  `*.bin`, `vk_swiftshader_icd.json`, `locales/`, `CREDITS.html`; not `chrome-sandbox`: no sandbox)
+  and `remote/` into `<target>/package/meninx-linux-<arch>/`, plus `.tar.gz` with `--tar` (`tar` on
+  `PATH`). CEF's files come from `CEF_PATH` or the copy cef-dll-sys downloaded under
+  `<target>/<profile>/build/` (it has an `archive.json`). Checked on Windows only (2026-12-01:
+  folder + tar.gz of the release build; the packaged `meninx.exe` started without CEF on `PATH`).
+  Assumption: the Linux CEF download has the same file names, and the binary finds `libcef.so`
+  through its `$ORIGIN` rpath (next item). Check: `cargo package-app --tar`, unpack on another
+  Linux machine (no `CEF_PATH`, no Rust), start `./meninx`.
+- [ ] **`$ORIGIN` rpath** (`meninx-app/build.rs`: `-Wl,-rpath,$ORIGIN` for the `meninx` binary on
+  Linux). Assumption: the linker gets `$ORIGIN` unexpanded (cargo passes link args without a
+  shell) and `ld.so` then looks next to the binary. Check: `readelf -d target/release/meninx | grep
+  -i path` shows `$ORIGIN`; `ldd ./meninx` in a packaged folder resolves `libcef.so` there.
 - [ ] **Terminal font.** `meninx-term` defaults to `Consolas` (`config.rs`); pick a Linux default
   (`DejaVu Sans Mono` / `monospace`).
 - [ ] **Session menu "작업 폴더 열기".** `session_menu::open_folder` runs `xdg-open <folder>`.
@@ -55,9 +72,17 @@ Checked on this machine: `cargo check --target aarch64-apple-darwin` and
 - [ ] **Preview scheme (`meninx-preview://`, `previews_ui.rs`).** Same as the widget scheme: one more
   name in the same `register_custom_schemes` list. Check: `MENINX_APP_SCRIPT_ONLY=preview` passes
   (`docs/previews.md`).
-- [ ] **Self-update (빌드 후 재시작).** Windows only (`self_update::available` is false elsewhere;
-  `scripts/meninx-update.ps1`). Assumption: a shell script doing the same steps works on Linux / macOS
-  (a running binary can be replaced there directly). Check: port the script, show the footer button.
+- [ ] **Self-update (빌드 후 재시작)** (`self_update.rs`, `scripts/meninx-update.sh`,
+  `docs/self-update.md`). The `.ps1`'s steps in POSIX sh, started with `/bin/sh` in its own process
+  group; the footer shows the hammer when the app runs from `<target>/release` of a checkout.
+  Run on Linux: `scripts/meninx-update-test.sh` (fake repository, build and app: update + restart,
+  rollback, failed build, closed before restart, origin ahead, leftovers) passed in WSL Ubuntu
+  26.04 with dash and with `bash --posix` (2026-12-01). Not run: the app side (footer, spawn,
+  `confirm_started`) and a real `cargo app` build. Assumptions: `$SHELL -lc` gives the `PATH` /
+  `CEF_PATH` / `WGPU_BACKEND` of a fresh login (Bourne-style shells only; fish is skipped, then
+  `~/.cargo/bin` is added); `ps -o stat= -p` tells a zombie apart (busybox `ps` falls back to
+  `kill -0`). Check: release build from a checkout, footer hammer, update, restart; break the
+  build once (`failed`) and make the new app crash once (`rolledBack`).
 - [ ] **Taskbar attention for agent notices** (`notice_view.rs` `attention`):
   `window::request_user_attention(.., Informational)` while the window is not focused. Assumption:
   winit maps it to the urgency hint on X11 and to `xdg_activation` on Wayland (some compositors
@@ -222,6 +247,15 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
   `item_menu::reveal_in_file_manager` (`open -R`). Check the label and that Finder selects the entry.
 - [ ] **Session menu "작업 폴더 열기".** `session_menu::open_folder` runs `open <folder>`.
   Assumption: `open` on a directory opens it in Finder. Check: right-click a session, open its folder.
+- [ ] **Self-update (빌드 후 재시작)** (`self_update.rs`, `scripts/meninx-update.sh`): enabled on
+  macOS with the same script as Linux (see there). Assumptions: macOS' `/bin/sh` (bash in POSIX
+  mode) runs it like `bash --posix` did in WSL; BSD `sed` / `date` / `ps` / `mktemp` / `sleep 0.5`
+  behave as used (no `sed -i`, no `\t` in `sed`, `date +%s`). The footer only shows when the app
+  runs as `<target>/release/meninx`; once the app runs from a bundle (`meninx.app/Contents/MacOS/`,
+  "App bundle layout") `app_dir()` no longer matches and the button hides: the bundle step then
+  needs a `-BuildCommand` that builds the bundle and an `-AppDir` / `-AppExe` that swap the whole
+  `meninx.app`. Check: `sh scripts/meninx-update-test.sh` on a Mac (CI runs it), then a real
+  update.
 
 - [ ] **Daemon start from SSH into the desktop** (`meninx-server/src/desktop.rs`, macOS branch):
   with `SSH_CONNECTION` set and a `gui/<uid>` launchd domain, the relay writes
@@ -238,14 +272,32 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 
 - [ ] **Signing and notarisation.** Sign the app, the framework and every helper (hardened
   runtime; the renderer helper needs CEF's JIT entitlements), notarise, staple. Without it
-  Gatekeeper blocks a downloaded build.
+  Gatekeeper blocks a downloaded build. `scripts/macos-sign.sh` is an unrun skeleton of these
+  steps (inside-out `codesign`, `notarytool`, `stapler`) for a bundle laid out as in "App bundle
+  layout"; it needs a Developer ID certificate and a notarytool keychain profile.
 - [ ] **Architectures.** A universal binary or two builds (`aarch64-apple-darwin`,
   `x86_64-apple-darwin`); CEF ships per-architecture frameworks.
 - [ ] **Data dir.** `directories::ProjectDirs::from("dev", "meninx", "meninx")` →
-  `~/Library/Application Support/dev.meninx.meninx`: check that `ui.json`, the CEF profile and the
-  daemon files land there.
-- [ ] **CI.** A macOS runner doing `cargo check -p meninx-server -p meninx-app` would catch compile
-  errors in `cfg(target_os = "macos")` code that the Windows machine cannot build.
+  `~/Library/Application Support/dev.meninx.meninx`. Checked in code (2026-12-01): the app's
+  `main.rs` `data_dir` (`ui.json`, `servers/<id>/ui.json`, the CEF profile `web/cef/` with
+  `cef.log`, `self-update/`, `connections/`) and the server's `meninx_core::Paths::from_env`
+  (`meninx-server.pid`, `meninx-server.sock`, `logs/`, sessions, accounts) use the same names; the
+  app reaches the daemon only through `meninx-server --stdio` (which resolves the same dir) and
+  reads `<data>/meninx-server.pid` for 서버 재시작. No straggler found. Outside it on purpose:
+  `~/.meninx` (installed server pointer and copies, `install.rs`, the same on every OS) and the
+  agents' own config dirs. Test: `meninx-core` `paths::tests::platform_root_per_os` (runs in CI on
+  macOS). Assumption: CEF writes nothing else outside `root_cache_path` (no crash reporter is
+  configured, so no `~/Library/Application Support/CEF`). Check on a Mac: start the app, then
+  `ls ~/Library/Application\ Support/dev.meninx.meninx` and that `~/Library/Application Support/CEF`
+  and `~/Library/Caches` have no new Meninx / CEF folder.
+- [ ] **CI** (`.github/workflows/unix-check.yml`): `ubuntu-latest` and `macos-latest` runners run
+  `cargo check -p meninx-server -p meninx-app --all-targets`, `cargo clippy --workspace --all-targets
+  -- -D warnings` (not blocking until green once: `continue-on-error`), `cargo test -p meninx-core
+  paths` and `-p xtask`, and `scripts/meninx-update-test.sh`. CEF comes from cef-dll-sys' own
+  download into `CEF_PATH` (cached). Never run yet (written 2026-12-01; nothing pushed to GitHub
+  from here). Assumptions: the macOS runner has CMake for the CEF wrapper; the Linux runner needs
+  no system libraries beyond the installed `pkg-config`, `libwayland-dev`, `libxkbcommon-dev`.
+  Check: the first run on a pull request; fix what it finds, then make clippy blocking.
 
 ## Log
 
@@ -255,6 +307,15 @@ look at.
 - 2026-12-01: daemon start from SSH into the desktop (`desktop.rs`): Windows via explorer `ShellWindows`
   (checked: session 0 relay -> daemon in session 1); Linux `systemd-run --user`, macOS LaunchAgent +
   `launchctl kickstart`: unbuilt and unrun there.
+- 2026-12-01: self-update on Linux / macOS (`self_update.rs` `available` / `spawn_script` with
+  `/bin/sh`; `scripts/meninx-update.sh`, scenario test `scripts/meninx-update-test.sh` passed in WSL
+  Ubuntu); app side unrun off Windows. Logs `self-update started` with the script and app folder.
+- 2026-12-01: `cargo package-app` (`crates/xtask/src/package.rs`): app + server + CEF runtime in one
+  folder, `--tar`; Linux binary gets an `$ORIGIN` rpath (`meninx-app/build.rs`). Checked on Windows
+  only; refused on macOS (bundle).
+- 2026-12-01: CI workflow `unix-check.yml` (macOS + Linux check / clippy / a few tests); never run.
+- 2026-12-01: data dir checked in code (one `ProjectDirs` for app, CEF profile, daemon); test
+  `platform_root_per_os`. `scripts/macos-sign.sh` skeleton (unrun).
 - 2026-11-30: account usage (`docs/usage.md`): Claude's login read from `.credentials.json`; on macOS
   reported as unavailable (keychain, unread). Unbuilt on macOS / Linux.
 - 2026-11-30: ssh asks through the app (`askpass.rs`: `SSH_ASKPASS`, `DISPLAY=:0` when unset off Windows);

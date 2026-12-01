@@ -1,0 +1,66 @@
+# Compile the macOS / Linux code paths the Windows machine cannot build (docs/platforms.md "CI").
+# Nothing here runs the app: `cargo check` + clippy for the app and the server, the OS-neutral
+# tests that matter for packaging / data dirs, and the self-update script's scenario test.
+#
+# CEF: cef-dll-sys downloads the CEF build of the target into CEF_PATH/<version>/<os_arch> when
+# CEF_PATH holds no CEF; that folder is cached between runs.
+name: unix-check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: unix-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: always
+      CEF_PATH: ${{ github.workspace }}/../cef
+      MENINX_TEST_TMP: ${{ github.workspace }}/../test-tmp
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: CEF download cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/../cef
+          key: cef-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cef-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: cargo check (app + server)
+        run: cargo check -p meninx-server -p meninx-app --all-targets
+
+      # Never run before this workflow existed: macOS / Linux code may carry warnings nobody saw.
+      # Not blocking until it is green once (then drop continue-on-error).
+      - name: cargo clippy (workspace)
+        continue-on-error: true
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests (data dir, packaging)
+        run: |
+          mkdir -p "$MENINX_TEST_TMP"
+          cargo test -p meninx-core paths
+          cargo test -p xtask
+
+      - name: Self-update script scenarios
+        run: sh scripts/meninx-update-test.sh
