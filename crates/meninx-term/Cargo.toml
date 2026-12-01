@@ -10,6 +10,8 @@ alacritty_terminal.workspace = true
 meninx-proto.workspace = true
 unicode-width.workspace = true
 tracing.workspace = true
+# Bold face check (a variable font's `wght` axis): same version as iced's cosmic-text.
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 # examples/term.rs: in-app screenshots for the test scripts

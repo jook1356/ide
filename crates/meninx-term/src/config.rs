@@ -92,6 +92,38 @@ pub fn font_family(name: &str) -> iced::font::Family {
     }
 }
 
+/// Whether the configured family can draw bold itself: a face of weight 600+ or a variable `wght`
+/// axis reaching 700 (cosmic-text takes bold only from such faces and otherwise falls back to
+/// another family's bold). Also true for the generic `monospace` family and for a family that is
+/// not installed, where cosmic-text's own fallback applies anyway.
+pub fn has_bold_face(name: &str) -> bool {
+    use skrifa::MetadataProvider;
+    let iced::font::Family::Name(name) = font_family(name) else { return true };
+    let mut fs = iced::advanced::graphics::text::font_system()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    let db = fs.raw().db();
+    let mut found = false;
+    for face in db.faces() {
+        if !face.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        found = true;
+        if face.weight.0 >= 600 {
+            return true;
+        }
+        let variable = db.with_face_data(face.id, |data, index| {
+            let font = skrifa::FontRef::from_index(data, index).ok()?;
+            let axis = font.axes().get_by_tag(skrifa::Tag::new(b"wght"))?;
+            Some(axis.max_value() >= 700.0)
+        });
+        if variable == Some(Some(true)) {
+            return true;
+        }
+    }
+    !found
+}
+
 /// Settings shared by [`TermSession`](crate::TermSession) and [`TerminalView`](crate::TerminalView).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TermConfig {
@@ -140,5 +172,17 @@ mod tests {
         assert_eq!(TermConfig::default().font_family, expected);
         assert_eq!(font_family(" Monospace "), iced::font::Family::Monospace);
         assert_eq!(font_family("Menlo"), iced::font::Family::name("Menlo"));
+    }
+
+    /// Consolas ships a bold face, BatangChe (in batang.ttc) only a regular one; Cascadia Mono is
+    /// a variable font when installed that way.
+    #[cfg(windows)]
+    #[test]
+    fn bold_faces_on_windows() {
+        assert!(has_bold_face("Consolas"));
+        assert!(has_bold_face("monospace"));
+        assert!(has_bold_face("No Such Font 123"));
+        assert!(!has_bold_face("BatangChe"));
+        assert!(has_bold_face("Cascadia Mono"));
     }
 }
