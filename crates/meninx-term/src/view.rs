@@ -214,7 +214,7 @@ impl<'a, Message> TerminalView<'a, Message> {
 
     fn font(&self, bold: bool, italic: bool) -> Font {
         Font {
-            family: iced::font::Family::name(&self.config.font_family),
+            family: crate::config::font_family(&self.config.font_family),
             weight: if bold { iced::font::Weight::Bold } else { iced::font::Weight::Normal },
             style: if italic { iced::font::Style::Italic } else { iced::font::Style::Normal },
             ..Font::DEFAULT

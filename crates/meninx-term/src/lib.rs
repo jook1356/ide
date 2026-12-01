@@ -19,7 +19,7 @@ mod model;
 mod mouse;
 mod view;
 
-pub use config::{Palette, TermConfig};
+pub use config::{DEFAULT_FONT_FAMILY, Palette, TermConfig, font_family};
 pub use keys::key_bytes;
 pub use model::{Counters, Diagnostics, EventProxy, GridSize, Injected, ModelId, TermEvent, TermEventKind, TermModel};
 pub use view::{TerminalView, ViewEvent, terminal_view};

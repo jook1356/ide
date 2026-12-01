@@ -43,8 +43,11 @@ Checked on this machine: `cargo check --target aarch64-apple-darwin` and
   executable (`CEF_PATH` of the Linux build); never run. The dmabuf import needs the Vulkan device
   feature `VULKAN_EXTERNAL_MEMORY_DMA_BUF`; without it a view falls back to software frames.
 - [ ] **Packaging.** The binaries with `libcef.so` and its resources in one folder.
-- [ ] **Terminal font.** `meninx-term` defaults to `Consolas` (`config.rs`); pick a Linux default
-  (`DejaVu Sans Mono` / `monospace`).
+- [ ] **Terminal font** (`meninx-term/src/config.rs` `DEFAULT_FONT_FAMILY`): `DejaVu Sans Mono`; the
+  name `monospace` in Settings → fonts means fontconfig's generic monospaced family (`font_family`).
+  Assumption: DejaVu is installed on common desktops; when missing, cosmic-text falls back (maybe to a
+  proportional face). Check: open a terminal, see aligned box drawing and Hangul in two cells; on a
+  system without DejaVu, set the terminal font to `monospace`.
 - [ ] **Session menu "작업 폴더 열기".** `session_menu::open_folder` runs `xdg-open <folder>`.
   Check: right-click a session, open its folder in the desktop's file manager.
 - [ ] **Widget scheme (`meninx-widget://`, `meninx-web/src/scheme.rs`).** Not OS-specific code, but
@@ -200,8 +203,10 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
   typing characters; Cmd+C / Cmd+V copy and paste; Cmd+K.
 - [ ] **App shortcuts.** iced's `Modifiers::command()` is Cmd on macOS (`app.rs`, `editor.rs`,
   `code.rs`); `meninx-views/src/tree.rs` checks `control()` directly: check that this is meant.
-- [ ] **Fonts.** The terminal defaults to `Consolas` (`meninx-term/src/config.rs`): use `Menlo` /
-  `SF Mono` on macOS. The symbols chosen for Segoe UI Symbol (`meninx-app/src/view.rs`) need a check
+- [ ] **Fonts.** The terminal defaults to `Menlo` on macOS (`meninx-term/src/config.rs`
+  `DEFAULT_FONT_FAMILY`; assumption: SF Mono is not available to other apps on every macOS version,
+  users can pick it in Settings). Check: a terminal shows Menlo, aligned box drawing, Hangul in two
+  cells (fallback Apple SD Gothic Neo). The symbols chosen for Segoe UI Symbol (`meninx-app/src/view.rs`) need a check
   with Apple's fallback fonts; Korean falls back to Apple SD Gothic Neo.
 - [ ] **Shells** (`meninx-server/src/service.rs` `shells`): `$SHELL` (zsh by default) and
   `/etc/shells`, run with `-lc`. Check the names shown and that a login shell starts.
@@ -262,6 +267,8 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 Newest first; one line per change that touched another OS's code, so the Mac pass knows what to
 look at.
 
+- 2026-12-01: terminal default font per OS (`meninx-term` `DEFAULT_FONT_FAMILY`: Consolas / Menlo /
+  DejaVu Sans Mono; `monospace` = the generic family); unrun on macOS / Linux.
 - 2026-12-01: Claude usage on macOS read from the keychain (`claude_usage.rs`, `security
   find-generic-password`, item name per `CLAUDE_CONFIG_DIR` assumed); unrun on macOS.
 - 2026-12-01: Unix socket moves to `$XDG_RUNTIME_DIR` / `$TMPDIR` / `/tmp` when `<data>/meninx-server.sock`

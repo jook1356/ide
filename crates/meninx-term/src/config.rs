@@ -69,6 +69,29 @@ impl Palette {
     }
 }
 
+/// The terminal's default font per OS: a named monospaced face that ships with the system (a named
+/// family keeps the script fallback for Hangul, see `meninx_views::theme`): Consolas on Windows,
+/// Menlo on macOS (SF Mono is not installed for other apps on every macOS version), DejaVu Sans
+/// Mono on Linux. A family that is missing falls back through cosmic-text; `monospace` names the
+/// generic monospaced family ([`font_family`]).
+pub const DEFAULT_FONT_FAMILY: &str = if cfg!(windows) {
+    "Consolas"
+} else if cfg!(target_os = "macos") {
+    "Menlo"
+} else {
+    "DejaVu Sans Mono"
+};
+
+/// The iced family for a configured name: `monospace` (any case) is the generic monospaced
+/// family (fontconfig's choice on Linux), any other name that face.
+pub fn font_family(name: &str) -> iced::font::Family {
+    if name.trim().eq_ignore_ascii_case("monospace") {
+        iced::font::Family::Monospace
+    } else {
+        iced::font::Family::name(name)
+    }
+}
+
 /// Settings shared by [`TermSession`](crate::TermSession) and [`TerminalView`](crate::TerminalView).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TermConfig {
@@ -90,7 +113,7 @@ pub struct TermConfig {
 impl Default for TermConfig {
     fn default() -> Self {
         TermConfig {
-            font_family: "Consolas".into(),
+            font_family: DEFAULT_FONT_FAMILY.into(),
             font_size: 14.0,
             line_height: 18.0,
             padding: 4.0,
@@ -98,5 +121,24 @@ impl Default for TermConfig {
             wheel_lines: 3.0,
             palette: Palette::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_font_per_os_and_generic_monospace() {
+        let expected = if cfg!(windows) {
+            "Consolas"
+        } else if cfg!(target_os = "macos") {
+            "Menlo"
+        } else {
+            "DejaVu Sans Mono"
+        };
+        assert_eq!(TermConfig::default().font_family, expected);
+        assert_eq!(font_family(" Monospace "), iced::font::Family::Monospace);
+        assert_eq!(font_family("Menlo"), iced::font::Family::name("Menlo"));
     }
 }
