@@ -43,13 +43,13 @@ const STAR_PAD: Padding = Padding {
     bottom: 2.0,
     left: 2.0,
 };
-/// ▶'s padding: 1px on the side of ☆ (the icon's triangle already starts 3px in), the rest on
-/// its right so its width stays [`RUN_W`].
+/// ▶'s padding: 3px on the side of ☆ (with the triangle's own 3px inset, about 6px between
+/// them), the rest on its right so its width stays [`RUN_W`].
 const RUN_PAD: Padding = Padding {
     top: 4.0,
-    right: 11.0,
+    right: 9.0,
     bottom: 4.0,
-    left: 1.0,
+    left: 3.0,
 };
 const SEARCH_ID: &str = "meninx-scripts-search";
 /// Open-state key of the 즐겨찾기 group (its files: `fav:<file>`).
