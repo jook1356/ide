@@ -500,7 +500,8 @@ fn attach(conn: &Arc<Conn>, session: &str, from: Option<u64>) -> Result<Attached
 /// A replay that starts at the ring start after older output was dropped ends in a screen
 /// snapshot ([`TermHost::replay_snapshot`]) sent in place of the newest ring bytes: the
 /// dropped part held mode switches (mouse reporting, ...) and the screen the later bytes draw
-/// on. The ring bytes before it still give the client its scrollback.
+/// on. The ring bytes before it still give the client its scrollback, read at the size they
+/// were made for (size markers, `meninx_proto::term::size_marker`).
 async fn pump(host: Arc<TermHost>, stream: Stream, mut next: u64, mut reset: bool) {
     let tx = stream.sender();
     let mut end_rx = host.subscribe_end();
@@ -534,7 +535,20 @@ async fn pump(host: Arc<TermHost>, stream: Stream, mut next: u64, mut reset: boo
             }
             continue;
         }
-        encode_chunk(r.offset, reset || r.reset, &r.bytes, &mut buf);
+        // A replay that restarts mid-stream first gets the size the dropped part set last, in
+        // front of the ring bytes (the offsets before them are gone, so they take those).
+        let marker = (reset || r.reset)
+            .then(|| host.size_marker_at(r.offset))
+            .flatten()
+            .filter(|m| m.len() as u64 <= r.offset);
+        match marker {
+            Some(mut m) => {
+                let at = r.offset - m.len() as u64;
+                m.extend_from_slice(&r.bytes);
+                encode_chunk(at, true, &m, &mut buf);
+            }
+            None => encode_chunk(r.offset, reset || r.reset, &r.bytes, &mut buf),
+        }
         reset = false;
         next = r.offset + r.bytes.len() as u64;
         if tx.send(buf.split().freeze()).await.is_err() {

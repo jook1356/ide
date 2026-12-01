@@ -203,6 +203,8 @@ struct FeedState {
     parser: Processor,
     /// End offset of the bytes applied so far; `None` after `new`/`reset` = accept any offset.
     end: Option<u64>,
+    /// The start of a size marker at the end of the last chunk, applied with the next one.
+    carry: Vec<u8>,
 }
 
 pub(crate) struct Shared {
@@ -220,6 +222,10 @@ pub(crate) struct Shared {
     pub(crate) counters: Counters,
     /// When the user last sent input to the model's terminal (keys, paste, mouse reports).
     last_input: Mutex<Option<Instant>>,
+    /// The stream carries size markers (`meninx_proto::term::size_marker`): the grid changes
+    /// size only where they say, not when the widget's layout changes (that size goes to the
+    /// server, whose resize comes back as a marker).
+    follows_markers: AtomicBool,
 }
 
 /// Client-side terminal state. Cheap to clone (shared handle); `Send + Sync`, so a reader thread
@@ -264,6 +270,7 @@ impl TermModel {
             feed: Mutex::new(FeedState {
                 parser: Processor::new(),
                 end: None,
+                carry: Vec::new(),
             }),
             last_offset: AtomicU64::new(0),
             scrollback: config.scrollback_lines,
@@ -279,6 +286,7 @@ impl TermModel {
             diag: Mutex::new(Diagnostics::default()),
             counters,
             last_input: Mutex::new(None),
+            follows_markers: AtomicBool::new(false),
         }))
     }
 
@@ -299,7 +307,8 @@ impl TermModel {
             Some(last) if offset < last => (last - offset) as usize,
             _ => 0,
         };
-        let data = &bytes[skip..];
+        let mut data = std::mem::take(&mut fs.carry);
+        data.extend_from_slice(&bytes[skip..]);
         let t = Instant::now();
         {
             let mut term = self.0.term.lock();
@@ -312,7 +321,30 @@ impl TermModel {
                     fs.parser.stop_sync(&mut *term);
                 }
             }
-            fs.parser.advance(&mut *term, data);
+            // Size markers: resize where they sit; the start of one at the end waits for the
+            // rest.
+            use meninx_proto::term::{MarkerAt, marker_at};
+            let (mut seg, mut i, mut hold) = (0, 0, data.len());
+            while let Some(k) = data[i..].iter().position(|&b| b == 0x1b) {
+                let at = i + k;
+                match marker_at(&data[at..]) {
+                    MarkerAt::Size(cols, rows, len) => {
+                        fs.parser.advance(&mut *term, &data[seg..at]);
+                        self.0.follows_markers.store(true, Ordering::Release);
+                        term.resize(TermSize::new(cols as usize, rows as usize));
+                        self.0.diag.lock().unwrap().resizes.push((cols, rows));
+                        seg = at + len;
+                        i = seg;
+                    }
+                    MarkerAt::Partial => {
+                        hold = at;
+                        break;
+                    }
+                    MarkerAt::No => i = at + 1,
+                }
+            }
+            fs.parser.advance(&mut *term, &data[seg..hold]);
+            fs.carry = data[hold..].to_vec();
         }
         fs.end = Some(end);
         self.0.last_offset.store(end, Ordering::Release);
@@ -335,6 +367,7 @@ impl TermModel {
         }
         fs.parser = Processor::new();
         fs.end = None;
+        fs.carry.clear();
         self.0.last_offset.store(0, Ordering::Release);
         drop(fs);
         if !self.0.notifier.title.lock().unwrap().is_empty() {
@@ -373,6 +406,10 @@ impl TermModel {
             size.cols = cols;
             size.rows = rows;
         }
+        // A stream with size markers resizes the grid itself (`feed`).
+        if self.0.follows_markers.load(Ordering::Acquire) {
+            return;
+        }
         self.0
             .term
             .lock()
@@ -380,9 +417,15 @@ impl TermModel {
         self.0.diag.lock().unwrap().resizes.push((cols, rows));
     }
 
-    /// Current local grid size (and the cell size measured by the last widget layout).
+    /// Current local grid size (and the cell size measured by the last widget layout). The
+    /// grid follows the stream's size markers, so it can differ from the widget's layout until
+    /// the server's resize comes back.
     pub fn grid_size(&self) -> GridSize {
-        *self.0.size.lock().unwrap()
+        let mut g = *self.0.size.lock().unwrap();
+        let term = self.0.term.lock();
+        g.cols = term.columns() as u16;
+        g.rows = term.screen_lines() as u16;
+        g
     }
 
     /// Last title set with OSC 0/2 in the stream (empty if none). Local display only.
@@ -665,6 +708,39 @@ mod tests {
         assert_eq!(m.paste_bytes("a\nb\r\nc"), b"a\rb\rc");
         m.feed(0, b"\x1b[?2004h");
         assert_eq!(m.paste_bytes("x\ny\x1b[201~"), b"\x1b[200~x\ry\x1b[201~");
+    }
+
+    /// Size markers resize the grid where they sit in the stream, also when a chunk boundary
+    /// splits one; after the first, layout sizes no longer resize the grid.
+    #[test]
+    fn size_markers_resize_at_their_stream_position() {
+        use meninx_proto::term::size_marker;
+        let m = model();
+        m.resize(40, 10);
+        let mut stream = b"ab".to_vec();
+        stream.extend(size_marker(30, 5));
+        stream.extend(b"\x1b[9;1Hcd");
+        for cut in [3, 10, 2 + size_marker(30, 5).len() - 1] {
+            let m = model();
+            m.feed(0, &stream[..cut]);
+            m.feed(cut as u64, &stream[cut..]);
+            assert_eq!((m.grid_size().cols, m.grid_size().rows), (30, 5), "cut {cut}");
+            let text = m.visible_text();
+            assert_eq!(text[0], "ab", "cut {cut}");
+            // Row 9 does not exist at 5 rows: the CUP clamps to the last one.
+            assert_eq!(text[4], "cd", "cut {cut}");
+        }
+        m.feed(0, &stream);
+        assert_eq!(m.lock_term().columns(), 30);
+        // The widget's layout no longer resizes the grid; the server's marker does.
+        m.resize(50, 12);
+        assert_eq!((m.grid_size().cols, m.grid_size().rows), (30, 5));
+        m.feed(stream.len() as u64, &size_marker(50, 12));
+        assert_eq!((m.grid_size().cols, m.grid_size().rows), (50, 12));
+        // A lone ESC at a chunk end is not held back forever: the next byte decides.
+        m.feed(1000, b"\x1b");
+        m.feed(1001, b"[2J");
+        assert!(m.visible_text().iter().all(|l| l.is_empty()));
     }
 
     #[test]

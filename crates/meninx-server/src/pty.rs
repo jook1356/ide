@@ -345,13 +345,45 @@ impl TermHost {
         let in_sync = core.parser.sync_timeout().pending_timeout();
         // Bytes of an open synchronized update are in the ring but not applied yet.
         let pending = if in_sync { core.parser.sync_bytes_count() as u64 } else { 0 };
-        let bytes = crate::snapshot::screen(&core.term, in_sync);
+        // The size first: the snapshot draws a screen of the Term's size.
+        let mut bytes = {
+            use alacritty_terminal::grid::Dimensions;
+            meninx_proto::term::size_marker(
+                core.term.columns() as u16,
+                core.term.screen_lines() as u16,
+            )
+        };
+        bytes.extend(crate::snapshot::screen(&core.term, in_sync));
         let at = ring
             .end()
             .checked_sub(pending)?
             .checked_sub(bytes.len() as u64)?;
         (at >= from && at >= ring.start() && bytes.len() <= meninx_proto::term::MAX_CHUNK)
             .then_some((at, bytes))
+    }
+
+    /// Put a size marker (`meninx_proto::term::size_marker`) into the ring and the log. The
+    /// caller holds the core lock (so the marker sits where the Term changed size).
+    fn push_marker(&self, cols: u16, rows: u16) {
+        let marker = meninx_proto::term::size_marker(cols, rows);
+        let end = {
+            let mut ring = self.ring.lock().unwrap();
+            ring.push(&marker);
+            self.log_append(&marker);
+            ring.end()
+        };
+        self.end_tx.send_replace(end);
+    }
+
+    /// A size marker for the size in effect at ring offset `offset`, for a replay that
+    /// starts there after older output (and its markers) was dropped.
+    pub fn size_marker_at(&self, offset: u64) -> Option<Vec<u8>> {
+        let ring = self.ring.lock().unwrap();
+        if offset == 0 {
+            return None;
+        }
+        ring.size_at(offset)
+            .map(|(c, r)| meninx_proto::term::size_marker(c, r))
     }
 
     fn log_append(&self, data: &[u8]) {
@@ -466,11 +498,13 @@ impl TermHost {
             }
             *s = (cols, rows);
         }
-        self.core
-            .lock()
-            .unwrap()
-            .term
-            .resize(TermSize::new(cols as usize, rows as usize));
+        {
+            // The Term resizes at the stream position of the marker: clients resize there too.
+            let mut core = self.core.lock().unwrap();
+            core.term
+                .resize(TermSize::new(cols as usize, rows as usize));
+            self.push_marker(cols, rows);
+        }
         if let Some(p) = self.proc.lock().unwrap().as_ref()
             && let Some(m) = p.master.lock().unwrap().as_ref()
         {
@@ -499,6 +533,11 @@ impl TermHost {
             self.ingest(RESUME_TRAILER);
         }
         let (cols, rows) = self.size();
+        // The size the new process draws for, for replays from here on.
+        {
+            let _core = self.core.lock().unwrap();
+            self.push_marker(cols, rows);
+        }
         let PtyChild {
             mut reader,
             mut writer,
@@ -657,6 +696,73 @@ impl Drop for TermHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A resize puts a size marker into the ring where the Term changed size, and only when the
+    /// size changes. Output on both sides of it, read by a client that follows the markers,
+    /// gives the server's screen; read at one fixed size (no markers), it does not.
+    #[test]
+    fn resize_marks_the_stream() {
+        use meninx_proto::term::{MarkerAt, marker_at, size_marker};
+        let (ev, _ev_rx) = broadcast::channel(16);
+        let host = TermHost::with_capacity("s1", 20, 8, ev, 1 << 20);
+        // Absolute rows, like ConPTY: the status line sits on the last row.
+        host.ingest(b"\x1b[1;1Hhead\x1b[8;1Hstatus 8");
+        host.resize(20, 8);
+        assert_eq!(host.end(), host.read(0, 1 << 20).bytes.len() as u64);
+        let before = host.end();
+        host.resize(20, 5);
+        let r = host.read(before, 100);
+        assert_eq!(marker_at(&r.bytes), MarkerAt::Size(20, 5, size_marker(20, 5).len()));
+        host.ingest(b"\x1b[2J\x1b[1;1Hnew\x1b[5;1Hstatus 5");
+        let all = host.read(0, 1 << 20).bytes;
+        let mut client = meninx_term_like(20, 8);
+        client.feed(&all);
+        assert_eq!(client.rows(), host.screen_text());
+    }
+
+    /// Minimal stand-in for the app's model: an alacritty Term that resizes at size markers.
+    struct ClientTerm {
+        term: Term<alacritty_terminal::event::VoidListener>,
+        parser: Processor,
+    }
+
+    fn meninx_term_like(cols: usize, rows: usize) -> ClientTerm {
+        ClientTerm {
+            term: Term::new(
+                AlacConfig::default(),
+                &TermSize::new(cols, rows),
+                alacritty_terminal::event::VoidListener,
+            ),
+            parser: Processor::new(),
+        }
+    }
+
+    impl ClientTerm {
+        fn feed(&mut self, bytes: &[u8]) {
+            let mut seg = 0;
+            for (at, c, r, len) in meninx_proto::term::size_markers(bytes) {
+                self.parser.advance(&mut self.term, &bytes[seg..at]);
+                self.term.resize(TermSize::new(c as usize, r as usize));
+                seg = at + len;
+            }
+            self.parser.advance(&mut self.term, &bytes[seg..]);
+        }
+
+        fn rows(&self) -> Vec<String> {
+            use alacritty_terminal::grid::Dimensions;
+            let g = self.term.grid();
+            (0..g.screen_lines() as i32)
+                .map(|r| {
+                    let s: String = (0..g.columns())
+                        .map(|c| &g[alacritty_terminal::index::Line(r)][alacritty_terminal::index::Column(c)])
+                        .filter(|c| !c.flags.contains(alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER))
+                        .map(|c| c.c)
+                        .collect();
+                    s.trim_end().to_owned()
+                })
+                .collect()
+        }
+    }
 
     /// A client that replays a ring whose start was dropped (mode switches included) ends with
     /// the server's screen and modes: ring bytes up to the snapshot, the snapshot, then the

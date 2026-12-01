@@ -11,6 +11,9 @@ pub struct Ring {
     buf: VecDeque<u8>,
     cap: usize,
     start: u64,
+    /// Size markers (`meninx_proto::term::size_marker`) pushed so far: (offset just past the
+    /// marker, cols, rows), oldest first; the newest one before `start` is kept too.
+    sizes: VecDeque<(u64, u16, u16)>,
 }
 
 /// A read from the ring.
@@ -32,6 +35,7 @@ impl Ring {
             buf: VecDeque::new(),
             cap: cap.max(1),
             start: 0,
+            sizes: VecDeque::new(),
         }
     }
 
@@ -47,12 +51,29 @@ impl Ring {
 
     /// Append output.
     pub fn push(&mut self, data: &[u8]) {
+        let at = self.end();
+        for (i, c, r, len) in meninx_proto::term::size_markers(data) {
+            self.sizes.push_back((at + (i + len) as u64, c, r));
+        }
         self.buf.extend(data);
         if self.buf.len() > self.cap {
             let drop = self.buf.len() - self.cap;
             self.buf.drain(..drop);
             self.start += drop as u64;
+            while self.sizes.len() > 1 && self.sizes[1].0 <= self.start {
+                self.sizes.pop_front();
+            }
         }
+    }
+
+    /// The terminal size in effect at `offset` (from the newest size marker ending at or
+    /// before it), if a marker was pushed by then.
+    pub fn size_at(&self, offset: u64) -> Option<(u16, u16)> {
+        self.sizes
+            .iter()
+            .rev()
+            .find(|(o, _, _)| *o <= offset)
+            .map(|&(_, c, r)| (c, r))
     }
 
     /// Where a replay of `from` starts: `(offset, reset)`.
@@ -89,6 +110,26 @@ impl Ring {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn size_markers_are_tracked_past_the_start() {
+        use meninx_proto::term::size_marker;
+        let mut r = Ring::new(64);
+        assert_eq!(r.size_at(0), None);
+        r.push(&size_marker(80, 24));
+        let first = r.end();
+        r.push(b"abc");
+        r.push(&size_marker(93, 68));
+        let second = r.end();
+        assert_eq!(r.size_at(first - 1), None);
+        assert_eq!(r.size_at(first), Some((80, 24)));
+        assert_eq!(r.size_at(second - 1), Some((80, 24)));
+        assert_eq!(r.size_at(second), Some((93, 68)));
+        r.push(&[b'x'; 100]);
+        assert!(r.start() > second);
+        assert_eq!(r.size_at(r.start()), Some((93, 68)));
+        assert_eq!(r.sizes.len(), 1);
+    }
 
     #[test]
     fn offsets_and_wraparound() {
