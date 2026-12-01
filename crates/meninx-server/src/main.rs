@@ -122,7 +122,14 @@ fn main() {
                 config.bridge = std::env::current_exe()
                     .ok()
                     .map(|exe| meninx_server::bridge::BridgeConfig {
-                        exe,
+                        exe: meninx_server::bridge::stable_exe(
+                            config.paths.root(),
+                            &exe,
+                            &{
+                                let b = meninx_server::build();
+                                format!("{}-{}-{}", b.version, b.commit, b.time)
+                            },
+                        ),
                         socket: name.clone(),
                     });
                 let server = Server::new(config);

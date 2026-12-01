@@ -5,6 +5,12 @@ pulls the repository, builds a new Meninx **while this one keeps running**, then
 restarts into it. The server (daemon) and its sessions stay: the new app attaches to it. If the
 protocol changed, the user restarts the server (Settings) afterwards.
 
+Agents never run the build output: a daemon copies its program once to
+`<data>/bin/meninx-server-<version>-<commit>-<time>.exe` (`bridge::stable_exe`) and writes that path into the
+sessions' hooks and MCP config. The build renames `release\meninx-server.exe` away for minutes; hooks that ran
+it then failed (a turn's `Stop` was lost and the session showed 답변 중 after its answer). Copies of other
+builds are removed when no process uses them.
+
 ## Parts
 
 | Part | File | Role |
