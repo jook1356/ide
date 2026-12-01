@@ -89,6 +89,18 @@ pub enum Page {
     Settings,
 }
 
+/// A tab of the settings page: what the shown server keeps (its daemon's settings) or what
+/// this PC's app keeps for every server (`ui.json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SettingsTab {
+    /// Auto answers and permissions of the shown server.
+    #[default]
+    Server,
+    /// Language, fonts, the server list and closing behaviour.
+    Pc,
+}
+
 /// Id of Local in [`UiState::current_server`] (never an entry's id).
 pub const LOCAL_SERVER: &str = "local";
 
@@ -223,6 +235,9 @@ pub struct UiState {
     /// Page shown next to the navigation rail.
     #[serde(deserialize_with = "lenient")]
     pub page: Page,
+    /// The settings page's tab.
+    #[serde(deserialize_with = "lenient")]
+    pub settings_tab: SettingsTab,
     /// The session list column of the work page is open.
     pub sessions_open: bool,
     /// The session list shows every configuration (Hermes Desk's 전체), grouped by configuration.
@@ -425,6 +440,7 @@ impl Default for UiState {
             fonts: FontPrefs::default(),
             detail: BTreeMap::new(),
             page: Page::Work,
+            settings_tab: SettingsTab::Server,
             sessions_open: true,
             sessions_all: false,
             session_sort: Vec::new(),
@@ -572,6 +588,7 @@ globals!(
     on_close,
     fonts,
     page,
+    settings_tab,
     sessions_open,
     sessions_all,
     session_sort,
@@ -704,6 +721,7 @@ mod tests {
             language: LanguagePref::Fixed(meninx_i18n::Lang::Ko),
             on_close: CloseAction::Keep,
             page: Page::Repos,
+            settings_tab: SettingsTab::Pc,
             sessions_open: false,
             sessions_all: true,
             session_sort: vec![crate::session_sort::SortCriterion {

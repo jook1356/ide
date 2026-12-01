@@ -28,7 +28,7 @@ use crate::detail::{Detail, DetailMsg, ItemKey};
 use crate::i18n::{self, tr};
 use crate::script::Script;
 use crate::session_sort::{SortCriterion, SortDir, SortKey};
-use crate::ui_state::{CloseAction, DetailUi, FontSlot, Page, SPLIT_RANGE, ServerPref, UiState};
+use crate::ui_state::{CloseAction, DetailUi, FontSlot, Page, SPLIT_RANGE, ServerPref, SettingsTab, UiState};
 
 /// Width of the navigation rail in logical pixels, its right border included.
 pub const RAIL_W: f32 = 64.0;
@@ -737,6 +737,8 @@ pub enum Message {
     /// Navigation rail click: show the page (clicking the active work page toggles the
     /// session list).
     Page(Page),
+    /// Show a tab of the settings page (opening the page).
+    SettingsTab(SettingsTab),
     /// The pointer entered (`true`) or left (`false`) a rail page button.
     RailHover(Page, bool),
     /// The pointer entered (`true`) or left (`false`) a session row.
@@ -4305,6 +4307,15 @@ impl App {
             Message::SetOnClose(a) => {
                 self.ui.on_close = a;
                 self.save_ui();
+                Task::none()
+            }
+            Message::SettingsTab(t) => {
+                self.ui.settings_tab = t;
+                self.save_ui();
+                // From elsewhere (the title bar's 서버 관리, the footer's server): open the page.
+                if self.ui.page != Page::Settings {
+                    return self.update(Message::Page(Page::Settings));
+                }
                 Task::none()
             }
             Message::SetFont(slot, name) => {

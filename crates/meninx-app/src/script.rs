@@ -38,7 +38,7 @@ use crate::app::{ALL_CONFIGURATIONS, App, Conn, McpField, Message, Modal, RunSta
 use crate::detail::{DetailMsg, FileBar, Item, ItemKey, SideTab};
 use crate::list_edit::{ListEditMsg, ListKind};
 use crate::session_sort::SortKey;
-use crate::ui_state::{CloseAction, LOCAL_SERVER, LOGIN_GROUP, Page};
+use crate::ui_state::{CloseAction, LOCAL_SERVER, LOGIN_GROUP, Page, SettingsTab};
 use meninx_client::{AccountState, SessionKind};
 
 /// Changes / History tab action steps (`script_changes.rs`).
@@ -979,6 +979,9 @@ fn steps(claude: bool) -> Vec<Step> {
         GoPage(Page::Settings),
         Wait(300),
         Shot("ko_04_settings"),
+        App(Message::SettingsTab(SettingsTab::Pc)),
+        Wait(300),
+        Shot("ko_04b_settings_pc"),
         Pause("ko_rail_6_settings"),
         AskStopServer,
         Wait(300),
@@ -1091,6 +1094,7 @@ fn steps(claude: bool) -> Vec<Step> {
     s.extend([
         Log("--- stop the server from the settings page (sessions end, daemon exits)"),
         GoPage(Page::Settings),
+        App(Message::SettingsTab(SettingsTab::Pc)),
         AskStopServer,
         Wait(300),
         Shot("19_stop_server_confirm"),
@@ -1138,7 +1142,7 @@ fn server_list_steps() -> Vec<Step> {
     use Step::*;
     vec![
         Log("--- server list: an SSH server on an unreachable host (Local stays connected)"),
-        App(Message::Page(Page::Settings)),
+        App(Message::SettingsTab(SettingsTab::Pc)),
         SettingsServer("ssh", UNREACHABLE),
         Wait(300),
         Shot("22_settings_ssh"),
@@ -1219,7 +1223,7 @@ fn remote_install_steps(via: &'static str, host: &'static str) -> Vec<Step> {
         Log("--- remote install (MENINX_APP_TEST_REMOTE)"),
         RemoteShell(reset),
         Wait(3000),
-        App(Message::Page(Page::Settings)),
+        App(Message::SettingsTab(SettingsTab::Pc)),
         SettingsServer(via, host),
         App(Message::ServerTest),
         WaitServerTest("missing", 60_000),
@@ -1271,7 +1275,7 @@ fn askpass_steps(host: &'static str, pass: &'static str) -> Vec<Step> {
     vec![
         Log("--- ssh questions (askpass): unknown host key -> no"),
         AskpassForget,
-        App(Message::Page(Page::Settings)),
+        App(Message::SettingsTab(SettingsTab::Pc)),
         SettingsServer("ssh", host),
         App(Message::ServerTest),
         WaitAskpass("hostkey", host, 30_000),
