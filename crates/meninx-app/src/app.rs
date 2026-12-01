@@ -1814,6 +1814,31 @@ impl App {
         }
     }
 
+    /// The shown 공용 item (a 공용 browser / widget tab or terminal), if the shown session's
+    /// detail area has one active.
+    fn shown_global_item(&self) -> Option<ItemKey> {
+        let k = &self.shown_live()?.detail.active;
+        let global = match k {
+            ItemKey::Browser(id) => self.global_browsers.iter().any(|b| b.id == *id),
+            ItemKey::Terminal(id) => self.global_uterms.iter().any(|t| t.info.id == *id),
+            _ => false,
+        };
+        global.then(|| k.clone())
+    }
+
+    /// Select another session. A 공용 item shown before stays shown: it belongs to no session,
+    /// so switching sessions must not swap it for the new session's own active tab.
+    fn select_session(&mut self, id: String) {
+        let keep = self.shown_global_item();
+        self.selected = Some(id.clone());
+        if let Some(k) = keep {
+            let owner = self.workspace_owner(&id);
+            if let Some(d) = self.detail_mut(&owner) {
+                d.active = k;
+            }
+        }
+    }
+
     /// Configuration whose sessions the sidebar shows.
     pub fn current_configuration(&self) -> String {
         self.ui
@@ -2466,7 +2491,7 @@ impl App {
                 }
                 self.new_answers.remove(&id);
                 self.notices_seen(&id);
-                self.selected = Some(id.clone());
+                self.select_session(id.clone());
                 self.save_ui();
                 Task::batch([self.after_select(), self.resume_on_open(&id)])
             }
@@ -2478,7 +2503,7 @@ impl App {
                     l.state = RunState::Starting;
                     l.error = None;
                 }
-                self.selected = Some(id.clone());
+                self.select_session(id.clone());
                 self.save_ui();
                 let task = Task::perform(
                     {
