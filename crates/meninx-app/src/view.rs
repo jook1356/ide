@@ -564,22 +564,22 @@ impl App {
             space().width(Fill),
             self.sort_control(),
             self.edit_toggle(),
+            // Sized like the sort and edit buttons beside it.
+            tip(
+                button(icons::icon(
+                    Icon::Plus,
+                    16.0,
+                    if self.connected() { style::DIM } else { style::FAINT },
+                ))
+                .padding(3)
+                .style(style::icon)
+                .on_press_maybe(self.when_connected(Message::OpenNew))
+                .boxed(),
+                tr::new_session(),
+            ),
         ]
         .spacing(2)
         .align_y(Alignment::Center);
-        // Like the profile and repo pages' add button: full width under the header.
-        let new_session = button(
-            row![
-                icons::icon(Icon::Plus, 14.0, style::ON_ACCENT),
-                text(tr::new_session()).size(13),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        )
-        .width(Fill)
-        .padding([6, 10])
-        .style(style::primary)
-        .on_press_maybe(self.when_connected(Message::OpenNew));
 
         let mut list: Column<El<'_>> = Column::new().spacing(2);
         let groups = self.sidebar_groups();
@@ -620,7 +620,7 @@ impl App {
             );
         }
 
-        let mut col = column![sessions_header, new_session, profile].spacing(10).padding(10);
+        let mut col = column![sessions_header, profile].spacing(10).padding(10);
         if self.session_edit.on {
             col = col.push(self.edit_bar());
         }
