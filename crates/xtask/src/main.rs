@@ -6,12 +6,16 @@
 //! `cargo-zigbuild`; without them, or when they fail, the app build still counts (a warning
 //! says what is left out). `--no-remote` skips them.
 //!
+//! On macOS it also builds the CEF helper (`meninx-helper`) and puts everything into
+//! `<target>/<profile>/meninx.app` (`mac_bundle.rs`), the only way CEF runs there.
+//!
 //! `cargo xtask package` (alias `cargo package-app`): the built app as one folder with CEF's
 //! runtime files, optionally a `.tar.gz` (`package.rs`, docs/platforms.md "Packaging").
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+mod mac_bundle;
 mod package;
 
 /// (Rust target, folder under `remote/`).
@@ -67,18 +71,29 @@ fn app(release: bool, no_remote: bool) -> ExitCode {
 fn build_app(release: bool, no_remote: bool) -> bool {
     let mut build = cargo();
     build.args(["build", "-p", "meninx-app", "-p", "meninx-server"]);
+    if cfg!(target_os = "macos") {
+        build.args(["--features", "meninx-app/mac-helper"]);
+    }
     if release {
         build.arg("--release");
     }
     if !run(build) {
         return false;
     }
-    if no_remote {
-        return true;
-    }
-    let out = target_dir().join(if release { "release" } else { "debug" }).join("remote");
-    if let Err(why) = remote_servers(&out) {
+    let profile_dir = target_dir().join(if release { "release" } else { "debug" });
+    if !no_remote
+        && let Err(why) = remote_servers(&profile_dir.join("remote"))
+    {
         eprintln!("warning: Linux servers for SSH installs not built: {why} (docs/remote-install.md)");
+    }
+    if cfg!(target_os = "macos") {
+        match mac_bundle::bundle(&profile_dir) {
+            Ok(app) => println!("macOS app: {}", app.display()),
+            Err(why) => {
+                eprintln!("error: macOS app bundle: {why}");
+                return false;
+            }
+        }
     }
     true
 }

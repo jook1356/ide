@@ -47,7 +47,7 @@ IPs) or `https://`; other schemes (`javascript:`) are refused.
 
 - `WebView::devtools()` -> `DevTools::call(method, params)`: `send_dev_tools_message` with
   `{"id", "method", "params"}`, posted to CEF's UI thread (`post_task`; the runtime uses
-  `multi_threaded_message_loop`); a `DevToolsMessageObserver` registered per browser
+  `multi_threaded_message_loop`, on macOS the main thread with an external pump, `docs/platforms.md`); a `DevToolsMessageObserver` registered per browser
   (re-registered after a GPU fallback re-creates the browser) answers the request's future in
   `on_dev_tools_method_result`. The handle does not keep the browser open.
 - `evaluate` / `read`: `Runtime.evaluate` (`returnByValue`, `awaitPromise`, `userGesture`);

@@ -66,6 +66,7 @@ mod skills_ui;
 mod repo_cache;
 mod style;
 mod ui_state;
+mod url_schemes;
 mod view;
 
 use std::path::PathBuf;
@@ -90,9 +91,9 @@ fn data_dir() -> anyhow::Result<PathBuf> {
 }
 
 fn main() -> anyhow::Result<()> {
-    // Every process (CEF helpers too) must know the app's URL schemes.
-    meninx_web::register_custom_schemes(&[widgets_ui::SCHEME, previews_ui::SCHEME]);
-    // CEF helper processes re-run this executable: they must exit here.
+    // Every process (CEF helpers too, `mac_helper.rs` on macOS) must know the app's URL schemes.
+    meninx_web::register_custom_schemes(&url_schemes::ALL);
+    // CEF helper processes re-run this executable (not on macOS: `mac_helper.rs`): they must exit here.
     if let Some(code) = meninx_web::maybe_run_subprocess() {
         std::process::exit(code);
     }
@@ -108,7 +109,18 @@ fn main() -> anyhow::Result<()> {
     tracing::info!(data = %data.display(), "starting");
     // The server setting lives in ui.json (Settings -> Server); `MENINX_REMOTE` overrides it.
     let remote = std::env::var(REMOTE_ENV).ok().filter(|v| !v.is_empty());
-    let runtime = meninx_web::initialize(meninx_web::RuntimeSettings::new(data.join("web")))?;
+    let runtime = match meninx_web::initialize(meninx_web::RuntimeSettings::new(data.join("web"))) {
+        Ok(runtime) => runtime,
+        // macOS: run without web views (browser tabs, widgets, previews fail to open with this
+        // reason) so the rest can be used and tested before CEF works there (docs/platforms.md).
+        #[cfg(target_os = "macos")]
+        Err(e) => {
+            tracing::error!("web views are off: {e:#}");
+            meninx_web::WebRuntime::unavailable(format!("{e:#}"))
+        }
+        #[cfg(not(target_os = "macos"))]
+        Err(e) => return Err(e),
+    };
 
     // The UI font (Settings) is iced's default font, fixed for the run.
     meninx_views::theme::init_ui_font(&ui_state::UiState::load(&data).fonts.ui);

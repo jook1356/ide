@@ -10,6 +10,10 @@ use crate::events::{ConsoleLevel, Favicon, RenderMode, ViewId, WebEvent, emit};
 use crate::gpu::{self, PendingResize};
 use crate::runtime::{self, LIVE_BROWSERS};
 
+/// cef-rs has no `CursorHandle` alias on macOS (`NSCursor*` is a plain `*mut u8` there).
+#[cfg(target_os = "macos")]
+type CursorHandle = *mut u8;
+
 /// `cef::Browser` is a ref-counted, thread-safe CEF object; the Rust wrapper is just not marked so.
 pub(crate) struct SendBrowser(pub Browser);
 // SAFETY: CEF browser objects are ref-counted with atomic counts and CefBrowser/CefBrowserHost
@@ -843,10 +847,13 @@ impl WebView {
 
     /// Like [`WebView::new`] with all options.
     pub fn with_options(
-        _runtime: &crate::WebRuntime,
+        runtime: &crate::WebRuntime,
         url: &str,
         options: ViewOptions,
     ) -> anyhow::Result<Self> {
+        if let Some(reason) = runtime.unavailable_reason() {
+            anyhow::bail!("web views are off: {reason}");
+        }
         let id = ViewId(NEXT_ID.fetch_add(1, Relaxed));
         let gpu = !runtime::options().force_cpu;
         let shared = Arc::new(ViewShared {

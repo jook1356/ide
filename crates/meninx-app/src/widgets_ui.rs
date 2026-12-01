@@ -27,7 +27,7 @@ use crate::view::{icon_button, tip};
 type El<'a> = Element<'a, Message>;
 
 /// The URL scheme of widget pages.
-pub const SCHEME: &str = "meninx-widget";
+pub const SCHEME: &str = crate::url_schemes::WIDGET;
 /// Path prefix of Meninx's own endpoints on a widget's origin.
 const API: &str = "/__meninx/";
 

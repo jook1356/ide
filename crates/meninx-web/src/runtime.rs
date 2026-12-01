@@ -3,6 +3,10 @@
 //! CEF runs with `multi_threaded_message_loop`: it owns its own UI thread, so iced's event loop is
 //! never re-entered (calling `do_message_loop_work()` from iced's `update()` hangs, see spike 001b).
 //! All CEF callbacks therefore arrive on the CEF UI thread and only touch `Mutex`/atomic state.
+//!
+//! macOS has no `multi_threaded_message_loop`: there CEF's UI thread is the main thread and
+//! `crate::mac` pumps it from the main dispatch queue (`external_message_pump`), still outside
+//! iced's `update()`. CEF callbacks then run on the main thread between iced's events.
 
 use anyhow::{Context as _, Result, bail};
 use cef::{args::Args, rc::Rc as _, *};
@@ -42,6 +46,23 @@ wrap_app! {
                 crate::scheme::on_register(r);
             }
         }
+
+        // macOS: the external message pump needs CEF's scheduling hints.
+        #[cfg(target_os = "macos")]
+        fn browser_process_handler(&self) -> Option<cef::BrowserProcessHandler> {
+            Some(PumpHandler::new())
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+wrap_browser_process_handler! {
+    struct PumpHandler;
+
+    impl BrowserProcessHandler {
+        fn on_schedule_message_pump_work(&self, delay_ms: i64) {
+            crate::mac::schedule_work(delay_ms);
+        }
     }
 }
 
@@ -55,6 +76,13 @@ fn new_app() -> cef::App {
 /// utility...). The caller must then return that code immediately without creating any window.
 /// Returns `None` in the browser (main) process.
 pub fn maybe_run_subprocess() -> Option<i32> {
+    // macOS: the framework is loaded at run time, before any CEF call. The helpers are separate
+    // executables there (`run_mac_helper`), so this is the browser process. Without the
+    // framework, `initialize` fails and the app runs without web views.
+    #[cfg(target_os = "macos")]
+    if !crate::mac::load_framework(false) {
+        return None;
+    }
     // Pins the CEF API version; must precede any other CEF call.
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     let args = Args::new();
@@ -74,6 +102,29 @@ pub fn maybe_run_subprocess() -> Option<i32> {
     } else {
         Some(code.max(0))
     }
+}
+
+/// `main` of the CEF helper executables on macOS (`meninx Helper*.app`, see `docs/platforms.md`):
+/// loads the framework from the helper bundle, registers the app's URL schemes (the same list the
+/// app passes to [`crate::register_custom_schemes`]) and runs the subprocess. Returns its exit
+/// code.
+#[cfg(target_os = "macos")]
+pub fn run_mac_helper(schemes: &[&str]) -> i32 {
+    if !crate::mac::load_framework(true) {
+        return 1;
+    }
+    crate::register_custom_schemes(schemes);
+    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
+    let args = Args::new();
+    let mut app = new_app();
+    let code = execute_process(
+        Some(args.as_main_args()),
+        Some(&mut app),
+        std::ptr::null_mut(),
+    );
+    // The subprocess is over: CEF is done with the framework.
+    crate::mac::unload_framework();
+    code.max(0)
 }
 
 /// Settings for [`initialize`].
@@ -126,11 +177,17 @@ pub struct WebRuntime {
 #[derive(Debug)]
 struct RuntimeInner {
     shut_down: AtomicBool,
+    /// No CEF behind this handle ([`WebRuntime::unavailable`]): views fail to open.
+    unavailable: Option<String>,
 }
 
 /// Initialises CEF in the browser process (call after [`maybe_run_subprocess`] returned `None`,
 /// on the main thread, before starting iced).
 pub fn initialize(settings: RuntimeSettings) -> Result<WebRuntime> {
+    #[cfg(target_os = "macos")]
+    if !crate::mac::framework_loaded() {
+        bail!("the CEF framework is not loaded (see stderr; the app must run from its .app bundle)");
+    }
     if INITIALIZED.swap(true, Ordering::SeqCst) {
         bail!("meninx_web::initialize called twice");
     }
@@ -146,10 +203,19 @@ pub fn initialize(settings: RuntimeSettings) -> Result<WebRuntime> {
         frame_rate: settings.frame_rate.clamp(1, 60),
     });
 
+    // macOS: NSApp must answer CEF's `CrAppControlProtocol` before `cef::initialize`.
+    #[cfg(target_os = "macos")]
+    if let Err(e) = crate::mac::install_app_protocol() {
+        INITIALIZED.store(false, Ordering::SeqCst);
+        return Err(e);
+    }
+
     let cef_settings = Settings {
         windowless_rendering_enabled: true as _,
-        // CEF owns its UI thread; iced's loop is never re-entered.
-        multi_threaded_message_loop: true as _,
+        // CEF owns its UI thread; iced's loop is never re-entered. macOS has no such mode: CEF
+        // runs on the main thread, pumped by `crate::mac` (`external_message_pump`).
+        multi_threaded_message_loop: (!cfg!(target_os = "macos")) as _,
+        external_message_pump: cfg!(target_os = "macos") as _,
         no_sandbox: true as _,
         root_cache_path: path_str(&root),
         cache_path: path_str(&cache),
@@ -174,15 +240,35 @@ pub fn initialize(settings: RuntimeSettings) -> Result<WebRuntime> {
         );
     }
     crate::scheme::install_factories();
+    #[cfg(target_os = "macos")]
+    crate::mac::start_pump();
     tracing::info!(force_cpu, root = %root.display(), "CEF initialised");
     Ok(WebRuntime {
         inner: std::sync::Arc::new(RuntimeInner {
             shut_down: AtomicBool::new(false),
+            unavailable: None,
         }),
     })
 }
 
 impl WebRuntime {
+    /// A runtime without CEF, for running the app without web views when [`initialize`] failed
+    /// (`reason`: why). [`crate::WebView::new`] then returns an error with that reason;
+    /// [`WebRuntime::shutdown`] does nothing.
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self {
+            inner: std::sync::Arc::new(RuntimeInner {
+                shut_down: AtomicBool::new(true),
+                unavailable: Some(reason.into()),
+            }),
+        }
+    }
+
+    /// Why there are no web views, when this runtime is [`WebRuntime::unavailable`].
+    pub fn unavailable_reason(&self) -> Option<&str> {
+        self.inner.unavailable.as_deref()
+    }
+
     /// Closes every browser, waits (up to 3 s) for CEF to release them and shuts CEF down.
     /// Must run on the thread that called [`initialize`].
     pub fn shutdown(&self) {
@@ -198,11 +284,26 @@ impl RuntimeInner {
         view::close_all();
         let t = Instant::now();
         while LIVE_BROWSERS.load(Ordering::SeqCst) > 0 && t.elapsed() < Duration::from_secs(3) {
+            // macOS: this (main) thread is CEF's UI thread and the run loop has stopped with
+            // iced, so the browsers close only while this loop runs CEF's work.
+            #[cfg(target_os = "macos")]
+            crate::mac::pump_once();
             std::thread::sleep(Duration::from_millis(20));
         }
         // Give CEF a moment to run the final close tasks on its UI thread.
+        #[cfg(target_os = "macos")]
+        for _ in 0..5 {
+            crate::mac::pump_once();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        #[cfg(not(target_os = "macos"))]
         std::thread::sleep(Duration::from_millis(100));
+        #[cfg(target_os = "macos")]
+        crate::mac::stop_pump();
         cef::shutdown();
+        // macOS: the framework stays loaded until after `cef::shutdown()` (cef-rs's loader).
+        #[cfg(target_os = "macos")]
+        crate::mac::unload_framework();
         INITIALIZED.store(false, Ordering::SeqCst);
         tracing::info!(left = LIVE_BROWSERS.load(Ordering::SeqCst), "CEF shut down");
     }
