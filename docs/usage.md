@@ -24,7 +24,9 @@ account; 새로고침 reads the shown account again.
   to renew (the account is never written), and the status bar says so.
 - API key (`primaryApiKey` in `<config home>/.claude.json`; only its presence is read): the token counts
   of the assistant messages of the last 24 h in `projects/**/*.jsonl` (each message id once).
-- macOS keeps the login in the keychain: not read yet (`docs/platforms.md`).
+- macOS keeps the login in the keychain: without the file, `security find-generic-password -s <item> -w`
+  (item `Claude Code-credentials`, plus `-<first 8 hex digits of sha256(CLAUDE_CONFIG_DIR)>` for an
+  account dir; 5 s timeout); unreadable stays "not readable on this system" (`docs/platforms.md`).
 
 ## Codex
 

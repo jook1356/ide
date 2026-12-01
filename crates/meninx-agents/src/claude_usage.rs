@@ -15,11 +15,19 @@ use crate::usage::{
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 
-/// Usage of the login in config home `home`.
-pub(crate) fn usage(home: &Path) -> Usage {
-    let creds = std::fs::read_to_string(home.join(".credentials.json"))
+/// Usage of the login in config home `home`; `config_dir` is the `CLAUDE_CONFIG_DIR` the CLI runs
+/// with (`None`: the default `~/.claude`), which names its macOS keychain item.
+pub(crate) fn usage(home: &Path, config_dir: Option<&str>) -> Usage {
+    let file = std::fs::read_to_string(home.join(".credentials.json"))
         .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(|v| v.get("claudeAiOauth").is_some());
+    // macOS keeps the login in the keychain, not in the file.
+    let creds = file.or_else(|| {
+        cfg!(target_os = "macos")
+            .then(|| keychain_credentials(&keychain_service(config_dir)))
+            .flatten()
+    });
     let oauth = creds.as_ref().and_then(|v| v.get("claudeAiOauth"));
     let Some(oauth) = oauth else {
         // No subscription login: an API key keeps its transcripts' token counts.
@@ -30,7 +38,7 @@ pub(crate) fn usage(home: &Path) -> Usage {
                 ..Default::default()
             };
         }
-        // macOS keeps the login in the keychain, not in the file.
+        // On macOS a keychain item that could not be read may still be a login.
         return Usage::problem(if cfg!(target_os = "macos") {
             UsageProblem::Unavailable
         } else {
@@ -55,6 +63,71 @@ pub(crate) fn usage(home: &Path) -> Usage {
     };
     u.plan = plan;
     u
+}
+
+/// Claude Code's keychain item (macOS): `Claude Code-credentials`, and for a `CLAUDE_CONFIG_DIR`
+/// that name plus `-` and the first 8 hex digits of the dir's SHA-256 (assumed from the CLI's
+/// code, unchecked on a Mac: `docs/platforms.md`).
+pub(crate) fn keychain_service(config_dir: Option<&str>) -> String {
+    use sha2::Digest as _;
+    const BASE: &str = "Claude Code-credentials";
+    match config_dir.filter(|d| !d.is_empty()) {
+        None => BASE.to_owned(),
+        Some(dir) => {
+            let hash = sha2::Sha256::digest(dir.as_bytes());
+            let hex: String = hash.iter().take(4).map(|b| format!("{b:02x}")).collect();
+            format!("{BASE}-{hex}")
+        }
+    }
+}
+
+/// The credentials JSON of keychain item `service` (`security find-generic-password -s .. -w`),
+/// `None` when it is missing or unreadable (logged; the secret never is).
+fn keychain_credentials(service: &str) -> Option<Value> {
+    let args = ["find-generic-password", "-s", service, "-w"].map(String::from);
+    let out = crate::detect::run_capture(
+        Path::new("/usr/bin/security"),
+        &args,
+        &[],
+        &meninx_core::LaunchEnv::default(),
+        std::time::Duration::from_secs(5),
+    );
+    match out {
+        Ok(c) if c.status == Some(0) => {
+            let v = parse_keychain_secret(c.stdout.trim());
+            if v.is_none() {
+                tracing::warn!("claude usage: keychain item {service:?} is not credentials JSON");
+            }
+            v
+        }
+        Ok(c) => {
+            tracing::info!(
+                "claude usage: keychain item {service:?} not read (security exit {:?}: {})",
+                c.status,
+                c.stderr.trim()
+            );
+            None
+        }
+        Err(e) => {
+            tracing::warn!("claude usage: keychain item {service:?}: {e}");
+            None
+        }
+    }
+}
+
+/// `security -w` prints the secret as text, or as hex when it is not printable.
+pub(crate) fn parse_keychain_secret(s: &str) -> Option<Value> {
+    if let Ok(v) = serde_json::from_str::<Value>(s) {
+        return Some(v);
+    }
+    if !s.len().is_multiple_of(2) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let bytes: Vec<u8> = (0..s.len())
+        .step_by(2)
+        .filter_map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect();
+    serde_json::from_slice(&bytes).ok()
 }
 
 fn query(token: &str) -> Usage {
@@ -165,6 +238,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn keychain_item_names() {
+        assert_eq!(keychain_service(None), "Claude Code-credentials");
+        assert_eq!(keychain_service(Some("")), "Claude Code-credentials");
+        // sha256("/Users/me/.claude-work") starts with these 8 hex digits.
+        let named = keychain_service(Some("/Users/me/.claude-work"));
+        assert!(named.starts_with("Claude Code-credentials-"), "{named}");
+        assert_eq!(named.len(), "Claude Code-credentials-".len() + 8);
+        assert_ne!(named, keychain_service(Some("/Users/me/.claude-home")));
+        // Known value: sha256("abc") = ba7816bf...
+        assert_eq!(keychain_service(Some("abc")), "Claude Code-credentials-ba7816bf");
+    }
+
+    #[test]
+    fn keychain_secret_as_text_or_hex() {
+        let json = r#"{"claudeAiOauth":{"accessToken":"t"}}"#;
+        let v = parse_keychain_secret(json).unwrap();
+        assert_eq!(v.pointer("/claudeAiOauth/accessToken"), Some(&Value::from("t")));
+        let hex: String = json.bytes().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(parse_keychain_secret(&hex), Some(v));
+        assert_eq!(parse_keychain_secret("not json"), None);
+        assert_eq!(parse_keychain_secret("abc"), None);
+    }
+
+    #[test]
     fn windows_from_the_endpoint() {
         let body = serde_json::json!({
             "seven_day": {"utilization": 31, "resets_at": "2026-12-03T00:00:00Z"},
@@ -208,7 +305,10 @@ mod tests {
     fn no_login_is_logged_out_and_expired_is_not_queried() {
         let t = meninx_core::TempDir::new("claude-usage");
         let dir = t.0.clone();
-        let u = usage(&dir);
+        // A scratch `CLAUDE_CONFIG_DIR`: on macOS its keychain item does not exist (never the
+        // user's real login).
+        let cfg = dir.display().to_string();
+        let u = usage(&dir, Some(&cfg));
         if !cfg!(target_os = "macos") {
             assert_eq!(u.problem, Some(UsageProblem::LoggedOut));
         }
@@ -217,7 +317,7 @@ mod tests {
             r#"{"claudeAiOauth":{"accessToken":"x","expiresAt":1000,"subscriptionType":"max"}}"#,
         )
         .unwrap();
-        let u = usage(&dir);
+        let u = usage(&dir, Some(&cfg));
         assert_eq!(u.problem, Some(UsageProblem::Expired));
         assert_eq!(u.plan.as_deref(), Some("max"));
     }

@@ -3,7 +3,7 @@
 The detail area can live in an OS window of its own, like Hermes Desk's region window for
 `detail`. Code: `crates/meninx-app/src/detail_window.rs` (state, messages, the window's view),
 hook-ins in `app.rs` (daemon messages / subscriptions), `view.rs` / `detail_view.rs` (layout,
-header buttons), `ui_state.rs` (persisted flags), `crates/meninx-web/src/owner.rs` (pin, Win32),
+header buttons), `ui_state.rs` (persisted flags), `crates/meninx-web/src/owner.rs` (pin: Win32 owner, macOS child window),
 script steps in `script_detail_window.rs`.
 
 ## Hermes Desk -> Meninx
@@ -23,7 +23,7 @@ script steps in `script_detail_window.rs`.
 | Opening an item while detached and hidden re-opens the window | Existing paths that set `detail_collapsed = false` (open file, quick open, find in files) re-open it. |
 | Detached remembered across restarts (`localStorage region-detached:detail`) | `ui.json` `detail_detached` (kept while hidden); the window reopens on start once a session is selected. |
 | Pin remembered (`region-pinned:detail`), applied on open | `ui.json` `detail_pinned`, applied after `window::open` completes and on toggle. |
-| `region:pin` = `win.setParentWindow(pinned ? mainWindow : null)` (Electron on Windows: owner via `GWLP_HWNDPARENT`, then hide/show + `BringWindowToTop`) | `meninx_web::set_window_owner(child, owner)`: the same Win32 calls on the HWNDs from `window::run` (raw-window-handle). Owned window: in front of the app window, minimises / restores with it, destroyed with it. |
+| `region:pin` = `win.setParentWindow(pinned ? mainWindow : null)` (Electron on Windows: owner via `GWLP_HWNDPARENT`, then hide/show + `BringWindowToTop`) | `meninx_web::set_window_owner(child, owner)`: the same Win32 calls on the HWNDs from `window::run` (raw-window-handle). Owned window: in front of the app window, minimises / restores with it, destroyed with it. macOS: an `NSWindow` child window (`addChildWindow:ordered:` on the `NSView`s' windows; it also moves with the app window); Linux: always on top (`docs/platforms.md`). |
 | What the main window shows while detached: the conversation takes the room | The terminal takes the detail pane's width (`detail_in_app()` false -> `centre()` fills, the divider is a 1 px line). |
 | Closing the app closes region windows | `exit_app` -> `iced::exit()` closes both; the main window's close button still runs the existing close dialog. `close_for_reopen` (script restart) closes the detail window; a server switch keeps it open and hands it to the shown server's `App` (`App::hand_detail_window`, `docs/multi-server.md`), which draws its tabs in it. |
 | Window size 960 x 640, min 420 x 240 | Same defaults; the last place is kept in `ui.json` `detail_window` and reused. Windows: the restored rectangle in physical px with the monitor's DPI and the maximised flag (`meninx_web::window_placement`, read when the window loses focus, hides, closes for a reopen or the app quits; no `Moved` subscription, so a drag does not rebuild the views at every step). The window opens hidden, is placed by `meninx_web::place_window` (clamped into the nearest monitor's work area, size scaled if that monitor's DPI changed; moved first, then sized, so a DPI change on the way does not leave winit's rescaled size), then shown and maximised if it was. A logical place saved by an older version is ignored. Elsewhere: logical px from `Moved` / resize events, not while maximised. |

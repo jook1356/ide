@@ -83,6 +83,12 @@ fn main() {
         .unwrap_or(DEFAULT_IDLE_EXIT_SECS);
     let idle_exit = (idle_exit > 0).then(|| Duration::from_secs(idle_exit));
     let mode = if has("--daemon") {
+        // A daemon the desktop started (`desktop.rs`) gets the relay's `MENINX_*` variables
+        // as `--env NAME=VALUE`.
+        for (k, v) in meninx_server::desktop::parse_env_args(&args) {
+            // SAFETY: still single-threaded: no runtime, logger or other thread exists yet.
+            unsafe { std::env::set_var(k, v) };
+        }
         Mode::Daemon
     } else if has("--stdio") && has("--no-daemon") {
         Mode::Direct
@@ -102,6 +108,10 @@ fn main() {
         }
     };
     init_logging(&config, mode);
+    if mode != Mode::Relay {
+        // Programs (agents, shells, git, `gh`) get the login shell's `PATH` (macOS / Linux).
+        meninx_core::login_env::enable();
+    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

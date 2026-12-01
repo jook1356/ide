@@ -124,7 +124,8 @@ pub(crate) fn on_register(registrar: &mut SchemeRegistrar) {
         | SchemeOptions::CORS_ENABLED.get_raw()
         | SchemeOptions::FETCH_ENABLED.get_raw();
     for name in SCHEMES.get().into_iter().flatten() {
-        registrar.add_custom_scheme(Some(&name.as_str().into()), opts);
+        // `c_int` parameter; the flags are `i32` with MSVC and `u32` with clang (macOS), hence `as _`.
+        registrar.add_custom_scheme(Some(&name.as_str().into()), opts as _);
     }
 }
 

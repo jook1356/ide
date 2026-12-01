@@ -1,6 +1,6 @@
 //! Meninx self-update from the app footer (`docs/self-update.md`; Hermes Desk's footer "Desk 빌드 후
-//! 재시작", `DeskUpdateControl` / `selfUpdate.ts`): the update script (`scripts/meninx-update.ps1`)
-//! pulls the repository (a pull that cannot fast-forward is skipped), builds, waits for the
+//! 재시작", `DeskUpdateControl` / `selfUpdate.ts`): the update script (`scripts/meninx-update.ps1`
+//! on Windows, its POSIX twin `scripts/meninx-update.sh` on Linux / macOS) pulls the repository (a pull that cannot fast-forward is skipped), builds, waits for the
 //! user's restart, swaps and starts the new app, and rolls back when it does not come up. The
 //! server (daemon) and its sessions stay; a changed protocol needs a server restart by the user.
 //!
@@ -60,27 +60,32 @@ pub enum UpdateMsg {
     Apply,
 }
 
+/// The update script of this OS (in `scripts/`, copied to `<data>/self-update/` for a run).
+const SCRIPT: &str = if cfg!(windows) { "meninx-update.ps1" } else { "meninx-update.sh" };
+
 /// The repository this app was built from (`crates/meninx-app/../..`).
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
-/// Where the app runs from: `<target>\release` with `meninx.exe` (and `meninx-server.exe`).
+/// Where the app runs from: `<target>/release` with `meninx[.exe]` (and `meninx-server[.exe]`).
+/// On macOS that is the plain binary; an app bundle (`.../Contents/MacOS/meninx`) does not
+/// qualify yet (docs/platforms.md "Self-update").
 fn app_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?.to_path_buf();
     (dir.file_name()? == "release").then_some(dir)
 }
 
-/// Self-update works here: Windows, run from a release build of a repository checkout that
-/// has the script.
+/// Self-update works here: Windows, Linux or macOS, run from a release build of a repository
+/// checkout that has this OS's script.
 pub fn available() -> bool {
     let root = repo_root();
-    cfg!(windows)
+    cfg!(any(windows, target_os = "linux", target_os = "macos"))
         && app_dir().is_some()
         && root.join(".git").exists()
         && root.join("Cargo.toml").is_file()
-        && root.join("scripts").join("meninx-update.ps1").is_file()
+        && root.join("scripts").join(SCRIPT).is_file()
 }
 
 fn files(data_dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
@@ -89,7 +94,7 @@ fn files(data_dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
         d.join("status.json"),
         d.join("update.log"),
         d.join("apply-request"),
-        d.join("meninx-update.ps1"),
+        d.join(SCRIPT),
     )
 }
 
@@ -128,7 +133,7 @@ fn start(data_dir: &Path) -> Result<String, String> {
     let target = dir.parent().ok_or("no target dir")?.to_path_buf();
     let (status, log, apply, script) = files(data_dir);
     std::fs::create_dir_all(status.parent().expect("dir")).map_err(|e| e.to_string())?;
-    std::fs::copy(root.join("scripts").join("meninx-update.ps1"), &script)
+    std::fs::copy(root.join("scripts").join(SCRIPT), &script)
         .map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&apply);
     let _ = std::fs::write(&log, "");
@@ -156,6 +161,7 @@ fn start(data_dir: &Path) -> Result<String, String> {
         ("-RunId", std::ffi::OsStr::new(&run)),
     ])
     .map_err(|e| e.to_string())?;
+    tracing::info!(run, script = %script.display(), app_dir = %dir.display(), "self-update started");
     Ok(run)
 }
 
@@ -186,9 +192,28 @@ fn spawn_script(script: &Path, args: &[(&str, &std::ffi::OsStr)]) -> std::io::Re
     cmd.spawn().map(drop)
 }
 
-#[cfg(not(windows))]
+/// Start the script with `/bin/sh` in its own process group (like the daemon, `spawn_daemon`), so
+/// it outlives the app and a signal to the app's group does not reach it. Same arguments as the
+/// `.ps1` (`scripts/meninx-update.sh` reads `-RepoRoot <dir>` and so on).
+#[cfg(unix)]
+fn spawn_script(script: &Path, args: &[(&str, &std::ffi::OsStr)]) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg(script)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    for (k, v) in args {
+        cmd.arg(k).arg(v);
+    }
+    cmd.spawn().map(drop)
+}
+
+#[cfg(not(any(windows, unix)))]
 fn spawn_script(_script: &Path, _args: &[(&str, &std::ffi::OsStr)]) -> std::io::Result<()> {
-    Err(std::io::Error::other("self-update runs on Windows only"))
+    Err(std::io::Error::other("self-update is not supported on this OS"))
 }
 
 impl App {

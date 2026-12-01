@@ -41,13 +41,22 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]
 # install.rs: `~/.meninx/server-path` in the OEM code page (what `cmd.exe` reads);
-# pipe_acl.rs: the daemon pipe's security descriptor.
+# pipe_acl.rs: the daemon pipe's security descriptor;
+# desktop.rs: Windows sessions (an SSH relay runs in session 0).
 windows-sys = { version = "0.61", features = [
     "Win32_Globalization",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
+] }
+# desktop.rs: start the daemon through the desktop's explorer (ShellWindows COM).
+windows = { version = "0.62", features = [
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
 ] }
 
 [dev-dependencies]

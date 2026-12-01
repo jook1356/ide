@@ -37,13 +37,19 @@ pub struct LaunchEnv {
 }
 
 impl LaunchEnv {
-    /// Read the current process environment.
+    /// Read the current process environment; `PATH` and `SHELL` from the login shell when the
+    /// server turned that on (macOS / Linux, [`crate::login_env`]).
     pub fn from_process() -> Self {
+        let login = |name: &str| {
+            crate::login_env::var(name)
+                .map(OsString::from)
+                .or_else(|| std::env::var_os(name))
+        };
         Self {
-            path: std::env::var_os("PATH"),
+            path: login("PATH"),
             pathext: std::env::var_os("PATHEXT"),
             comspec: std::env::var_os("COMSPEC"),
-            shell: std::env::var_os("SHELL"),
+            shell: login("SHELL"),
         }
     }
 }

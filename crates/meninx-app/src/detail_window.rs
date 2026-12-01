@@ -292,14 +292,15 @@ impl App {
         frame::query_maximized(id)
     }
 
-    /// Make the detail window owned by the app window (pinned) or a top-level window again.
+    /// Make the detail window owned by the app window (pinned) or a top-level window again:
+    /// an owned window on Windows, a child window on macOS (`meninx_web::set_window_owner`).
     fn apply_pin(&self) -> Task<Message> {
         let (Some(main), Some(detail)) = (self.window, self.detail_window) else {
             return Task::none();
         };
         let pinned = self.ui.detail_pinned;
-        // Owned windows are a Windows thing: elsewhere the pin keeps the window on top.
-        if !cfg!(windows) {
+        // Linux (X11 / Wayland) has no owner to set on a live window: the pin keeps it on top.
+        if !cfg!(any(windows, target_os = "macos")) {
             let _ = main;
             let level = if pinned {
                 window::Level::AlwaysOnTop
@@ -308,9 +309,9 @@ impl App {
             };
             return window::set_level(detail, level);
         }
-        window::run(main, frame::hwnd_of).then(move |app| {
+        window::run(main, frame::owner_handle_of).then(move |app| {
             window::run(detail, move |w| {
-                let child = frame::hwnd_of(w)?;
+                let child = frame::owner_handle_of(w)?;
                 meninx_web::set_window_owner(child, if pinned { app } else { None });
                 meninx_web::window_owner(child)
             })

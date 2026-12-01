@@ -504,7 +504,12 @@ impl AgentProvider for Claude {
     }
 
     fn usage(&self, acct: Option<&AccountDir>, _env: &HostEnv) -> Option<crate::Usage> {
-        Some(crate::claude_usage::usage(&config_home(acct)?))
+        // The `CLAUDE_CONFIG_DIR` the CLI gets (`account_env`, else the server's own).
+        let config_dir = match acct {
+            Some(a) => Some(a.dir.display().to_string()),
+            None => std::env::var("CLAUDE_CONFIG_DIR").ok().filter(|d| !d.is_empty()),
+        };
+        Some(crate::claude_usage::usage(&config_home(acct)?, config_dir.as_deref()))
     }
 
     fn begin(&self, plan: &mut LaunchPlan, acct: Option<&AccountDir>) {

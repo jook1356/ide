@@ -172,6 +172,9 @@ pub fn spawn_daemon(exe: &std::path::Path) -> std::io::Result<u32> {
     cmd.spawn().map(|c| c.id())
 }
 
+/// How long a relay waits for a daemon it asked the desktop to start before starting one itself.
+const DESKTOP_START_WAIT: Duration = Duration::from_secs(8);
+
 /// `--stdio` relay: name this file the host's server unless a newer one is (`install.rs`),
 /// connect to the per-user daemon (starting the named server if none runs) and copy
 /// stdin -> socket and socket -> stdout until either side closes.
@@ -190,12 +193,39 @@ pub async fn relay_stdio(name: &str) -> anyhow::Result<()> {
     let io = match connect(name).await {
         Ok(io) => io,
         Err(_) => {
-            let pid = spawn_daemon(&server).context("start daemon")?;
-            tracing::info!("started daemon pid {pid} ({})", server.display());
-            let t = Instant::now();
+            // Over SSH, the desktop of the same user starts it when there is one
+            // (`desktop.rs`): terminals and agents then reach that desktop (browsers, clipboard).
+            let mut desktop = match crate::desktop::spawn_daemon(&server, name) {
+                Ok(true) => {
+                    tracing::info!(
+                        "asked the desktop session to start the daemon ({})",
+                        server.display()
+                    );
+                    true
+                }
+                Ok(false) => false,
+                Err(e) => {
+                    tracing::warn!("desktop daemon start: {e}; starting it here");
+                    false
+                }
+            };
+            if !desktop {
+                let pid = spawn_daemon(&server).context("start daemon")?;
+                tracing::info!("started daemon pid {pid} ({})", server.display());
+            }
+            let mut t = Instant::now();
             loop {
                 match connect(name).await {
                     Ok(io) => break io,
+                    Err(_) if desktop && t.elapsed() > DESKTOP_START_WAIT => {
+                        tracing::warn!(
+                            "no daemon from the desktop after {DESKTOP_START_WAIT:?}; starting it here"
+                        );
+                        desktop = false;
+                        let pid = spawn_daemon(&server).context("start daemon")?;
+                        tracing::info!("started daemon pid {pid} ({})", server.display());
+                        t = Instant::now();
+                    }
                     Err(e) if t.elapsed() > Duration::from_secs(15) => {
                         return Err(e).context(format!("connect to daemon at {name}"));
                     }

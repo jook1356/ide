@@ -179,6 +179,17 @@ pub fn hwnd_of(w: &dyn window::Window) -> Option<isize> {
     }
 }
 
+/// The handle `meninx_web::set_window_owner` takes: the HWND on Windows, the `NSView` on macOS
+/// (`None` elsewhere).
+pub fn owner_handle_of(w: &dyn window::Window) -> Option<isize> {
+    use window::raw_window_handle::RawWindowHandle;
+    match w.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        RawWindowHandle::AppKit(h) => Some(h.ns_view.as_ptr() as isize),
+        _ => None,
+    }
+}
+
 /// Windows 11 snap layouts when the pointer rests on window `id`'s maximise button (see
 /// `meninx_web::enable_snap_layout`; the button's click is then handled by that hook).
 pub fn enable_snap_layout(id: window::Id) -> Task<Message> {

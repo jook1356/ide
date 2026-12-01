@@ -8,6 +8,16 @@ publish.workspace = true
 name = "meninx"
 path = "src/main.rs"
 
+# macOS only: the CEF helper copied into the app bundle's helper apps (`cargo app` builds it there
+# with `--features mac-helper`; docs/platforms.md). Not built on Windows, where CEF re-runs `meninx`.
+[[bin]]
+name = "meninx-helper"
+path = "src/mac_helper.rs"
+required-features = ["mac-helper"]
+
+[features]
+mac-helper = []
+
 # The app is a client only: profiles, sessions, terminals, git and files live in `meninx-server`,
 # started as `meninx-server --stdio` from next to `meninx.exe`. Build both into the same target dir:
 # `cargo build --release -p meninx-app -p meninx-server` (alias: `cargo app`).
