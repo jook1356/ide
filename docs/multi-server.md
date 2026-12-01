@@ -66,7 +66,14 @@ another server is a later addition.
   chevron after them that opens the same menu (its left edge on the chevron's, or its right edge
   on the chevron's when the window has no room on the right). A narrower window goes
   back to the drop-down.
-- **Settings -> 서버**: the list (Local first, then SSH servers): auto-connect, edit, remove, and
+- **Settings tabs** (`UiState::settings_tab`, PC-wide): **서버: <name>** (left, the default) holds
+  what the shown server's daemon keeps: its connection status, 자동 응답 (`docs/auto-answers.md`)
+  and 권한 with 승인 대기 시간 (`docs/approvals.md`); switching servers in the title bar shows the
+  other server's values. **이 PC** holds what this PC's app keeps in `ui.json` for every server
+  (the PC-wide `UiState` fields, copied to every server's `App` by `shell.rs`): language, fonts,
+  the server list and closing behaviour. 서버 관리 opens 이 PC, the footer's server indicator the
+  server tab.
+- **Settings -> 이 PC -> 서버**: the list (Local first, then SSH servers): auto-connect, edit, remove, and
   서버 추가. Adding and editing open a dialog: the connection (`docs/connections.md`), its target and a
   name with hints, the server command
   under 고급 (empty by default: the host's newest server, for Linux or Windows hosts as the check found; `docs/remote-install.md`), auto-connect, 연결 테스트 (a throwaway client: the server version or why not). A change rebuilds that server's `App`

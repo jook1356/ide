@@ -206,7 +206,7 @@ impl App {
             }
             Message::ServerManage => {
                 self.server_menu = false;
-                return self.update(Message::Page(crate::ui_state::Page::Settings));
+                return self.update(Message::SettingsTab(crate::ui_state::SettingsTab::Pc));
             }
             Message::ServerEdit(None) => {
                 if matches!(self.modal, Some(Modal::Server(_))) {

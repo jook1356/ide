@@ -28,7 +28,7 @@ use crate::detail::{Detail, DetailMsg, ItemKey};
 use crate::i18n::{self, tr};
 use crate::script::Script;
 use crate::session_sort::{SortCriterion, SortDir, SortKey};
-use crate::ui_state::{CloseAction, DetailUi, FontSlot, Page, SPLIT_RANGE, ServerPref, UiState};
+use crate::ui_state::{CloseAction, DetailUi, FontSlot, Page, SPLIT_RANGE, ServerPref, SettingsTab, UiState};
 
 /// Width of the navigation rail in logical pixels, its right border included.
 pub const RAIL_W: f32 = 64.0;
@@ -737,6 +737,8 @@ pub enum Message {
     /// Navigation rail click: show the page (clicking the active work page toggles the
     /// session list).
     Page(Page),
+    /// Show a tab of the settings page (opening the page).
+    SettingsTab(SettingsTab),
     /// The pointer entered (`true`) or left (`false`) a rail page button.
     RailHover(Page, bool),
     /// The pointer entered (`true`) or left (`false`) a session row.
@@ -1916,6 +1918,16 @@ impl App {
             .filter(|p| p.caps.accounts)
             .and_then(|_| self.accounts.iter().find(|a| a.provider == provider))
             .map(|a| a.slug.clone())
+    }
+
+    /// Set the terminals' font from `ui.fonts.terminal` (empty = the default). Also run after
+    /// the shell copied the globals from another server's `App` (`shell.rs`).
+    pub(crate) fn apply_terminal_font(&mut self) {
+        self.term_config.font_family = if self.ui.fonts.terminal.is_empty() {
+            TermConfig::default().font_family
+        } else {
+            self.ui.fonts.terminal.clone()
+        };
     }
 
     pub(crate) fn save_ui(&mut self) {
@@ -4297,6 +4309,15 @@ impl App {
                 self.save_ui();
                 Task::none()
             }
+            Message::SettingsTab(t) => {
+                self.ui.settings_tab = t;
+                self.save_ui();
+                // From elsewhere (the title bar's 서버 관리, the footer's server): open the page.
+                if self.ui.page != Page::Settings {
+                    return self.update(Message::Page(Page::Settings));
+                }
+                Task::none()
+            }
             Message::SetFont(slot, name) => {
                 self.ui.fonts.set(slot, &name);
                 let name = self.ui.fonts.get(slot).to_owned();
@@ -4304,13 +4325,7 @@ impl App {
                     // iced's default font is fixed at start: applied by the next start.
                     FontSlot::Ui => {}
                     FontSlot::Code => meninx_views::theme::set_code_font(&name),
-                    FontSlot::Terminal => {
-                        self.term_config.font_family = if name.is_empty() {
-                            TermConfig::default().font_family
-                        } else {
-                            name
-                        };
-                    }
+                    FontSlot::Terminal => self.apply_terminal_font(),
                 }
                 self.save_ui();
                 Task::none()
