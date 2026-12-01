@@ -108,7 +108,7 @@ pub struct HookTargets {
     pub trusted_mcp: Option<String>,
     /// The folders Meninx sets up for its sessions (its data folder: session folders and
     /// handoff files; the registered repositories, whose git dirs sessions add): an account
-    /// integration may mark them trusted in the CLI (Claude Code). Empty = none.
+    /// integration may mark them trusted in the CLI. Empty = none.
     pub trust_dirs: Vec<PathBuf>,
 }
 
