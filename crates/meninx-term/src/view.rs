@@ -8,7 +8,7 @@
 //! at x = col * cell_width; every other char (Hangul, emoji, symbols) is drawn alone at its cell
 //! with Advanced shaping (system font fallback), so wide chars stay on the 2-cell grid whatever the
 //! fallback font's advance. With a proportional font (`i` and `M` advances differ) ASCII is drawn
-//! one glyph per cell too, centred, and the cell is as wide as the font's average letter. Backgrounds, underline, strike, cursor and selection are quads (iced
+//! one glyph per cell too, centred, and the cell is as wide as the font's broadest glyphs. Backgrounds, underline, strike, cursor and selection are quads (iced
 //! draws a layer's quads below its text). Box-drawing/block chars are pixel-snapped quads.
 //! IME: `Shell::request_input_method` with the cursor cell rect on every redraw while focused;
 //! the preedit is drawn on-the-spot at the cursor in a top layer; keys are ignored while composing.
@@ -291,13 +291,13 @@ impl<'a, Message> TerminalView<'a, Message> {
     }
 
     /// Cell size from the font's advance of `M` (40 in a row, so rounding averages out). A
-    /// proportional font (`i` and `M` differ) gets the average advance of its letters and digits
-    /// as its cell width: the broadest glyphs (`W`, `M`) spill a little into their neighbours, but
-    /// the grid is not stretched to their width (Hangul then takes about 2 cells, as it should).
+    /// proportional font (`i` and `M` differ) gets the widest of a few broad glyphs as its cell
+    /// width, so per-cell glyphs do not spill into their neighbours.
     fn measure(&self, key: &MetricsKey) -> Metrics {
-        let bounds_of_str = |s: &str| {
+        let bounds_of = |c: char| {
+            let s = c.to_string().repeat(40);
             P::with_text(text::Text {
-                content: s,
+                content: s.as_str(),
                 bounds: Size::INFINITE,
                 size: Pixels(key.size),
                 line_height: text::LineHeight::Absolute(Pixels(key.line_height)),
@@ -311,15 +311,13 @@ impl<'a, Message> TerminalView<'a, Message> {
             })
             .min_bounds()
         };
-        let bounds_of = |c: char| bounds_of_str(&c.to_string().repeat(40));
         let b = bounds_of('M');
         let cw_m = b.width / 40.0;
         let mono = (bounds_of('i').width / 40.0 - cw_m).abs() <= cw_m * 0.02;
         let cw = if mono {
             cw_m
         } else {
-            const SAMPLE: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-            bounds_of_str(SAMPLE).width / SAMPLE.len() as f32
+            ['W', '@', 'm'].into_iter().map(|c| bounds_of(c).width / 40.0).fold(cw_m, f32::max)
         };
         Metrics { cw, ch: key.line_height.max(b.height.round()), mono }
     }
