@@ -16,7 +16,7 @@ use crate::browser::Browser;
 use crate::detail::ItemKey;
 use crate::i18n::tr;
 use crate::style;
-use crate::view::{icon_button, tip};
+use crate::view::{svg_button, tip};
 
 type El<'a> = Element<'a, Message>;
 
@@ -293,13 +293,13 @@ impl App {
     /// The pane's header for a preview page: its title, reload, developer tools.
     pub(crate) fn preview_identity<'a>(&'a self, b: &'a Browser, p: &'a PreviewTab) -> El<'a> {
         row![
-            tip(text("▣").size(13).color(style::DIM).boxed(), tr::preview_tip()),
+            tip(crate::icons::icon(crate::icons::Icon::Eye, 14.0, style::DIM), tr::preview_tip()),
             text(p.title.clone())
                 .size(13)
                 .wrapping(text::Wrapping::None)
                 .ellipsis(text::Ellipsis::End)
                 .width(Fill),
-            icon_button("⟳", Some(Message::Preview(PreviewMsg::Reload(b.id))), tr::web_reload()),
+            svg_button(crate::icons::Icon::Refresh, style::DIM, Some(Message::Preview(PreviewMsg::Reload(b.id))), tr::web_reload()),
             self.devtools_buttons(b),
         ]
         .spacing(6)

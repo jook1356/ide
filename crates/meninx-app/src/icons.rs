@@ -85,9 +85,20 @@ pub enum Icon {
     ChevronsRight,
     // Running work (notice_view.rs), turned by [`spinner`].
     Loader,
+    // The detail area's file bar (detail_view.rs `file_bar`): save mine, compare with the disk.
+    DeviceFloppy,
+    GitCompare,
+    // Rename a bookmark (uterm.rs 새로 열기 menu).
+    Pencil,
+    // Where docked DevTools go (devtools_ui.rs): below, right, a window of their own.
+    LayoutBottombar,
+    LayoutSidebarRight,
+    AppWindow,
+    // A terminal's tab (detail_view.rs `item_icon`).
+    Terminal2,
 }
 
-const SOURCES: [&str; 56] = [
+const SOURCES: [&str; 63] = [
     include_str!("../assets/icons/messages.svg"),
     include_str!("../assets/icons/key.svg"),
     include_str!("../assets/icons/stack-2.svg"),
@@ -144,6 +155,13 @@ const SOURCES: [&str; 56] = [
     include_str!("../assets/icons/code.svg"),
     include_str!("../assets/icons/chevrons-right.svg"),
     include_str!("../assets/icons/loader-2.svg"),
+    include_str!("../assets/icons/device-floppy.svg"),
+    include_str!("../assets/icons/git-compare.svg"),
+    include_str!("../assets/icons/pencil.svg"),
+    include_str!("../assets/icons/layout-bottombar.svg"),
+    include_str!("../assets/icons/layout-sidebar-right.svg"),
+    include_str!("../assets/icons/app-window.svg"),
+    include_str!("../assets/icons/terminal-2.svg"),
 ];
 
 /// Stroke width the icons are drawn with (in the 24-unit view box).
@@ -224,7 +242,7 @@ mod tests {
             assert!(s.contains("stroke=\"currentColor\""));
             assert!(s.contains("stroke-width=\"2\""));
         }
-        assert_eq!(HANDLES.len(), Icon::Loader as usize + 1);
+        assert_eq!(HANDLES.len(), Icon::Terminal2 as usize + 1);
     }
 
     #[test]

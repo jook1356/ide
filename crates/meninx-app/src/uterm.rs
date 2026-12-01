@@ -565,7 +565,7 @@ impl App {
                         let open = row_btn(
                             tip(
                                 row![
-                                    text(">_").size(11).font(style::mono()).color(style::DIM),
+                                    crate::icons::icon(Icon::Terminal2, 14.0, style::DIM),
                                     text(s.name.clone()).size(13),
                                 ]
                                 .spacing(8)
@@ -607,11 +607,11 @@ impl App {
                             }
                         };
                         let star = tip(
-                            button(
-                                text(if is_default { "★" } else { "☆" })
-                                    .size(12)
-                                    .color(if is_default { style::YELLOW } else { style::FAINT }),
-                            )
+                            button(crate::icons::icon(
+                                if is_default { Icon::StarFilled } else { Icon::Star },
+                                14.0,
+                                if is_default { style::YELLOW } else { style::FAINT },
+                            ))
                             .padding([3, 6])
                             .style(style::icon)
                             .on_press(Message::UTerm(UTermMsg::SetDefaultShell(s.id.clone())))
@@ -733,7 +733,7 @@ impl App {
                     None => {
                         let open = row_btn(
                             row![
-                                text("★").size(12).color(style::YELLOW),
+                                crate::icons::icon(Icon::StarFilled, 14.0, style::YELLOW),
                                 text(b.title.clone())
                                     .size(13)
                                     .wrapping(text::Wrapping::None)
@@ -747,9 +747,9 @@ impl App {
                                 url: b.url.clone(),
                             }),
                         );
-                        let small = |glyph: &'static str, tip_text: String, msg: Message| {
+                        let small = |glyph: Icon, tip_text: String, msg: Message| {
                             tip(
-                                button(text(glyph).size(11).color(style::DIM))
+                                button(crate::icons::icon(glyph, 13.0, style::DIM))
                                     .padding([3, 6])
                                     .style(style::icon)
                                     .on_press(msg)
@@ -761,12 +761,12 @@ impl App {
                             row![
                                 open,
                                 small(
-                                    "✎",
+                                    Icon::Pencil,
                                     tr::bookmark_rename(),
                                     Message::Browser(BrowserMsg::BookmarkEdit(b.url.clone()))
                                 ),
                                 small(
-                                    "✕",
+                                    Icon::X,
                                     tr::bookmark_remove(),
                                     Message::Browser(BrowserMsg::BookmarkRemove(b.url.clone()))
                                 ),
@@ -780,7 +780,7 @@ impl App {
                 col = col.push(r);
             }
             let go = tip(
-                button(text("→").size(13))
+                button(container(crate::icons::icon(Icon::ArrowRight, 14.0, style::TEXT)).center_y(16))
                     .padding([4, 8])
                     .style(style::secondary)
                     .on_press(Message::Browser(BrowserMsg::AddressSubmit))
