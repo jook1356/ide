@@ -27,6 +27,10 @@ const TABS_DRAG_ROOM: f32 = 160.0;
 const TAB_GAP: f32 = 2.0;
 const TABS_MENU_W: f32 = 28.0;
 
+/// The question badge's blink: one step (bright or faded) this long, faded to this alpha.
+pub(crate) const BLINK_STEP: std::time::Duration = std::time::Duration::from_millis(600);
+const BLINK_DIM_ALPHA: f32 = 0.3;
+
 /// Gap between the window's edge and a popover kept inside it.
 const EDGE_GAP: f32 = 8.0;
 
@@ -35,11 +39,14 @@ fn pill_label(n: usize) -> String {
     if n > 9 { "9+".to_owned() } else { n.to_string() }
 }
 
-/// The count badge of server `b`'s tab (not the shown one's): amber with the sessions waiting
-/// for the user, else green with the new answers.
+/// The count badge of server `b`'s tab (not the shown one's): red with the agent questions
+/// waiting there (approvals), else amber with the sessions waiting for the user, else green
+/// with the new answers.
 fn tab_badge(b: &ServerBrief, shown: bool) -> Option<(usize, Color)> {
     if shown || b.state != LinkState::Connected {
         None
+    } else if b.asking > 0 {
+        Some((b.asking, style::RED))
     } else if b.waiting > 0 {
         Some((b.waiting, style::AMBER))
     } else if b.fresh > 0 {
@@ -139,6 +146,7 @@ impl App {
             waiting: count(AgentActivity::NeedsInput),
             outdated: self.server_outdated,
             fresh: self.new_answers.len(),
+            asking: self.approvals_asking(),
         }
     }
 
@@ -187,6 +195,9 @@ impl App {
         match m {
             Message::ServerMenu(open) => self.server_menu = open,
             Message::PickServer(_) => self.server_menu = false,
+            Message::GoServer(id) => return Task::done(Message::PickServer(id)),
+            // A late step after the questions ended stays bright.
+            Message::Blink => self.blink_dim = !self.blink_dim && self.others_asking(),
             Message::ServerRetry(id) => {
                 self.server_menu = false;
                 if id == self.server_id {
@@ -376,7 +387,7 @@ impl App {
             .align_y(Alignment::Center);
             let badge = tab_badge(b, shown);
             if let Some((n, color)) = badge {
-                line = line.push(count_pill(n, color));
+                line = line.push(count_pill(n, self.blinked(color)));
             }
             // A fixed width ([`tab_w`], the name in bold), the content centred in it.
             let tab = button(container(line).center_x(Fill))
@@ -386,7 +397,12 @@ impl App {
                 .on_press_maybe((!shown).then(|| Message::PickServer(b.id.clone())))
                 .boxed();
             r = r.push(if badge.is_some() {
-                crate::view::tip(tab, tr::server_tab_badge_tip(b.waiting as i64, b.fresh as i64))
+                let tip = if b.asking > 0 {
+                    tr::server_tab_asking_tip(b.asking as i64)
+                } else {
+                    tr::server_tab_badge_tip(b.waiting as i64, b.fresh as i64)
+                };
+                crate::view::tip(tab, tip)
             } else {
                 tab
             });
@@ -405,15 +421,31 @@ impl App {
         .boxed()
     }
 
+    /// Another connected server has agent questions: its red badge blinks (`Message::Blink`).
+    pub(crate) fn others_asking(&self) -> bool {
+        self.servers_brief
+            .iter()
+            .any(|b| b.id != self.server_id && b.state == LinkState::Connected && b.asking > 0)
+    }
+
+    /// A badge colour as drawn now: the questions' red fades every other blink step.
+    fn blinked(&self, color: Color) -> Color {
+        if color == style::RED && self.blink_dim {
+            Color { a: BLINK_DIM_ALPHA, ..color }
+        } else {
+            color
+        }
+    }
+
     /// The drop-down button: the shown server's name and connection, and a count badge for
-    /// the other servers: amber with the sessions waiting for the user, else green with the new
-    /// answers.
+    /// the other servers: red with their agent questions (blinking), else amber with the
+    /// sessions waiting for the user, else green with the new answers.
     fn server_dropdown(&self) -> El<'_> {
-        let (waiting, fresh) = self
+        let (asking, waiting, fresh) = self
             .servers_brief
             .iter()
             .filter(|b| b.id != self.server_id && b.state == LinkState::Connected)
-            .fold((0, 0), |(w, f), b| (w + b.waiting, f + b.fresh));
+            .fold((0, 0, 0), |(a, w, f), b| (a + b.asking, w + b.waiting, f + b.fresh));
         let mut r = row![
             text(DOT).size(9).color(self.conn_color()),
             text(self.display_name())
@@ -424,7 +456,9 @@ impl App {
         ]
         .spacing(6)
         .align_y(Alignment::Center);
-        let badge = if waiting > 0 {
+        let badge = if asking > 0 {
+            Some((asking, style::RED))
+        } else if waiting > 0 {
             Some((waiting, style::AMBER))
         } else if fresh > 0 {
             Some((fresh, style::GREEN))
@@ -432,7 +466,7 @@ impl App {
             None
         };
         if let Some((n, color)) = badge {
-            r = r.push(count_pill(n, color));
+            r = r.push(count_pill(n, self.blinked(color)));
         }
         let b = button(r)
             .padding([3, 8])
@@ -440,7 +474,12 @@ impl App {
             .on_press(Message::ServerMenu(!self.server_menu))
             .boxed();
         if badge.is_some() && !self.server_menu {
-            crate::view::tip(b, tr::server_badge_tip(waiting as i64, fresh as i64))
+            let tip = if asking > 0 {
+                tr::server_badge_asking_tip(asking as i64)
+            } else {
+                tr::server_badge_tip(waiting as i64, fresh as i64)
+            };
+            crate::view::tip(b, tip)
         } else {
             b
         }
@@ -496,7 +535,11 @@ impl App {
             ]
             .spacing(8)
             .align_y(Alignment::Center);
-            // Chips on the right: waiting, then new answers (only the number beside a waiting chip).
+            // Chips on the right: agent questions (another server's: the shown one's dialog is
+            // open), waiting, then new answers (only the number beside a waiting chip).
+            if connected && !shown && b.asking > 0 {
+                line = line.push(chip(tr::server_count_asking(b.asking as i64), style::RED));
+            }
             if connected && b.waiting > 0 {
                 line = line.push(chip(tr::server_count_waiting(b.waiting as i64), style::AMBER));
             }
@@ -1188,4 +1231,35 @@ impl ServerForm {
 fn next_test() -> u64 {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn brief(state: LinkState, asking: usize, waiting: usize, fresh: usize) -> ServerBrief {
+        ServerBrief {
+            id: "s".into(),
+            name: "s".into(),
+            detail: String::new(),
+            state,
+            working: 0,
+            waiting,
+            fresh,
+            asking,
+            outdated: false,
+        }
+    }
+
+    #[test]
+    fn tab_badge_puts_questions_first() {
+        // Questions (red) before sessions waiting (amber) before new answers (green).
+        assert_eq!(tab_badge(&brief(LinkState::Connected, 2, 3, 4), false), Some((2, style::RED)));
+        assert_eq!(tab_badge(&brief(LinkState::Connected, 0, 3, 4), false), Some((3, style::AMBER)));
+        assert_eq!(tab_badge(&brief(LinkState::Connected, 0, 0, 4), false), Some((4, style::GREEN)));
+        assert_eq!(tab_badge(&brief(LinkState::Connected, 0, 0, 0), false), None);
+        // The shown server's dialog is on screen; a disconnected one counts nothing.
+        assert_eq!(tab_badge(&brief(LinkState::Connected, 2, 0, 0), true), None);
+        assert_eq!(tab_badge(&brief(LinkState::Lost, 2, 0, 0), false), None);
+    }
 }

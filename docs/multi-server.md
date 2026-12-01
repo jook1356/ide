@@ -55,10 +55,11 @@ another server is a later addition.
 - **Title bar**: the server menu beside the brand: the current server's name and a dot for
   its connection; open: every server with its state (connected / connecting / not connected)
   and its non-zero counts (working; waiting for the user in amber; new answers in green), chips on
-  the right for waiting and new answers, a retry for a disconnected one, and 서버 관리 (the
-  settings page). A count badge on the button for the other connected servers: amber with the
+  the right for approval questions (red, other servers only), waiting and new answers, a retry for a disconnected one, and 서버 관리 (the
+  settings page). A count badge on the button for the other connected servers: red with the
+  agent questions waiting there (approvals, widget registrations), else amber with the
   sessions waiting for the user, else green with the new answers ("9+" over nine; the tooltip
-  gives both). A new answer clears when its session is opened (`App::new_answers`).
+  gives the questions, else both other counts). A new answer clears when its session is opened (`App::new_answers`).
   With two servers or more and a window wide enough (the tabs leave
   160 px of the bar to drag by; widths measured from the names), the button becomes **tabs**: one per server with its dot and
   name (the shown one bold), the others with the same count badge for their own sessions, and a
@@ -70,6 +71,11 @@ another server is a later addition.
   name with hints, the server command
   under 고급 (empty by default: the host's newest server, for Linux or Windows hosts as the check found; `docs/remote-install.md`), auto-connect, 연결 테스트 (a throwaway client: the server version or why not). A change rebuilds that server's `App`
   (its sessions keep running on the server).
+- Approvals stay per server: their dialog shows over the asking server only (`docs/approvals.md`).
+  A question of another server gives its tab the red count (blinking: bright / faded every
+  600 ms, `Message::Blink`, a timer only while the window shows a server and another asks)
+  and the shown screen a toast with
+  전환 (`Message::GoServer`), gone when the questions are over or that server is shown.
 - ssh's questions (key passphrase, password, unknown host key) of any server, a background one too,
   open one at a time over the window with the server's name (`docs/ssh-askpass.md`).
 - Every other page shows the current server's data, as before (repos, accounts, profiles,

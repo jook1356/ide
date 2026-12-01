@@ -68,6 +68,12 @@ key.
 - When a question is over (answered, perhaps in another window; timed out; its app gone) the
   daemon sends `Notify::AgentRequestEnded {request, timed_out}`; the apps drop it from the
   dialog or the queue (a shown question that timed out leaves a toast).
+- Approvals belong to a server (`docs/multi-server.md`): the dialog shows over that server's
+  screen only, so the user always sees which server and sessions they answer for. While another
+  server is shown, the asking server's title bar tab (or the drop-down button's badge) counts its
+  questions in red, its server menu row has a 승인 요청 chip, and the shown screen gets a toast
+  with 전환 (`shell.rs` `asking_toasts`; it goes when the questions are over or that server is
+  shown). A widget's registration counts as a question too.
 - Every answer is audited (`approval <capability> <requester> -> <target>: <answer>`; no answer:
   `refused`, `timed out`, `no window` or `window closed`). The agent is told not to retry or
   work around a refusal and to tell the user.
