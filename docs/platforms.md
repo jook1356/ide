@@ -247,6 +247,11 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
 - [ ] **Browser contexts** (`meninx-web/src/context.rs`): as on Linux; the profile folder rule
   (directly below the root cache) and the string comparison of paths are assumed the same. Check:
   the `proxy_spike` example run inside the app bundle layout.
+- [ ] **`$BROWSER` of terminals on a Mac server** (`meninx-server/src/bridge.rs` `browser_env`,
+  `open_helper_script`; `docs/remote-browser.md` §4). Checked on Linux (WSL). Assumption: macOS
+  CLIs that use `BROWSER` (gh, Python) take it; those that call `open` directly do not, and the
+  helper's desktop fallback is `xdg-open` (absent on macOS: it exits 1, the CLI prints the URL).
+  Check: `"$BROWSER" https://example.com` in a terminal of a Mac server opens a Meninx tab.
 - [ ] **Login-shell `PATH`** (`meninx-core/src/login_env.rs`). An app started from Finder / Dock
   gets `/usr/bin:/bin:/usr/sbin:/sbin`, so `claude`, `codex`, `gh`, Homebrew `git` and `node` would
   not be found. The daemon (and `--stdio --no-daemon`) runs `$SHELL -i -l -c 'printf MARK; command
@@ -411,6 +416,8 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   Check: run it once; fix what it finds, then make clippy blocking.
 
 ## Log
+- 2026-12-01: Unix daemons give terminals and agents `BROWSER=<data>/bin/meninx-open`
+  (`bridge.rs` `browser_env`; Windows: nothing); checked on Linux (WSL), unbuilt on macOS.
 - 2026-12-01: `meninx_web::BrowserContext` (a request context per remote server with a SOCKS5
   proxy preference; `docs/remote-browser.md`): spike passed on Windows; unbuilt on macOS / Linux.
 - 2026-12-01: app icon: window icon from `assets/meninx.png` on every window (`frame::with_icon`),

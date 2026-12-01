@@ -35,6 +35,14 @@ pub const MCP_NAME: &str = "meninx-bridge";
 pub const SESSION_ENV: &str = "MENINX_SESSION_ID";
 pub const TOKEN_ENV: &str = "MENINX_AGENT_TOKEN";
 pub use crate::user::SOCKET_ENV;
+/// `meninx-server open-url` in user terminals (`docs/remote-browser.md`): which session ("" =
+/// 공용), its bridge token and the daemon's socket. Not the agent's variables: those make a
+/// program think it runs inside a Meninx session (`user.rs`, `desktop.rs`).
+pub const OPEN_SESSION_ENV: &str = "MENINX_OPEN_SESSION";
+pub const OPEN_TOKEN_ENV: &str = "MENINX_OPEN_TOKEN";
+pub const OPEN_SOCKET_ENV: &str = "MENINX_OPEN_SOCKET";
+/// The `BROWSER` the daemon itself had: the helper's fallback when no Meninx window takes a URL.
+pub const PREV_BROWSER_ENV: &str = "MENINX_PREV_BROWSER";
 
 /// `meninx_session`: this session as JSON (answered by the daemon).
 pub use meninx_proto::AGENT_TOOL_SESSION as TOOL_SESSION;
@@ -135,6 +143,42 @@ pub struct BridgeConfig {
     pub exe: PathBuf,
     /// The daemon's local socket (pipe name / socket path).
     pub socket: String,
+}
+
+/// The `BROWSER` helper's file name (beside the agents' `meninx-server` copy, `<data>/bin/`).
+pub const OPEN_HELPER: &str = "meninx-open";
+
+/// The helper `BROWSER` names: asks the Meninx window to open the URL; when none takes it
+/// (no window, or a window on this machine), the desktop's own browser if there is a desktop,
+/// else exit 1 (CLIs then print the URL).
+fn open_helper_script(exe: &std::path::Path) -> String {
+    let exe = exe.display().to_string().replace('\'', r"'\''");
+    format!(
+        "#!/bin/sh\n\
+         # Meninx (docs/remote-browser.md): open a URL in the Meninx window showing this server.\n\
+         '{exe}' open-url \"$1\" && exit 0\n\
+         if [ -n \"$DISPLAY$WAYLAND_DISPLAY\" ] && command -v xdg-open >/dev/null 2>&1; then\n\
+         \x20 BROWSER=\"${PREV_BROWSER_ENV}\" exec xdg-open \"$1\"\n\
+         fi\n\
+         exit 1\n"
+    )
+}
+
+/// Writes the helper beside `exe` (when it differs) and returns its path.
+fn open_helper(exe: &std::path::Path) -> Option<PathBuf> {
+    let path = exe.parent()?.join(OPEN_HELPER);
+    let script = open_helper_script(exe);
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(script.as_str()) {
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, &script).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).ok()?;
+        }
+        std::fs::rename(&tmp, &path).ok()?;
+    }
+    Some(path)
 }
 
 /// The `meninx-server` program agents run (hooks, `meninx-server mcp`): a copy of `exe` under
@@ -248,6 +292,39 @@ impl BridgeState {
         }
     }
 
+    /// Env vars that make programs in a terminal of `session` ("" = a 공용 terminal) open URLs
+    /// in the Meninx window showing this server (`docs/remote-browser.md`): `BROWSER` = the
+    /// helper script, and what `meninx-server open-url` needs. Empty without a daemon and on
+    /// Windows (programs there open URLs through the OS, not `BROWSER`).
+    pub fn browser_env(&self, session: &str) -> Vec<(String, String)> {
+        let Some(c) = self.config.as_ref().filter(|_| cfg!(unix)) else {
+            return Vec::new();
+        };
+        let Some(helper) = open_helper(&c.exe) else {
+            return Vec::new();
+        };
+        let token = self
+            .tokens
+            .lock()
+            .unwrap()
+            .entry(session.to_owned())
+            .or_insert_with(crate::service::random_token)
+            .clone();
+        let mut env = vec![
+            ("BROWSER".to_owned(), helper.display().to_string()),
+            (OPEN_SESSION_ENV.to_owned(), session.to_owned()),
+            (OPEN_TOKEN_ENV.to_owned(), token),
+            (OPEN_SOCKET_ENV.to_owned(), c.socket.clone()),
+        ];
+        if let Some(prev) = std::env::var("BROWSER")
+            .ok()
+            .filter(|b| !b.is_empty() && !b.ends_with(OPEN_HELPER))
+        {
+            env.push((PREV_BROWSER_ENV.to_owned(), prev));
+        }
+        env
+    }
+
     /// The bridge of a session (creates its token on first use), `None` without a daemon.
     pub fn for_session(&self, session: &str) -> Option<Bridge> {
         let c = self.config.as_ref()?;
@@ -263,15 +340,18 @@ impl BridgeState {
             (TOKEN_ENV.to_owned(), token),
             (SOCKET_ENV.to_owned(), c.socket.clone()),
         ];
+        // The agent's own commands (`gh auth login`, ...) open URLs in the window too.
+        let mut process_env = env.clone();
+        process_env.extend(self.browser_env(session));
         Some(Bridge {
             server: McpServer {
                 name: MCP_NAME.to_owned(),
                 command: c.exe.display().to_string(),
                 args: vec!["mcp".to_owned()],
                 // MCP clients start servers with a reduced environment: pass ours explicitly.
-                env: env.clone(),
+                env,
             },
-            env,
+            env: process_env,
             instructions: INSTRUCTIONS.to_owned(),
             hooks: HookTargets {
                 program: Some(c.exe.clone()),
@@ -1162,6 +1242,75 @@ pub async fn run_hook(args: &[String]) -> i32 {
     reply.exit_code
 }
 
+// ---------------------------------------------------------------- `meninx-server open-url`
+
+/// How long `open-url` waits for a window to open the URL.
+const OPEN_URL_WAIT: Duration = Duration::from_secs(15);
+
+/// `meninx-server open-url <url>` (the `BROWSER` helper, `docs/remote-browser.md`): ask the
+/// Meninx window showing this server to open `url` in a tab. Exit 0 when a window took it,
+/// 1 otherwise (the reason on stderr). Uses the `MENINX_OPEN_*` variables of user terminals,
+/// else the agent bridge's.
+pub async fn run_open_url(args: &[String]) -> i32 {
+    let Some(url) = args.get(1).map(|u| u.trim().to_owned()).filter(|u| !u.is_empty()) else {
+        eprintln!("usage: meninx-server open-url <url>");
+        return 2;
+    };
+    let var = |k: &str| std::env::var(k).ok();
+    let found = match (var(OPEN_SESSION_ENV), var(OPEN_TOKEN_ENV), var(OPEN_SOCKET_ENV)) {
+        (Some(s), Some(t), Some(k)) if !t.is_empty() && !k.is_empty() => Some((s, t, k)),
+        _ => match (var(SESSION_ENV), var(TOKEN_ENV), var(SOCKET_ENV)) {
+            (Some(s), Some(t), Some(k)) if !s.is_empty() && !t.is_empty() => Some((s, t, k)),
+            _ => None,
+        },
+    };
+    let Some((session, token, socket)) = found else {
+        eprintln!("meninx-server open-url: not in a Meninx terminal");
+        return 1;
+    };
+    let call = async {
+        let link = AgentLink::connect(&socket, &session, &token).await;
+        let args = serde_json::json!({ "url": url }).to_string();
+        link.call(meninx_proto::browser::OPEN_URL, &args).await
+    };
+    match tokio::time::timeout(OPEN_URL_WAIT, call).await {
+        Ok(Ok(r)) if !r.is_error => 0,
+        Ok(Ok(r)) => {
+            eprintln!("meninx-server open-url: {}", r.text);
+            1
+        }
+        Ok(Err(e)) => {
+            eprintln!("meninx-server open-url: {e}");
+            1
+        }
+        Err(_) => {
+            eprintln!("meninx-server open-url: no answer from Meninx");
+            1
+        }
+    }
+}
+
+/// `meninx.open_url` (from [`run_open_url`]): checked here, opened by an app.
+pub async fn open_url(
+    state: &BridgeState,
+    session: &str,
+    args: &str,
+    apps: bool,
+    notify: impl Fn(Notify),
+) -> AgentToolResult {
+    let url = serde_json::from_str::<serde_json::Value>(args)
+        .ok()
+        .and_then(|v| v.get("url").and_then(|u| u.as_str()).map(str::trim).map(str::to_owned))
+        .unwrap_or_default();
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) || url.len() > 8192 {
+        return err("only http(s) addresses up to 8 KiB are opened");
+    }
+    let args = serde_json::json!({ "url": url }).to_string();
+    let wait = Some(OPEN_URL_WAIT - Duration::from_secs(3));
+    ask_app_within(state, session, meninx_proto::browser::OPEN_URL, args, || apps, notify, wait).await
+}
+
 // ---------------------------------------------------------------- `meninx-server mcp`
 
 /// MCP protocol revision answered when the client asks for none we know.
@@ -1451,6 +1600,42 @@ impl AgentLink {
 mod tests {
     use super::*;
     use meninx_agents::AgentProvider;
+
+    /// The `BROWSER` helper asks the window first and quotes the program path.
+    #[test]
+    fn helper_script_asks_the_window() {
+        let s = open_helper_script(std::path::Path::new("/home/a b/it's/meninx-server"));
+        assert!(s.starts_with("#!/bin/sh\n"));
+        assert!(s.contains("'/home/a b/it'\\''s/meninx-server' open-url \"$1\" && exit 0\n"), "{s}");
+        assert!(s.contains("BROWSER=\"$MENINX_PREV_BROWSER\" exec xdg-open \"$1\""), "{s}");
+        assert!(s.ends_with("exit 1\n"));
+    }
+
+    /// Terminals get `BROWSER` and the open-url variables on Unix daemons only, with the
+    /// session's bridge token.
+    #[test]
+    fn browser_env_of_terminals() {
+        let d = crate::jail::testutil::tmp("browser-env");
+        let exe = d.join("meninx-server");
+        std::fs::write(&exe, "x").unwrap();
+        let state = BridgeState::new(Some(BridgeConfig {
+            exe: exe.clone(),
+            socket: "sock".into(),
+        }));
+        let env = state.browser_env("s1");
+        if cfg!(unix) {
+            let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+            assert_eq!(get("BROWSER"), Some(d.join(OPEN_HELPER).display().to_string()));
+            assert_eq!(get(OPEN_SESSION_ENV).as_deref(), Some("s1"));
+            assert_eq!(get(OPEN_SOCKET_ENV).as_deref(), Some("sock"));
+            assert!(state.check("s1", &get(OPEN_TOKEN_ENV).unwrap()));
+            let script = std::fs::read_to_string(d.join(OPEN_HELPER)).unwrap();
+            assert!(script.contains("open-url"));
+        } else {
+            assert!(env.is_empty(), "{env:?}");
+        }
+        assert!(BridgeState::new(None).browser_env("s1").is_empty());
+    }
 
     /// Agents get a copy of the program named by its build: a rebuild that renames or replaces
     /// the original does not touch it; the copy of an older build goes.

@@ -1,7 +1,7 @@
 # The browser of another machine's sessions
 
 Status: design (2026-12-01). Phases 1 (CEF spike + `meninx_web::BrowserContext`), 2
-(`net.connect` + the browser proxy) and 3 (the app, badge A) done; 4 and 5 not yet. Related: `docs/multi-server.md` ("Another machine's
+(`net.connect` + the browser proxy), 3 (the app, badge A) and 4 (`$BROWSER` of terminals) done; 5 not yet. Related: `docs/multi-server.md` ("Another machine's
 sessions"), `docs/server-architecture.md` (framing, "Preview/mod HTTP ... no per-transport port
 forwarding"), `docs/connections.md`, `docs/browser-control.md`.
 
@@ -156,27 +156,35 @@ with `net.connect`).
 
 ### 4. Opening the browser from a remote CLI (`BROWSER` helper)
 
-CLIs open URLs with `$BROWSER` (gh, Python's `webbrowser`, xdg-open's generic fallback, many Node
-tools) or `xdg-open` / `open`. The daemon already puts the bridge variables (`MENINX_SESSION_ID`,
-token, socket) into session terminals (`bridge.rs::for_session`). Add:
+Done 2026-12-01. CLIs open URLs with `$BROWSER` (gh, Python's `webbrowser`, many Node tools) or
+`xdg-open`, whose generic mode (no desktop detected, as on a headless server) also runs
+`$BROWSER`. So `BROWSER` alone covers headless hosts; no `xdg-open` shim on `PATH`.
 
-- `meninx-server open-url <url>`: a bridge client mode like `mcp`. It sends `browser.open_url {url}`
-  over the bridge socket. The daemon sends `Notify` to the session's connected app, which opens a
-  normal tab in the session's detail area (the session's server context, so the callback reaches
-  the server) and shows it. Exit 0 once an app took it, **exit 1 when no app is connected** (most
-  CLIs then print the URL so the user can copy it). `http(s)` only.
-- No approval (like previews: it only shows a page in the user's own window). A notice line on the
-  tab says which terminal opened it.
-- Environment of remote sessions' terminals (also shells and 공용 terminals; those open a 공용 tab):
-  `BROWSER=<data>/bin/meninx-open`, a two-line script that execs `meninx-server open-url "$1"`
-  (`BROWSER` with arguments is split differently by every tool, a single path is safe).
-- Headless Linux hosts only (no `DISPLAY` / `WAYLAND_DISPLAY`): also put `<data>/bin` first on
-  `PATH` with an `xdg-open` shim to the same script, so tools that call `xdg-open` directly are caught.
-  With a desktop session, xdg-open stays the host's own.
-- Windows hosts: `start` / ShellExecute cannot be redirected. Only `BROWSER` is set. Listed in
-  `docs/platforms.md`.
-- Local server: not set (the OS browser is this PC's, today's behaviour).
-- Provider-specific env (e.g. a CLI that ignores `BROWSER` but has its own variable) goes in
+- **Environment** (`BridgeState::browser_env`, Unix daemons only): every user terminal
+  (`uterm_spawn`: a session's terminals, and 공용 ones with session `""`) and every agent
+  process (`for_session`, not the bridge's MCP server) get `BROWSER=<data>/bin/meninx-open` and
+  `MENINX_OPEN_SESSION` / `MENINX_OPEN_TOKEN` (the session's bridge token) /
+  `MENINX_OPEN_SOCKET`, plus `MENINX_PREV_BROWSER` when the daemon itself had a `BROWSER`. Not
+  the agent bridge's `MENINX_SESSION_ID` etc. in user terminals: those make programs think they
+  run inside a Meninx agent (`user.rs` socket choice, `desktop.rs`).
+- **The helper** `<data>/bin/meninx-open` (beside the agents' `meninx-server` copy, written
+  when it differs): runs `meninx-server open-url "$1"`; when that fails and the host has a
+  desktop (`DISPLAY` / `WAYLAND_DISPLAY`) it runs `xdg-open` with `BROWSER` set back to
+  `MENINX_PREV_BROWSER` (no loop); else exit 1, and CLIs print the URL.
+- **`meninx-server open-url <url>`** (`bridge.rs::run_open_url`): connects like `mcp` with the
+  `MENINX_OPEN_*` variables (else the agent's) and calls `meninx.open_url {url}`; exit 0 when a
+  window opened it, 1 otherwise (reason on stderr), at most 15 s.
+- **Daemon** (`bridge.rs::open_url`): `http(s)` only, at most 8 KiB, then
+  `Notify::AgentRequest` to the apps (at most 12 s); the first answer wins. No approval (it only
+  shows a page in the user's own window, like previews); audited as `agent.call`.
+- **App** (`remote_browser.rs::open_url_from_terminal`): a remote server's window with its
+  browser proxy opens a tab of the session (a 공용 tab for `""` or a session it does not show;
+  without a selected session the tab is added without switching to it) and answers; a window on
+  the server's own machine declines at once, so the helper falls back to that desktop's
+  browser. With both a local and a remote window connected, whichever answers first decides.
+- Windows hosts: nothing is set (programs open URLs through ShellExecute, which cannot be
+  redirected); `docs/platforms.md`.
+- Provider-specific env (a CLI that ignores `BROWSER` but has its own variable) would go in
   `meninx-agents`, per AGENTS.md.
 
 ## Phases
@@ -197,9 +205,11 @@ token, socket) into session terminals (`bridge.rs::for_session`). Add:
    server (a 공용 terminal running `python3 -m http.server`) serve different pages on the same
    port; the server's tab must show the server's, the badge says server, a badge choice is
    stored in the server's `ui.json` and reaches the proxy. Passed 2026-12-01 against `wsl:Ubuntu` (the server's audit log shows the `net.connect`s). The script adds the tab without a session (a fresh data dir has none), so the badge's drawing is not in a screenshot yet.
-4. `open-url` + `BROWSER` / `xdg-open` shim. Test: a fake CLI in the session terminal that runs
-   `$BROWSER http://localhost:<p>/callback?code=x` against its own listener and checks it got
-   the request (the full login loop, no real provider).
+4. Done (2026-12-01): §4. Tests: `bridge.rs` unit tests (the helper script, the env on Unix /
+   none on Windows), `meninx-server/tests/open_url_e2e.rs` (no app, refused addresses, an app's
+   yes / no), and the `rbrowser` app script: `"$BROWSER" http://localhost:<p>/cli.html` in a
+   공용 terminal of `wsl:Ubuntu` exits 0 and opens a tab showing the server's page (the same
+   path as a login's callback).
 5. C banner and D settings (route hosts, 모든 주소를 서버로), i18n in every locale.
 
 ## Rejected

@@ -60,6 +60,15 @@ fn main() {
         };
         std::process::exit(code);
     }
+    if args.first().map(String::as_str) == Some("open-url") {
+        // `BROWSER` of terminals (docs/remote-browser.md): no logging; failures to stderr.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let code = rt.block_on(meninx_server::bridge::run_open_url(&args));
+        std::process::exit(code);
+    }
     if args.first().map(String::as_str) == Some("hook") {
         // stdout is the agent CLI's hook output: nothing else may be printed.
         let rt = tokio::runtime::Builder::new_current_thread()

@@ -37,7 +37,11 @@ pub(super) enum RStep {
     RouteChoice,
     /// The server's ports open in its tabs now.
     ExpectPortsOpen,
-    /// Stop the server's listener (Ctrl+C) and remove the terminal.
+    /// Run `"$BROWSER" <url>` in the terminal (what `gh auth login` does) and print its exit.
+    BrowserCli,
+    /// The URL `$BROWSER` got is open in a tab that shows the server's page.
+    ExpectCliTab(u64),
+    /// Stop the server's listener and remove the terminal.
     Cleanup,
 }
 
@@ -70,6 +74,10 @@ pub(super) fn steps_only() -> Vec<Step> {
         r(RStep::ExpectBadge),
         r(RStep::RouteChoice),
         r(RStep::ExpectPortsOpen),
+        Log("--- a program in the server's terminal opens a browser ($BROWSER)"),
+        r(RStep::BrowserCli),
+        r(RStep::ExpectText("OPEN_EXIT=0", 20_000)),
+        r(RStep::ExpectCliTab(20_000)),
         r(RStep::Cleanup),
         Wait(1000),
         GoPage(Page::Settings),
@@ -158,7 +166,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
             let id = TERM.lock().unwrap().clone();
             let port = *PORT.lock().unwrap();
             let cmd = format!(
-                "mkdir -p /tmp/meninx-rbrowser && cd /tmp/meninx-rbrowser && printf '<!doctype html><title>SERVER</title>the server' > index.html && python3 -m http.server {port} --bind 127.0.0.1\r"
+                "mkdir -p /tmp/meninx-rbrowser && cd /tmp/meninx-rbrowser && printf '<!doctype html><title>SERVER</title>the server' > index.html && printf '<!doctype html><title>SERVER-CLI</title>opened by $BROWSER' > cli.html && (python3 -m http.server {port} --bind 127.0.0.1 &)\r"
             );
             log(&format!("the server serves `SERVER` on 127.0.0.1:{port}"));
             task = app.update(Message::TermInput(id, cmd.into_bytes()));
@@ -262,10 +270,42 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
             sc.check(app.remote_ready() && !app.target.local, "the server's running ports are openable in its tabs");
             true
         }
+        RStep::BrowserCli => {
+            let id = TERM.lock().unwrap().clone();
+            let cmd = format!("\"$BROWSER\" {}cli.html; echo OPEN_EXIT=$?\r", tab_url());
+            log(&format!("run in the server's terminal: {}", cmd.trim_end()));
+            task = app.update(Message::TermInput(id, cmd.into_bytes()));
+            true
+        }
+        RStep::ExpectCliTab(ms) => {
+            let url = format!("{}cli.html", tab_url());
+            // A fresh data dir has no session: the tab is added without showing it, so create
+            // its view as showing it would.
+            let id = app.global_browsers.iter().rev().find(|b| b.url_input == url).map(|b| b.id);
+            if let Some(id) = id {
+                app.sync_browsers(Some(id));
+            }
+            let title = id
+                .and_then(|id| app.global_browsers.iter().find(|b| b.id == id))
+                .and_then(|b| b.view.as_ref())
+                .map(|v| v.title())
+                .unwrap_or_default();
+            if title == "SERVER-CLI" {
+                sc.check(true, &format!("$BROWSER opened {url} in a tab of the server ({title:?})"));
+                true
+            } else if el > Duration::from_millis(ms) {
+                let tabs: Vec<&str> = app.global_browsers.iter().map(|b| b.url_input.as_str()).collect();
+                sc.check(false, &format!("timeout: no tab of {url} with the server's page ({title:?}, tabs {tabs:?})"));
+                true
+            } else {
+                false
+            }
+        }
         RStep::Cleanup => {
             let id = TERM.lock().unwrap().clone();
+            let stop = format!("pkill -f 'http.server {}'\r", *PORT.lock().unwrap());
             task = Task::batch([
-                app.update(Message::TermInput(id.clone(), vec![3])),
+                app.update(Message::TermInput(id.clone(), stop.into_bytes())),
                 app.update(Message::UTerm(UTermMsg::Remove(id))),
             ]);
             true

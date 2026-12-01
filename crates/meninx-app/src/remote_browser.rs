@@ -117,6 +117,31 @@ impl App {
         Some((host, route))
     }
 
+    /// `meninx.open_url`: a program in a terminal of this server opened `url` (`$BROWSER`).
+    /// A remote server's window opens it in a tab of the session (or 공용 for ""), so a
+    /// login's `localhost` callback reaches the server; a window on the server's own machine
+    /// declines (the helper then uses the desktop's browser).
+    pub(crate) fn open_url_from_terminal(&mut self, session: &str, url: String) -> (Result<String, String>, Task<Message>) {
+        if self.target.local {
+            return (Err("this Meninx window runs on the same machine: use its browser".into()), Task::none());
+        }
+        if !self.remote_ready() {
+            return (Err("this Meninx window has no browser route to the server".into()), Task::none());
+        }
+        crate::script::log(&format!("open url from a terminal of {session:?}: {url}"));
+        let task = if session.is_empty() || self.live(session).is_none() {
+            if self.selected.is_some() {
+                self.open_browser(None, true, url)
+            } else {
+                self.add_browser_tab_quietly("", true, url, None);
+                Task::none()
+            }
+        } else {
+            self.open_browser(Some(session.to_owned()), false, url)
+        };
+        (Ok("opened in Meninx".into()), task)
+    }
+
     /// The badge's popover: open for tab `id` or closed.
     pub(crate) fn on_route_menu(&mut self, id: Option<u32>) -> Task<Message> {
         self.route_menu = id;

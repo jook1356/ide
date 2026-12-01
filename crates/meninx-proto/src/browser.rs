@@ -15,6 +15,10 @@ pub const TOOL_SCREENSHOT: &str = "meninx_browser_screenshot";
 /// Not an agent tool: the daemon asks the app which site a tab shows (`{tab}` -> `{origin,
 /// url, title}`) before it asks the user's approval for that site.
 pub const TAB_SITE: &str = "meninx.browser.site";
+/// Not an agent tool: a program in a terminal of the server opens `{url}` (`$BROWSER` ->
+/// `meninx-server open-url`, `docs/remote-browser.md`); the app of a remote server opens a
+/// tab (of the session, or 공용 for session ""), a local app declines.
+pub const OPEN_URL: &str = "meninx.open_url";
 
 /// Every agent tool of browser control.
 pub const TOOLS: [&str; 5] = [TOOL_LIST, TOOL_OPEN, TOOL_READ, TOOL_ACT, TOOL_SCREENSHOT];
