@@ -9,13 +9,15 @@ protocol changed, the user restarts the server (Settings) afterwards.
 
 | Part | File | Role |
 |---|---|---|
-| Script | `scripts/meninx-update.ps1` | pull, build, wait for the restart, swap, start, health wait, roll back |
+| Script | `scripts/meninx-update.ps1` (Windows), `scripts/meninx-update.sh` (Linux / macOS, POSIX sh) | pull, build, wait for the restart, swap, start, health wait, roll back |
+| Script test | `scripts/meninx-update-test.sh` | the `.sh`'s phases with a fake repository, build and app (also run by CI) |
 | App | `crates/meninx-app/src/self_update.rs` | availability, confirm dialog, start the script, poll the status file, quit on `swapping`, confirm `done` at startup, the footer |
 
 ## Availability
 
-Windows; the exe runs from `<target>\release`; the repository it was built from
-(`CARGO_MANIFEST_DIR/../..`) has `.git`, `Cargo.toml` and `scripts\meninx-update.ps1`.
+Windows, Linux and macOS; the binary runs from `<target>/release`; the repository it was built from
+(`CARGO_MANIFEST_DIR/../..`) has `.git`, `Cargo.toml` and this OS's script in `scripts/`. A macOS app
+bundle does not qualify yet (`docs/platforms.md`, macOS "Self-update").
 
 ## What is built
 
@@ -33,7 +35,7 @@ worktrees (Meninx sessions) share the original checkout's branch, so its files c
 
 ## Files (`<data>\self-update\`)
 
-`meninx-update.ps1` (copied before each run: the pull may rewrite the repository's copy),
+`meninx-update.ps1` / `meninx-update.sh` (copied before each run: the pull may rewrite the repository's copy),
 `status.json` (UTF-8 without BOM, written tmp + rename), `update.log`, `apply-request`.
 
 ## Phases (status.json `phase`)
@@ -52,7 +54,23 @@ worktrees (Meninx sessions) share the original checkout's branch, so its files c
 server copy a running daemon runs from, is kept).
 
 The script is started with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`
-(like the daemon) so it outlives the app.
+(like the daemon) so it outlives the app. On Linux / macOS: `/bin/sh <script>` with the same
+arguments (`-RepoRoot <dir>` ...) in its own process group (`process_group(0)`, like the daemon).
+
+### The POSIX script
+
+`meninx-update.sh` follows the `.ps1` step for step (same phases, files, status fields and
+timeouts). Where they differ:
+
+- Fresh-login environment: Windows reads `Path`, `CEF_PATH` and `WGPU_BACKEND` from the registry;
+  the `.sh` asks the login shell (`$SHELL -lc`, Bourne-style shells only) and adds `~/.cargo/bin`.
+- Renaming before the build is kept, though a running binary could be replaced in place here, so
+  both scripts leave the same files; leftovers are always removable (a running daemon keeps its
+  inode).
+- The new app is the script's child: "it exited" also counts a zombie (`ps -o stat=`).
+- `status.json` is written with `printf` and a small JSON escaper (`\`, `"`, tab, CR, newline;
+  other control bytes dropped); the health check matches the app's compact
+  `"runId":"<run>"` and `"phase":"done"`.
 
 The run is one notice in the notification centre (`NoticeKey::Update`, `docs/notifications.md`): its steps as a running notice
 (the first step pops up as a toast, later steps replace the line quietly), "ready" with a Restart button, then the
