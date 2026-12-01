@@ -22,7 +22,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # CEF on macOS (mac.rs): NSApp's CefAppProtocol methods and the external message pump on the main
-# dispatch queue. Same versions as winit / cef-rs already use.
+# dispatch queue; the detail window as an NSWindow child window (owner.rs). Same versions as
+# winit / cef-rs already use.
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }

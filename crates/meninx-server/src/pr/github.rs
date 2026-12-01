@@ -16,7 +16,6 @@
 //! The token is never logged, put in an error or written to the audit log.
 
 use std::collections::HashMap;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -144,7 +143,7 @@ impl Credentials {
 /// no prompts (`GIT_TERMINAL_PROMPT=0`, `GCM_INTERACTIVE=never`), no console window, 20 s;
 /// the `password=` line, `None` on any failure.
 fn fill_credential(host: &str, env: &[(String, String)]) -> Option<String> {
-    let mut cmd = Command::new("git");
+    let mut cmd = meninx_core::login_env::command("git");
     cmd.args(["credential", "fill"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never");

@@ -161,7 +161,7 @@ impl GhApi for GhCli {
         let (program, args) =
             meninx_core::wrap_batch_file(self.program.clone(), Self::args(req), &self.env)
                 .map_err(|e| core_error(&e))?;
-        let mut cmd = Command::new(program);
+        let mut cmd = meninx_core::login_env::command(program);
         cmd.args(&args)
             .env("GH_PROMPT_DISABLED", "1")
             .env("GH_NO_UPDATE_NOTIFIER", "1")
@@ -324,7 +324,7 @@ fn git_or_empty(dir: &Path, args: &[&str]) -> String {
 
 /// A network git command (no prompts, killed after `timeout`; Desk's `NO_PROMPT`).
 fn git_net(dir: &Path, args: &[&str], timeout: Duration) -> Result<String, ProtoError> {
-    let mut cmd = Command::new("git");
+    let mut cmd = meninx_core::login_env::command("git");
     cmd.arg("-C")
         .arg(dir)
         .args(["-c", "core.quotepath=false"])

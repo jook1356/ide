@@ -1,5 +1,7 @@
 //! Identity of the server's OS user and the per-user local socket name.
 
+use std::path::{Path, PathBuf};
+
 use meninx_core::Paths;
 use meninx_proto::UserInfo;
 
@@ -25,7 +27,8 @@ pub fn current_user() -> UserInfo {
 pub const SOCKET_ENV: &str = "MENINX_SERVER_SOCKET";
 
 /// The daemon's local socket: `\\.\pipe\meninx-server-<user>` on Windows, `<data>/meninx-server.sock`
-/// elsewhere. With `MENINX_DATA_DIR` set, the pipe name gets a hash of the data dir so separate
+/// elsewhere (or, when that path is too long for a Unix socket, `meninx-<user>-<hash>.sock` in a
+/// temporary directory: [`unix_socket_path`]). With `MENINX_DATA_DIR` set, the pipe name gets a hash of the data dir so separate
 /// data dirs (tests, custom setups) get separate daemons. `MENINX_SERVER_SOCKET` overrides it,
 /// except inside an agent session (`MENINX_SESSION_ID` set): there it is the bridge's socket,
 /// given to every process of the session, and an app or daemon started from the session (a
@@ -51,8 +54,53 @@ fn socket_name_in(paths: &Paths, user: &UserInfo, explicit: Option<String>) -> S
         }
         name
     } else {
-        paths.root().join("meninx-server.sock").display().to_string()
+        let tmp_dirs: Vec<PathBuf> = ["XDG_RUNTIME_DIR", "TMPDIR"]
+            .iter()
+            .filter_map(|k| std::env::var_os(k).filter(|v| !v.is_empty()))
+            .map(PathBuf::from)
+            .chain([PathBuf::from("/tmp")])
+            .collect();
+        unix_socket_path(paths.root(), &user.name, &tmp_dirs, SUN_PATH_MAX)
+            .display()
+            .to_string()
     }
+}
+
+/// Longest Unix socket path in bytes: `sockaddr_un.sun_path` (104 on macOS and the BSDs, 108 on
+/// Linux) less its closing NUL.
+pub const SUN_PATH_MAX: usize = if cfg!(any(target_os = "linux", target_os = "android")) {
+    107
+} else {
+    103
+};
+
+/// `<data>/meninx-server.sock` when it fits in `max` bytes, else `meninx-<user>-<hash of the data
+/// dir>.sock` in the first of `tmp_dirs` where it fits (`$XDG_RUNTIME_DIR`: per user on Linux;
+/// `$TMPDIR`: per user on macOS; then `/tmp`). The app's `--stdio` relay and the daemon both call
+/// [`socket_name`], so they agree; the hash keeps separate data dirs apart. The last directory is
+/// used even when nothing fits (binding then fails with the path in the error).
+pub fn unix_socket_path(data: &Path, user: &str, tmp_dirs: &[PathBuf], max: usize) -> PathBuf {
+    let own = data.join("meninx-server.sock");
+    if own.as_os_str().len() <= max {
+        return own;
+    }
+    let file = format!(
+        "meninx-{}-{:08x}.sock",
+        sanitize(user),
+        fnv(data.to_string_lossy().as_bytes())
+    );
+    let pick = tmp_dirs
+        .iter()
+        .map(|d| d.join(&file))
+        .find(|p| p.as_os_str().len() <= max)
+        .or_else(|| tmp_dirs.last().map(|d| d.join(&file)))
+        .unwrap_or_else(|| own.clone());
+    tracing::info!(
+        "socket path {} is longer than {max} bytes: using {}",
+        own.display(),
+        pick.display()
+    );
+    pick
 }
 
 fn sanitize(s: &str) -> String {
@@ -87,6 +135,38 @@ mod tests {
         assert_ne!(fnv(b"a"), fnv(b"b"));
         let u = current_user();
         assert!(!u.name.is_empty());
+    }
+
+    #[test]
+    fn long_unix_socket_paths_move_to_a_temp_dir() {
+        let tmp = [PathBuf::from("/run/user/501"), PathBuf::from("/tmp")];
+        // The default data dirs fit.
+        let short = Path::new("/Users/me/Library/Application Support/dev.meninx.meninx");
+        assert_eq!(
+            unix_socket_path(short, "me", &tmp, 103),
+            short.join("meninx-server.sock")
+        );
+        // Exactly at the limit still fits.
+        let fits = PathBuf::from(format!("/{}", "x".repeat(103 - "/meninx-server.sock".len() - 1)));
+        assert_eq!(fits.join("meninx-server.sock").as_os_str().len(), 103);
+        assert_eq!(
+            unix_socket_path(&fits, "me", &tmp, 103),
+            fits.join("meninx-server.sock")
+        );
+        // A deep `MENINX_DATA_DIR` does not.
+        let deep = PathBuf::from(format!("/Users/me/{}", "d".repeat(100)));
+        let moved = unix_socket_path(&deep, "me a", &tmp, 103);
+        let name = moved.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(moved.starts_with("/run/user/501"), "{}", moved.display());
+        assert!(name.starts_with("meninx-me_a-") && name.ends_with(".sock"), "{name}");
+        assert!(moved.as_os_str().len() <= 103);
+        // Same data dir, same name (app and daemon agree); another data dir, another name.
+        assert_eq!(unix_socket_path(&deep, "me a", &tmp, 103), moved);
+        let other = PathBuf::from(format!("/Users/me/{}", "e".repeat(100)));
+        assert_ne!(unix_socket_path(&other, "me a", &tmp, 103), moved);
+        // A temp dir that is itself too long is skipped.
+        let long_tmp = [PathBuf::from(format!("/{}", "t".repeat(100))), PathBuf::from("/tmp")];
+        assert!(unix_socket_path(&deep, "me", &long_tmp, 103).starts_with("/tmp"));
     }
 
     #[test]

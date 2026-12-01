@@ -17,7 +17,7 @@ page lists what each piece does there and what is still open.
 | CEF frames (GPU) | D3D11 shared texture | IOSurface | dmabuf |
 | CEF frames (fallback) | software `on_paint` | same | same |
 | Title bar (`frame.rs`) | frameless, drawn caption buttons, snap layout | native traffic lights over a transparent, full-size title bar; the app leaves 78 px for them and draws no caption buttons or grips | frameless, drawn caption buttons, grips |
-| Detail window pin | owned window (`set_window_owner`) | always on top | always on top |
+| Detail window pin | owned window (`set_window_owner`) | child window (`set_window_owner`, `addChildWindow:ordered:`) | always on top |
 | Detail window place (`ui.json`) | restored rectangle in physical px + DPI + maximised (`meninx_web::window_placement` / `place_window`), clamped onto a monitor | logical px from `Moved` / resize | same as macOS |
 | Web key codes (`native_key_code`) | scan code (`MapVirtualKeyW`) | `kVK_*` from the physical key | X11 keycode (evdev + 8) |
 | Shortcuts in web views | Ctrl | Ctrl or Cmd | Ctrl |
@@ -65,8 +65,11 @@ builds the app and the server on macOS and Linux runners (see "CI" below).
   Linux). Assumption: the linker gets `$ORIGIN` unexpanded (cargo passes link args without a
   shell) and `ld.so` then looks next to the binary. Check: `readelf -d target/release/meninx | grep
   -i path` shows `$ORIGIN`; `ldd ./meninx` in a packaged folder resolves `libcef.so` there.
-- [ ] **Terminal font.** `meninx-term` defaults to `Consolas` (`config.rs`); pick a Linux default
-  (`DejaVu Sans Mono` / `monospace`).
+- [ ] **Terminal font** (`meninx-term/src/config.rs` `DEFAULT_FONT_FAMILY`): `DejaVu Sans Mono`; the
+  name `monospace` in Settings → fonts means fontconfig's generic monospaced family (`font_family`).
+  Assumption: DejaVu is installed on common desktops; when missing, cosmic-text falls back (maybe to a
+  proportional face). Check: open a terminal, see aligned box drawing and Hangul in two cells; on a
+  system without DejaVu, set the terminal font to `monospace`.
 - [ ] **Session menu "작업 폴더 열기".** `session_menu::open_folder` runs `xdg-open <folder>`.
   Check: right-click a session, open its folder in the desktop's file manager.
 - [ ] **Widget scheme (`meninx-widget://`, `meninx-web/src/scheme.rs`).** Not OS-specific code, but
@@ -102,6 +105,10 @@ builds the app and the server on macOS and Linux runners (see "CI" below).
   `xdg-open https://example.com`: the browser opens on the desktop; `systemctl --user status` shows
   a `run-*.service`. Headless host: the daemon starts as before.
 
+- [ ] **Detail window pin** (`detail_window.rs` `apply_pin`): still `AlwaysOnTop` (X11 / Wayland
+  offer no owner for a live window through winit), so it floats over every app. Check: pin, switch
+  to another app.
+
 - [ ] **Restart an incompatible server.** `old_server::kill_tree` ends the daemon's process
   group with `kill -TERM -<pid>` (assumes `spawn_daemon` made it a group leader). Check: run an
   old daemon, start a newer-protocol app, press 서버 재시작 in the connection status.
@@ -115,6 +122,14 @@ builds the app and the server on macOS and Linux runners (see "CI" below).
   8.4 then uses askpass without a terminal; with 8.4+ `force` alone does). The app is started from a
   desktop, so ssh has no terminal. Check: an SSH server whose key has a passphrase asks in the app;
   with an X server, ssh does not start an X11 askpass of its own.
+- [ ] **Unix socket path length** (`user.rs` `unix_socket_path`, see the macOS item): limit 107
+  bytes, fallback in `$XDG_RUNTIME_DIR` (per user, `0700`). Check: a `MENINX_DATA_DIR` of ~110
+  characters; the daemon listens in `/run/user/<uid>`.
+- [ ] **Login-shell environment** (`meninx-core/src/login_env.rs`, see the macOS item): also on
+  Linux, where a desktop launcher's environment usually already has the profile's `PATH` (then
+  few or no variables differ). Assumption: `bash -i` without a terminal only warns about job
+  control. Check: `cargo test -p meninx-core login_env`; the daemon log's `login shell
+  environment:` line after a start from the desktop menu.
 - [ ] **Scrollback after a server restart** (`meninx-server/tests/restart_scrollback_e2e.rs`). The
   output log is OS-neutral; the test's Unix branch prints with an `sh` `while` loop (assumption:
   the shell provider's `sh` runs it as typed through the PTY). Check: `cargo test -p meninx-server
@@ -220,14 +235,30 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   `MENINX_APP_SCRIPT_ONLY=widget`.
 - [ ] **Preview scheme (`meninx-preview://`).** As the widget scheme (also in `url_schemes::ALL`).
   Check: `MENINX_APP_SCRIPT_ONLY=preview`.
-- [ ] **Login-shell `PATH`.** An app started from Finder / Dock gets
-  `/usr/bin:/bin:/usr/sbin:/sbin`, so `claude`, `codex`, `gh`, Homebrew `git` and `node` are not
-  found. The server should read the login shell's environment once (`$SHELL -lc env` or similar)
-  and use it for agents, git and `gh` (`meninx-core/src/launch.rs` `LaunchEnv`;
-  `meninx-server/src/pr.rs` `resolve_gh` already looks in `/opt/homebrew/bin`).
-- [ ] **Unix socket path length.** `sun_path` is 104 bytes on macOS. The socket is
-  `<data>/meninx-server.sock` (`meninx-server/src/user.rs` `socket_name`); the default data dir fits, a
-  deep `MENINX_DATA_DIR` may not. If it does not fit, fall back to `$TMPDIR/meninx-<hash>.sock`.
+- [ ] **Login-shell `PATH`** (`meninx-core/src/login_env.rs`). An app started from Finder / Dock
+  gets `/usr/bin:/bin:/usr/sbin:/sbin`, so `claude`, `codex`, `gh`, Homebrew `git` and `node` would
+  not be found. The daemon (and `--stdio --no-daemon`) runs `$SHELL -i -l -c 'printf MARK; command
+  env -0 || command env; printf MARK'` once on a background thread (own process group, no stdin,
+  killed after 10 s) and keeps the variables that differ from its own (not `PWD`, `SHLVL`, `TERM*`,
+  `PS*`, `MENINX_*`). `LaunchEnv::from_process` takes `PATH` / `SHELL` from it (program lookup for
+  agents and `resolve_gh`); `login_env::command` (git in `repo.rs`, `git_actions.rs`, `pr.rs`,
+  `pr/github.rs`, `gh`, version probes in `detect.rs`, widget host programs) and the PTY runner
+  (`runner.rs`) set them on the child. `MENINX_LOGIN_ENV=0` turns it off. Assumptions: macOS's
+  `env` knows `-0` (else the line parser handles `NAME=value` lines); `zsh -i` without a terminal
+  does not wait for input; the first program start may wait for the shell (up to 10 s). Check:
+  quit Meninx and its daemon, start it from the Dock, look for `login shell environment: N
+  variables differ` with Homebrew's `PATH` in `<data>/logs/meninx-server.log`, and start a Claude
+  session and a PR from the footer; with a shell rc that prints a banner the parse still works.
+  Unit test `reads_real_login_shell` runs the real shell (`cargo test -p meninx-core login_env`).
+- [ ] **Unix socket path length** (`meninx-server/src/user.rs` `unix_socket_path`). `sun_path` is 104
+  bytes on macOS (108 on Linux). The socket is `<data>/meninx-server.sock`; when that is longer than
+  103 bytes (107 on Linux) it moves to `meninx-<user>-<fnv hash of the data dir>.sock` in the first of
+  `$XDG_RUNTIME_DIR`, `$TMPDIR` (per user on macOS), `/tmp` where it fits (daemon log: `socket path
+  ... is longer than ...`). The app's `--stdio` relay computes the same name (same function).
+  Assumption: the default data dir (`~/Library/Application Support/dev.meninx.meninx`) fits; `/tmp`
+  is shared, so another user could squat the name there (only reached when neither variable is
+  set). Check: `MENINX_DATA_DIR=<a path of ~100 characters>` starts the app and its daemon, which
+  listens in `$TMPDIR`; a second long data dir gets its own daemon.
 - [ ] **Title bar** (`meninx-app/src/frame.rs`): transparent, full-size title bar with the native
   traffic lights. Check that the 78 px left gap (`TRAFFIC_LIGHTS_W`) clears them; that they sit
   vertically centred in the 36 px bar (`BAR_H`; the native bar is about 28 px, so their position
@@ -236,9 +267,19 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   Resize grips are off on macOS (the native frame resizes).
 - [ ] **Full screen.** The green button enters native full screen: check the layout and that the
   traffic-light gap does not look odd there.
-- [ ] **Detail window pin** (`meninx-app/src/detail_window.rs` `apply_pin`): `AlwaysOnTop` instead
-  of an owned window, so it floats over every app, not just Meninx. A closer match is an `NSWindow`
-  child window (`addChildWindow:ordered:`) through `raw_window_handle`.
+- [ ] **Detail window pin** (`meninx-app/src/detail_window.rs` `apply_pin`, `frame.rs`
+  `owner_handle_of`, `meninx-web/src/owner.rs` `mac`): pinned = the detail window becomes a child
+  window of the app window (`[appWindow addChildWindow:detailWindow ordered:NSWindowAbove]` on the
+  `NSView`s' windows from raw-window-handle, via `objc2::msg_send!`); unpinned =
+  `removeChildWindow:`. Log: `detail window pin: child window of ...` in the app log.
+  Assumptions: winit's `ns_view` is the window's `contentView` (`window_owner` compares the parent's
+  `contentView` with the app's view: the `MENINX_APP_SCRIPT_ONLY=pop` owner check); a child window
+  moves with its parent (unlike Windows), is minimised with it, and stays hidden when the detail
+  area is hidden (AppKit may re-show ordered-out child windows when the parent comes forward:
+  watch for that); full screen of the app window may need the child removed first. Check:
+  `MENINX_APP_SCRIPT_ONLY=pop` (owner lines pass), pin, switch to another app (the detail window
+  must not float over it), minimise the app window, move it, hide / show the area, enter full
+  screen.
 - [ ] **GPU frames** (`meninx-web/src/gpu.rs`, `lib.rs` `backend`): IOSurface import on Metal. Check
   that pages render, resizing is clean, and `MENINX_WEB_FORCE_CPU=1` (software frames) works as the
   fallback.
@@ -252,25 +293,37 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   typing characters; Cmd+C / Cmd+V copy and paste; Cmd+K.
 - [ ] **App shortcuts.** iced's `Modifiers::command()` is Cmd on macOS (`app.rs`, `editor.rs`,
   `code.rs`); `meninx-views/src/tree.rs` checks `control()` directly: check that this is meant.
-- [ ] **Fonts.** The terminal defaults to `Consolas` (`meninx-term/src/config.rs`): use `Menlo` /
-  `SF Mono` on macOS. The symbols chosen for Segoe UI Symbol (`meninx-app/src/view.rs`) need a check
+- [ ] **Fonts.** The terminal defaults to `Menlo` on macOS (`meninx-term/src/config.rs`
+  `DEFAULT_FONT_FAMILY`; assumption: SF Mono is not available to other apps on every macOS version,
+  users can pick it in Settings). Check: a terminal shows Menlo, aligned box drawing, Hangul in two
+  cells (fallback Apple SD Gothic Neo). The symbols chosen for Segoe UI Symbol (`meninx-app/src/view.rs`) need a check
   with Apple's fallback fonts; Korean falls back to Apple SD Gothic Neo.
 - [ ] **Shells** (`meninx-server/src/service.rs` `shells`): `$SHELL` (zsh by default) and
   `/etc/shells`, run with `-lc`. Check the names shown and that a login shell starts.
 - [ ] **Ports** (`meninx-server/src/ports.rs`): `listeners` uses libproc on macOS; check that a dev
   server started in a terminal shows up under 실행 중인 서버.
-- [ ] **Reveal / open** (`meninx-app/src/item_menu.rs`): `open -R`, `open <url>`. VS Code's `code` is
-  on `PATH` only after "Install 'code' command in PATH": fall back to
-  `open -a "Visual Studio Code" <path>`.
+- [ ] **Reveal / open** (`meninx-app/src/item_menu.rs`): `open -R`, `open <url>`. VS Code: `code
+  <path>`, and when `code` is not found (not installed in `PATH`, or the Dock's `PATH` lacks
+  `/usr/local/bin`) `open -a "Visual Studio Code" <path>` (`open_vscode_app`; its exit status is
+  awaited on a helper thread and only logged: `vscode: open -a ... failed`, no message in the app).
+  Assumption: the app bundle is named `Visual Studio Code` (Insiders is not tried). Check: with and
+  without the `code` command, right-click a file → VS Code opens it.
 - [ ] **Daemon detach** (`meninx-server/src/daemon.rs`): own process group. Check that the daemon
   survives quitting the app and that the 10 min idle exit works.
 - [ ] **Retina.** Scale factor 2: pixel-exact web frames, 1 px borders, editor scrollbar.
-- [ ] **Claude usage** (`meninx-agents/src/claude_usage.rs`, `docs/usage.md`): Claude Code keeps its
-  login in the keychain on macOS, not in `<config home>/.credentials.json`, so the status bar shows
-  "not readable on this system" (`UsageProblem::Unavailable`). Assumption: the keychain item is
-  `Claude Code-credentials` (plus a suffix for a `CLAUDE_CONFIG_DIR`). Check with `security
-  find-generic-password -s "Claude Code-credentials" -w` and read it from there if so. Codex's
-  usage (session logs) is not OS-specific. Linux: the file exists like on Windows (unchecked).
+- [ ] **Claude usage** (`meninx-agents/src/claude_usage.rs` `keychain_service` /
+  `keychain_credentials`, `docs/usage.md`): Claude Code keeps its login in the keychain on macOS,
+  not in `<config home>/.credentials.json`. Without the file the server runs `/usr/bin/security
+  find-generic-password -s <item> -w` (5 s timeout) and reads the same `claudeAiOauth` JSON (also
+  accepted hex-encoded). Assumptions: the item is `Claude Code-credentials` for the default
+  `~/.claude` and `Claude Code-credentials-<first 8 hex digits of sha256 of the CLAUDE_CONFIG_DIR
+  string>` for an account dir (Meninx passes the account dir as `CLAUDE_CONFIG_DIR`); the CLI writes
+  the item with `security`, so reading it with `security` shows no keychain prompt. On failure the
+  status bar still shows "not readable on this system" (`UsageProblem::Unavailable`); the server log
+  says why (`claude usage: keychain item ...`). Check: `security dump-keychain | grep "Claude Code"`
+  lists the item names; a Meninx account logged in shows its 5-hour / weekly bars without a
+  prompt. Codex's usage (session logs) is not OS-specific. Linux: the file exists like on Windows
+  (unchecked).
 - [ ] **Attachments in the input box** (`meninx-app/src/composer.rs`): file drops (winit
   `FileDropped`), files copied in Finder (`clipboard::read_files`) and clipboard images
   (`read_image`, arboard) as chips; Cmd+V is the paste key there. Check that Finder copies
@@ -362,6 +415,19 @@ look at.
   `meninx.app` bundle in `cargo app` (`xtask/src/mac_bundle.rs`), no web views when CEF fails (macOS
   only); also fixed two macOS compile errors in `meninx-web` (`CursorHandle`, scheme option type).
   Type-checked for `aarch64-apple-darwin` only; never linked or run.
+- 2026-12-01: detail window pin on macOS as an `NSWindow` child window (`owner.rs` `mac`, `objc2`);
+  cross-checked with `cargo check --target aarch64-apple-darwin` (`--features cef/dox`), unrun.
+- 2026-12-01: VS Code on macOS falls back to `open -a "Visual Studio Code"` when `code` is missing
+  (`item_menu.rs` `open_vscode_app`); cross-checked with `cargo check --target aarch64-apple-darwin`, unrun.
+- 2026-12-01: terminal default font per OS (`meninx-term` `DEFAULT_FONT_FAMILY`: Consolas / Menlo /
+  DejaVu Sans Mono; `monospace` = the generic family); unrun on macOS / Linux.
+- 2026-12-01: Claude usage on macOS read from the keychain (`claude_usage.rs`, `security
+  find-generic-password`, item name per `CLAUDE_CONFIG_DIR` assumed); unrun on macOS.
+- 2026-12-01: Unix socket moves to `$XDG_RUNTIME_DIR` / `$TMPDIR` / `/tmp` when `<data>/meninx-server.sock`
+  exceeds `sun_path` (`user.rs` `unix_socket_path`); unit-tested on Windows only, unrun on macOS / Linux.
+- 2026-12-01: login-shell environment off Windows (`login_env.rs`: `$SHELL -i -l -c env` once, 10 s
+  timeout; used for program lookup, git, `gh`, agents and terminals); unrun on macOS / Linux, Windows
+  unchanged (off).
 - 2026-11-30: account usage (`docs/usage.md`): Claude's login read from `.credentials.json`; on macOS
   reported as unavailable (keychain, unread). Unbuilt on macOS / Linux.
 - 2026-11-30: ssh asks through the app (`askpass.rs`: `SSH_ASKPASS`, `DISPLAY=:0` when unset off Windows);

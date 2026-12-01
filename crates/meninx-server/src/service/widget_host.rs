@@ -6,7 +6,7 @@
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -87,7 +87,7 @@ fn drain(mut r: impl std::io::Read) -> (Vec<u8>, bool) {
 fn exec(session: &Session, a: &Value) -> HostResult {
     let mut cmd = match (s(a, "program").filter(|p| !p.is_empty()), s(a, "command").filter(|c| !c.is_empty())) {
         (Some(p), None) => {
-            let mut c = Command::new(p);
+            let mut c = meninx_core::login_env::command(p);
             if let Some(args) = a.get("args").and_then(Value::as_array) {
                 for x in args {
                     match x.as_str() {
@@ -102,13 +102,13 @@ fn exec(session: &Session, a: &Value) -> HostResult {
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt as _;
-                let mut c = Command::new("cmd");
+                let mut c = meninx_core::login_env::command("cmd");
                 c.args(["/d", "/s", "/c"]).raw_arg(format!("\"{line}\""));
                 c
             }
             #[cfg(not(windows))]
             {
-                let mut c = Command::new("sh");
+                let mut c = meninx_core::login_env::command("sh");
                 c.args(["-c", line]);
                 c
             }

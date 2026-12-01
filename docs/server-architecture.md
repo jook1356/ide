@@ -177,7 +177,8 @@ Deviations and details fixed during implementation:
   `term.attach` without an offset always replays from the ring start with `reset`.
 - **Local socket name**: `\\.\pipe\meninx-server-<user>`; with `MENINX_DATA_DIR` set, a hash of the data
   dir is appended so separate data dirs get separate daemons; `MENINX_SERVER_SOCKET` overrides it.
-  Unix: `<data>/meninx-server.sock` (data dir chmod 700).
+  Unix: `<data>/meninx-server.sock` (data dir chmod 700); when that is longer than `sun_path` allows,
+  `meninx-<user>-<hash>.sock` in `$XDG_RUNTIME_DIR`, `$TMPDIR` or `/tmp` (`user.rs` `unix_socket_path`).
 - **Daemon lifetime**: runs until killed, `server.shutdown` (stops every session, replies, exits),
   or until idle (no connections, no running sessions) for `--idle-exit SECS` /
   `MENINX_SERVER_IDLE_EXIT_SECS` (default 600; 0 = never). Writes `<data>/meninx-server.pid`; logs to
