@@ -5,6 +5,9 @@
 //! repositories' git dirs) start without a question. Claude Code also takes a trusted parent
 //! folder for its children (checked 2026-12-01 with the data folder and the repositories).
 //!
+//! Without an account (the CLI's default login) the file is `$CLAUDE_CONFIG_DIR/.claude.json`,
+//! else `~/.claude.json`: Claude Code keeps it beside, not inside, `~/.claude` ([`config_file`]).
+//!
 //! Only entries Meninx changed carry [`MARK`]; uninstall clears the trust of those only, so a
 //! folder the user trusted is left alone. Everything else in the file is kept.
 
@@ -19,8 +22,29 @@ use crate::{AccountDir, HookTargets, IntegrationReport, IntegrationStatus};
 const MARK: &str = "meninxTrusted";
 const TRUSTED: &str = "hasTrustDialogAccepted";
 
-fn config_file(acct: &AccountDir) -> PathBuf {
-    acct.dir.join(".claude.json")
+/// The `.claude.json` Claude Code reads for `acct` (`None`: its default login).
+pub(crate) fn config_file(acct: Option<&AccountDir>) -> Option<PathBuf> {
+    if let Some(a) = acct {
+        return Some(a.dir.join(".claude.json"));
+    }
+    if let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(d).join(".claude.json"));
+    }
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".claude.json"))
+}
+
+/// [`config_file`], or an error when there is no home folder to find it in.
+fn require_file(acct: Option<&AccountDir>) -> Result<PathBuf> {
+    config_file(acct).ok_or_else(|| {
+        Error::io(
+            IoAction::Reading,
+            ".claude.json",
+            std::io::Error::new(std::io::ErrorKind::NotFound, "no home folder"),
+        )
+    })
 }
 
 /// A folder as Claude Code keys it: forward slashes, no verbatim prefix.
@@ -34,28 +58,27 @@ fn same(a: &str, b: &str) -> bool {
     if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b }
 }
 
-fn read(acct: &AccountDir) -> Result<Value> {
-    let path = config_file(acct);
-    match std::fs::read(&path) {
+fn read(path: &Path) -> Result<Value> {
+    match std::fs::read(path) {
         Ok(b) if b.iter().all(u8::is_ascii_whitespace) => Ok(Value::Object(Map::new())),
         Ok(b) => serde_json::from_slice(&b)
-            .map_err(|e| Error::io(IoAction::Reading, &path, std::io::Error::other(e.to_string()))),
+            .map_err(|e| Error::io(IoAction::Reading, path, std::io::Error::other(e.to_string()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Object(Map::new())),
-        Err(e) => Err(Error::io(IoAction::Reading, &path, e)),
+        Err(e) => Err(Error::io(IoAction::Reading, path, e)),
     }
 }
 
 /// Written next to the file and moved over it, so Claude Code never reads half of it.
-fn write(acct: &AccountDir, v: &Value) -> Result<()> {
-    let path = config_file(acct);
-    meninx_core::ensure_dir(&acct.dir)?;
+fn write(path: &Path, v: &Value) -> Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    meninx_core::ensure_dir(dir)?;
     let text = serde_json::to_string_pretty(v).expect("json");
-    let tmp = acct.dir.join(".claude.json.meninx-tmp");
+    let tmp = dir.join(".claude.json.meninx-tmp");
     std::fs::write(&tmp, &text).map_err(|e| Error::io(IoAction::Writing, &tmp, e))?;
-    if std::fs::rename(&tmp, &path).is_err() {
+    if std::fs::rename(&tmp, path).is_err() {
         // The file is held open (Windows): write it in place.
         let _ = std::fs::remove_file(&tmp);
-        std::fs::write(&path, text).map_err(|e| Error::io(IoAction::Writing, &path, e))?;
+        std::fs::write(path, text).map_err(|e| Error::io(IoAction::Writing, path, e))?;
     }
     Ok(())
 }
@@ -76,11 +99,11 @@ fn projects(v: &Value) -> Map<String, Value> {
 
 /// Missing: the first folder (Meninx's data folder) is not trusted. Outdated: it is, another
 /// (e.g. a repository registered since) is not. Installed: all are.
-pub(crate) fn status(acct: &AccountDir, targets: &HookTargets) -> IntegrationStatus {
+pub(crate) fn status(acct: Option<&AccountDir>, targets: &HookTargets) -> IntegrationStatus {
     let Some(first) = targets.trust_dirs.first() else {
         return IntegrationStatus::NotNeeded;
     };
-    let Ok(v) = read(acct) else {
+    let Some(Ok(v)) = config_file(acct).map(|f| read(&f)) else {
         return IntegrationStatus::Missing;
     };
     let p = projects(&v);
@@ -93,8 +116,9 @@ pub(crate) fn status(acct: &AccountDir, targets: &HookTargets) -> IntegrationSta
     }
 }
 
-pub(crate) fn install(acct: &AccountDir, targets: &HookTargets) -> Result<IntegrationReport> {
-    let mut v = read(acct)?;
+pub(crate) fn install(acct: Option<&AccountDir>, targets: &HookTargets) -> Result<IntegrationReport> {
+    let file = require_file(acct)?;
+    let mut v = read(&file)?;
     if !v.is_object() {
         v = Value::Object(Map::new());
     }
@@ -120,16 +144,17 @@ pub(crate) fn install(acct: &AccountDir, targets: &HookTargets) -> Result<Integr
         changed = true;
     }
     if changed {
-        write(acct, &v)?;
+        write(&file, &v)?;
     }
     Ok(IntegrationReport::default())
 }
 
-pub(crate) fn uninstall(acct: &AccountDir) -> Result<()> {
-    if !config_file(acct).exists() {
+pub(crate) fn uninstall(acct: Option<&AccountDir>) -> Result<()> {
+    let file = require_file(acct)?;
+    if !file.exists() {
         return Ok(());
     }
-    let mut v = read(acct)?;
+    let mut v = read(&file)?;
     let Some(projects) = v.get_mut("projects").and_then(Value::as_object_mut) else {
         return Ok(());
     };
@@ -143,7 +168,7 @@ pub(crate) fn uninstall(acct: &AccountDir) -> Result<()> {
         }
     }
     if changed {
-        write(acct, &v)?;
+        write(&file, &v)?;
     }
     Ok(())
 }

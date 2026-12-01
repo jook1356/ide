@@ -76,7 +76,10 @@ pub enum Page {
     /// Session list, terminal and detail area.
     #[default]
     Work,
-    Accounts,
+    /// Agent CLIs: detection, their default login and integration, their accounts
+    /// (`agents_page.rs`; was the accounts page).
+    #[serde(alias = "accounts")]
+    Agents,
     Configurations,
     /// Repository folders the new-session dialog can browse.
     Repos,
@@ -784,5 +787,12 @@ mod tests {
         std::fs::write(UiState::file(&base), "not json").unwrap();
         assert_eq!(UiState::load(&base), UiState::default());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn accounts_page_reads_as_agents() {
+        // The accounts page became the agents page; a saved "accounts" opens it.
+        assert_eq!(serde_json::from_str::<Page>("\"accounts\"").unwrap(), Page::Agents);
+        assert_eq!(serde_json::to_string(&Page::Agents).unwrap(), "\"agents\"");
     }
 }

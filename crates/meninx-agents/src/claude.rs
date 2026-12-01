@@ -477,13 +477,13 @@ impl AgentProvider for Claude {
     fn integration_follows_folders(&self) -> bool {
         true
     }
-    fn integration_status(&self, acct: &AccountDir, hooks: &HookTargets) -> crate::IntegrationStatus {
+    fn integration_status(&self, acct: Option<&AccountDir>, hooks: &HookTargets) -> crate::IntegrationStatus {
         crate::claude_trust::status(acct, hooks)
     }
-    fn integration_install(&self, acct: &AccountDir, hooks: &HookTargets) -> Result<crate::IntegrationReport> {
+    fn integration_install(&self, acct: Option<&AccountDir>, hooks: &HookTargets) -> Result<crate::IntegrationReport> {
         crate::claude_trust::install(acct, hooks)
     }
-    fn integration_uninstall(&self, acct: &AccountDir) -> Result<()> {
+    fn integration_uninstall(&self, acct: Option<&AccountDir>) -> Result<()> {
         crate::claude_trust::uninstall(acct)
     }
 
@@ -493,12 +493,13 @@ impl AgentProvider for Claude {
     fn login_args(&self) -> Option<Vec<String>> {
         Some(vec!["auth".into(), "login".into()])
     }
-    fn account_status(&self, acct: &AccountDir, env: &HostEnv) -> AccountStatus {
+    fn account_status(&self, acct: Option<&AccountDir>, env: &HostEnv) -> AccountStatus {
         let Ok(path) = self.program_path(env) else {
             return AccountStatus::Unknown;
         };
         let args = ["auth", "status", "--json"].map(String::from);
-        match run_capture(&path, &args, &self.account_env(acct), env, PROBE_TIMEOUT) {
+        let vars = acct.map(|a| self.account_env(a)).unwrap_or_default();
+        match run_capture(&path, &args, &vars, env, PROBE_TIMEOUT) {
             Ok(out) => match serde_json::from_str::<serde_json::Value>(out.stdout.trim()) {
                 Ok(v) => match v.get("loggedIn").and_then(|b| b.as_bool()) {
                     Some(true) => AccountStatus::LoggedIn,

@@ -795,8 +795,8 @@ async fn account_integration() {
     assert!(caps("codex") && caps("claude"));
     let codex = c.create_account("codex", "Work").await.unwrap();
     let claude = c.create_account("claude", "Work").await.unwrap();
-    assert_eq!(c.account_integration("claude", &claude.slug, A::Status).await.unwrap().state, S::Missing);
-    assert_eq!(c.account_integration("codex", &codex.slug, A::Status).await.unwrap().state, S::Missing);
+    assert_eq!(c.account_integration("claude", Some(&claude.slug), A::Status).await.unwrap().state, S::Missing);
+    assert_eq!(c.account_integration("codex", Some(&codex.slug), A::Status).await.unwrap().state, S::Missing);
     // Sessions show whether their writes are guarded (docs/write-guard.md): a Codex account
     // without the integration is not; Claude injects its hooks per session.
     let session_of = |provider: &str, account: &str| NewSession {
@@ -811,19 +811,19 @@ async fn account_integration() {
     let home = data.join("accounts").join("codex").join(&codex.slug);
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(home.join("config.toml"), "[windows]\nsandbox = \"unelevated\"\n").unwrap();
-    let i = c.account_integration("codex", &codex.slug, A::Install).await.unwrap();
+    let i = c.account_integration("codex", Some(&codex.slug), A::Install).await.unwrap();
     assert!(!unguarded(&cs.id).await);
     assert_eq!((i.state, i.approve_with.as_deref()), (S::Installed, Some("/hooks")));
     let hooks = data.join("accounts").join("codex").join(&codex.slug).join("hooks.json");
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&hooks).unwrap()).unwrap();
     let cmd = v["hooks"]["Stop"][0]["hooks"][0]["command"].as_str().unwrap();
     assert!(cmd.contains("meninx-server-fake hook --provider codex Stop"), "{cmd}");
-    let i = c.account_integration("codex", &codex.slug, A::Uninstall).await.unwrap();
+    let i = c.account_integration("codex", Some(&codex.slug), A::Uninstall).await.unwrap();
     assert_eq!(i.state, S::Missing);
     assert!(unguarded(&cs.id).await);
 
     // Claude Code: the data folder trusted; a repository registered afterwards is added.
-    let i = c.account_integration("claude", &claude.slug, A::Install).await.unwrap();
+    let i = c.account_integration("claude", Some(&claude.slug), A::Install).await.unwrap();
     assert_eq!((i.state, i.approve_with), (S::Installed, None));
     assert!(!unguarded(&ls.id).await, "its hooks come per session");
     let cfg = data.join("accounts").join("claude").join(&claude.slug).join(".claude.json");
@@ -839,8 +839,8 @@ async fn account_integration() {
     common::init_repo(&repo);
     let r = c.register_repo(&repo.display().to_string()).await.unwrap();
     assert!(trusted(Path::new(&r.path)), "{}", std::fs::read_to_string(&cfg).unwrap());
-    assert_eq!(c.account_integration("claude", &claude.slug, A::Status).await.unwrap().state, S::Installed);
-    let i = c.account_integration("claude", &claude.slug, A::Uninstall).await.unwrap();
+    assert_eq!(c.account_integration("claude", Some(&claude.slug), A::Status).await.unwrap().state, S::Installed);
+    let i = c.account_integration("claude", Some(&claude.slug), A::Uninstall).await.unwrap();
     assert_eq!(i.state, S::Missing);
     assert!(!trusted(&data));
     drop(c);
@@ -850,7 +850,7 @@ async fn account_integration() {
     let c = Client::connect(memory(&plain), opts()).await.unwrap();
     let a = c.create_account("codex", "Work").await.unwrap();
     assert_eq!(
-        c.account_integration("codex", &a.slug, A::Install).await.unwrap_err().id,
+        c.account_integration("codex", Some(&a.slug), A::Install).await.unwrap_err().id,
         "bad-request"
     );
     drop(c);

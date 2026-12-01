@@ -19,7 +19,7 @@ impl UserCtx {
 
     /// After the registered repositories changed: installed integrations that follow Meninx's
     /// folders (no approval in the CLI) are brought up to date. One the user never installed
-    /// (missing) is left alone.
+    /// (missing) is left alone. The provider's default login (no account) counts as one more.
     pub(crate) fn refresh_integrations(&self) {
         let targets = self.integration_targets();
         let accounts = self.accounts.lock().unwrap().list().to_vec();
@@ -27,13 +27,15 @@ impl UserCtx {
             if !p.capabilities().integration || !p.integration_follows_folders() {
                 continue;
             }
-            for a in accounts.iter().filter(|a| a.provider == p.id()) {
+            let mine = accounts.iter().filter(|a| a.provider == p.id()).map(Some);
+            for a in std::iter::once(None).chain(mine) {
                 if p.integration_status(a, &targets) != IntegrationStatus::Outdated {
                     continue;
                 }
+                let what = format!("{}/{}", p.id(), a.map_or(super::DEFAULT_LOGIN, |a| a.slug.as_str()));
                 match p.integration_install(a, &targets) {
-                    Ok(_) => self.audit("account.integration_install", &format!("{}/{} refresh", a.provider, a.slug)),
-                    Err(e) => tracing::warn!("account {}/{}: integration refresh: {e}", a.provider, a.slug),
+                    Ok(_) => self.audit("account.integration_install", &format!("{what} refresh")),
+                    Err(e) => tracing::warn!("account {what}: integration refresh: {e}"),
                 }
             }
         }
