@@ -72,6 +72,9 @@ const REMAXIMIZE_AFTER: std::time::Duration = std::time::Duration::from_millis(5
 const NATIVE_BUTTONS: bool = cfg!(target_os = "macos");
 /// Room left of the title for macOS' traffic lights.
 const TRAFFIC_LIGHTS_W: f32 = 78.0;
+/// Width the window's own buttons take in a title bar (the caption buttons on the right, or
+/// macOS' traffic lights on the left): room the server tabs cannot use.
+pub const WINDOW_BUTTONS_W: f32 = if NATIVE_BUTTONS { TRAFFIC_LIGHTS_W } else { 3.0 * CAPTION_W };
 
 /// `settings` without the OS title bar: Windows and Linux lose the frame (DWM's shadow and
 /// rounded corners are kept on Windows so the window still reads as a window); macOS keeps its
