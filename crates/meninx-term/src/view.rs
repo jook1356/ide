@@ -7,8 +7,7 @@
 //! Rendering: per row, runs of ASCII cells with the same style are one `fill_text` (Basic shaping)
 //! at x = col * cell_width; every other char (Hangul, emoji, symbols) is drawn alone at its cell
 //! with Advanced shaping (system font fallback), so wide chars stay on the 2-cell grid whatever the
-//! fallback font's advance. With a proportional font (`i` and `M` advances differ) ASCII is drawn
-//! one glyph per cell too, centred, and the cell is as wide as the font's broadest glyphs. Backgrounds, underline, strike, cursor and selection are quads (iced
+//! fallback font's advance. Backgrounds, underline, strike, cursor and selection are quads (iced
 //! draws a layer's quads below its text). Box-drawing/block chars are pixel-snapped quads.
 //! IME: `Shell::request_input_method` with the cursor cell rect on every redraw while focused;
 //! the preedit is drawn on-the-spot at the cursor in a top layer; keys are ignored while composing.
@@ -64,9 +63,6 @@ pub enum ViewEvent {
 struct Metrics {
     cw: f32,
     ch: f32,
-    /// The font's ASCII glyphs all have the same advance. When false (a proportional font was
-    /// picked), ASCII is drawn one cell at a time, centred, so it stays on the grid.
-    mono: bool,
 }
 
 /// Smallest scale a grid larger than the widget is drawn at (text stays readable); a grid that
@@ -290,36 +286,23 @@ impl<'a, Message> TerminalView<'a, Message> {
         }
     }
 
-    /// Cell size from the font's advance of `M` (40 in a row, so rounding averages out). A
-    /// proportional font (`i` and `M` differ) gets the widest of a few broad glyphs as its cell
-    /// width, so per-cell glyphs do not spill into their neighbours.
     fn measure(&self, key: &MetricsKey) -> Metrics {
-        let bounds_of = |c: char| {
-            let s = c.to_string().repeat(40);
-            P::with_text(text::Text {
-                content: s.as_str(),
-                bounds: Size::INFINITE,
-                size: Pixels(key.size),
-                line_height: text::LineHeight::Absolute(Pixels(key.line_height)),
-                font: self.font(false, false),
-                align_x: text::Alignment::Left,
-                align_y: alignment::Vertical::Top,
-                shaping: text::Shaping::Basic,
-                wrapping: text::Wrapping::None,
-                ellipsis: text::Ellipsis::None,
-                hint_factor: key.hint,
-            })
-            .min_bounds()
-        };
-        let b = bounds_of('M');
-        let cw_m = b.width / 40.0;
-        let mono = (bounds_of('i').width / 40.0 - cw_m).abs() <= cw_m * 0.02;
-        let cw = if mono {
-            cw_m
-        } else {
-            ['W', '@', 'm'].into_iter().map(|c| bounds_of(c).width / 40.0).fold(cw_m, f32::max)
-        };
-        Metrics { cw, ch: key.line_height.max(b.height.round()), mono }
+        let s = "M".repeat(40);
+        let p = P::with_text(text::Text {
+            content: s.as_str(),
+            bounds: Size::INFINITE,
+            size: Pixels(key.size),
+            line_height: text::LineHeight::Absolute(Pixels(key.line_height)),
+            font: self.font(false, false),
+            align_x: text::Alignment::Left,
+            align_y: alignment::Vertical::Top,
+            shaping: text::Shaping::Basic,
+            wrapping: text::Wrapping::None,
+            ellipsis: text::Ellipsis::None,
+            hint_factor: key.hint,
+        });
+        let b = p.min_bounds();
+        Metrics { cw: b.width / 40.0, ch: key.line_height.max(b.height.round()) }
     }
 
     /// How the model's grid fits `bounds` ([`Fit`]).
@@ -935,36 +918,8 @@ impl<Message> TerminalView<'_, Message> {
                 clip,
             );
         };
-        // Proportional font: one glyph per cell, centred in it (the position is the centre with
-        // `Alignment::Center`), so columns line up whatever each glyph's advance.
-        let draw_cell = |renderer: &mut Renderer, c: char, col: usize, row: usize, fg: Color, bold: bool, italic: bool| {
-            renderer.fill_text(
-                text::Text {
-                    content: c.to_string(),
-                    bounds: Size::new(m.cw * 2.0, m.ch),
-                    size: Pixels(cfg.font_size),
-                    line_height: text::LineHeight::Absolute(Pixels(m.ch)),
-                    font: font_of(bold, italic),
-                    align_x: text::Alignment::Center,
-                    align_y: alignment::Vertical::Top,
-                    shaping: text::Shaping::Basic,
-                    wrapping: text::Wrapping::None,
-                    ellipsis: text::Ellipsis::None,
-                    hint_factor: hint,
-                },
-                Point::new(ox + (col as f32 + 0.5) * m.cw, oy + row as f32 * m.ch),
-                fg,
-                clip,
-            );
-        };
         let flush = |renderer: &mut Renderer, run: &mut Option<Run>, row: usize| {
             if let Some(r) = run.take() {
-                if !m.mono {
-                    for (i, c) in r.text.chars().enumerate().filter(|(_, c)| *c != ' ') {
-                        draw_cell(renderer, c, r.col + i, row, r.fg, r.bold, r.italic);
-                    }
-                    return;
-                }
                 let t = r.text.trim_end().to_string();
                 if !t.is_empty() {
                     let n = t.chars().count();
