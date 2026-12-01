@@ -496,13 +496,37 @@ fn attach(conn: &Arc<Conn>, session: &str, from: Option<u64>) -> Result<Attached
 /// Stream the ring from `next` onwards. Reads at the client's pace (credit-limited); if the
 /// client falls more than the ring size behind, the next chunk restarts at the ring start
 /// with the reset flag.
+///
+/// A replay that starts at the ring start after older output was dropped ends in a screen
+/// snapshot ([`TermHost::replay_snapshot`]) sent in place of the newest ring bytes: the
+/// dropped part held mode switches (mouse reporting, ...) and the screen the later bytes draw
+/// on. The ring bytes before it still give the client its scrollback.
 async fn pump(host: Arc<TermHost>, stream: Stream, mut next: u64, mut reset: bool) {
     let tx = stream.sender();
     let mut end_rx = host.subscribe_end();
     let mut buf = BytesMut::new();
+    let mut snapshot: Option<(u64, Vec<u8>)> = None;
     loop {
         end_rx.borrow_and_update();
-        let r = host.read(next, CHUNK);
+        let mut r = host.read(next, CHUNK);
+        if reset || r.reset {
+            snapshot = host.replay_snapshot(r.offset);
+        }
+        if let Some((at, _)) = &snapshot
+            && r.offset + r.bytes.len() as u64 > *at
+        {
+            if r.offset >= *at {
+                let (at, bytes) = snapshot.take().unwrap();
+                encode_chunk(at, reset || r.reset, &bytes, &mut buf);
+                reset = false;
+                next = at + bytes.len() as u64;
+                if tx.send(buf.split().freeze()).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+            r.bytes.truncate((*at - r.offset) as usize);
+        }
         if r.bytes.is_empty() {
             tokio::select! {
                 ch = end_rx.changed() => if ch.is_err() { break },
