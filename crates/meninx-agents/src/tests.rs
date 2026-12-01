@@ -390,11 +390,11 @@ fn codex_resume() {
     let p = |v: serde_json::Value| Codex.parse_hook("SessionStart", v.to_string().as_bytes());
     assert_eq!(
         p(serde_json::json!({"session_id": mine, "source": "startup"})),
-        Some(HookEvent::SessionStart { conversation: Some(mine.into()) })
+        Some(HookEvent::SessionStart { conversation: Some(mine.into()), transcript: None })
     );
     assert_eq!(
         p(serde_json::json!({"session_id": "../../x"})),
-        Some(HookEvent::SessionStart { conversation: None })
+        Some(HookEvent::SessionStart { conversation: None, transcript: None })
     );
 }
 
@@ -1209,13 +1209,37 @@ fn claude_hooks() {
     let id = "0f8e2a4c-1b3d-4e5f-8a7b-9c0d1e2f3a4b";
     assert_eq!(
         p("SessionStart", serde_json::json!({"session_id": id, "source": "clear"})),
-        Some(HookEvent::SessionStart { conversation: Some(id.into()) })
+        Some(HookEvent::SessionStart { conversation: Some(id.into()), transcript: None })
     );
     assert_eq!(
         p("SessionStart", serde_json::json!({"session_id": "../../x"})),
-        Some(HookEvent::SessionStart { conversation: None }),
+        Some(HookEvent::SessionStart { conversation: None, transcript: None }),
         "not a session id"
     );
+    // The transcript the server reads what still runs from: an absolute `.jsonl` only.
+    let dir = std::env::temp_dir();
+    let t = dir.join(format!("{id}.jsonl")).display().to_string();
+    assert_eq!(
+        p("SessionStart", serde_json::json!({"session_id": id, "transcript_path": t})),
+        Some(HookEvent::SessionStart { conversation: Some(id.into()), transcript: Some(t.clone()) })
+    );
+    assert_eq!(
+        p("SessionStart", serde_json::json!({"session_id": id, "transcript_path": "x.jsonl"})),
+        Some(HookEvent::SessionStart { conversation: Some(id.into()), transcript: None }),
+        "relative"
+    );
+    let notes = dir.join("notes.txt").display().to_string();
+    assert_eq!(
+        p("SessionStart", serde_json::json!({"session_id": id, "transcript_path": notes})),
+        Some(HookEvent::SessionStart { conversation: Some(id.into()), transcript: None }),
+        "not a transcript"
+    );
+    assert_eq!(Claude.background_running(std::path::Path::new(&notes)), None);
+    let empty = dir.join(format!("meninx-bg-{}.jsonl", std::process::id()));
+    assert_eq!(Claude.background_running(&empty), None, "missing");
+    std::fs::write(&empty, "").unwrap();
+    assert_eq!(Claude.background_running(&empty), Some(Vec::new()));
+    let _ = std::fs::remove_file(&empty);
     assert_eq!(Claude.parse_hook("Nope", b"{}"), None);
 
     assert_eq!(Claude.hook_reply("PreToolUse", &HookDecision::NoOpinion), HookReply::default());
@@ -1699,11 +1723,11 @@ fn session_titles() {
     let thread = "019a1b2c-3d4e-7f80-9a1b-2c3d4e5f6a7b";
     assert_eq!(
         Codex.parse_hook("SessionStart", format!(r#"{{"session_id":"{thread}"}}"#).as_bytes()),
-        Some(HookEvent::SessionStart { conversation: Some(thread.into()) })
+        Some(HookEvent::SessionStart { conversation: Some(thread.into()), transcript: None })
     );
     assert_eq!(
         Codex.parse_hook("SessionStart", br#"{"session_id":"01a2-77"}"#),
-        Some(HookEvent::SessionStart { conversation: None })
+        Some(HookEvent::SessionStart { conversation: None, transcript: None })
     );
     assert_eq!(
         Codex.parse_hook("UserPromptSubmit", br#"{"prompt":"hi"}"#),

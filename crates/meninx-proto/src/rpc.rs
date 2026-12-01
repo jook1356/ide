@@ -145,6 +145,10 @@ pub enum AgentHookEvent {
     SessionStart {
         #[serde(default)]
         conversation: Option<String>,
+        /// The CLI's record of the conversation, when the provider reads what still runs from
+        /// it (`AgentProvider::background_running`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        transcript: Option<String>,
     },
     /// A turn started; `prompt`: the user's text, if the CLI reported it (`docs/session-titles.md`).
     PromptSubmitted {

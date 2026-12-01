@@ -381,6 +381,8 @@ impl AgentProvider for Codex {
                 conversation: Some(s("session_id"))
                     .filter(|id| crate::claude::is_session_id(id))
                     .map(str::to_owned),
+                // Nothing is read from Codex's rollout files.
+                transcript: None,
             }),
             "UserPromptSubmit" => Some(HookEvent::PromptSubmitted {
                 prompt: Some(s("prompt")).filter(|p| !p.is_empty()).map(str::to_owned),

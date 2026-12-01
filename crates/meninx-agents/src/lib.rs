@@ -464,8 +464,15 @@ pub trait AgentProvider: Send + Sync {
         None
     }
     /// Rules that read what the CLI is doing from its terminal screen and title
-    /// ([`screen`]). Default: none.
+    /// ([`screen`]). With them the screen alone decides the CLI's turn state; hooks only add
+    /// hints (`docs/agent-bridge.md`, "Activity"). Default: none.
     fn screen_manifest(&self) -> Option<&'static screen::ScreenManifest> {
+        None
+    }
+    /// The ids of work that outlives the turn still running, read from the conversation's
+    /// `transcript` (reported by [`HookEvent::SessionStart`]): the CLI's own record, for a turn
+    /// that ended without its `Stop` hook (an interrupt). `None`: not readable. Default: `None`.
+    fn background_running(&self, _transcript: &std::path::Path) -> Option<Vec<String>> {
         None
     }
     /// The account's integration gives the CLI Meninx's hooks: without it a session's writes

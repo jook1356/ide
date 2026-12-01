@@ -227,17 +227,17 @@ pub fn stable_exe(data: &std::path::Path, exe: &std::path::Path, build: &str) ->
 pub struct BridgeState {
     config: Option<BridgeConfig>,
     tokens: Mutex<HashMap<String, String>>,
-    /// What each session's agent is doing (hooks / screen), until its process ends.
+    /// What each session's agent is doing (published), until its process ends.
     activity: Mutex<HashMap<String, AgentActivity>>,
     /// Sessions whose CLI reported through hooks since its process started.
     hooked: Mutex<std::collections::HashSet<String>>,
+    /// Each screen-led session's turn as its screen shows it ([`BridgeState::screen_says`]).
+    screens: Mutex<HashMap<String, ScreenTurn>>,
     /// Work of each session's agent that can outlive its turn (hooks' `Background*`).
     background: Mutex<HashMap<String, Background>>,
-    /// Sessions whose screen last showed an interrupted turn ([`BridgeState::screen_says`]).
-    interrupted: Mutex<std::collections::HashSet<String>>,
-    /// Sessions given a prompt (hook) whose screen has not shown the turn yet, since when
-    /// ([`BridgeState::screen_says`]): a turn cut short before it was drawn.
-    unseen: Mutex<HashMap<String, std::time::Instant>>,
+    /// The conversation transcript each session's CLI reported (`SessionStart`): what still
+    /// runs after a turn that ended without its `Stop` hook is read from it.
+    transcripts: Mutex<HashMap<String, PathBuf>>,
     /// Write access of shared folders: folder owner's session id -> the holder's (missing =
     /// the owner).
     leases: Mutex<HashMap<String, String>>,
@@ -254,10 +254,15 @@ pub struct BridgeState {
 /// ([`BridgeState::expecting`]): start dialogs and a slow start take a while.
 pub const EXPECT_LIMIT: Duration = Duration::from_secs(120);
 
-/// How long after a prompt's hook the screen may still show the input without the turn
-/// ([`BridgeState::screen_says`]): the CLI draws it at once, the screen is read every
-/// `SCREEN_TICK`.
+/// How long after a turn started (a prompt's hook, a prompt Meninx typed) the screen may still
+/// show the input without the turn ([`BridgeState::screen_says`]): the old screen. The CLI
+/// draws the turn at once, the screen is read every `SCREEN_TICK`; still idle after this, the
+/// prompt was cut short (Esc / Ctrl+C at once) or never taken.
 pub const UNSEEN_LIMIT: Duration = Duration::from_secs(2);
+
+/// How long a screen-led turn's screen must stay idle before the turn ends
+/// ([`BridgeState::screen_says`]): a frame read mid-redraw (no status line yet) is not an end.
+pub const IDLE_CONFIRM: Duration = Duration::from_secs(1);
 
 /// A message waiting to be typed into a session.
 #[derive(Debug, Clone)]
@@ -270,12 +275,49 @@ pub struct Queued {
     pub at: u64,
 }
 
-/// A session's background work: the ids still running and whether its turn ended (`Stopped`
-/// since the last `PromptSubmitted`). Provider-agnostic: only the hook events' ids.
+/// A session's background work: the ids still running and whether its turn ended (`Stopped`,
+/// or the screen showed the end, since the last `PromptSubmitted`). Provider-agnostic: only the
+/// hook events' ids.
 #[derive(Debug, Default)]
 struct Background {
     running: std::collections::HashSet<String>,
     turn_ended: bool,
+    /// Ids started inside the running turn. A turn that ends without the CLI's `Stop` (an
+    /// interrupt) may take them with it without their end hook: then they are dropped unless
+    /// the CLI's own record says they still run.
+    this_turn: std::collections::HashSet<String>,
+}
+
+/// A screen-led session's turn: the screen alone ends it; hooks and prompts Meninx types only
+/// start it (`docs/agent-bridge.md`, "Activity").
+#[derive(Debug, Default)]
+struct ScreenTurn {
+    /// The turn as the screen shows it (Unknown before the first read).
+    fg: AgentActivity,
+    /// A turn started that the screen has not shown yet, since when ([`UNSEEN_LIMIT`]).
+    started: Option<std::time::Instant>,
+    /// The screen turned idle while the turn ran, since when ([`IDLE_CONFIRM`]).
+    idle_since: Option<std::time::Instant>,
+    /// Read the screen on the next tick even if it did not change (the turn's `Stop` came).
+    recheck: bool,
+    /// The turn ended on the screen without the CLI's `Stop`: what still runs is read again
+    /// from its transcript ([`BridgeState::take_unstopped_end`]).
+    unstopped_end: bool,
+}
+
+impl ScreenTurn {
+    /// A turn started: working, and the screen may show the old input for [`UNSEEN_LIMIT`].
+    fn begin(&mut self) {
+        self.fg = AgentActivity::Working;
+        self.started = Some(std::time::Instant::now());
+        self.idle_since = None;
+        self.unstopped_end = false;
+    }
+}
+
+/// A turn that runs or waits for the user.
+fn busy(a: AgentActivity) -> bool {
+    matches!(a, AgentActivity::Working | AgentActivity::NeedsInput)
 }
 
 impl BridgeState {
@@ -380,32 +422,52 @@ impl BridgeState {
         self.expecting.lock().unwrap().remove(session);
         self.hooked.lock().unwrap().remove(session);
         self.background.lock().unwrap().remove(session);
-        self.interrupted.lock().unwrap().remove(session);
-        self.unseen.lock().unwrap().remove(session);
+        self.screens.lock().unwrap().remove(session);
+        self.transcripts.lock().unwrap().remove(session);
     }
 
-    /// The activity a hook event of `session` means (`None`: unchanged). A turn that ends
+    /// The activity a hook event of `session` means (`None`: unchanged). `screen_led`: the
+    /// session's provider has screen rules, so its screen alone ends turns
+    /// ([`BridgeState::screen_says`]); hooks then only start a turn and count background work.
+    /// Otherwise hooks decide (a CLI that reports every turn end). Either way a turn that ends
     /// while background work runs stays working until the last of it ends.
-    pub fn hook_activity(&self, session: &str, event: &AgentHookEvent) -> Option<AgentActivity> {
-        {
-            let mut unseen = self.unseen.lock().unwrap();
-            match event {
-                AgentHookEvent::PromptSubmitted { .. } => {
-                    unseen.insert(session.to_owned(), std::time::Instant::now());
-                }
-                // The turn ran (a tool call, a dialog) or ended.
-                AgentHookEvent::SessionStart { .. }
-                | AgentHookEvent::Stopped
-                | AgentHookEvent::StoppedRunning { .. }
-                | AgentHookEvent::PreEdit { .. }
-                | AgentHookEvent::PreShell { .. }
-                | AgentHookEvent::PreTool { .. }
-                | AgentHookEvent::NeedsInput { .. } => {
-                    unseen.remove(session);
-                }
-                AgentHookEvent::BackgroundStarted { .. } | AgentHookEvent::BackgroundEnded { .. } => {}
-            }
+    pub fn hook_activity(
+        &self,
+        session: &str,
+        event: &AgentHookEvent,
+        screen_led: bool,
+    ) -> Option<AgentActivity> {
+        if let AgentHookEvent::SessionStart { transcript, .. } = event {
+            let mut t = self.transcripts.lock().unwrap();
+            match transcript {
+                Some(p) => t.insert(session.to_owned(), PathBuf::from(p)),
+                None => t.remove(session),
+            };
         }
+        let hooks_say = self.count_background(session, event);
+        if !screen_led {
+            return hooks_say;
+        }
+        let mut screens = self.screens.lock().unwrap();
+        let t = screens.entry(session.to_owned()).or_default();
+        match event {
+            AgentHookEvent::PromptSubmitted { .. } => t.begin(),
+            // The turn ran: an idle screen ends it now, even one that did not change.
+            AgentHookEvent::Stopped | AgentHookEvent::StoppedRunning { .. } => {
+                t.started = None;
+                t.recheck = true;
+            }
+            // A dialog the screen did not show, tool calls (also a background agent's): the
+            // screen says what the turn is.
+            _ => {}
+        }
+        drop(screens);
+        Some(self.combined(session))
+    }
+
+    /// Hooks' account of background work, and (for sessions without screen rules) the turn's
+    /// activity it means.
+    fn count_background(&self, session: &str, event: &AgentHookEvent) -> Option<AgentActivity> {
         let mut all = self.background.lock().unwrap();
         let bg = all.entry(session.to_owned()).or_default();
         Some(match event {
@@ -415,6 +477,7 @@ impl BridgeState {
             }
             AgentHookEvent::PromptSubmitted { .. } => {
                 bg.turn_ended = false;
+                bg.this_turn.clear();
                 AgentActivity::Working
             }
             AgentHookEvent::Stopped | AgentHookEvent::StoppedRunning { .. } => {
@@ -423,6 +486,7 @@ impl BridgeState {
                     bg.running = background.iter().cloned().collect();
                 }
                 bg.turn_ended = true;
+                bg.this_turn.clear();
                 if bg.running.is_empty() {
                     AgentActivity::Idle
                 } else {
@@ -436,9 +500,13 @@ impl BridgeState {
             AgentHookEvent::NeedsInput { .. } => AgentActivity::NeedsInput,
             AgentHookEvent::BackgroundStarted { id } => {
                 bg.running.insert(id.clone());
+                if !bg.turn_ended {
+                    bg.this_turn.insert(id.clone());
+                }
                 return None;
             }
             AgentHookEvent::BackgroundEnded { id } => {
+                bg.this_turn.remove(id);
                 // An unknown id (or a repeated end) changes nothing.
                 if !bg.running.remove(id) || !(bg.turn_ended && bg.running.is_empty()) {
                     return None;
@@ -446,6 +514,74 @@ impl BridgeState {
                 AgentActivity::Idle
             }
         })
+    }
+
+    /// A screen-led session's activity: its screen's turn, or Working while background work
+    /// runs after it.
+    fn combined(&self, session: &str) -> AgentActivity {
+        let fg = self
+            .screens
+            .lock()
+            .unwrap()
+            .get(session)
+            .map_or(AgentActivity::Unknown, |t| t.fg);
+        if fg == AgentActivity::Idle && self.background_running(session) {
+            AgentActivity::Working
+        } else {
+            fg
+        }
+    }
+
+    /// The user typed into `session`'s terminal while it waited for them (a permission prompt,
+    /// a question): `true` when that answer turns it working (the screen confirms it).
+    pub fn answering(&self, session: &str) -> bool {
+        if self.activity(session) != AgentActivity::NeedsInput {
+            return false;
+        }
+        if let Some(t) = self.screens.lock().unwrap().get_mut(session)
+            && t.fg == AgentActivity::NeedsInput
+        {
+            t.fg = AgentActivity::Working;
+        }
+        true
+    }
+
+    /// Meninx typed a prompt into `session`: its turn starts (the screen shows it shortly;
+    /// until then the old idle screen does not end it).
+    pub fn begin_turn(&self, session: &str) {
+        self.screens
+            .lock()
+            .unwrap()
+            .entry(session.to_owned())
+            .or_default()
+            .begin();
+    }
+
+    /// The screen ended `session`'s last turn without the CLI's `Stop` (once): what still runs
+    /// should be read again from the transcript ([`BridgeState::transcript`]).
+    pub fn take_unstopped_end(&self, session: &str) -> bool {
+        self.screens
+            .lock()
+            .unwrap()
+            .get_mut(session)
+            .is_some_and(|t| std::mem::take(&mut t.unstopped_end))
+    }
+
+    /// The conversation transcript `session`'s CLI reported.
+    pub fn transcript(&self, session: &str) -> Option<PathBuf> {
+        self.transcripts.lock().unwrap().get(session).cloned()
+    }
+
+    /// The CLI's own record of `session`'s background work (read from its transcript):
+    /// replaces what was counted; the activity it gives.
+    pub fn replace_background(&self, session: &str, running: Vec<String>) -> AgentActivity {
+        {
+            let mut all = self.background.lock().unwrap();
+            let bg = all.entry(session.to_owned()).or_default();
+            bg.running = running.into_iter().collect();
+            bg.this_turn.clear();
+        }
+        self.combined(session)
     }
 
     /// Background work of `session` still runs.
@@ -546,56 +682,68 @@ impl BridgeState {
         self.hooked.lock().unwrap().insert(session.to_owned());
     }
 
-    /// The activity to apply for what the screen shows (`None`: keep the current one): without
-    /// hooks the screen decides; with hooks it only adds a visible dialog (hooks report it late
-    /// or not at all) and its end, and a turn the user interrupted (no hook reports that end;
-    /// only when the screen turns to it: the old screen may still show it just after the next
-    /// prompt's hook), or a prompt cut short before its turn was drawn (Esc / Ctrl+C at once:
-    /// the CLI puts the prompt back, the screen may not change and no hook reports it): the
-    /// input still shown [`UNSEEN_LIMIT`] after the prompt's hook, no turn seen since. An idle
-    /// screen while background work runs is working.
+    /// The activity to apply for what a screen-led session's screen shows (`None`: keep the
+    /// current one). The screen alone decides the turn: working and dialogs at once; an idle
+    /// screen ends a running turn only when it stays idle for [`IDLE_CONFIRM`] (not a frame
+    /// read mid-redraw), and not within [`UNSEEN_LIMIT`] of a turn's start (the old screen,
+    /// before the CLI drew the turn; still idle after that, the prompt was cut short). No hook
+    /// has to report the end, so turns the user interrupts (Esc / Ctrl+C: Claude Code fires no
+    /// `Stop`) end like any other. An idle screen while background work runs is working.
     pub fn screen_says(&self, session: &str, state: ScreenState) -> Option<AgentActivity> {
-        let cut_short = {
-            let mut u = self.unseen.lock().unwrap();
+        let ended = {
+            let mut screens = self.screens.lock().unwrap();
+            let t = screens.entry(session.to_owned()).or_default();
+            t.recheck = false;
             match state {
-                ScreenState::Idle | ScreenState::Interrupted => {
-                    let over = u.get(session).is_some_and(|t| t.elapsed() >= UNSEEN_LIMIT);
-                    if over {
-                        u.remove(session);
-                    }
-                    over
-                }
                 ScreenState::Working | ScreenState::Blocked => {
-                    u.remove(session);
+                    t.started = None;
+                    t.idle_since = None;
+                    t.fg = screen_activity(state);
                     false
                 }
+                ScreenState::Idle => {
+                    if t.started.is_some_and(|s| s.elapsed() < UNSEEN_LIMIT) {
+                        return None;
+                    }
+                    t.started = None;
+                    let was_busy = busy(t.fg);
+                    if was_busy {
+                        match t.idle_since {
+                            None => {
+                                t.idle_since = Some(std::time::Instant::now());
+                                return None;
+                            }
+                            Some(s) if s.elapsed() < IDLE_CONFIRM => return None,
+                            Some(_) => {}
+                        }
+                    }
+                    t.idle_since = None;
+                    t.fg = AgentActivity::Idle;
+                    was_busy
+                }
             }
         };
-        let turned_interrupted = {
-            let mut i = self.interrupted.lock().unwrap();
-            if state == ScreenState::Interrupted {
-                i.insert(session.to_owned())
-            } else {
-                i.remove(session);
-                false
+        if ended {
+            // Without the CLI's `Stop` the turn may have taken work it started with it (an
+            // interrupted foreground subagent reports no end): drop that, and read the CLI's
+            // own record again where there is one.
+            let unstopped = {
+                let mut all = self.background.lock().unwrap();
+                let bg = all.entry(session.to_owned()).or_default();
+                let unstopped = !bg.turn_ended;
+                if unstopped {
+                    for id in std::mem::take(&mut bg.this_turn) {
+                        bg.running.remove(&id);
+                    }
+                    bg.turn_ended = true;
+                }
+                unstopped
+            };
+            if unstopped && let Some(t) = self.screens.lock().unwrap().get_mut(session) {
+                t.unstopped_end = true;
             }
-        };
-        let seen = screen_activity(state);
-        let ends_turn = (turned_interrupted || cut_short) && self.activity(session) == AgentActivity::Working;
-        if ends_turn && let Some(bg) = self.background.lock().unwrap().get_mut(session) {
-            bg.turn_ended = true;
         }
-        let applies = !self.hooked.lock().unwrap().contains(session)
-            || ends_turn
-            || seen == AgentActivity::NeedsInput
-            || self.activity(session) == AgentActivity::NeedsInput;
-        if !applies {
-            return None;
-        }
-        if seen == AgentActivity::Idle && self.background_running(session) {
-            return Some(AgentActivity::Working);
-        }
-        Some(seen)
+        Some(self.combined(session))
     }
 
     /// `session`'s CLI was given a prompt it starts on by itself (its command line): until it
@@ -621,21 +769,27 @@ impl BridgeState {
         }
     }
 
-    /// `session`'s prompt has not shown on its screen for [`UNSEEN_LIMIT`]: its screen is read
-    /// again even if unchanged ([`BridgeState::screen_says`]).
+    /// `session`'s screen is read again even if unchanged ([`BridgeState::screen_says`]): an
+    /// idle screen waits for its confirmation, a turn's start was not shown for
+    /// [`UNSEEN_LIMIT`], or its `Stop` came.
     pub fn screen_overdue(&self, session: &str) -> bool {
-        self.unseen
-            .lock()
-            .unwrap()
-            .get(session)
-            .is_some_and(|t| t.elapsed() >= UNSEEN_LIMIT)
+        self.screens.lock().unwrap().get(session).is_some_and(|t| {
+            t.recheck
+                || t.idle_since.is_some()
+                || t.started.is_some_and(|s| s.elapsed() >= UNSEEN_LIMIT)
+        })
     }
 
-    /// Test hook: `session`'s prompt came `by` earlier.
+    /// Test hook: `session`'s turn start and idle screen came `by` earlier.
     #[cfg(test)]
-    fn backdate_prompt(&self, session: &str, by: Duration) {
-        if let Some(t) = self.unseen.lock().unwrap().get_mut(session) {
-            *t -= by;
+    fn backdate(&self, session: &str, by: Duration) {
+        if let Some(t) = self.screens.lock().unwrap().get_mut(session) {
+            if let Some(s) = t.started.as_mut() {
+                *s -= by;
+            }
+            if let Some(s) = t.idle_since.as_mut() {
+                *s -= by;
+            }
         }
     }
 
@@ -697,7 +851,9 @@ impl BridgeState {
 /// A provider's hook event on the wire.
 pub fn wire_event(e: HookEvent) -> AgentHookEvent {
     match e {
-        HookEvent::SessionStart { conversation } => AgentHookEvent::SessionStart { conversation },
+        HookEvent::SessionStart { conversation, transcript } => {
+            AgentHookEvent::SessionStart { conversation, transcript }
+        }
         HookEvent::PromptSubmitted { prompt } => AgentHookEvent::PromptSubmitted { prompt },
         HookEvent::Stopped => AgentHookEvent::Stopped,
         HookEvent::NeedsInput { permission } => AgentHookEvent::NeedsInput { permission },
@@ -1169,7 +1325,7 @@ pub fn spawn_screen_watch(ctx: std::sync::Weak<crate::service::UserCtx>) {
 /// A screen state as an activity.
 pub fn screen_activity(s: ScreenState) -> AgentActivity {
     match s {
-        ScreenState::Idle | ScreenState::Interrupted => AgentActivity::Idle,
+        ScreenState::Idle => AgentActivity::Idle,
         ScreenState::Working => AgentActivity::Working,
         ScreenState::Blocked => AgentActivity::NeedsInput,
     }
@@ -1775,120 +1931,167 @@ mod tests {
         assert_eq!(m.detect(&input).map(screen_activity), Some(AgentActivity::Idle));
     }
 
-    /// Without hooks the screen decides; with hooks it only adds a visible dialog and its end.
-    #[test]
-    fn hooks_and_screen() {
-        use AgentActivity::{Idle, NeedsInput, Working};
+    /// A screen-led session (the service applies hooks and screen reads like `hook` / `screen`).
+    fn screen_led() -> BridgeState {
         let b = BridgeState::new(None);
-        assert_eq!(b.screen_says("s", ScreenState::Working), Some(Working));
-        assert_eq!(b.screen_says("s", ScreenState::Idle), Some(Idle));
         b.mark_hooked("s");
+        b
+    }
+    fn hook(b: &BridgeState, e: AgentHookEvent) -> Option<AgentActivity> {
+        let a = b.hook_activity("s", &e, true);
+        if let Some(a) = a {
+            b.set_activity("s", a);
+        }
+        a
+    }
+    fn screen(b: &BridgeState, s: ScreenState) -> Option<AgentActivity> {
+        let a = b.screen_says("s", s);
+        if let Some(a) = a {
+            b.set_activity("s", a);
+        }
+        a
+    }
+    /// An idle screen read now and again after [`IDLE_CONFIRM`]: the turn's end.
+    fn settle_idle(b: &BridgeState) -> Option<AgentActivity> {
+        let first = screen(b, ScreenState::Idle);
+        if first.is_some() {
+            return first;
+        }
+        assert!(b.screen_overdue("s"), "an idle screen waiting for its confirmation is read again");
+        b.backdate("s", IDLE_CONFIRM);
+        screen(b, ScreenState::Idle)
+    }
+
+    /// The screen decides; hooks only start a turn.
+    #[test]
+    fn screen_decides_the_turn() {
+        use AgentActivity::{Idle, NeedsInput, Working};
+        use AgentHookEvent as E;
+        let b = screen_led();
+        assert_eq!(screen(&b, ScreenState::Idle), Some(Idle), "a new process: idle at once");
+        assert_eq!(screen(&b, ScreenState::Working), Some(Working));
+        assert_eq!(screen(&b, ScreenState::Blocked), Some(NeedsInput), "a dialog shows at once");
+        assert_eq!(screen(&b, ScreenState::Working), Some(Working), "the dialog went away");
+        // One idle frame (read mid-redraw) is not the end.
+        assert_eq!(screen(&b, ScreenState::Idle), None);
+        assert_eq!(screen(&b, ScreenState::Working), Some(Working));
+        assert!(!b.screen_overdue("s"));
+        assert_eq!(settle_idle(&b), Some(Idle), "idle for IDLE_CONFIRM: the end");
+        // Hooks do not set the turn: a tool call or a late dialog hook changes nothing.
+        assert_eq!(hook(&b, E::PreTool { tool: "Read".into() }), Some(Idle));
+        assert_eq!(hook(&b, E::NeedsInput { permission: true }), Some(Idle));
+        // The user answers a dialog in the terminal: working until the screen says otherwise.
+        assert_eq!(screen(&b, ScreenState::Blocked), Some(NeedsInput));
+        assert!(b.answering("s"));
+        assert_eq!(b.combined("s"), Working);
         b.set_activity("s", Working);
-        assert_eq!(b.screen_says("s", ScreenState::Idle), None, "hooks keep the turn");
-        assert_eq!(
-            b.screen_says("s", ScreenState::Blocked),
-            Some(NeedsInput),
-            "a dialog shows at once"
-        );
-        b.set_activity("s", NeedsInput);
-        assert_eq!(b.screen_says("s", ScreenState::Working), Some(Working), "the dialog went away");
-        b.hook_activity("s", &AgentHookEvent::BackgroundStarted { id: "a".into() });
-        assert_eq!(b.screen_says("s", ScreenState::Idle), Some(Working), "background work runs");
+        assert!(!b.answering("s"), "only while it waits");
         b.reset("s");
         assert_eq!(b.activity("s"), AgentActivity::Unknown);
-        assert_eq!(
-            b.screen_says("s", ScreenState::Idle),
-            Some(Idle),
-            "a new process: no hooks, no work"
-        );
     }
 
-    /// A turn the user interrupts sends no hook: the screen turning to it ends the turn.
+    /// A turn the user interrupts (Esc / Ctrl+C) sends no hook: the screen ends it like any
+    /// other, whatever text the interrupt left (the bug: a shared folder's write access stayed
+    /// with an interrupted session until it was restarted).
     #[test]
-    fn interrupted_turn() {
+    fn interrupted_turn_ends_on_the_screen() {
         use AgentActivity::{Idle, Working};
         use AgentHookEvent as E;
-        let b = BridgeState::new(None);
-        b.mark_hooked("s");
-        let h = |e: E| {
-            let a = b.hook_activity("s", &e);
-            if let Some(a) = a {
-                b.set_activity("s", a);
-            }
-            a
-        };
-        assert_eq!(h(E::PromptSubmitted { prompt: None }), Some(Working));
-        assert_eq!(b.screen_says("s", ScreenState::Working), None);
-        assert_eq!(b.screen_says("s", ScreenState::Interrupted), Some(Idle), "Ctrl+C / Esc");
-        b.set_activity("s", Idle);
-        // The next prompt's hook comes before its screen: the old screen does not end it.
-        assert_eq!(h(E::PromptSubmitted { prompt: None }), Some(Working));
-        assert_eq!(b.screen_says("s", ScreenState::Interrupted), None, "the same screen");
-        assert_eq!(b.screen_says("s", ScreenState::Working), None);
-        assert_eq!(b.screen_says("s", ScreenState::Interrupted), Some(Idle), "interrupted again");
-        b.set_activity("s", Idle);
-        // Background work still runs after an interrupt: working until its end.
-        assert_eq!(h(E::PromptSubmitted { prompt: None }), Some(Working));
-        b.hook_activity("s", &E::BackgroundStarted { id: "a".into() });
-        assert_eq!(b.screen_says("s", ScreenState::Working), None);
-        assert_eq!(b.screen_says("s", ScreenState::Interrupted), Some(Working));
-        assert_eq!(h(E::BackgroundEnded { id: "a".into() }), Some(Idle), "the turn had ended");
+        let b = screen_led();
+        assert_eq!(hook(&b, E::PromptSubmitted { prompt: None }), Some(Working));
+        assert_eq!(screen(&b, ScreenState::Working), Some(Working));
+        assert_eq!(hook(&b, E::PreEdit { tool: "Write".into(), paths: vec![] }), Some(Working));
+        // Ctrl+C: no Stop; the input comes back.
+        assert_eq!(settle_idle(&b), Some(Idle));
+        assert_eq!(b.activity("s"), Idle);
+        assert!(b.take_unstopped_end("s"), "no Stop: read what still runs");
+        assert!(!b.take_unstopped_end("s"), "once");
+        // A turn that ended with its Stop needs no second look.
+        assert_eq!(hook(&b, E::PromptSubmitted { prompt: None }), Some(Working));
+        assert_eq!(screen(&b, ScreenState::Working), Some(Working));
+        assert_eq!(hook(&b, E::Stopped), Some(Working), "the screen ends it");
+        assert!(b.screen_overdue("s"), "the Stop has the screen read again");
+        assert_eq!(settle_idle(&b), Some(Idle));
+        assert!(!b.take_unstopped_end("s"));
     }
 
-    /// A prompt cut short before its turn was drawn: the screen may not change, no hook ends it.
+    /// Right after a turn starts the screen may still show the old input; a prompt cut short
+    /// before its turn was drawn (the screen never changes) ends after UNSEEN_LIMIT.
     #[test]
-    fn prompt_cut_short_ends_the_turn() {
+    fn turn_start_and_prompt_cut_short() {
         use AgentActivity::{Idle, Working};
         use AgentHookEvent as E;
-        let b = BridgeState::new(None);
-        b.mark_hooked("s");
-        let h = |e: E| {
-            let a = b.hook_activity("s", &e);
-            if let Some(a) = a {
-                b.set_activity("s", a);
-            }
-            a
-        };
-        let late = || b.backdate_prompt("s", UNSEEN_LIMIT);
-        // After an interrupted turn the screen stays on it; the next prompt is cut short at once.
-        assert_eq!(h(E::PromptSubmitted { prompt: None }), Some(Working));
-        assert_eq!(b.screen_says("s", ScreenState::Interrupted), Some(Idle));
-        b.set_activity("s", Idle);
-        assert_eq!(h(E::PromptSubmitted { prompt: None }), Some(Working));
-        assert_eq!(b.screen_says("s", ScreenState::Interrupted), None, "the old screen, just now");
+        let b = screen_led();
+        assert_eq!(screen(&b, ScreenState::Idle), Some(Idle));
+        assert_eq!(hook(&b, E::PromptSubmitted { prompt: None }), Some(Working));
+        assert_eq!(screen(&b, ScreenState::Idle), None, "the old screen, just now");
         assert!(!b.screen_overdue("s"));
-        late();
+        b.backdate("s", UNSEEN_LIMIT);
         assert!(b.screen_overdue("s"), "the unchanged screen is read again");
-        assert_eq!(b.screen_says("s", ScreenState::Interrupted), Some(Idle), "never drawn");
-        assert!(!b.screen_overdue("s"));
-        b.set_activity("s", Idle);
-        // From a plain idle screen.
-        assert_eq!(h(E::PromptSubmitted { prompt: None }), Some(Working));
-        assert_eq!(b.screen_says("s", ScreenState::Idle), None);
-        late();
-        assert_eq!(b.screen_says("s", ScreenState::Idle), Some(Idle));
-        b.set_activity("s", Idle);
-        // A turn the screen showed: an idle screen later does not end it (hooks do).
-        assert_eq!(h(E::PromptSubmitted { prompt: None }), Some(Working));
-        assert_eq!(b.screen_says("s", ScreenState::Working), None);
-        late();
-        assert_eq!(b.screen_says("s", ScreenState::Idle), None);
-        assert!(!b.screen_overdue("s"));
-        // A tool call is the turn too (the screen reads missed its frames).
-        assert_eq!(h(E::PromptSubmitted { prompt: None }), Some(Working));
-        assert_eq!(h(E::PreTool { tool: "Read".into() }), Some(Working));
-        late();
-        assert_eq!(b.screen_says("s", ScreenState::Idle), None);
-        assert_eq!(h(E::Stopped), Some(Idle));
+        assert_eq!(settle_idle(&b), Some(Idle), "never drawn: cut short");
+        // A prompt Meninx typed starts a turn the same way (no hook needed: Codex without its
+        // integration).
+        b.begin_turn("s");
+        assert_eq!(b.combined("s"), Working);
+        assert_eq!(screen(&b, ScreenState::Idle), None);
+        assert_eq!(screen(&b, ScreenState::Working), Some(Working));
+        assert_eq!(settle_idle(&b), Some(Idle));
     }
 
-    /// A turn that ends while background work runs stays working until the last of it ends.
+    /// Background work holds a screen-led session working after its turn; an interrupted turn
+    /// drops the work it started (a foreground subagent ends with it, maybe without its end
+    /// hook) unless the CLI's record says it still runs.
+    #[test]
+    fn screen_led_background_work() {
+        use AgentActivity::{Idle, Working};
+        use AgentHookEvent as E;
+        let b = screen_led();
+        let stop_with = |ids: &[&str]| E::StoppedRunning {
+            background: ids.iter().map(|i| i.to_string()).collect(),
+        };
+        // A background shell outlives the turn.
+        assert_eq!(hook(&b, E::PromptSubmitted { prompt: None }), Some(Working));
+        assert_eq!(screen(&b, ScreenState::Working), Some(Working));
+        assert_eq!(hook(&b, stop_with(&["sh1"])), Some(Working));
+        assert_eq!(settle_idle(&b), Some(Working), "an idle prompt while a shell runs");
+        assert_eq!(hook(&b, stop_with(&[])), Some(Idle), "its notification turn's record");
+        // An interrupted turn with a subagent whose end never came.
+        assert_eq!(hook(&b, E::PromptSubmitted { prompt: None }), Some(Working));
+        assert_eq!(screen(&b, ScreenState::Working), Some(Working));
+        assert_eq!(hook(&b, E::BackgroundStarted { id: "fg".into() }), Some(Working));
+        assert_eq!(settle_idle(&b), Some(Idle), "the subagent went with the turn");
+        assert!(b.take_unstopped_end("s"));
+        // ... or a background agent that outlives the interrupt, by the CLI's record.
+        assert_eq!(hook(&b, E::PromptSubmitted { prompt: None }), Some(Working));
+        assert_eq!(screen(&b, ScreenState::Working), Some(Working));
+        assert_eq!(hook(&b, E::BackgroundStarted { id: "bg".into() }), Some(Working));
+        assert_eq!(settle_idle(&b), Some(Idle));
+        assert!(b.take_unstopped_end("s"));
+        assert_eq!(b.replace_background("s", vec!["bg".into()]), Working);
+        assert_eq!(hook(&b, E::BackgroundEnded { id: "bg".into() }), Some(Idle));
+        // Work started before the turn is not dropped by its interrupt.
+        assert_eq!(hook(&b, E::PromptSubmitted { prompt: None }), Some(Working));
+        assert_eq!(hook(&b, stop_with(&["sh2"])), Some(Working));
+        assert_eq!(hook(&b, E::PromptSubmitted { prompt: None }), Some(Working));
+        assert_eq!(screen(&b, ScreenState::Working), Some(Working));
+        assert_eq!(settle_idle(&b), Some(Working), "sh2 still runs");
+        // The transcript the CLI reported is kept for that.
+        let t = std::env::temp_dir().join("c.jsonl").display().to_string();
+        hook(&b, E::SessionStart { conversation: None, transcript: Some(t.clone()) });
+        assert_eq!(b.transcript("s"), Some(PathBuf::from(&t)));
+        assert_eq!(b.combined("s"), Idle, "a new conversation forgets old work");
+        b.reset("s");
+        assert_eq!(b.transcript("s"), None);
+    }
+
+    /// Hook-led sessions (no screen rules): a turn that ends while background work runs stays
+    /// working until the last of it ends.
     #[test]
     fn background_work_holds_the_turn() {
         use AgentActivity::{Idle, NeedsInput, Working};
         use AgentHookEvent as E;
         let b = BridgeState::new(None);
-        let h = |e: E| b.hook_activity("s", &e);
+        let h = |e: E| b.hook_activity("s", &e, false);
         let start = |id: &str| E::BackgroundStarted { id: id.into() };
         let end = |id: &str| E::BackgroundEnded { id: id.into() };
         let tool = || E::PreTool { tool: "Read".into() };
@@ -1923,11 +2126,6 @@ mod tests {
         };
         assert_eq!(h(E::PromptSubmitted { prompt: None }), Some(Working));
         assert_eq!(h(stop_with(&["sh1", "sh2"])), Some(Working), "2 shells still running");
-        assert_eq!(
-            b.screen_says("s", ScreenState::Idle),
-            Some(Working),
-            "an idle prompt while shells run"
-        );
         // sh1 ends: the CLI resumes with its notification (tools, no prompt) and stops again.
         assert_eq!(h(tool()), Some(Working));
         assert_eq!(h(stop_with(&["sh2"])), Some(Working));
@@ -1944,7 +2142,7 @@ mod tests {
 
         // A new conversation forgets work it never saw end.
         assert_eq!(h(start("c")), None);
-        assert_eq!(h(E::SessionStart { conversation: None }), Some(Idle));
+        assert_eq!(h(E::SessionStart { conversation: None, transcript: None }), Some(Idle));
         assert_eq!(h(E::PromptSubmitted { prompt: None }), Some(Working));
         assert_eq!(h(E::Stopped), Some(Idle));
     }

@@ -731,7 +731,7 @@ async fn hooks_drive_the_activity() {
     };
 
     assert_eq!(info().await, AgentActivity::Unknown, "nothing reported yet");
-    assert_eq!(hook(AgentHookEvent::SessionStart { conversation: None }).await, None);
+    assert_eq!(hook(AgentHookEvent::SessionStart { conversation: None, transcript: None }).await, None);
     assert_eq!(next_activity().await, AgentActivity::Idle);
     assert_eq!(hook(AgentHookEvent::PromptSubmitted { prompt: None }).await, None);
     assert_eq!(next_activity().await, AgentActivity::Working);

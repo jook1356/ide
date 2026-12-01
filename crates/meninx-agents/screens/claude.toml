@@ -2,7 +2,10 @@
 # The UI texts these rules look for were taken from herdr's agent detection manifests
 # (github.com/herdrdev/herdr, Apache-2.0); the rules are written for this engine.
 # Regions: title, whole, bottom(N), bottom_non_empty(N), top_non_empty(N), after_last_prompt,
-# before_current_prompt, without_current_prompt, after_last_rule, prompt_box, above_prompt_box.
+# before_current_prompt, without_current_prompt, after_last_rule, prompt_box, above_prompt_box,
+# last_above_prompt_box.
+# These rules alone decide Claude Code's turn state (hooks only add hints, docs/agent-bridge.md
+# "Activity"): a working screen they miss turns idle, a stale one keeps the session working.
 id = "claude"
 
 # The title starts with a braille / half-circle spinner while a turn runs.
@@ -50,16 +53,25 @@ any = [
   { line_regex = ['^\s*[\x{002A}\x{00B7}\x{2722}\x{2733}\x{2736}\x{273B}\x{273D}]\s+\S.*…(?:\s+\(\d+[smh]|\s*$)'] },
 ]
 
-# The user interrupted the turn (Esc / Ctrl+C): the answer to the last prompt ends with
-# "⎿  Interrupted · What should Claude do instead?" (older: "Interrupted by user"). Claude Code
-# fires no Stop hook for it, so this ends the turn for hooked sessions too (bridge.rs
-# `screen_says`). Below the turn's status line, above the plain idle input box.
+# The turn ended but background agents still run: "✻ Waiting for 2 background agents to
+# finish", the last row above the input (an old one in the scrollback says nothing).
 [[rules]]
-id = "interrupted"
-state = "interrupted"
-priority = 960
-region = "last_exchange"
-regex = ['(?m)^\s*⎿\s+Interrupted\b.*\s*\z']
+id = "background_agents"
+state = "working"
+priority = 965
+region = "last_above_prompt_box"
+line_regex = ['^\s*[\x{002A}\x{00B7}\x{2722}\x{2733}\x{2736}\x{273B}\x{273D}]\s+Waiting for [1-9]\d* background agents? to finish\s*$']
+
+# Background MCP tasks still run: "✻ Worked for 3s · 1 MCP task still running", the last row
+# above the input (the summary starts at column 0). Only that row: an old summary in the
+# scrollback must not hold the session working (a missed one only reads as idle).
+[[rules]]
+id = "background_mcp_tasks"
+state = "working"
+priority = 965
+region = "last_above_prompt_box"
+line_regex = ['^[\x{002A}\x{00B7}\x{2722}\x{2733}\x{2736}\x{273B}\x{273D}][ \t]+\S.*·[ \t]+[1-9]\d*[ \t]+MCP[ \t]+tasks?[ \t]+still[ \t]+running[ \t]*$']
+not = [{ contains = ["esc to cancel"] }, { contains = ["do you want to proceed?"] }]
 
 # The input box is shown and no form covers it.
 [[rules]]
