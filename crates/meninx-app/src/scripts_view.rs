@@ -44,13 +44,17 @@ const STAR_PAD: Padding = Padding {
     left: 2.0,
 };
 /// ▶'s padding: 3px on the side of ☆ (with the triangle's own 3px inset, about 6px between
-/// them), the rest on its right so its width stays [`RUN_W`].
+/// them), the rest on its right so its width stays [`RUN_W`]; 2px above and below, as tall as
+/// ☆ and [`ROW_H`].
 const RUN_PAD: Padding = Padding {
-    top: 4.0,
+    top: 2.0,
     right: 9.0,
-    bottom: 4.0,
+    bottom: 2.0,
     left: 3.0,
 };
+/// Height of a script row's content: a 12px text line, and ☆ / ▶ (12px icons, 2px padding).
+/// Fixed, so a running script (its ▶ always shown) is as tall as the others.
+const ROW_H: f32 = 16.0;
 const SEARCH_ID: &str = "meninx-scripts-search";
 /// Open-state key of the 즐겨찾기 group (its files: `fav:<file>`).
 const FAV_KEY: &str = "fav";
@@ -838,9 +842,10 @@ fn script_row<'a>(
                 .ellipsis(text::Ellipsis::End)
                 .width(Fill)
                 .boxed(),
-            row![star, run].spacing(0),
+            row![star, run].spacing(0).align_y(Alignment::Center),
         ]
         .spacing(8)
+        .height(ROW_H)
         .align_y(Alignment::Center);
         let c = container(body)
             .padding(Padding {
