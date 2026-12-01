@@ -21,7 +21,7 @@ use crate::view::{icon_button, tip};
 type El<'a> = Element<'a, Message>;
 
 /// The URL scheme of preview pages.
-pub const SCHEME: &str = "meninx-preview";
+pub const SCHEME: &str = crate::url_schemes::PREVIEW;
 
 /// What a preview tab shows.
 #[derive(Debug, Clone, PartialEq, Eq)]

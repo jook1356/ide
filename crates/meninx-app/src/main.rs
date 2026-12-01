@@ -66,6 +66,7 @@ mod skills_ui;
 mod repo_cache;
 mod style;
 mod ui_state;
+mod url_schemes;
 mod view;
 
 use std::path::PathBuf;
@@ -88,9 +89,9 @@ fn data_dir() -> anyhow::Result<PathBuf> {
 }
 
 fn main() -> anyhow::Result<()> {
-    // Every process (CEF helpers too) must know the app's URL schemes.
-    meninx_web::register_custom_schemes(&[widgets_ui::SCHEME, previews_ui::SCHEME]);
-    // CEF helper processes re-run this executable: they must exit here.
+    // Every process (CEF helpers too, `mac_helper.rs` on macOS) must know the app's URL schemes.
+    meninx_web::register_custom_schemes(&url_schemes::ALL);
+    // CEF helper processes re-run this executable (not on macOS: `mac_helper.rs`): they must exit here.
     if let Some(code) = meninx_web::maybe_run_subprocess() {
         std::process::exit(code);
     }
