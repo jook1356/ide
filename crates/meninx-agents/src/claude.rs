@@ -9,6 +9,7 @@
 //! | MCP | `<scratch>/mcp.json` (`{"mcpServers": ...}`) via `--mcp-config` (a project `.mcp.json` would wait for approval: verified) |
 //! | Instructions | `<scratch>/instructions.md` via `--append-system-prompt-file` |
 //! | Outside dirs | `--add-dir` (legacy worktrees, the repositories' git dirs) |
+//! | Integration | Meninx's folders trusted in the account's `.claude.json` (`claude_trust.rs`): no folder trust questions |
 //! | Session name | `-n <title>` |
 //! | First prompt | `-- "<prompt>"` (last; a child session's task, new conversations only) |
 //! | Hooks | `<scratch>/settings.json` (`{"hooks": ...}`) via `--settings`; exec form (`command` = the hook program, `args`), no shell (d) |
@@ -452,13 +453,30 @@ impl AgentProvider for Claude {
             hooks: Support::Native,
             resume: true,
             session_name: true,
-            integration: false,
+            integration: true,
             original_repo: ModeSupport {
                 skills: Support::Native,
                 mcp: Support::Native,
                 instructions: Support::Native,
             },
         }
+    }
+
+    /// The integration trusts folders; hooks come per session (`--settings`).
+    fn integration_hooks(&self) -> bool {
+        false
+    }
+    fn integration_follows_folders(&self) -> bool {
+        true
+    }
+    fn integration_status(&self, acct: &AccountDir, hooks: &HookTargets) -> crate::IntegrationStatus {
+        crate::claude_trust::status(acct, hooks)
+    }
+    fn integration_install(&self, acct: &AccountDir, hooks: &HookTargets) -> Result<crate::IntegrationReport> {
+        crate::claude_trust::install(acct, hooks)
+    }
+    fn integration_uninstall(&self, acct: &AccountDir) -> Result<()> {
+        crate::claude_trust::uninstall(acct)
     }
 
     fn account_env(&self, acct: &AccountDir) -> Vec<(String, String)> {

@@ -35,12 +35,13 @@ impl UserCtx {
         };
         let caps = p.hook_caps();
         if !p.capabilities().integration
+            || !p.integration_hooks()
             || (caps.guard_edits == meninx_agents::Support::Unsupported
                 && caps.guard_shell == meninx_agents::Support::Unsupported)
         {
             return false;
         }
-        let targets = self.bridge.hook_targets();
+        let targets = self.integration_targets();
         if targets.program.is_none() {
             // No bridge: no hooks for any provider.
             return false;

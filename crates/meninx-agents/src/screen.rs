@@ -59,6 +59,10 @@ pub struct AutoAnswer {
     /// On unless the user turned it off.
     #[serde(default = "yes")]
     pub default: bool,
+    /// Kept in the manifest but never used: not answered and not offered to the user (a
+    /// dialog an account integration now prevents, kept for when it shows again).
+    #[serde(default)]
+    pub disabled: bool,
     /// See [`region`]; default `whole`.
     #[serde(default = "whole")]
     pub region: String,
@@ -251,7 +255,12 @@ impl ScreenManifest {
     /// A dialog on the screen Meninx could answer, and the folder it names (when the answer
     /// asks for one; an answer whose folder is not found does not match).
     pub fn answer(&self, input: &ScreenInput<'_>) -> Option<Answering<'_>> {
-        self.answers.iter().find_map(|a| {
+        self.answer_among(input, false)
+    }
+
+    /// [`ScreenManifest::answer`], disabled answers included when `disabled`.
+    fn answer_among(&self, input: &ScreenInput<'_>, disabled: bool) -> Option<Answering<'_>> {
+        self.answers.iter().filter(|a| disabled || !a.disabled).find_map(|a| {
             let text = region(&a.region, input)?;
             if text.is_empty() || !a.gate.matches(&text, &text.to_lowercase()) {
                 return None;
@@ -647,7 +656,10 @@ regex=['(']").is_err());
             "",
             " Enter to confirm · Esc to cancel",
         ]);
-        let ans = |rows: &[String]| m.answer(&ScreenInput { lines: rows, title: "" });
+        // Disabled (the account integration trusts Meninx's folders): never answered, but the
+        // rules are kept working.
+        assert!(m.answer(&ScreenInput { lines: &ws, title: "" }).is_none());
+        let ans = |rows: &[String]| m.answer_among(&ScreenInput { lines: rows, title: "" }, true);
         let got = ans(&ws).expect("workspace trust");
         assert_eq!(got.answer.id, "trust_workspace");
         assert_eq!(got.path.as_deref(), Some("C:/Users/jook1/AppData/Roaming/meninx/meninx/data/workspaces/0mwudwwxbug"));

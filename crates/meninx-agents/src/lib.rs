@@ -33,6 +33,7 @@
 //! ```
 
 mod claude;
+mod claude_trust;
 mod claude_usage;
 mod codex;
 mod codex_usage;
@@ -466,7 +467,18 @@ pub trait AgentProvider: Send + Sync {
     fn screen_manifest(&self) -> Option<&'static screen::ScreenManifest> {
         None
     }
-    /// The account's integration with `hooks.program` ([`integration`]). Default: not needed.
+    /// The account's integration gives the CLI Meninx's hooks: without it a session's writes
+    /// are not guarded (`docs/write-guard.md`), and installing it needs the hook program.
+    /// Default: when the provider has an integration.
+    fn integration_hooks(&self) -> bool {
+        self.capabilities().integration
+    }
+    /// An installed integration is kept current by Meninx when its folders change (a
+    /// repository registered): it needs no approval in the CLI. Default: no.
+    fn integration_follows_folders(&self) -> bool {
+        false
+    }
+    /// The account's integration with `hooks` ([`integration`]). Default: not needed.
     fn integration_status(&self, _acct: &AccountDir, _hooks: &HookTargets) -> IntegrationStatus {
         IntegrationStatus::NotNeeded
     }

@@ -777,8 +777,9 @@ async fn hooks_drive_the_activity() {
 }
 
 /// `account.integration`: a Codex account gets Meninx's hooks in its `hooks.json` (install /
-/// status / uninstall); Claude needs none; without a daemon (no hook program) nothing is
-/// installed.
+/// status / uninstall); a Claude account gets Meninx's folders trusted in its `.claude.json`,
+/// kept current when a repository is registered; without a daemon (no hook program) no hooks
+/// are installed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn account_integration() {
     use meninx_client::{IntegrationAction as A, IntegrationState as S};
@@ -788,10 +789,10 @@ async fn account_integration() {
     let c = Client::connect(memory(&server), opts()).await.unwrap();
     let providers = c.providers(false).await.unwrap();
     let caps = |id: &str| providers.iter().find(|p| p.id == id).unwrap().caps.integration;
-    assert!(caps("codex") && !caps("claude"));
+    assert!(caps("codex") && caps("claude"));
     let codex = c.create_account("codex", "Work").await.unwrap();
     let claude = c.create_account("claude", "Work").await.unwrap();
-    assert_eq!(c.account_integration("claude", &claude.slug, A::Status).await.unwrap().state, S::NotNeeded);
+    assert_eq!(c.account_integration("claude", &claude.slug, A::Status).await.unwrap().state, S::Missing);
     assert_eq!(c.account_integration("codex", &codex.slug, A::Status).await.unwrap().state, S::Missing);
     // Sessions show whether their writes are guarded (docs/write-guard.md): a Codex account
     // without the integration is not; Claude injects its hooks per session.
@@ -817,6 +818,28 @@ async fn account_integration() {
     let i = c.account_integration("codex", &codex.slug, A::Uninstall).await.unwrap();
     assert_eq!(i.state, S::Missing);
     assert!(unguarded(&cs.id).await);
+
+    // Claude Code: the data folder trusted; a repository registered afterwards is added.
+    let i = c.account_integration("claude", &claude.slug, A::Install).await.unwrap();
+    assert_eq!((i.state, i.approve_with), (S::Installed, None));
+    assert!(!unguarded(&ls.id).await, "its hooks come per session");
+    let cfg = data.join("accounts").join("claude").join(&claude.slug).join(".claude.json");
+    let trusted = |p: &Path| {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        let k = p.display().to_string().replace('\\', "/");
+        let k = k.strip_prefix("//?/").unwrap_or(&k).to_owned();
+        v["projects"].as_object().unwrap().iter().any(|(e, x)| e.eq_ignore_ascii_case(&k) && x["hasTrustDialogAccepted"] == true)
+    };
+    assert!(trusted(&data), "{}", std::fs::read_to_string(&cfg).unwrap());
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    common::init_repo(&repo);
+    let r = c.register_repo(&repo.display().to_string()).await.unwrap();
+    assert!(trusted(Path::new(&r.path)), "{}", std::fs::read_to_string(&cfg).unwrap());
+    assert_eq!(c.account_integration("claude", &claude.slug, A::Status).await.unwrap().state, S::Installed);
+    let i = c.account_integration("claude", &claude.slug, A::Uninstall).await.unwrap();
+    assert_eq!(i.state, S::Missing);
+    assert!(!trusted(&data));
     drop(c);
 
     // No daemon: nothing to point the hooks at.

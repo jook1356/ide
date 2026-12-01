@@ -106,6 +106,10 @@ pub struct HookTargets {
     /// The bridge's MCP server: the CLI may run its tools without its own permission prompt,
     /// Meninx asks for what needs asking (`docs/approvals.md`). `None` = nothing pre-allowed.
     pub trusted_mcp: Option<String>,
+    /// The folders Meninx sets up for its sessions (its data folder: session folders and
+    /// handoff files; the registered repositories, whose git dirs sessions add): an account
+    /// integration may mark them trusted in the CLI. Empty = none.
+    pub trust_dirs: Vec<PathBuf>,
 }
 
 /// How long a `PreToolUse` hook may run, in seconds: it waits for the user's answer to a write

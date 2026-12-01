@@ -1130,6 +1130,7 @@ fn claude_hooks() {
         hooks: HookTargets {
             program: Some(program.clone()),
             trusted_mcp: Some("meninx-bridge".into()),
+            trust_dirs: Vec::new(),
         },
     });
     let out = assemble(&Claude, &inp, &f.env).unwrap();
@@ -1234,6 +1235,55 @@ fn claude_hooks() {
     );
 }
 
+/// Claude Code's account integration: Meninx's folders trusted in the account's `.claude.json`
+/// (the rest of the file kept), a trusted parent covers its children, a repository registered
+/// later makes it outdated, uninstall clears only the trust Meninx set.
+#[test]
+fn claude_integration() {
+    let f = fixture("agents-claude-integration");
+    let acct = account(&f, "claude");
+    std::fs::create_dir_all(&acct.dir).unwrap();
+    assert!(Claude.capabilities().integration && !Claude.integration_hooks() && Claude.integration_follows_folders());
+    let data = f.t.0.join("데이터");
+    let repo = f.t.0.join("repo");
+    let own = f.t.0.join("mine");
+    let key = |p: &Path| p.display().to_string().replace('\\', "/");
+    let file = acct.dir.join(".claude.json");
+    let before = serde_json::json!({
+        "numStartups": 3,
+        "projects": { key(&own): {"hasTrustDialogAccepted": true, "allowedTools": ["x"]} }
+    });
+    std::fs::write(&file, before.to_string()).unwrap();
+    let mut targets = HookTargets {
+        program: None,
+        trusted_mcp: None,
+        trust_dirs: vec![data.clone(), own.join("sub")],
+    };
+    assert_eq!(Claude.integration_status(&acct, &targets), IntegrationStatus::Missing);
+    assert_eq!(Claude.integration_install(&acct, &targets).unwrap(), IntegrationReport::default());
+    assert_eq!(Claude.integration_status(&acct, &targets), IntegrationStatus::Installed);
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(v["numStartups"], 3);
+    assert_eq!(v["projects"][key(&data)]["hasTrustDialogAccepted"], true);
+    assert_eq!(v["projects"][key(&own)]["allowedTools"][0], "x");
+    assert!(v["projects"].get(key(&own.join("sub"))).is_none(), "under a trusted folder: {v}");
+    // A repository registered later: outdated until installed again.
+    targets.trust_dirs.push(repo.clone());
+    assert_eq!(Claude.integration_status(&acct, &targets), IntegrationStatus::Outdated);
+    Claude.integration_install(&acct, &targets).unwrap();
+    assert_eq!(Claude.integration_status(&acct, &targets), IntegrationStatus::Installed);
+    // Uninstall: Meninx's trust goes, the user's stays.
+    Claude.integration_uninstall(&acct).unwrap();
+    assert_eq!(Claude.integration_status(&acct, &targets), IntegrationStatus::Missing);
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(v["projects"][key(&own)]["hasTrustDialogAccepted"], true);
+    assert_eq!(v["projects"][key(&repo)]["hasTrustDialogAccepted"], false);
+    // No file yet (an account never started): created.
+    std::fs::remove_file(&file).unwrap();
+    Claude.integration_install(&acct, &targets).unwrap();
+    assert_eq!(Claude.integration_status(&acct, &targets), IntegrationStatus::Installed);
+}
+
 /// Codex's account integration: Meninx's entries in `CODEX_HOME/hooks.json` next to the user's
 /// own hooks (kept), status (missing / installed / outdated), uninstall; Codex hook input.
 #[test]
@@ -1247,8 +1297,10 @@ fn codex_integration() {
     let targets = HookTargets {
         program: Some(program.clone()),
         trusted_mcp: None,
+        trust_dirs: Vec::new(),
     };
-    assert!(Codex.capabilities().integration && !Claude.capabilities().integration);
+    assert!(Codex.capabilities().integration && Codex.integration_hooks());
+    // Claude Code's integration trusts folders: none given, nothing to do.
     assert_eq!(Claude.integration_status(&acct, &targets), IntegrationStatus::NotNeeded);
     assert_eq!(Codex.integration_status(&acct, &targets), IntegrationStatus::Missing);
     // The user's own hook stays.
@@ -1275,6 +1327,7 @@ fn codex_integration() {
     let moved = HookTargets {
         program: Some(f.t.0.join("elsewhere").join(exe("meninx-server"))),
         trusted_mcp: None,
+        trust_dirs: Vec::new(),
     };
     assert_eq!(Codex.integration_status(&acct, &moved), IntegrationStatus::Outdated);
     // An older install's tool hook time limit (330 s): outdated; installing again fixes it.

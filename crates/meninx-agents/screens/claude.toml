@@ -91,6 +91,8 @@ region = "title"
 regex = ['^\x{2733} ']
 
 # ---- Auto answers (docs/auto-answers.md): dialogs Meninx answers itself, for folders it set up.
+# Both are disabled: the account integration trusts Meninx's folders, so these dialogs do not show
+# (kept for when they show again; `disabled` answers are neither typed nor offered).
 # Both lists start on "No, exit"; `choose` moves the cursor to the entry (Down, Enter), or only
 # presses Enter when it is there already (an Enter the CLI missed). The footer varies:
 # "Enter to confirm · Esc to cancel" or "Esc to exit · … press ↓ to Yes, then Enter".
@@ -98,6 +100,7 @@ regex = ['^\x{2733} ']
 # "Accessing workspace: <folder> ... Yes, I trust this folder" (the first start in a folder).
 [[answers]]
 id = "trust_workspace"
+disabled = true
 region = "whole"
 path_after = "accessing workspace:"
 contains = ["accessing workspace:", "no, exit", "yes, i trust this folder"]
@@ -108,6 +111,7 @@ choose = "yes, i trust this folder"
 # git dir, not trusted yet; one dialog per repository).
 [[answers]]
 id = "trust_added_dir"
+disabled = true
 region = "whole"
 path_after = "adding a new directory:"
 contains = ["adding a new directory:", "no, exit", "yes, add it"]

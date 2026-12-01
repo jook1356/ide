@@ -2,7 +2,9 @@
 //! hooks can only be configured in its own config home (Codex: `CODEX_HOME/hooks.json`) gets
 //! Meninx's hook entries written there, but only when the user asks for it on the accounts page.
 //! Only Meninx's entries are added, replaced or removed; everything else in the file is kept.
-//! Providers that inject hooks per session (Claude Code: `--settings`) need none.
+//! Claude Code gets its hooks per session (`--settings`); its integration marks the folders
+//! Meninx sets up as trusted instead (`claude_trust.rs`), so sessions start without its folder
+//! trust questions.
 
 use serde::{Deserialize, Serialize};
 
