@@ -244,8 +244,13 @@ impl App {
             (style::DIM, style::HOVER)
         };
         let open = self.route_menu == Some(b.id);
-        let chip = button(container(text("●").size(10).color(color)).center_y(16))
-        .padding([1, 6])
+        // A drawn circle, centred in the badge (a "●" glyph sat low on the font's baseline).
+        let dot = container(iced::widget::space())
+            .width(8)
+            .height(8)
+            .style(style::dot(color));
+        let chip = button(container(dot).center(16))
+        .padding([2, 4])
         .style(style::badge(bg))
         .on_press_maybe((!open).then_some(Message::Browser(BrowserMsg::RouteMenu(Some(b.id)))));
         let tip_text = if server {
@@ -255,13 +260,14 @@ impl App {
         };
         let chip = crate::view::tip(chip.boxed(), tip_text);
         let popup = open.then(|| self.route_popup(host, route));
-        Some(
-            iced::widget::popover(chip, popup)
-                .position(iced::widget::popover::Position::Bottom)
-                .gap(4.0)
-                .on_close(Message::Browser(BrowserMsg::RouteMenu(None)))
-                .boxed(),
-        )
+        // Below the badge and opening to the right (the badge is at the field's left edge;
+        // centred, the popup hung over the buttons left of the field).
+        Some(crate::side_popover::start_popover(
+            container(chip),
+            popup.map(container),
+            4.0,
+            Message::Browser(BrowserMsg::RouteMenu(None)),
+        ))
     }
 
     fn route_popup<'a>(&'a self, host: String, route: Route) -> El<'a> {
