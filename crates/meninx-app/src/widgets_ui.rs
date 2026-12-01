@@ -884,7 +884,7 @@ impl App {
     /// The pane's header for a widget tab: its name, reload, developer tools.
     pub(crate) fn widget_identity<'a>(&'a self, b: &'a Browser, w: &'a WidgetTab) -> El<'a> {
         row![
-            text("◇").size(13).color(style::DIM),
+            crate::icons::icon(crate::icons::Icon::Puzzle, 14.0, style::DIM),
             text(w.name.clone())
                 .size(13)
                 .wrapping(text::Wrapping::None)

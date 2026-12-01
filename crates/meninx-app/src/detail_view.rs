@@ -18,11 +18,10 @@ use crate::history::{self, CommitFiles};
 use crate::i18n::{self, tr};
 use crate::icons::Icon;
 use crate::style;
-use crate::view::{icon_button, svg_button, tip};
+use crate::view::{close_button, icon_button, svg_button, tip};
 
 type El<'a> = Element<'a, Message>;
 
-pub(crate) const I_CLOSE: &str = "✕";
 const I_DIFF: &str = "±";
 const I_RELOAD_DISK: &str = "↻";
 const I_OVERWRITE: &str = "⤓";
@@ -513,9 +512,8 @@ impl App {
                     .width(Fill)
                     .style(style::row(*k == d.active))
                     .on_press(Message::Detail(sid.clone(), DetailMsg::Activate(k.clone())));
-                    let close: El<'_> = icon_button(
-                        I_CLOSE,
-                        Some(Message::Detail(sid.clone(), DetailMsg::Close(k.clone()))),
+                    let close: El<'_> = close_button(
+                        Message::Detail(sid.clone(), DetailMsg::Close(k.clone())),
                         tr::close(),
                     );
                     list = list.push(self.item_row(
@@ -568,9 +566,8 @@ impl App {
                     .width(Fill)
                     .style(style::row(k == d.active))
                     .on_press(Message::Detail(sid.clone(), DetailMsg::Activate(k.clone())));
-                    let close = icon_button(
-                        I_CLOSE,
-                        Some(Message::Detail(sid.clone(), DetailMsg::Close(k.clone()))),
+                    let close = close_button(
+                        Message::Detail(sid.clone(), DetailMsg::Close(k.clone())),
                         if running {
                             tr::uterm_stop_remove()
                         } else {
@@ -1530,9 +1527,8 @@ fn file_bar<'a>(sid: &str, path: &str, bar: FileBar) -> El<'a> {
             tr::bar_compare(),
         ));
     }
-    r = r.push(icon_button(
-        I_CLOSE,
-        m(DetailMsg::BarDismiss(p())),
+    r = r.push(close_button(
+        Message::Detail(sid.to_owned(), DetailMsg::BarDismiss(p())),
         tr::close(),
     ));
     container(r)

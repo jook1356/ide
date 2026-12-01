@@ -90,6 +90,19 @@ pub(crate) fn tip<'a>(content: impl Into<El<'a>>, label: String) -> El<'a> {
     .boxed()
 }
 
+/// Close (X) button with a tooltip: a vector X, since the ✕ glyph's font metrics sit it above
+/// the centre of its row.
+pub(crate) fn close_button<'a>(msg: Message, label: String) -> El<'a> {
+    tip(
+        button(icons::icon(Icon::X, 13.0, style::DIM))
+            .padding(4)
+            .style(style::icon)
+            .on_press(msg)
+            .boxed(),
+        label,
+    )
+}
+
 pub(crate) fn icon_button<'a>(glyph: &'a str, msg: Option<Message>, label: String) -> El<'a> {
     let b = button(
         text(glyph)
