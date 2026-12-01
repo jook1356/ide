@@ -14,7 +14,7 @@ use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::style;
 use crate::ui_state::Page;
-use crate::view::{I_DELETE, I_EDIT, card, error_box, icon_button, provider_glyph, tip};
+use crate::view::{card, error_box, provider_glyph, svg_button, tip};
 
 type El<'a> = Element<'a, Message>;
 
@@ -451,13 +451,15 @@ impl App {
                         (online && p.caps.login && !f.busy)
                             .then(|| Message::AcctLogin(a.provider.clone(), slug.clone())),
                     ),
-                    icon_button(
-                        I_EDIT,
+                    svg_button(
+                        Icon::Pencil,
+                        style::DIM,
                         online.then(|| Message::AcctStartRename(a.provider.clone(), a.slug.clone())),
                         tr::rename()
                     ),
-                    icon_button(
-                        I_DELETE,
+                    svg_button(
+                        Icon::Trash,
+                        style::DIM,
                         online.then(|| Message::AcctDelete(a.provider.clone(), a.slug.clone())),
                         tr::account_delete_tooltip()
                     ),

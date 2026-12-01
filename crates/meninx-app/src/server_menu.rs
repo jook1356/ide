@@ -795,7 +795,7 @@ impl App {
             list = list.push(line(
                 row![
                     text(h.clone()).size(12).width(Fill),
-                    button(text("✕").size(11).color(style::DIM))
+                    button(icons::icon(Icon::X, 13.0, style::DIM))
                         .padding([0, 6])
                         .style(style::icon)
                         .on_press(Message::ServerFormRouteRemove(i)),

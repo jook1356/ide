@@ -32,12 +32,9 @@ type El<'a> = Element<'a, Message>;
 const REPO_LIST_MAX_H: f32 = 232.0;
 
 // Symbols (Segoe UI Symbol / system fallback fonts on Windows).
-const I_PLUS: &str = "+";
 // U+25B8: U+25B6 would get the emoji presentation from Segoe UI Emoji.
 const I_PLAY: &str = "▸";
 const I_RESTART: &str = "↻";
-pub(crate) const I_EDIT: &str = "✎";
-pub(crate) const I_DELETE: &str = "✕";
 const I_DOT: &str = "●";
 
 /// Icon and colour of a provider (from the server's provider list).
@@ -103,24 +100,11 @@ pub(crate) fn close_button<'a>(msg: Message, label: String) -> El<'a> {
     )
 }
 
-pub(crate) fn icon_button<'a>(glyph: &'a str, msg: Option<Message>, label: String) -> El<'a> {
-    let b = button(
-        text(glyph)
-            .size(13)
-            .width(Length::Fixed(14.0))
-            .align_x(Alignment::Center),
-    )
-    .padding([3, 5])
-    .style(style::icon)
-    .on_press_maybe(msg);
-    tip(b.boxed(), label)
-}
-
 /// The side of [`svg_button`]'s square and of its icon.
 pub(crate) const SVG_BUTTON: f32 = 24.0;
 pub(crate) const SVG_BUTTON_ICON: f32 = 16.0;
 
-/// Like [`icon_button`] with a Tabler icon in `color` (dimmer while disabled), centred in a
+/// An icon button with a tooltip: a Tabler icon in `color` (dimmer while disabled), centred in a
 /// square: glyphs sat above or below the header's centre on the font's baseline.
 pub(crate) fn svg_button<'a>(icon: Icon, color: Color, msg: Option<Message>, label: String) -> El<'a> {
     let color = if msg.is_some() { color } else { style::FAINT };
@@ -580,14 +564,22 @@ impl App {
             space().width(Fill),
             self.sort_control(),
             self.edit_toggle(),
-            icon_button(
-                I_PLUS,
-                self.when_connected(Message::OpenNew),
-                tr::new_session()
-            ),
         ]
         .spacing(2)
         .align_y(Alignment::Center);
+        // Like the profile and repo pages' add button: full width under the header.
+        let new_session = button(
+            row![
+                icons::icon(Icon::Plus, 14.0, style::ON_ACCENT),
+                text(tr::new_session()).size(13),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .width(Fill)
+        .padding([6, 10])
+        .style(style::primary)
+        .on_press_maybe(self.when_connected(Message::OpenNew));
 
         let mut list: Column<El<'_>> = Column::new().spacing(2);
         let groups = self.sidebar_groups();
@@ -628,7 +620,7 @@ impl App {
             );
         }
 
-        let mut col = column![sessions_header, profile].spacing(10).padding(10);
+        let mut col = column![sessions_header, new_session, profile].spacing(10).padding(10);
         if self.session_edit.on {
             col = col.push(self.edit_bar());
         }
@@ -760,13 +752,15 @@ impl App {
                 };
                 col = col.push(
                     row![
-                        icon_button(
-                            "▲",
+                        svg_button(
+                            Icon::ChevronUp,
+                            style::DIM,
                             (i > 0).then_some(Message::Sort(SortChange::Move(key, -1))),
                             tr::sort_move_up()
                         ),
-                        icon_button(
-                            "▼",
+                        svg_button(
+                            Icon::ChevronDown,
+                            style::DIM,
                             (i < last).then_some(Message::Sort(SortChange::Move(key, 1))),
                             tr::sort_move_down()
                         ),
@@ -778,8 +772,9 @@ impl App {
                             .width(92)
                             .style(style::secondary)
                             .on_press(Message::Sort(SortChange::Flip(key))),
-                        icon_button(
-                            I_DELETE,
+                        svg_button(
+                            Icon::X,
+                            style::DIM,
                             Some(Message::Sort(SortChange::Remove(key))),
                             tr::sort_remove()
                         ),
@@ -1103,8 +1098,9 @@ impl App {
         row![
             add,
             pin,
-            icon_button(
-                I_DELETE,
+            svg_button(
+                Icon::Trash,
+                style::DIM,
                 self.when_connected(Message::AskDelete(s.id.clone())),
                 tr::delete()
             ),
@@ -1645,8 +1641,9 @@ impl App {
             }
             if workspace {
                 // The server refuses a detach while worktrees are being created.
-                row_el = row_el.push(icon_button(
-                    I_DELETE,
+                row_el = row_el.push(svg_button(
+                    Icon::X,
+                    style::DIM,
                     (!f.busy && !s.preparing && self.connected())
                         .then(|| Message::SessionRepoDetach(r.repo.clone())),
                     tr::session_repo_detach(),
@@ -1831,7 +1828,7 @@ impl App {
             }
         }
         let head = row![
-            icon_button("↑", up, tr::browse_up()),
+            svg_button(Icon::CornerLeftUp, style::DIM, up, tr::browse_up()),
             scrollable(path_row)
                 .direction(scrollable::Direction::Horizontal(
                     scrollable::Scrollbar::new().width(3).scroller_width(3)
