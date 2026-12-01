@@ -346,6 +346,8 @@ impl Shell {
         for (i, s) in self.slots.iter_mut().enumerate() {
             if i != from {
                 s.app.ui.copy_globals(&self.globals);
+                // The terminal font is also kept in each `App`'s `term_config`.
+                s.app.apply_terminal_font();
             }
         }
         self.slots[0].app.save_ui();

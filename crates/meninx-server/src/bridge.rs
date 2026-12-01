@@ -110,10 +110,13 @@ Meninx: `meninx_session` describes this session (folder, repositories, branches,
 (another branch or base, a second pull request, a clean checkout to verify on): never create \
 extra worktrees, clones or copies of a repository yourself (`git worktree add`, ...): Meninx \
 does not track them. Talk to related sessions with \
-`meninx_send_to_session`. To show the user something richer than text (a board, a form, a \
-chart, a small tool), build a widget: call `meninx_widget` with action `guide` first. To show \
-the user a page, a Markdown document, an image or a site, use `meninx_preview` (action `guide` \
-explains it). This session was started with a profile (skills, MCP servers, instructions) that \
+`meninx_send_to_session`. When the user asks to see something (a preview / 미리보기, a UI \
+mock-up, a screen or layout draft, design options, a chart, a diagram, a report), show it in a \
+Meninx preview tab with `meninx_preview`: an HTML page or Markdown you write, a file of this \
+session, an image or a site (action `guide` explains it). Do not draw it as ASCII art or text in \
+the terminal, nor as previews inside a question dialog. Build a widget (`meninx_widget`, action \
+`guide` first) only for something interactive that stays and keeps data (a board, a form, a \
+small tool). This session was started with a profile (skills, MCP servers, instructions) that \
 Meninx gives every session using it, and Meninx owns the agent's setup: add, change or remove an MCP \
 server, a skill or a standing instruction only in that profile, through `meninx_profile_get` / \
 `meninx_profile_edit` (read the files' format there first), never with an agent CLI's own \
@@ -889,8 +892,10 @@ fn core_tools() -> Vec<AgentTool> {
         },
         AgentTool {
             name: TOOL_PREVIEW.into(),
-            description: "Show the user something in a tab next to your terminal (no approval \
-                          needed): `kind` `html` / `markdown` with `content` (a page you write, \
+            description: "Show the user a preview (미리보기) in a Meninx tab next to your \
+                          terminal (no approval needed): a UI mock-up, a screen or layout \
+                          draft, a chart, a diagram, a report, a page or an image. Use it \
+                          instead of drawing ASCII mock-ups in the terminal. `kind` `html` / `markdown` with `content` (a page you write, \
                           Markdown rendered), `file` with `path` (an HTML page, Markdown file or \
                           image inside this session's folder), `url` with `url` (a web page, \
                           e.g. your dev server). The same `id` (default: from the title) \

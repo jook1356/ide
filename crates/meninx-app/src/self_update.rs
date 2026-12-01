@@ -343,7 +343,7 @@ impl App {
         )
         .padding([0, 4])
         .style(style::icon)
-        .on_press(Message::Page(crate::ui_state::Page::Settings));
+        .on_press(Message::SettingsTab(crate::ui_state::SettingsTab::Server));
         let mut r = row![server, space().width(Fill)]
             .spacing(8)
             .align_y(Alignment::Center);

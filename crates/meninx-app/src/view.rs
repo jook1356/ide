@@ -24,7 +24,7 @@ use crate::icons::{self, Icon};
 use crate::new_session_repos;
 use crate::session_sort::{SortDir, SortItem, SortKey};
 use crate::style;
-use crate::ui_state::{CloseAction, FontSlot, LOGIN_GROUP, Page};
+use crate::ui_state::{CloseAction, FontSlot, LOGIN_GROUP, Page, SettingsTab};
 
 type El<'a> = Element<'a, Message>;
 
@@ -2033,19 +2033,27 @@ impl App {
             Page::Repos => return self.repos_page(),
             // Its own layout like repos (`widgets_page.rs`).
             Page::Widgets => return self.widgets_page(),
+            // Two tabs: the shown server's settings (left) and this PC's (`SettingsTab`).
             Page::Settings => (
                 tr::settings(),
-                [
-                    Some(card(self.language_section())),
-                    Some(card(self.font_section())),
-                    Some(card(self.server_section(f, online))),
-                    Some(card(self.on_close_section())),
-                    self.auto_answers_section().map(card),
-                    Some(card(self.approvals_section())),
-                ]
-                .into_iter()
-                .flatten()
-                .collect(),
+                match self.ui.settings_tab {
+                    SettingsTab::Server => [
+                        Some(self.settings_tabs()),
+                        Some(card(self.connection_status())),
+                        self.auto_answers_section().map(card),
+                        Some(card(self.approvals_section())),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                    SettingsTab::Pc => vec![
+                        self.settings_tabs(),
+                        card(self.language_section()),
+                        card(self.font_section()),
+                        card(self.server_section(f, online)),
+                        card(self.on_close_section()),
+                    ],
+                },
             ),
         };
         let mut c = column![
@@ -2156,9 +2164,46 @@ impl App {
         c.boxed()
     }
 
-    /// Settings page: connection status and the server list (each with its stop button).
+    /// Settings page: the tabs (the shown server's settings, then this PC's) and a line on
+    /// where the shown tab's settings are kept.
+    fn settings_tabs<'a>(&'a self) -> El<'a> {
+        let tab = |t: SettingsTab, name: String| -> El<'a> {
+            let active = self.ui.settings_tab == t;
+            column![
+                button(text(name).size(13))
+                    .padding([8, 14])
+                    .style(style::tab_flat(active))
+                    .on_press(Message::SettingsTab(t)),
+                container(space())
+                    .height(2)
+                    .width(Fill)
+                    .style(style::bg(if active { style::ACCENT } else { style::BG })),
+            ]
+            .width(Length::Shrink)
+            .boxed()
+        };
+        let note = match self.ui.settings_tab {
+            SettingsTab::Server => tr::settings_server_note(),
+            SettingsTab::Pc => tr::settings_pc_note(),
+        };
+        column![
+            column![
+                row![
+                    tab(SettingsTab::Server, tr::settings_tab_server(&self.display_name())),
+                    tab(SettingsTab::Pc, tr::settings_tab_pc()),
+                ],
+                container(space()).height(1).width(Fill).style(style::bg(style::BORDER)),
+            ],
+            text(note).size(12).color(style::DIM),
+        ]
+        .spacing(8)
+        .boxed()
+    }
+
+    /// Settings page: the server list (each with its stop button). The shown server's
+    /// connection status is on the server tab.
     fn server_section<'a>(&'a self, _f: &'a SettingsForm, _online: bool) -> El<'a> {
-        let mut c = column![label(tr::server_label()), self.connection_status()].spacing(10);
+        let mut c = column![label(tr::server_label())].spacing(10);
         c = c.push(self.server_list());
         // Each server's row has its own 중지 (or, another build's server, 서버 재시작) button.
         c = c.push(text(tr::server_note()).size(12).color(style::DIM).boxed());
