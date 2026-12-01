@@ -96,9 +96,12 @@ pub enum Icon {
     AppWindow,
     // A terminal's tab (detail_view.rs `item_icon`).
     Terminal2,
+    // Session sort criteria order (view.rs `sort_control`), the folder picker's parent folder.
+    ChevronUp,
+    CornerLeftUp,
 }
 
-const SOURCES: [&str; 63] = [
+const SOURCES: [&str; 65] = [
     include_str!("../assets/icons/messages.svg"),
     include_str!("../assets/icons/key.svg"),
     include_str!("../assets/icons/stack-2.svg"),
@@ -162,6 +165,8 @@ const SOURCES: [&str; 63] = [
     include_str!("../assets/icons/layout-sidebar-right.svg"),
     include_str!("../assets/icons/app-window.svg"),
     include_str!("../assets/icons/terminal-2.svg"),
+    include_str!("../assets/icons/chevron-up.svg"),
+    include_str!("../assets/icons/corner-left-up.svg"),
 ];
 
 /// Stroke width the icons are drawn with (in the 24-unit view box).
@@ -242,7 +247,7 @@ mod tests {
             assert!(s.contains("stroke=\"currentColor\""));
             assert!(s.contains("stroke-width=\"2\""));
         }
-        assert_eq!(HANDLES.len(), Icon::Terminal2 as usize + 1);
+        assert_eq!(HANDLES.len(), Icon::CornerLeftUp as usize + 1);
     }
 
     #[test]

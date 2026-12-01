@@ -12,8 +12,9 @@ use meninx_client::{ConfigurationInfo, ProtoError};
 
 use crate::app::{App, Message, Modal, PickPurpose, PickRootForm};
 use crate::i18n::{self, tr};
+use crate::icons::Icon;
 use crate::style;
-use crate::view::{icon_button, tip};
+use crate::view::{svg_button, tip};
 
 type El<'a> = Element<'a, Message>;
 
@@ -342,8 +343,9 @@ impl App {
                             .boxed(),
                         tr::skill_edit_tip(),
                     ),
-                    icon_button(
-                        "✕",
+                    svg_button(
+                        Icon::Trash,
+                        style::DIM,
                         can.then_some(Message::Skill(SkillMsg::DeleteArm(Some(name.clone())))),
                         tr::skill_delete_tip(),
                     ),

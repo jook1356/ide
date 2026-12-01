@@ -18,7 +18,7 @@ use crate::i18n::{self, tr};
 use crate::list_edit::ListKind;
 use crate::icons::{self, Icon};
 use crate::style;
-use crate::view::{card, error_box, icon_button, tip};
+use crate::view::{card, error_box, svg_button, tip};
 
 type El<'a> = Element<'a, Message>;
 
@@ -315,7 +315,7 @@ impl App {
                     input(tr::mcp_env_placeholder(), &m.env)
                         .on_input(move |v| Message::CfgMcp(i, McpField::Env, v))
                         .width(140),
-                    icon_button("✕", Some(Message::CfgMcpRemove(i)), tr::remove()),
+                    svg_button(Icon::X, style::DIM, Some(Message::CfgMcpRemove(i)), tr::remove()),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center)
