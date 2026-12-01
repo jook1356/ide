@@ -374,6 +374,9 @@ err-path-denied = 이 경로에는 접근할 수 없어요: { $path }
 err-disconnected = 서버에 연결되어 있지 않아요.
 err-timeout = 서버가 제때 응답하지 않았어요.
 err-connect-failed = 서버에 연결하지 못했어요: { $detail }
+err-net-refused = 서버에서 연결이 거부됐어요: { $host }:{ $port }
+err-net-unreachable = 서버에서 주소에 연결할 수 없어요: { $host }:{ $port } ({ $detail })
+err-net-timeout = 서버에서 연결 시간이 초과됐어요: { $host }:{ $port }
 err-unknown = 서버 오류가 발생했어요 ({ $id }): { $details }
 
 ## Errors from meninx-core (meninx_core::ErrorMessage)

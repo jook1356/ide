@@ -642,7 +642,9 @@ async fn handshake_errors() {
                     "def",
                     // --- pull requests and agent prompts
                     "pr",
-                    "send-prompt"
+                    "send-prompt",
+                    // --- browser tunnels
+                    "net-connect"
                 ]
             );
         }

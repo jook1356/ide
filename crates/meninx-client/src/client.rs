@@ -292,6 +292,37 @@ impl Client {
         self.inner().status.borrow().connected.clone()
     }
 
+    /// True when the current connection's server lists `capability` in its `Welcome`.
+    pub fn has_capability(&self, capability: &str) -> bool {
+        self.inner()
+            .status
+            .borrow()
+            .connected
+            .as_ref()
+            .is_some_and(|w| w.capabilities.iter().any(|c| c == capability))
+    }
+
+    /// `net.connect`: a TCP connection dialled by the server, as a data stream (bytes both
+    /// ways; dropping it closes the connection). Needs the `net-connect` capability. The
+    /// stream belongs to the current connection: a reconnect ends it.
+    pub async fn net_connect(&self, host: &str, port: u16) -> Result<Stream, ProtoError> {
+        let inner = self.inner();
+        let conn = inner.current().ok_or_else(disconnected)?;
+        let req = Request::NetConnect {
+            host: host.to_owned(),
+            port,
+        };
+        let resp = conn
+            .call(inner.next_id(), req, inner.opts.request_timeout)
+            .await?;
+        let Response::NetConnected { stream } = resp else {
+            return Err(ProtoError::new("bad-message").arg("detail", "unexpected response"));
+        };
+        conn.mux
+            .take_incoming(stream)
+            .ok_or_else(|| ProtoError::internal("tunnel stream missing"))
+    }
+
     /// Wait until connected.
     pub async fn wait_connected(&self, timeout: Duration) -> Result<Welcome, ProtoError> {
         let mut rx = self.inner().status.subscribe();

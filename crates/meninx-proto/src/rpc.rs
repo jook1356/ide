@@ -896,6 +896,13 @@ pub enum Request {
         #[serde(with = "crate::bin")]
         bytes: Vec<u8>,
     },
+    /// Dial `host:port` (TCP) from the server and tunnel it over a server-opened data stream
+    /// (`docs/remote-browser.md`). Only for servers with the `net-connect` capability. Answer:
+    /// [`Response::NetConnected`]; errors `net-refused`, `net-unreachable`, `net-timeout`.
+    NetConnect {
+        host: String,
+        port: u16,
+    },
     /// A file for an agent's prompt (an input-box attachment: a screenshot, or a file the
     /// client has but the server's machine has not), stored under the session's data folder
     /// (`<data>/sessions/<id>/attachments/`). Sent in pieces of at most [`ATTACH_CHUNK`]:
@@ -1493,6 +1500,7 @@ impl Request {
             Request::TermAttach { .. } => "term.attach",
             Request::TermDetach { .. } => "term.detach",
             Request::TermWrite { .. } => "term.write",
+            Request::NetConnect { .. } => "net.connect",
             Request::AttachPut { .. } => "attach.put",
             Request::TermResize { .. } => "term.resize",
             Request::ServerShutdown => "server.shutdown",
@@ -1630,6 +1638,10 @@ pub enum Response {
     Repos(Vec<RepoInfo>),
     Repo(RepoInfo),
     Attached(Attached),
+    /// `net.connect`: the data stream (server-opened) carrying the tunnel's bytes both ways.
+    NetConnected {
+        stream: u32,
+    },
     Entries(Vec<FsEntry>),
     Stat(FsStat),
     File(FileContent),
@@ -1890,6 +1902,17 @@ mod tests {
                     start_offset: 10,
                     reset: true,
                 })),
+            },
+            RpcMessage::Request {
+                id: 5,
+                req: Request::NetConnect {
+                    host: "::1".into(),
+                    port: 3000,
+                },
+            },
+            RpcMessage::Response {
+                id: 5,
+                result: Ok(Response::NetConnected { stream: 4 }),
             },
             RpcMessage::Notify(Notify::State {
                 session: "abc".into(),

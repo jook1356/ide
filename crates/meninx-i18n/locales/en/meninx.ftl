@@ -402,6 +402,9 @@ err-path-denied = Access to { $path } is not allowed.
 err-disconnected = Not connected to the server.
 err-timeout = The server did not answer in time.
 err-connect-failed = Could not reach the server: { $detail }
+err-net-refused = The server's connection to { $host }:{ $port } was refused.
+err-net-unreachable = The server could not reach { $host }:{ $port }: { $detail }
+err-net-timeout = The server's connection to { $host }:{ $port } timed out.
 err-unknown = Server error { $id }: { $details }
 
 ## Errors from meninx-core (meninx_core::ErrorMessage)

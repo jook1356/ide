@@ -237,6 +237,8 @@ where
                 // --- pull requests and agent prompts
                 "pr",
                 "send-prompt",
+                // --- browser tunnels (docs/remote-browser.md)
+                "net-connect",
             ]
             .map(String::from)
             .to_vec(),
@@ -287,6 +289,13 @@ where
             } => {
                 let r = attach(&conn, &session, from_offset);
                 conn.reply(id, r.map(Response::Attached));
+            }
+            Request::NetConnect { host, port } => {
+                let conn = conn.clone();
+                tokio::spawn(async move {
+                    let r = net_connect(&conn, &host, port).await;
+                    conn.reply(id, r.map(|stream| Response::NetConnected { stream }));
+                });
             }
             Request::ServerShutdown => {
                 let (conn, server) = (conn.clone(), server.clone());
@@ -466,6 +475,45 @@ async fn forward_notifications(mux: Mux, mut rx: broadcast::Receiver<Notify>) {
             },
         }
     }
+}
+
+/// How long `net.connect` waits for the TCP connection.
+const NET_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `net.connect`: dial `host:port` from this machine and tunnel it over a new data stream
+/// (`docs/remote-browser.md`). No host policy: the client is this OS user, who has a shell here.
+async fn net_connect(conn: &Arc<Conn>, host: &str, port: u16) -> Result<u32, ProtoError> {
+    conn.ctx.audit_action("net.connect", &format!("{host}:{port}"));
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let tcp = match tokio::time::timeout(
+        NET_CONNECT_TIMEOUT,
+        tokio::net::TcpStream::connect((host, port)),
+    )
+    .await
+    {
+        Err(_) => return Err(net_error("net-timeout", host, port)),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            return Err(net_error("net-refused", host, port));
+        }
+        Ok(Err(e)) => {
+            return Err(net_error("net-unreachable", host, port).arg("detail", e.to_string()));
+        }
+        Ok(Ok(tcp)) => tcp,
+    };
+    let _ = tcp.set_nodelay(true);
+    let stream = conn
+        .mux
+        .open_stream()
+        .map_err(|_| ProtoError::new("disconnected"))?;
+    let id = stream.id();
+    tokio::spawn(stream.splice(tcp));
+    Ok(id)
+}
+
+fn net_error(id: &str, host: &str, port: u16) -> ProtoError {
+    ProtoError::new(id)
+        .arg("host", host)
+        .arg("port", port.to_string())
 }
 
 fn attach(conn: &Arc<Conn>, session: &str, from: Option<u64>) -> Result<Attached, ProtoError> {

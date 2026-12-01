@@ -1,7 +1,7 @@
 # The browser of another machine's sessions
 
-Status: design (2026-12-01). Phase 1 (CEF spike + `meninx_web::BrowserContext`) done; the rest
-not implemented. Related: `docs/multi-server.md` ("Another machine's
+Status: design (2026-12-01). Phases 1 (CEF spike + `meninx_web::BrowserContext`) and 2
+(`net.connect` + the browser proxy) done; the app does not use them yet. Related: `docs/multi-server.md` ("Another machine's
 sessions"), `docs/server-architecture.md` (framing, "Preview/mod HTTP ... no per-transport port
 forwarding"), `docs/connections.md`, `docs/browser-control.md`.
 
@@ -40,34 +40,45 @@ The mux already carries bidirectional data streams with flow control. Add one RP
 
 - `Request::NetConnect { host: String, port: u16 }` -> `Response::NetConnected { stream }`.
   The daemon resolves and dials `host:port` (TCP, 10 s timeout), opens a data stream (even id, like
-  `term.attach`) and pipes both ways until either side closes (`Close` on EOF or error). Errors use
-  stable ids: `net-refused`, `net-unreachable`, `net-not-allowed`.
-- **Policy** (daemon, per server): default **loopback only** (`localhost`, `127.0.0.0/8`, `::1`; a
-  name counts as loopback only when every address it resolves to is). A server setting
-  `browser_network: "loopback" | "all"` allows the server's whole network (intranet pages through the
-  server). Every connect goes through the audit hook (`audit.rs`) with host:port.
-- Capability flag in `Welcome.capabilities` (`net.connect`): an older server -> the app keeps
-  today's behaviour (tabs on this PC's network, the existing hint).
+  `term.attach`) and pipes both ways until either side closes. The mux has no half-close: the
+  first end that finishes (EOF or error) closes the whole tunnel after its data is sent. Errors
+  use stable ids: `net-refused`, `net-unreachable` (name not found, no route), `net-timeout`.
+- **No host policy in the daemon**: the client is the same OS user, who already has a shell
+  there, so the daemon dials what it is asked. Which hosts go to the server is the client's
+  routing (§2). Every connect goes through the audit hook (`audit.rs`) with host:port.
+- Capability flag in `Welcome.capabilities` (`net-connect`): an older server -> the app keeps
+  today's behaviour (tabs on this PC's network, the existing hint). Not a protocol version bump.
+  The request is only sent to servers that list the flag.
 - A reconnect of the transport drops open tunnels (the browser retries; logins are single
   requests, HMR reconnects by itself).
 
-Code: `meninx-proto` (`rpc.rs` request/response, error ids), `meninx-server/src/conn.rs`
-(handler, policy, pump), `meninx-client` (`Client::net_connect(host, port) -> Stream`).
+Code: `meninx-proto` (`rpc.rs` request/response), `meninx-server/src/conn.rs` (`net_connect`,
+pump), `meninx-client` (`Client::net_connect(host, port) -> Stream`). Test:
+`meninx-server/tests/net_e2e.rs`.
 
 ### 2. A local SOCKS5 proxy per remote server (app side, `meninx-client`)
 
 For each connected remote server the client runs a SOCKS5 listener on `127.0.0.1:0` (a random
 port, never another address). Each accepted connection: read the SOCKS5 greeting (no auth) and
-`CONNECT` with a domain / IPv4 / IPv6 address, then **route** (the policy lives here, not in
-Chromium, see §3):
+`CONNECT` with a domain / IPv4 / IPv6 address, then **route** with the server's
+`RouteRules` (`meninx-client/src/browser_proxy.rs`; the policy lives here, not in Chromium, see §3):
 
-- loopback target (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`) -> `net_connect(host, port)`
-  on the server;
-- any other target: `browser_network: "loopback"` (default) -> dial it from this PC (internet
-  sites load as before); `"all"` -> `net_connect` too (the server's network, intranet pages).
+- loopback target (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`) -> always the server
+  (`net_connect`);
+- `all` (D's "모든 주소를 서버로") -> every target to the server;
+- a target matching one of the server's **route hosts** -> the server. A route host is an exact
+  host (`jenkins.corp`, case-insensitive), `*.suffix` (subdomains of `suffix`, not `suffix`
+  itself), an IP (`10.1.2.3`) or a CIDR range (`10.0.0.0/8`, `fd00::/8`). IPs and ranges only
+  match addresses written as IPs: names are not resolved on this PC to decide;
+- anything else -> dialled from this PC (internet sites load as before).
 
-Then answer success or the matching SOCKS error and copy bytes both ways. The proxy stops with
-the connection's `App`.
+Then answer success or the matching SOCKS error (`net-refused` -> connection refused,
+`net-unreachable` -> host unreachable, other -> general failure) and copy bytes both ways. The
+rules can be replaced while the proxy runs (`set_rules`; new connections use them). The proxy
+counts tunnels per route (`stats`). It stops when dropped (with the connection's `App`).
+
+The route hosts are stored per server in the app (`ui.json` server entry `browser_routes`
+`{all, hosts}`), not on the server: they describe this PC's browser.
 
 Chromium sends names unresolved (SOCKS5 with a domain), so `localhost` is resolved by the
 server. IPv6 literals arrive as a domain without brackets (`::1`, seen in the spike).
@@ -109,11 +120,30 @@ error argument (a null pointer) fails without a message, so pass an allocated st
 
 **Which `localhost`**: tabs of different servers may show the same address (`localhost:3000`
 on this PC and on a server, at the same time: nothing on this PC binds 3000, each proxy has a
-random port, and each context has its own cookies). So a remote server's tab shows a **server
-badge** before the address field (the server's name with the server menu's dot, in the server's
-colour; tooltip: "이 탭의 localhost는 <server>예요" through `tr::`). Local tabs have none. The same
-badge shows in the open-items switcher and on the detail window's title of a remote tab. Two
-sessions of one server still cannot both listen on 3000 (a port clash on the server, as on one PC).
+random port, and each context has its own cookies). Two sessions of one server still cannot both
+listen on 3000 (a port clash on the server, as on one PC).
+
+### 3a. Route UI (chosen 2026-12-01: A + C + D; mock-up was the `remote-route-ui` preview)
+
+Local tabs show none of this.
+
+- **A. Address badge** (remote server's tabs, before the address field): where the current page
+  was opened. The server's name in teal (`dev-server`) when its host went to the server, `이 PC`
+  in grey otherwise (decided with the same `RouteRules` as the proxy). Clicking it opens a
+  popover for **this host**: "<server>에서 열기" / "이 PC에서 열기". The choice adds or removes
+  the host in the server's route hosts and reloads the tab. For a loopback host the popover only says
+  that localhost always goes to the server. Below that is a link to D. The badge also shows in the
+  open-items switcher and the detail window's title.
+- **C. Suggestion banner**: a remote tab's main-frame load that fails on this PC with a
+  name / connection error (`ERR_NAME_NOT_RESOLVED`, `ERR_CONNECTION_REFUSED`,
+  `ERR_CONNECTION_TIMED_OUT`, `ERR_ADDRESS_UNREACHABLE`) shows one line above the page: "이 PC에서
+  <host>를 찾을 수 없어요. 서버(<server>)에서는 열릴 수 있어요." with [<server>에서 열기] (= A's choice
+  + reload) and [닫기]. Not shown for hosts already routed to the server.
+- **D. Settings** (설정 → 서버 → edit dialog, section 브라우저): the route hosts list (loopback
+  row fixed on top, then each host / pattern with ✕, an add field that checks the pattern) and
+  the switch 모든 주소를 서버로 (off by default; its hint says it can be slower and fails when
+  the server has no internet).
+- Changes apply at once: the app calls `BrowserProxy::set_rules` (no browser restart).
 
 Consequence to document in `docs/multi-server.md`: "the CEF browser profile" moves from purely per
 PC to per PC for Local plus one per remote server (its tabs have their own cookies). That is also
@@ -151,17 +181,20 @@ token, socket) into session terminals (`bridge.rs::for_session`). Add:
 ## Phases
 
 1. Done (2026-12-01): spike + `meninx_web::BrowserContext` (§3). Not yet used by the app.
-2. `net.connect` (proto, server policy + audit, client) + the SOCKS5 proxy. Tests:
-   `meninx-proto` (messages), `meninx-server/tests/net_e2e.rs` (dial a test listener, policy
-   refusals, close on EOF), a SOCKS5 unit test against an in-memory mux.
-3. Per-server request context in the app, 실행 중인 서버 opens remote ports. App script
+2. Done (2026-12-01): `net.connect` (proto, server + audit, client `net_connect` /
+   `has_capability`, `Stream::splice` shared by both ends) + `meninx_client::browser_proxy`
+   (`BrowserProxy`, `RouteRules`, `check_route_host`). Tests: `meninx-client` unit tests (rules,
+   SOCKS5 parsing), `meninx-server/tests/net_e2e.rs` (700 KB echo through a tunnel, close on EOF,
+   refused / unknown hosts, the proxy's routes and `set_rules` over an in-process server). Not
+   yet tried over a real SSH / WSL connection (phase 3's app script does that).
+3. Per-server request context + proxy in the app, the A badge, 실행 중인 서버 opens remote
+   ports. App script
    `MENINX_APP_SCRIPT_ONLY=remote_browser` against `MENINX_REMOTE=...` with a test daemon: start a
    listener in a session terminal, open `http://localhost:<p>` in a tab, check the page text.
 4. `open-url` + `BROWSER` / `xdg-open` shim. Test: a fake CLI in the session terminal that runs
    `$BROWSER http://localhost:<p>/callback?code=x` against its own listener and checks it got
    the request (the full login loop, no real provider).
-5. Settings: per server 브라우저 네트워크 (loopback only / all through the server), i18n in every
-   locale.
+5. C banner and D settings (route hosts, 모든 주소를 서버로), i18n in every locale.
 
 ## Rejected
 
