@@ -1065,30 +1065,18 @@ impl App {
             space().width(0).boxed()
         } else {
             let label = if s.pinned { tr::session_unpin() } else { tr::session_pin() };
-            tip(
-                button(icons::icon(
-                    if s.pinned { Icon::PinFilled } else { Icon::Pin },
-                    14.0,
-                    if s.pinned { style::ACCENT_TEXT } else { style::DIM },
-                ))
-                .padding([3, 5])
-                .style(style::icon)
-                .on_press_maybe(
-                    self.when_connected(Message::SetSessionFlags(s.id.clone(), Some(!s.pinned), None)),
-                )
-                .boxed(),
+            svg_button(
+                if s.pinned { Icon::PinFilled } else { Icon::Pin },
+                if s.pinned { style::ACCENT_TEXT } else { style::DIM },
+                self.when_connected(Message::SetSessionFlags(s.id.clone(), Some(!s.pinned), None)),
                 label,
             )
         };
         let add: El<'a> = if self.can_have_child(&s.id) {
-            tip(
-                button(icons::icon(Icon::Plus, 14.0, style::DIM))
-                    .padding([3, 5])
-                    .style(style::icon)
-                    .on_press_maybe(self.when_connected(Message::Family(
-                        crate::family_ui::FamilyMsg::Open(s.id.clone()),
-                    )))
-                    .boxed(),
+            svg_button(
+                Icon::Plus,
+                style::DIM,
+                self.when_connected(Message::Family(crate::family_ui::FamilyMsg::Open(s.id.clone()))),
                 tr::child_create_menu(),
             )
         } else {
