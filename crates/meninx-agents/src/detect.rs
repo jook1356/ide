@@ -1,7 +1,7 @@
 //! Detection: is the program installed, which version, is it new enough.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -152,7 +152,7 @@ pub(crate) fn run_capture(
 ) -> Result<Captured, String> {
     let (program, args) = meninx_core::wrap_batch_file(program.to_path_buf(), args.to_vec(), env)
         .map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(&program);
+    let mut cmd = meninx_core::login_env::command(&program);
     cmd.args(&args)
         .envs(vars.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())

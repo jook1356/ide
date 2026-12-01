@@ -90,7 +90,7 @@ fn raw_env<S: AsRef<OsStr>>(
     timeout: Option<Duration>,
 ) -> Result<Out, ProtoError> {
     use std::io::Read;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let Some(timeout) = timeout else {
         let mut all: Vec<(&str, &str)> = NO_PROMPT.to_vec();
         all.extend_from_slice(env);
@@ -101,7 +101,7 @@ fn raw_env<S: AsRef<OsStr>>(
             stderr: o.stderr,
         });
     };
-    let mut cmd = Command::new("git");
+    let mut cmd = meninx_core::login_env::command("git");
     cmd.arg("-C")
         .arg(root)
         .args(["-c", "core.quotepath=false"])

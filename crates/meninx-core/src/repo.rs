@@ -2,7 +2,6 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::error::{Error, Result};
 use crate::slug::slugify;
@@ -40,7 +39,7 @@ impl GitOutput {
 /// the exit code. `env` adds variables (e.g. `GIT_OPTIONAL_LOCKS=0`). Does not go through the
 /// server's `Runner` (see docs/server-architecture.md).
 pub fn git_raw<S: AsRef<OsStr>>(cwd: &Path, args: &[S], env: &[(&str, &str)]) -> Result<GitOutput> {
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::login_env::command("git");
     cmd.arg("-C")
         .arg(cwd)
         .args(["-c", "core.quotepath=false"])
@@ -84,7 +83,7 @@ pub(crate) fn git_timeout<S: AsRef<OsStr>>(
 ) -> Result<String> {
     use std::io::Read;
     use std::process::Stdio;
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::login_env::command("git");
     cmd.arg("-C")
         .arg(cwd)
         .args(["-c", "core.quotepath=false"])

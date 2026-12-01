@@ -107,6 +107,11 @@ impl Runner for SameUserRunner {
         let mut cmd = CommandBuilder::new(&spec.program);
         cmd.args(&spec.args);
         cmd.cwd(&spec.cwd);
+        // The login shell's environment (macOS / Linux; empty on Windows): `PATH` with Homebrew,
+        // nvm, ... for an agent started by a daemon the Dock launched (`meninx_core::login_env`).
+        for (k, v) in meninx_core::login_env::vars() {
+            cmd.env(k, v);
+        }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         // The terminal shows colours: a "no colour" setting of whoever started the server (an

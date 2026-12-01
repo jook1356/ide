@@ -76,6 +76,11 @@ Checked on this machine: `cargo check --target aarch64-apple-darwin` and
   8.4 then uses askpass without a terminal; with 8.4+ `force` alone does). The app is started from a
   desktop, so ssh has no terminal. Check: an SSH server whose key has a passphrase asks in the app;
   with an X server, ssh does not start an X11 askpass of its own.
+- [ ] **Login-shell environment** (`meninx-core/src/login_env.rs`, see the macOS item): also on
+  Linux, where a desktop launcher's environment usually already has the profile's `PATH` (then
+  few or no variables differ). Assumption: `bash -i` without a terminal only warns about job
+  control. Check: `cargo test -p meninx-core login_env`; the daemon log's `login shell
+  environment:` line after a start from the desktop menu.
 - [ ] **Scrollback after a server restart** (`meninx-server/tests/restart_scrollback_e2e.rs`). The
   output log is OS-neutral; the test's Unix branch prints with an `sh` `while` loop (assumption:
   the shell provider's `sh` runs it as typed through the PTY). Check: `cargo test -p meninx-server
@@ -144,11 +149,21 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
   the same list too, or widget pages do not get their own origin. Check: `MENINX_APP_SCRIPT_ONLY=widget`.
 - [ ] **Preview scheme (`meninx-preview://`).** As the widget scheme: the helper bundles need
   `previews_ui::SCHEME` in their list too. Check: `MENINX_APP_SCRIPT_ONLY=preview`.
-- [ ] **Login-shell `PATH`.** An app started from Finder / Dock gets
-  `/usr/bin:/bin:/usr/sbin:/sbin`, so `claude`, `codex`, `gh`, Homebrew `git` and `node` are not
-  found. The server should read the login shell's environment once (`$SHELL -lc env` or similar)
-  and use it for agents, git and `gh` (`meninx-core/src/launch.rs` `LaunchEnv`;
-  `meninx-server/src/pr.rs` `resolve_gh` already looks in `/opt/homebrew/bin`).
+- [ ] **Login-shell `PATH`** (`meninx-core/src/login_env.rs`). An app started from Finder / Dock
+  gets `/usr/bin:/bin:/usr/sbin:/sbin`, so `claude`, `codex`, `gh`, Homebrew `git` and `node` would
+  not be found. The daemon (and `--stdio --no-daemon`) runs `$SHELL -i -l -c 'printf MARK; command
+  env -0 || command env; printf MARK'` once on a background thread (own process group, no stdin,
+  killed after 10 s) and keeps the variables that differ from its own (not `PWD`, `SHLVL`, `TERM*`,
+  `PS*`, `MENINX_*`). `LaunchEnv::from_process` takes `PATH` / `SHELL` from it (program lookup for
+  agents and `resolve_gh`); `login_env::command` (git in `repo.rs`, `git_actions.rs`, `pr.rs`,
+  `pr/github.rs`, `gh`, version probes in `detect.rs`, widget host programs) and the PTY runner
+  (`runner.rs`) set them on the child. `MENINX_LOGIN_ENV=0` turns it off. Assumptions: macOS's
+  `env` knows `-0` (else the line parser handles `NAME=value` lines); `zsh -i` without a terminal
+  does not wait for input; the first program start may wait for the shell (up to 10 s). Check:
+  quit Meninx and its daemon, start it from the Dock, look for `login shell environment: N
+  variables differ` with Homebrew's `PATH` in `<data>/logs/meninx-server.log`, and start a Claude
+  session and a PR from the footer; with a shell rc that prints a banner the parse still works.
+  Unit test `reads_real_login_shell` runs the real shell (`cargo test -p meninx-core login_env`).
 - [ ] **Unix socket path length.** `sun_path` is 104 bytes on macOS. The socket is
   `<data>/meninx-server.sock` (`meninx-server/src/user.rs` `socket_name`); the default data dir fits, a
   deep `MENINX_DATA_DIR` may not. If it does not fit, fall back to `$TMPDIR/meninx-<hash>.sock`.
@@ -231,6 +246,9 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 Newest first; one line per change that touched another OS's code, so the Mac pass knows what to
 look at.
 
+- 2026-12-01: login-shell environment off Windows (`login_env.rs`: `$SHELL -i -l -c env` once, 10 s
+  timeout; used for program lookup, git, `gh`, agents and terminals); unrun on macOS / Linux, Windows
+  unchanged (off).
 - 2026-11-30: account usage (`docs/usage.md`): Claude's login read from `.credentials.json`; on macOS
   reported as unavailable (keychain, unread). Unbuilt on macOS / Linux.
 - 2026-11-30: ssh asks through the app (`askpass.rs`: `SSH_ASKPASS`, `DISPLAY=:0` when unset off Windows);

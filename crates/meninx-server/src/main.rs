@@ -102,6 +102,10 @@ fn main() {
         }
     };
     init_logging(&config, mode);
+    if mode != Mode::Relay {
+        // Programs (agents, shells, git, `gh`) get the login shell's `PATH` (macOS / Linux).
+        meninx_core::login_env::enable();
+    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
