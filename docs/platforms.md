@@ -213,12 +213,19 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 - [ ] **Daemon detach** (`meninx-server/src/daemon.rs`): own process group. Check that the daemon
   survives quitting the app and that the 10 min idle exit works.
 - [ ] **Retina.** Scale factor 2: pixel-exact web frames, 1 px borders, editor scrollbar.
-- [ ] **Claude usage** (`meninx-agents/src/claude_usage.rs`, `docs/usage.md`): Claude Code keeps its
-  login in the keychain on macOS, not in `<config home>/.credentials.json`, so the status bar shows
-  "not readable on this system" (`UsageProblem::Unavailable`). Assumption: the keychain item is
-  `Claude Code-credentials` (plus a suffix for a `CLAUDE_CONFIG_DIR`). Check with `security
-  find-generic-password -s "Claude Code-credentials" -w` and read it from there if so. Codex's
-  usage (session logs) is not OS-specific. Linux: the file exists like on Windows (unchecked).
+- [ ] **Claude usage** (`meninx-agents/src/claude_usage.rs` `keychain_service` /
+  `keychain_credentials`, `docs/usage.md`): Claude Code keeps its login in the keychain on macOS,
+  not in `<config home>/.credentials.json`. Without the file the server runs `/usr/bin/security
+  find-generic-password -s <item> -w` (5 s timeout) and reads the same `claudeAiOauth` JSON (also
+  accepted hex-encoded). Assumptions: the item is `Claude Code-credentials` for the default
+  `~/.claude` and `Claude Code-credentials-<first 8 hex digits of sha256 of the CLAUDE_CONFIG_DIR
+  string>` for an account dir (Meninx passes the account dir as `CLAUDE_CONFIG_DIR`); the CLI writes
+  the item with `security`, so reading it with `security` shows no keychain prompt. On failure the
+  status bar still shows "not readable on this system" (`UsageProblem::Unavailable`); the server log
+  says why (`claude usage: keychain item ...`). Check: `security dump-keychain | grep "Claude Code"`
+  lists the item names; a Meninx account logged in shows its 5-hour / weekly bars without a
+  prompt. Codex's usage (session logs) is not OS-specific. Linux: the file exists like on Windows
+  (unchecked).
 - [ ] **Attachments in the input box** (`meninx-app/src/composer.rs`): file drops (winit
   `FileDropped`), files copied in Finder (`clipboard::read_files`) and clipboard images
   (`read_image`, arboard) as chips; Cmd+V is the paste key there. Check that Finder copies
@@ -255,6 +262,8 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 Newest first; one line per change that touched another OS's code, so the Mac pass knows what to
 look at.
 
+- 2026-12-01: Claude usage on macOS read from the keychain (`claude_usage.rs`, `security
+  find-generic-password`, item name per `CLAUDE_CONFIG_DIR` assumed); unrun on macOS.
 - 2026-12-01: Unix socket moves to `$XDG_RUNTIME_DIR` / `$TMPDIR` / `/tmp` when `<data>/meninx-server.sock`
   exceeds `sun_path` (`user.rs` `unix_socket_path`); unit-tested on Windows only, unrun on macOS / Linux.
 - 2026-12-01: login-shell environment off Windows (`login_env.rs`: `$SHELL -i -l -c env` once, 10 s
