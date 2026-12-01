@@ -212,9 +212,12 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
   `/etc/shells`, run with `-lc`. Check the names shown and that a login shell starts.
 - [ ] **Ports** (`meninx-server/src/ports.rs`): `listeners` uses libproc on macOS; check that a dev
   server started in a terminal shows up under 실행 중인 서버.
-- [ ] **Reveal / open** (`meninx-app/src/item_menu.rs`): `open -R`, `open <url>`. VS Code's `code` is
-  on `PATH` only after "Install 'code' command in PATH": fall back to
-  `open -a "Visual Studio Code" <path>`.
+- [ ] **Reveal / open** (`meninx-app/src/item_menu.rs`): `open -R`, `open <url>`. VS Code: `code
+  <path>`, and when `code` is not found (not installed in `PATH`, or the Dock's `PATH` lacks
+  `/usr/local/bin`) `open -a "Visual Studio Code" <path>` (`open_vscode_app`; its exit status is
+  awaited on a helper thread and only logged: `vscode: open -a ... failed`, no message in the app).
+  Assumption: the app bundle is named `Visual Studio Code` (Insiders is not tried). Check: with and
+  without the `code` command, right-click a file → VS Code opens it.
 - [ ] **Daemon detach** (`meninx-server/src/daemon.rs`): own process group. Check that the daemon
   survives quitting the app and that the 10 min idle exit works.
 - [ ] **Retina.** Scale factor 2: pixel-exact web frames, 1 px borders, editor scrollbar.
@@ -267,6 +270,8 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 Newest first; one line per change that touched another OS's code, so the Mac pass knows what to
 look at.
 
+- 2026-12-01: VS Code on macOS falls back to `open -a "Visual Studio Code"` when `code` is missing
+  (`item_menu.rs` `open_vscode_app`); cross-checked with `cargo check --target aarch64-apple-darwin`, unrun.
 - 2026-12-01: terminal default font per OS (`meninx-term` `DEFAULT_FONT_FAMILY`: Consolas / Menlo /
   DejaVu Sans Mono; `monospace` = the generic family); unrun on macOS / Linux.
 - 2026-12-01: Claude usage on macOS read from the keychain (`claude_usage.rs`, `security

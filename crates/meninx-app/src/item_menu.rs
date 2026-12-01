@@ -481,7 +481,7 @@ pub(crate) fn reveal_in_file_manager(path: &str) -> Result<(), String> {
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// Open `path` in VS Code (its `code` command on the PATH).
+/// Open `path` in VS Code (its `code` command on the PATH; on macOS, without it, the app bundle).
 fn open_in_vscode(path: &str) -> Result<(), String> {
     // `code` is a batch file on Windows: Rust quotes the argument for cmd.exe safely.
     let program = if cfg!(windows) { "code.cmd" } else { "code" };
@@ -493,7 +493,36 @@ fn open_in_vscode(path: &str) -> Result<(), String> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+    let r = cmd.spawn();
+    // macOS: `code` is on the PATH only after VS Code's "Install 'code' command in PATH", and an
+    // app started from the Dock has no `/usr/local/bin` on it: open the app bundle instead.
+    #[cfg(target_os = "macos")]
+    if let Err(e) = &r
+        && e.kind() == std::io::ErrorKind::NotFound
+    {
+        tracing::info!("vscode: `code` not found ({e}); trying open -a \"Visual Studio Code\"");
+        return open_vscode_app(path);
+    }
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// `open -a "Visual Studio Code" <path>` (macOS). `open` reports a missing app only through its
+/// exit status, so it is awaited on a helper thread (the UI thread never blocks) and logged.
+#[cfg(target_os = "macos")]
+fn open_vscode_app(path: &str) -> Result<(), String> {
+    let mut child = std::process::Command::new("open")
+        .args(["-a", "Visual Studio Code", path])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    std::thread::spawn(move || match child.wait() {
+        Ok(s) if s.success() => {}
+        Ok(s) => tracing::warn!("vscode: open -a \"Visual Studio Code\" failed ({s}): is VS Code installed?"),
+        Err(e) => tracing::warn!("vscode: open -a: {e}"),
+    });
+    Ok(())
 }
 
 /// Open an http(s) `url` in the default browser.
