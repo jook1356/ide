@@ -33,8 +33,24 @@ const MAX_H: f32 = 640.0;
 /// Width the ▶ button takes at a script row's end (kept while hidden, like Desk's
 /// `visibility: hidden`).
 const RUN_W: f32 = 24.0;
-/// Width of the ☆ button left of ▶ (tight padding, so it sits close to ▶).
-const STAR_W: f32 = 16.0;
+/// Width of the ☆ button left of ▶: the 12px star and 2px on its left only, so it sits right
+/// next to ▶.
+const STAR_W: f32 = 14.0;
+/// ☆'s padding: none on the side of ▶.
+const STAR_PAD: Padding = Padding {
+    top: 2.0,
+    right: 0.0,
+    bottom: 2.0,
+    left: 2.0,
+};
+/// ▶'s padding: 1px on the side of ☆ (the icon's triangle already starts 3px in), the rest on
+/// its right so its width stays [`RUN_W`].
+const RUN_PAD: Padding = Padding {
+    top: 4.0,
+    right: 11.0,
+    bottom: 4.0,
+    left: 1.0,
+};
 const SEARCH_ID: &str = "meninx-scripts-search";
 /// Open-state key of the 즐겨찾기 group (its files: `fav:<file>`).
 const FAV_KEY: &str = "fav";
@@ -785,7 +801,7 @@ fn script_row<'a>(
                     12.0,
                     if live { style::TEAL } else { style::DIM },
                 ))
-                .padding(4)
+                .padding(RUN_PAD)
                 .width(RUN_W)
                 .style(style::icon)
                 .on_press(run_msg.clone())
@@ -802,7 +818,7 @@ fn script_row<'a>(
                     12.0,
                     if fav { style::YELLOW } else { style::DIM },
                 ))
-                .padding(2)
+                .padding(STAR_PAD)
                 .width(STAR_W)
                 .style(style::icon)
                 .on_press(fav_msg.clone())
