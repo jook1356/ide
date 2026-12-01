@@ -399,7 +399,9 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   download into `CEF_PATH` (cached). Never run yet (written 2026-12-01; nothing pushed to GitHub
   from here). Assumptions: the macOS runner has CMake for the CEF wrapper; the Linux runner needs
   no system libraries beyond the installed `pkg-config`, `libwayland-dev`, `libxkbcommon-dev`.
-  Check: the first run on a pull request; fix what it finds, then make clippy blocking.
+  Manual only (`workflow_dispatch`: Actions tab -> unix-check -> Run workflow, or `gh workflow run
+  unix-check.yml --ref <branch>`); not on pushes or pull requests until macOS / Linux are worked on.
+  Check: run it once; fix what it finds, then make clippy blocking.
 
 ## Log
 - 2026-12-01: app icon: window icon from `assets/meninx.png` on every window (`frame::with_icon`),

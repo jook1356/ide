@@ -6,10 +6,9 @@
 # CEF_PATH holds no CEF; that folder is cached between runs.
 name: unix-check
 
+# Manual only (Actions tab -> unix-check -> Run workflow, or `gh workflow run unix-check.yml
+# --ref <branch>`): nobody checks macOS / Linux yet, so it does not run on pushes or pull requests.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 concurrency:
