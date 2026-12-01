@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 iced = { workspace = true, features = ["advanced", "tokio", "wgpu"] }
 alacritty_terminal.workspace = true
+meninx-proto.workspace = true
 unicode-width.workspace = true
 tracing.workspace = true
 

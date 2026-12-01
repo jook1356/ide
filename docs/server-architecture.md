@@ -85,6 +85,17 @@ A major-version mismatch is a clear error shown to the user.
   and clicks taken as local selection (Claude Code's buttons stop working). A synchronized update
   (`?2026`) still open at that point is left open by the snapshot and its bytes follow it from the
   ring. Both Terms also apply a synchronized update whose timeout passed before newer output.
+- **Size markers**: the stream says at which size its bytes were made. Every PTY resize (and each
+  process start) puts `ESC ] 7795 ; meninx-size ; <cols> ; <rows> BEL` into the ring and the output
+  log at the point where the server-side Term changed size (`meninx_proto::term::size_marker`). The
+  client model resizes its grid there, not when its widget's layout changes (that size only goes to
+  the server, which marks it); before the first marker it resizes locally as before (older servers).
+  A replay that starts mid-stream gets the size the dropped part set last in front of it, and a
+  snapshot starts with its own size. Without this, output made for one size was read at another
+  (live between the layout and the server's resize, and on every replay of a ring or log that saw
+  resizes): ConPTY draws with absolute rows, so on a smaller grid Claude Code's status block stacked
+  up, and the history replayed after an app or server restart stayed that way whatever the window
+  size. Logs written before the markers still replay at the current size.
 - Input: `term.write{session, bytes}` (committed IME text, keys, paste), `term.resize{session, cols, rows}`.
   IME composition stays client-side. PTY size follows the most recently active client.
 - Title, bell and exit status are server events (`Notify`), available without a client.

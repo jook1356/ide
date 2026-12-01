@@ -2734,6 +2734,7 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "iced",
+ "meninx-proto",
  "png",
  "portable-pty",
  "tracing",
