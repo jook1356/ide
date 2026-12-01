@@ -689,7 +689,7 @@ impl App {
         let small = |label: String, style: fn(&iced::Theme, button::Status) -> button::Style, msg: Message| {
             button(text(label).size(12)).padding([4, 10]).style(style).on_press(msg)
         };
-        // 중지…: only a connected server can be asked to stop. Another build's server cannot be
+        // 중지 (last in every row, Local's and the SSH servers' alike): only a connected server can be asked to stop. Another build's server cannot be
         // asked at all: 서버 재시작 ends it by its pid file instead (`old_server.rs`).
         let stop = |id: &str| {
             if outdated(id) {
@@ -731,8 +731,8 @@ impl App {
                     .style(style::choice(e.auto_connect))
                     .on_press(Message::ServerAutoConnect(e.id.clone(), !e.auto_connect)),
                 small(tr::server_edit(), style::secondary, Message::ServerEdit(Some(e.id.clone()))),
-                stop(&e.id),
                 small(tr::remove(), style::danger, Message::ServerRemove(e.id.clone())),
+                stop(&e.id),
             ]
             .spacing(6)
             .boxed();
