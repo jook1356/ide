@@ -1,7 +1,7 @@
 # The browser of another machine's sessions
 
-Status: design (2026-12-01). Phases 1 (CEF spike + `meninx_web::BrowserContext`), 2
-(`net.connect` + the browser proxy), 3 (the app, badge A) and 4 (`$BROWSER` of terminals) done; 5 not yet. Related: `docs/multi-server.md` ("Another machine's
+Status: implemented (2026-12-01). Phases 1 (CEF spike + `meninx_web::BrowserContext`), 2
+(`net.connect` + the browser proxy), 3 (the app, badge A), 4 (`$BROWSER` of terminals) and 5 (banner C, settings D) done. Related: `docs/multi-server.md` ("Another machine's
 sessions"), `docs/server-architecture.md` (framing, "Preview/mod HTTP ... no per-transport port
 forwarding"), `docs/connections.md`, `docs/browser-control.md`.
 
@@ -128,22 +128,32 @@ listen on 3000 (a port clash on the server, as on one PC).
 
 Local tabs show none of this.
 
-- **A. Address badge** (remote server's tabs, before the address field): where the current page
-  was opened. The server's name in teal (`dev-server`) when its host went to the server, `이 PC`
-  in grey otherwise (decided with the same `RouteRules` as the proxy). Clicking it opens a
-  popover for **this host**: "<server>에서 열기" / "이 PC에서 열기". The choice adds or removes
-  the host in the server's route hosts and reloads the tab. For a loopback host the popover only says
-  that localhost always goes to the server. Below that is a link to D. The badge also shows in the
-  open-items switcher and the detail window's title.
-- **C. Suggestion banner**: a remote tab's main-frame load that fails on this PC with a
-  name / connection error (`ERR_NAME_NOT_RESOLVED`, `ERR_CONNECTION_REFUSED`,
-  `ERR_CONNECTION_TIMED_OUT`, `ERR_ADDRESS_UNREACHABLE`) shows one line above the page: "이 PC에서
-  <host>를 찾을 수 없어요. 서버(<server>)에서는 열릴 수 있어요." with [<server>에서 열기] (= A's choice
-  + reload) and [닫기]. Not shown for hosts already routed to the server.
-- **D. Settings** (설정 → 서버 → edit dialog, section 브라우저): the route hosts list (loopback
-  row fixed on top, then each host / pattern with ✕, an add field that checks the pattern) and
-  the switch 모든 주소를 서버로 (off by default; its hint says it can be slower and fails when
-  the server has no internet).
+- **A. Address badge** (remote server's tabs, before the address field; `route_badge`): where
+  the current page was opened, as a dot: teal when its host went to the server, grey for this PC
+  (decided with the same `RouteRules` as the proxy); the tooltip names the server. A dot, not
+  the server's name: the browser header is narrow when the detail pane is, and a name squeezed
+  the address field (the `rbrowser` screenshots). Clicking it opens a popover for **this
+  host**: "“<server>” 서버를 거쳐 열기" / "이 PC에서 열기". The choice adds or removes the host
+  in the server's route hosts and reloads the tab. For a loopback host the popover only says
+  that localhost always goes to the server. Not yet: the badge in the open-items switcher and
+  the detail window's title.
+- **C. Suggestion banner** (`route_banner`, `Browser::route_hint`): a remote tab's main-frame
+  load of a host routed to this PC that fails with a name / connection error shows a line above
+  the page with [서버를 거쳐 열기] (= A's choice + reload) and [닫기]. Through the browser proxy
+  Chromium reports a failed dial as `ERR_SOCKS_CONNECTION_FAILED` (seen on `wsl:Ubuntu`), so
+  `is_route_error` takes the SOCKS / proxy errors besides `ERR_NAME_NOT_RESOLVED`,
+  `ERR_CONNECTION_*` and `ERR_ADDRESS_UNREACHABLE`. The banner goes when a page of the host
+  loads (HTTP status), the tab goes to another host, the route is chosen or it is closed.
+- **D. Settings** (설정 → 서버 → edit dialog, folded section 브라우저 경로, open when the
+  server has routes; `server_browser_section`): the route hosts list (loopback row fixed on
+  top, then each host / pattern with ✕), an add field checked by `add_route`
+  (`check_route_host`, no duplicates; the reason in amber) and the switch 모든 주소를 서버로
+  (off by default; its hint says it can be slower and fails when the server has no internet).
+  Existing servers only (a new one: after saving). The dialog reads the routes from that
+  server's `ui.json` (its own `App`'s for the shown server); 저장 sends
+  `Message::SetBrowserRoutes(id, routes)`, which the shell hands to that server's `App`
+  (`set_browser_routes`: stored, applied to its proxy). A valid text still in the add field
+  counts.
 - Changes apply at once: the app calls `BrowserProxy::set_rules` (no browser restart).
 
 Consequence to document in `docs/multi-server.md`: "the CEF browser profile" moves from purely per
@@ -210,7 +220,13 @@ Done 2026-12-01. CLIs open URLs with `$BROWSER` (gh, Python's `webbrowser`, many
    yes / no), and the `rbrowser` app script: `"$BROWSER" http://localhost:<p>/cli.html` in a
    공용 terminal of `wsl:Ubuntu` exits 0 and opens a tab showing the server's page (the same
    path as a login's callback).
-5. C banner and D settings (route hosts, 모든 주소를 서버로), i18n in every locale.
+5. Done (2026-12-01): C and D (§3a), i18n in en / ko. Tests: `remote_browser.rs` unit tests
+   (`is_route_error`, `add_route`), and the `rbrowser` app script on `wsl:Ubuntu` now also makes
+   a shell session of the server (an empty workspace) so its tabs show: the badge on a server
+   page, the banner for `meninx-rbrowser.invalid` and its 서버를 거쳐 열기, the badge's popover,
+   the settings section with a stand-in entry (two hosts added, `a b` refused) and
+   `SetBrowserRoutes` reaching the proxy; screenshots `rbrowser_01`..`04`. The test daemon's data
+   dir must be emptied between runs (sessions are kept).
 
 ## Rejected
 

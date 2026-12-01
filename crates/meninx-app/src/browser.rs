@@ -42,6 +42,9 @@ pub struct Browser {
     pub favicon: Option<image::Handle>,
     /// Open 개발자 도구 (`devtools_ui.rs`).
     pub devtools: Option<crate::devtools_ui::DevToolsOpen>,
+    /// A remote server's tab whose page on this host failed from this PC: the banner
+    /// suggesting the server's route (`remote_browser.rs`, C).
+    pub route_hint: Option<String>,
 }
 
 impl Browser {
@@ -59,6 +62,7 @@ impl Browser {
             preview: None,
             favicon: None,
             devtools: None,
+            route_hint: None,
         }
     }
 
@@ -104,6 +108,8 @@ pub enum BrowserMsg {
     RouteMenu(Option<u32>),
     /// The badge's choice for a host: through the server or from this PC.
     Route { host: String, server: bool },
+    /// The suggestion banner's 닫기 (tab id).
+    RouteHintDismiss(u32),
 }
 
 /// What the address field means (Desk's `addressToUrl`): a web address (http for local hosts
@@ -349,6 +355,11 @@ impl App {
     pub(crate) fn browser_web_event(&mut self, ev: &meninx_web::WebViewEvent) {
         use meninx_web::WebEvent;
         let shown = self.shown_browser();
+        // A remote server's tab: a page that failed from this PC may open through the server.
+        let route_hint = match &ev.event {
+            WebEvent::LoadError { url, error } => self.route_hint_for(url, error),
+            _ => None,
+        };
         let mut new_tab = None;
         let Some(b) = self
             .sessions
@@ -371,6 +382,11 @@ impl App {
                 if site(u) != site(&b.url_input) {
                     b.favicon = None;
                 }
+                if b.route_hint.is_some()
+                    && crate::remote_browser::url_host(u) != crate::remote_browser::url_host(&b.url_input)
+                {
+                    b.route_hint = None;
+                }
                 b.url_input = u.clone();
             }
             WebEvent::FaviconChanged(f) => {
@@ -390,8 +406,14 @@ impl App {
                 b.can_forward = *can_go_forward;
             }
             WebEvent::NewWindowRequested(url) => new_tab = Some((b.id, url.clone())),
+            // A real page of the host loaded: the suggestion is moot.
+            WebEvent::LoadEnd { http_status } if (100..600).contains(http_status) => b.route_hint = None,
             WebEvent::LoadError { url, error } => {
                 tracing::warn!("browser tab load error {url}: {error}");
+                crate::script::log(&format!("browser tab load error {url}: {error}"));
+                if route_hint.is_some() {
+                    b.route_hint = route_hint;
+                }
                 if let Some(n) = crate::notice_view::load_error_notice(url, error) {
                     self.notices.push(n);
                 }
@@ -483,6 +505,7 @@ impl App {
             }
             BrowserMsg::RouteMenu(id) => self.on_route_menu(id),
             BrowserMsg::Route { host, server } => self.on_route(host, server),
+            BrowserMsg::RouteHintDismiss(id) => self.on_route_hint_dismiss(id),
         }
     }
 
@@ -553,14 +576,21 @@ impl App {
     /// The pane's body for a browser tab.
     pub(crate) fn browser_body<'a>(&'a self, live: &'a Live, id: u32) -> El<'a> {
         match self.browser(live, id) {
-            Some(b @ Browser { view: Some(v), .. }) => self.with_devtools(
-                b,
-                WebViewWidget::new(v)
-                    .width(Fill)
-                    .height(Fill)
-                    .dimmed(self.web_covered())
-                    .boxed(),
-            ),
+            Some(b @ Browser { view: Some(v), .. }) => {
+                let page = self.with_devtools(
+                    b,
+                    WebViewWidget::new(v)
+                        .width(Fill)
+                        .height(Fill)
+                        .dimmed(self.web_covered())
+                        .boxed(),
+                );
+                // A remote server's tab whose page failed from this PC (`remote_browser.rs`).
+                match self.route_banner(b) {
+                    Some(banner) => iced::widget::column![banner, page].boxed(),
+                    None => page,
+                }
+            }
             Some(Browser { error: Some(e), .. }) => {
                 container(text(e.clone()).size(12)).center(Fill).boxed()
             }

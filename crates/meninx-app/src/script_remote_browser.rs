@@ -41,6 +41,25 @@ pub(super) enum RStep {
     BrowserCli,
     /// The URL `$BROWSER` got is open in a tab that shows the server's page.
     ExpectCliTab(u64),
+    /// Create a shell session of the server (an empty workspace) and select it: its tabs show
+    /// in the detail pane (badge, banner).
+    MakeSession,
+    WaitSession(u64),
+    /// Open this address in a tab of the session (`None`: the page served on both sides).
+    OpenSessionTab(Option<&'static str>),
+    /// The session's newest tab shows this title.
+    ExpectSessionTitle(&'static str, u64),
+    /// The session's newest tab suggests the server's route for this host (banner C).
+    ExpectHint(&'static str, u64),
+    /// The banner's 서버를 거쳐 열기: stored, applied, the banner gone; then undone.
+    BannerRoute(&'static str),
+    /// Open / close the badge's popover of the newest tab.
+    Popover(bool),
+    /// Settings D: the server dialog's 브라우저 경로 (a stand-in entry): add, refuse, show.
+    SettingsOpen,
+    SettingsClose,
+    /// Routes saved from the settings reach this server's proxy.
+    SetRoutes,
     /// Stop the server's listener and remove the terminal.
     Cleanup,
 }
@@ -48,6 +67,15 @@ pub(super) enum RStep {
 fn r(x: RStep) -> Step {
     Step::RBrowser(x)
 }
+
+/// An address no machine resolves (`.invalid` is reserved): it fails from this PC.
+const INVALID_HOST: &str = "meninx-rbrowser.invalid";
+const INVALID_URL: &str = "http://meninx-rbrowser.invalid/";
+/// The stand-in server entry of the settings check.
+const STAND_IN: &str = "rbrowser-stand-in";
+
+/// The session the script made.
+static SESSION: Mutex<String> = Mutex::new(String::new());
 
 /// The port both pages use.
 static PORT: Mutex<u16> = Mutex::new(0);
@@ -78,6 +106,27 @@ pub(super) fn steps_only() -> Vec<Step> {
         r(RStep::BrowserCli),
         r(RStep::ExpectText("OPEN_EXIT=0", 20_000)),
         r(RStep::ExpectCliTab(20_000)),
+        Log("--- badge, banner and settings on screen (a session of the server)"),
+        r(RStep::MakeSession),
+        r(RStep::WaitSession(30_000)),
+        r(RStep::OpenSessionTab(None)),
+        r(RStep::ExpectSessionTitle("SERVER", 30_000)),
+        Wait(800),
+        Shot("rbrowser_01_badge_server"),
+        r(RStep::OpenSessionTab(Some(INVALID_URL))),
+        r(RStep::ExpectHint(INVALID_HOST, 30_000)),
+        Wait(800),
+        Shot("rbrowser_02_banner"),
+        r(RStep::Popover(true)),
+        Wait(600),
+        Shot("rbrowser_03_badge_popover"),
+        r(RStep::Popover(false)),
+        r(RStep::BannerRoute(INVALID_HOST)),
+        r(RStep::SettingsOpen),
+        Wait(800),
+        Shot("rbrowser_04_settings_routes"),
+        r(RStep::SettingsClose),
+        r(RStep::SetRoutes),
         r(RStep::Cleanup),
         Wait(1000),
         GoPage(Page::Settings),
@@ -116,6 +165,12 @@ fn term_text(app: &App) -> String {
         .find(|t| t.info.id == id)
         .map(|t| t.term.visible_text().join("\n"))
         .unwrap_or_default()
+}
+
+/// The newest browser tab of the script's session.
+fn newest_tab(app: &App) -> Option<&crate::browser::Browser> {
+    let sid = SESSION.lock().unwrap().clone();
+    app.live(&sid).and_then(|l| l.browsers.last())
 }
 
 fn tab_url() -> String {
@@ -300,6 +355,151 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
             } else {
                 false
             }
+        }
+        RStep::MakeSession => {
+            let Some(c) = app.online() else {
+                sc.check(false, "not connected: no session made");
+                return (true, task);
+            };
+            task = Task::perform(
+                async move {
+                    let r = c
+                        .create_session(meninx_client::NewSession {
+                            provider: "shell".into(),
+                            account: None,
+                            configuration: "default".into(),
+                            repos: Vec::new(),
+                            original_repo: None,
+                            refresh_base: false,
+                            bases: Default::default(),
+                            background: false,
+                            title: "rbrowser".into(),
+                            start: true,
+                            cols: 100,
+                            rows: 30,
+                        })
+                        .await;
+                    log(&format!("session for the badge: {:?}", r.as_ref().map(|(s, _)| s.id.as_str().to_owned())));
+                },
+                |_| (),
+            )
+            .discard();
+            true
+        }
+        RStep::WaitSession(ms) => match app.sessions.iter().find(|l| l.info.title == "rbrowser") {
+            Some(l) => {
+                let id = l.info.id.as_str().to_owned();
+                *SESSION.lock().unwrap() = id.clone();
+                sc.check(true, &format!("session {id} of the server"));
+                app.ui.detail_collapsed = false;
+                task = app.update(Message::Select(id));
+                true
+            }
+            None if el > Duration::from_millis(ms) => {
+                sc.check(false, "timeout: no session `rbrowser`");
+                true
+            }
+            None => false,
+        },
+        RStep::OpenSessionTab(url) => {
+            let url = url.map(str::to_owned).unwrap_or_else(tab_url);
+            let sid = SESSION.lock().unwrap().clone();
+            log(&format!("open {url} in a tab of session {sid}"));
+            task = app.open_browser(Some(sid), false, url);
+            true
+        }
+        RStep::ExpectSessionTitle(want, ms) => {
+            let title = newest_tab(app).and_then(|b| b.view.as_ref()).map(|v| v.title()).unwrap_or_default();
+            if title == want {
+                sc.check(true, &format!("the session's tab shows {title:?}"));
+                true
+            } else if el > Duration::from_millis(ms) {
+                sc.check(false, &format!("timeout: the session's tab shows {title:?}, want {want:?}"));
+                true
+            } else {
+                false
+            }
+        }
+        RStep::ExpectHint(host, ms) => {
+            let hint = newest_tab(app).and_then(|b| b.route_hint.clone());
+            if hint.as_deref() == Some(host) {
+                sc.check(true, &format!("banner: {host} failed from this PC, the server's route is suggested"));
+                true
+            } else if el > Duration::from_millis(ms) {
+                sc.check(false, &format!("timeout: no suggestion for {host} ({hint:?}; see the load error in the log)"));
+                true
+            } else {
+                false
+            }
+        }
+        RStep::BannerRoute(host) => {
+            task = app.update(Message::Browser(crate::browser::BrowserMsg::Route {
+                host: host.to_owned(),
+                server: true,
+            }));
+            let routed = app.page_route(&format!("http://{host}/"));
+            let hint = newest_tab(app).and_then(|b| b.route_hint.clone());
+            sc.check(
+                hint.is_none() && matches!(routed, Some((_, Route::Server))) && app.ui.browser_routes.hosts.contains(&host.to_owned()),
+                &format!("banner's 서버를 거쳐 열기: stored and applied, banner gone ({routed:?}, {hint:?})"),
+            );
+            let _ = app.on_route(host.to_owned(), false);
+            true
+        }
+        RStep::Popover(open) => {
+            let id = newest_tab(app).map(|b| b.id);
+            task = app.update(Message::Browser(crate::browser::BrowserMsg::RouteMenu(id.filter(|_| open))));
+            true
+        }
+        RStep::SettingsOpen => {
+            use crate::ui_state::{ServerEntry, ServerPref};
+            app.ui.servers.push(ServerEntry {
+                id: STAND_IN.into(),
+                name: "stand-in".into(),
+                pref: ServerPref::Exec {
+                    via: "wsl".into(),
+                    host: "Ubuntu".into(),
+                    command: String::new(),
+                    windows: false,
+                },
+                auto_connect: false,
+            });
+            let mut tasks = vec![app.update(Message::ServerEdit(Some(STAND_IN.into())))];
+            tasks.push(app.update(Message::ServerFormBrowser));
+            for (input, ok) in [("Jenkins.Corp", true), ("*.corp", true), ("a b", false)] {
+                tasks.push(app.update(Message::ServerFormRouteInput(input.into())));
+                tasks.push(app.update(Message::ServerFormRouteAdd));
+                let (hosts, error) = match &app.modal {
+                    Some(crate::app::Modal::Server(f)) => (f.routes.hosts.clone(), f.route_error.clone()),
+                    _ => (Vec::new(), Some("no dialog".into())),
+                };
+                sc.check(
+                    error.is_none() == ok,
+                    &format!("settings: {input:?} {} ({hosts:?}, {error:?})", if ok { "added" } else { "refused" }),
+                );
+            }
+            tasks.push(app.update(Message::ServerFormRouteAll(true)));
+            task = Task::batch(tasks);
+            true
+        }
+        RStep::SettingsClose => {
+            task = app.update(Message::ServerEdit(None));
+            app.ui.servers.retain(|e| e.id != STAND_IN);
+            true
+        }
+        RStep::SetRoutes => {
+            let routes = crate::ui_state::BrowserRoutes {
+                all: false,
+                hosts: vec!["*.corp".into()],
+            };
+            task = app.update(Message::SetBrowserRoutes(app.server_id.clone(), routes));
+            let routed = app.page_route("http://jenkins.corp/");
+            sc.check(
+                matches!(routed, Some((_, Route::Server))) && app.remote_proxy_stats().is_some(),
+                &format!("routes saved from the settings apply to this server ({routed:?})"),
+            );
+            let _ = app.update(Message::SetBrowserRoutes(app.server_id.clone(), Default::default()));
+            true
         }
         RStep::Cleanup => {
             let id = TERM.lock().unwrap().clone();

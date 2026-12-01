@@ -161,17 +161,73 @@ impl App {
         if let RemoteNet::Ready { proxy, .. } = &self.remote_net {
             proxy.set_rules(self.ui.browser_routes.rules());
         }
+        self.clear_route_hints(&host);
         self.with_web(|w| w.reload())
     }
 
-    /// Changes from the settings (D) of this server's routes.
-    #[allow(dead_code)] // used by the settings dialog (phase 5)
+    /// The settings' (D) routes of this server.
     pub(crate) fn set_browser_routes(&mut self, routes: crate::ui_state::BrowserRoutes) {
+        crate::script::log(&format!("browser routes of {}: {routes:?}", self.server_id));
         self.ui.browser_routes = routes;
         self.save_ui();
         if let RemoteNet::Ready { proxy, .. } = &self.remote_net {
             proxy.set_rules(self.ui.browser_routes.rules());
         }
+    }
+
+    /// The suggestion banner (C) of tabs whose page on `host` failed goes.
+    fn clear_route_hints(&mut self, host: &str) {
+        for b in self
+            .sessions
+            .iter_mut()
+            .flat_map(|l| l.browsers.iter_mut())
+            .chain(self.global_browsers.iter_mut())
+        {
+            if b.route_hint.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(host)) {
+                b.route_hint = None;
+            }
+        }
+    }
+
+    /// C: a page of this server's tabs that failed from this PC with a name / connection error
+    /// may open through the server (an intranet host): the host to suggest, `None` otherwise.
+    pub(crate) fn route_hint_for(&self, url: &str, error: &str) -> Option<String> {
+        let (host, route) = self.page_route(url)?;
+        (route == Route::Local && is_route_error(error)).then_some(host)
+    }
+
+    /// The suggestion banner (C) above a tab's page.
+    pub(crate) fn route_banner<'a>(&'a self, b: &'a Browser) -> Option<El<'a>> {
+        let host = b.route_hint.as_ref()?;
+        let content = row![
+            text(tr::browser_route_banner(host, &self.server_name))
+                .size(12)
+                .color(style::AMBER)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                .width(iced::Fill),
+            button(text(tr::browser_route_banner_open()).size(12))
+                .padding([4, 10])
+                .style(style::primary)
+                .on_press(Message::Browser(BrowserMsg::Route {
+                    host: host.clone(),
+                    server: true,
+                })),
+            button(text(tr::close()).size(12))
+                .padding([4, 10])
+                .style(style::secondary)
+                .on_press(Message::Browser(BrowserMsg::RouteHintDismiss(b.id))),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        Some(container(content).padding([6, 10]).width(iced::Fill).style(style::warn_box).boxed())
+    }
+
+    /// The banner's 닫기.
+    pub(crate) fn on_route_hint_dismiss(&mut self, id: u32) -> Task<Message> {
+        if let Some(b) = self.browser_mut(id) {
+            b.route_hint = None;
+        }
+        Task::none()
     }
 
     /// Badge A before the address field of a remote server's tab: where the page opened,
@@ -180,18 +236,16 @@ impl App {
         let url = b.view.as_ref().map(|v| v.url()).unwrap_or_else(|| b.url_input.clone());
         let (host, route) = self.page_route(&url)?;
         let server = route == Route::Server;
-        let (label, color, bg) = if server {
-            (self.server_name.clone(), style::TEAL, style::TEAL_BG)
+        // A dot only: the header is narrow when the detail pane is (a name squeezed the address
+        // field away, seen in the `rbrowser` screenshots); the tooltip and popover name it.
+        let (color, bg) = if server {
+            (style::TEAL, style::TEAL_BG)
         } else {
-            (tr::browser_route_this_pc(), style::DIM, style::HOVER)
+            (style::DIM, style::HOVER)
         };
         let open = self.route_menu == Some(b.id);
-        let chip = button(
-            row![text("●").size(8).color(color), text(label).size(11).color(color)]
-                .spacing(5)
-                .align_y(Alignment::Center),
-        )
-        .padding([2, 7])
+        let chip = button(container(text("●").size(10).color(color)).center_y(16))
+        .padding([1, 6])
         .style(style::badge(bg))
         .on_press_maybe((!open).then_some(Message::Browser(BrowserMsg::RouteMenu(Some(b.id)))));
         let tip_text = if server {
@@ -268,6 +322,42 @@ impl App {
     }
 }
 
+/// A load error that a route through the server may fix: the name or the connection failed
+/// (through the browser proxy, Chromium reports a failed dial as a SOCKS / proxy error).
+pub fn is_route_error(error: &str) -> bool {
+    const ERRORS: [&str; 10] = [
+        "NAME_NOT_RESOLVED",
+        "NAME_RESOLUTION_FAILED",
+        "CONNECTION_REFUSED",
+        "CONNECTION_TIMED_OUT",
+        "CONNECTION_FAILED",
+        "ADDRESS_UNREACHABLE",
+        "SOCKS_CONNECTION_FAILED",
+        "SOCKS_CONNECTION_HOST_UNREACHABLE",
+        "PROXY_CONNECTION_FAILED",
+        "TUNNEL_CONNECTION_FAILED",
+    ];
+    let e = error.to_ascii_uppercase();
+    ERRORS.iter().any(|x| e.contains(x))
+}
+
+/// The settings' (D) add field: a checked route host added to `routes` (`Err`: why not, in
+/// the UI language).
+pub fn add_route(routes: &mut crate::ui_state::BrowserRoutes, input: &str) -> Result<(), String> {
+    use meninx_client::browser_proxy::{RouteHostError, check_route_host};
+    let host = check_route_host(input).map_err(|e| match e {
+        RouteHostError::Empty => tr::route_host_empty(),
+        RouteHostError::Everything => tr::route_host_everything(),
+        RouteHostError::Invalid => tr::route_host_invalid(),
+        RouteHostError::Loopback => tr::route_host_loopback(),
+    })?;
+    if routes.hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)) {
+        return Err(tr::route_host_duplicate());
+    }
+    routes.hosts.push(host);
+    Ok(())
+}
+
 /// The host of an `http(s)` / `ws(s)` URL (IPv6 without brackets), lower case.
 pub fn url_host(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
@@ -287,6 +377,28 @@ pub fn url_host(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn route_errors() {
+        assert!(is_route_error("net::ERR_NAME_NOT_RESOLVED"));
+        assert!(is_route_error("ERR_SOCKS_CONNECTION_FAILED"));
+        assert!(is_route_error("err_connection_refused"));
+        assert!(!is_route_error("ERR_ABORTED"));
+        assert!(!is_route_error("ERR_CERT_AUTHORITY_INVALID"));
+    }
+
+    #[test]
+    fn adding_routes() {
+        let mut r = crate::ui_state::BrowserRoutes::default();
+        assert_eq!(add_route(&mut r, " Jenkins.Corp "), Ok(()));
+        assert_eq!(add_route(&mut r, "10.0.0.0/8"), Ok(()));
+        assert!(add_route(&mut r, "jenkins.corp").is_err(), "duplicate");
+        assert!(add_route(&mut r, "localhost").is_err());
+        assert!(add_route(&mut r, "*").is_err());
+        assert!(add_route(&mut r, "a b").is_err());
+        assert!(add_route(&mut r, "").is_err());
+        assert_eq!(r.hosts, ["jenkins.corp", "10.0.0.0/8"]);
+    }
 
     #[test]
     fn hosts_of_urls() {

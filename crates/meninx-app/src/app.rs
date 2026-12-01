@@ -807,6 +807,15 @@ pub enum Message {
     /// The server dialog's 고급 (server command) unfolded / folded.
     ServerFormAdvanced,
     ServerFormAuto(bool),
+    /// The server dialog's 브라우저 경로 section (`docs/remote-browser.md` D): unfolded /
+    /// folded, the add field, add, remove one, 모든 주소를 서버로.
+    ServerFormBrowser,
+    ServerFormRouteInput(String),
+    ServerFormRouteAdd,
+    ServerFormRouteRemove(usize),
+    ServerFormRouteAll(bool),
+    /// Apply browser routes to server `id`'s `App` (the shell hands it to that `App`).
+    SetBrowserRoutes(String, crate::ui_state::BrowserRoutes),
     /// The server dialog's 연결 테스트, 설치 / 업데이트, and the result of check `n`.
     ServerTest,
     /// ssh's question dialog (`askpass_ui.rs`): handled by the shell, which owns it.
@@ -4086,6 +4095,12 @@ impl App {
             Message::UTerm(m) => self.on_uterm(m),
             Message::Browser(m) => self.on_browser(m),
             Message::RemoteNet(r) => self.on_remote_net(r),
+            Message::SetBrowserRoutes(id, routes) => {
+                if id == self.server_id {
+                    self.set_browser_routes(routes);
+                }
+                Task::none()
+            }
             Message::Widget(m) => self.on_widget(m),
             Message::Preview(m) => self.on_preview(m),
             Message::DevTools(m) => self.on_devtools(m),
@@ -4218,6 +4233,11 @@ impl App {
             | Message::ServerFormVia(_)
             | Message::ServerFormAdvanced
             | Message::ServerFormAuto(_)
+            | Message::ServerFormBrowser
+            | Message::ServerFormRouteInput(_)
+            | Message::ServerFormRouteAdd
+            | Message::ServerFormRouteRemove(_)
+            | Message::ServerFormRouteAll(_)
             | Message::ServerTest
             | Message::ServerInstall
             | Message::ServerTested(..)
