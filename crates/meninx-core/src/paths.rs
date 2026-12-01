@@ -23,6 +23,15 @@ use crate::error::{Error, IoAction, Result};
 /// Environment variable overriding the app data root.
 pub const DATA_DIR_ENV: &str = "MENINX_DATA_DIR";
 
+/// The platform data dir: `%APPDATA%\meninx\meninx\data` (Windows),
+/// `~/Library/Application Support/dev.meninx.meninx` (macOS), `$XDG_DATA_HOME/meninx` or
+/// `~/.local/share/meninx` (Linux). The app (`meninx-app/src/main.rs` `data_dir`: `ui.json`, the CEF
+/// profile under `web/cef`, `self-update/`) uses the same `ProjectDirs` names, so the daemon files
+/// (`meninx-server.pid`, `.sock`, `logs/`) and the app's land in one folder.
+fn platform_root() -> Option<PathBuf> {
+    directories::ProjectDirs::from("dev", "meninx", "meninx").map(|d| d.data_dir().to_path_buf())
+}
+
 /// Resolved app data directory. Cheap to clone; all stores take one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
@@ -36,8 +45,7 @@ impl Paths {
         if let Some(dir) = std::env::var_os(DATA_DIR_ENV).filter(|v| !v.is_empty()) {
             return Ok(Self::new(PathBuf::from(dir)));
         }
-        let dirs = directories::ProjectDirs::from("dev", "meninx", "meninx").ok_or(Error::NoDataDir)?;
-        Ok(Self::new(dirs.data_dir().to_path_buf()))
+        platform_root().map(Self::new).ok_or(Error::NoDataDir)
     }
 
     /// Use an explicit data root (tests, custom setups). Nothing is created on disk.
@@ -232,6 +240,24 @@ mod tmp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where the platform data dir lands (docs/platforms.md "Data dir"); runs on the CI's macOS
+    /// and Linux runners too.
+    #[test]
+    fn platform_root_per_os() {
+        let root = platform_root().expect("a home dir");
+        let tail: &[&str] = if cfg!(target_os = "macos") {
+            &["Library", "Application Support", "dev.meninx.meninx"]
+        } else if cfg!(windows) {
+            &["meninx", "meninx", "data"]
+        } else {
+            &["meninx"]
+        };
+        assert!(root.ends_with(tail.iter().collect::<PathBuf>()), "{}", root.display());
+        if cfg!(target_os = "linux") && std::env::var_os("XDG_DATA_HOME").is_none_or(|v| v.is_empty()) {
+            assert!(root.ends_with(".local/share/meninx"), "{}", root.display());
+        }
+    }
 
     #[test]
     fn layout() {

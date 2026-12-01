@@ -78,6 +78,8 @@ const DATA_DIR_ENV: &str = "MENINX_DATA_DIR";
 const REMOTE_ENV: &str = "MENINX_REMOTE";
 
 /// The app's own data dir (`ui.json`, CEF profile): `MENINX_DATA_DIR` or the platform data dir.
+/// Same `ProjectDirs` names as the server's (`meninx_core::Paths::from_env`), so both use one
+/// folder (macOS: `~/Library/Application Support/dev.meninx.meninx`).
 fn data_dir() -> anyhow::Result<PathBuf> {
     if let Some(dir) = std::env::var_os(DATA_DIR_ENV).filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(dir));
