@@ -106,7 +106,18 @@ fn main() -> anyhow::Result<()> {
     tracing::info!(data = %data.display(), "starting");
     // The server setting lives in ui.json (Settings -> Server); `MENINX_REMOTE` overrides it.
     let remote = std::env::var(REMOTE_ENV).ok().filter(|v| !v.is_empty());
-    let runtime = meninx_web::initialize(meninx_web::RuntimeSettings::new(data.join("web")))?;
+    let runtime = match meninx_web::initialize(meninx_web::RuntimeSettings::new(data.join("web"))) {
+        Ok(runtime) => runtime,
+        // macOS: run without web views (browser tabs, widgets, previews fail to open with this
+        // reason) so the rest can be used and tested before CEF works there (docs/platforms.md).
+        #[cfg(target_os = "macos")]
+        Err(e) => {
+            tracing::error!("web views are off: {e:#}");
+            meninx_web::WebRuntime::unavailable(format!("{e:#}"))
+        }
+        #[cfg(not(target_os = "macos"))]
+        Err(e) => return Err(e),
+    };
 
     // The UI font (Settings) is iced's default font, fixed for the run.
     meninx_views::theme::init_ui_font(&ui_state::UiState::load(&data).fonts.ui);

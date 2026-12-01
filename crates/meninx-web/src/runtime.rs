@@ -177,6 +177,8 @@ pub struct WebRuntime {
 #[derive(Debug)]
 struct RuntimeInner {
     shut_down: AtomicBool,
+    /// No CEF behind this handle ([`WebRuntime::unavailable`]): views fail to open.
+    unavailable: Option<String>,
 }
 
 /// Initialises CEF in the browser process (call after [`maybe_run_subprocess`] returned `None`,
@@ -244,11 +246,29 @@ pub fn initialize(settings: RuntimeSettings) -> Result<WebRuntime> {
     Ok(WebRuntime {
         inner: std::sync::Arc::new(RuntimeInner {
             shut_down: AtomicBool::new(false),
+            unavailable: None,
         }),
     })
 }
 
 impl WebRuntime {
+    /// A runtime without CEF, for running the app without web views when [`initialize`] failed
+    /// (`reason`: why). [`crate::WebView::new`] then returns an error with that reason;
+    /// [`WebRuntime::shutdown`] does nothing.
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self {
+            inner: std::sync::Arc::new(RuntimeInner {
+                shut_down: AtomicBool::new(true),
+                unavailable: Some(reason.into()),
+            }),
+        }
+    }
+
+    /// Why there are no web views, when this runtime is [`WebRuntime::unavailable`].
+    pub fn unavailable_reason(&self) -> Option<&str> {
+        self.inner.unavailable.as_deref()
+    }
+
     /// Closes every browser, waits (up to 3 s) for CEF to release them and shuts CEF down.
     /// Must run on the thread that called [`initialize`].
     pub fn shutdown(&self) {

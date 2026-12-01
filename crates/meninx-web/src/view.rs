@@ -847,10 +847,13 @@ impl WebView {
 
     /// Like [`WebView::new`] with all options.
     pub fn with_options(
-        _runtime: &crate::WebRuntime,
+        runtime: &crate::WebRuntime,
         url: &str,
         options: ViewOptions,
     ) -> anyhow::Result<Self> {
+        if let Some(reason) = runtime.unavailable_reason() {
+            anyhow::bail!("web views are off: {reason}");
+        }
         let id = ViewId(NEXT_ID.fetch_add(1, Relaxed));
         let gpu = !runtime::options().force_cpu;
         let shared = Arc::new(ViewShared {
