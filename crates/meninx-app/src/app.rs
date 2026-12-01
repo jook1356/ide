@@ -1918,6 +1918,16 @@ impl App {
             .map(|a| a.slug.clone())
     }
 
+    /// Set the terminals' font from `ui.fonts.terminal` (empty = the default). Also run after
+    /// the shell copied the globals from another server's `App` (`shell.rs`).
+    pub(crate) fn apply_terminal_font(&mut self) {
+        self.term_config.font_family = if self.ui.fonts.terminal.is_empty() {
+            TermConfig::default().font_family
+        } else {
+            self.ui.fonts.terminal.clone()
+        };
+    }
+
     pub(crate) fn save_ui(&mut self) {
         self.ui.selected = self.selected.clone();
         self.ui.save_to(&self.ui_file);
@@ -4304,13 +4314,7 @@ impl App {
                     // iced's default font is fixed at start: applied by the next start.
                     FontSlot::Ui => {}
                     FontSlot::Code => meninx_views::theme::set_code_font(&name),
-                    FontSlot::Terminal => {
-                        self.term_config.font_family = if name.is_empty() {
-                            TermConfig::default().font_family
-                        } else {
-                            name
-                        };
-                    }
+                    FontSlot::Terminal => self.apply_terminal_font(),
                 }
                 self.save_ui();
                 Task::none()
