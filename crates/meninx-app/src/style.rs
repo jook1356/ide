@@ -275,6 +275,20 @@ pub fn dot(c: Color) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// A rounded status badge in `c` (the agents page's 사용 가능 / 초기 설정 필요 / 설치 안 됨).
+pub fn pill(c: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Color { a: 0.12, ..c }.into()),
+        text_color: Some(c),
+        border: Border {
+            color: Color { a: 0.5, ..c },
+            width: 1.0,
+            radius: 100.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
 /// A section card of a page (bordered, rounded).
 pub fn card(_: &Theme) -> container::Style {
     container::Style {

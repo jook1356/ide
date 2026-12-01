@@ -373,19 +373,25 @@ pub struct DeleteForm {
     pub remove_worktree: bool,
 }
 
-/// State of the accounts, configurations, repos and settings pages.
+/// A login of an agent: (provider, account slug), slug `None` = the CLI's default login.
+pub type LoginKey = (String, Option<String>);
+
+/// State of the agents, configurations, repos and settings pages.
 #[derive(Default)]
 pub struct SettingsForm {
-    /// Provider of the account to add.
-    pub acct_provider: String,
+    /// Agents page: the agent picked in the list beside the rail (`None` = the first); new
+    /// accounts are added to it.
+    pub agent_sel: Option<String>,
     pub acct_name: String,
     /// Account being renamed: (provider, slug, new name).
     pub acct_renaming: Option<(String, String, String)>,
-    /// Last status check per account (provider, slug).
-    pub acct_status: Vec<((String, String), Option<AccountState>)>,
-    /// Account integrations (providers that have one), and after an install how to approve it
-    /// in the CLI (`None` while checking).
-    pub acct_integration: Vec<((String, String), Option<meninx_client::IntegrationInfo>)>,
+    /// Last status check per login (`None` while checking).
+    pub acct_status: Vec<(LoginKey, Option<AccountState>)>,
+    /// Integrations per login (providers that have one), and after an install how to approve
+    /// it in the CLI (`None` while checking).
+    pub acct_integration: Vec<(LoginKey, Option<meninx_client::IntegrationInfo>)>,
+    /// Agents page: the detection is being checked again (`provider.list {refresh}`).
+    pub agents_checking: bool,
     pub cfg_name: String,
     /// Profiles page (Desk's agents page): the profile picked in the list beside the rail
     /// (`None` = the first) and the armed delete of the title row.
@@ -735,18 +741,23 @@ pub enum Message {
     RailHover(Page, bool),
     /// The pointer entered (`true`) or left (`false`) a session row.
     SessionHover(String, bool),
-    AcctProvider(String),
+    /// Agents page: pick an agent in the list.
+    AgentSelect(String),
+    /// Agents page: detect the agent CLIs again (installed since, updated).
+    AgentsRecheck,
+    AgentsDetected(Result<Vec<ProviderInfo>, ProtoError>),
     AcctName(String),
-    /// Create the account and open its login command in a terminal.
+    /// Create an account of the picked agent and open its login command in a terminal.
     AcctAdd,
     AcctCreated(Result<AccountInfo, ProtoError>),
-    AcctLogin(String, String),
+    /// Open the login command of a login (slug `None`: the CLI's default login).
+    AcctLogin(String, Option<String>),
     LoginOpened(Result<SessionInfo, ProtoError>),
-    AcctStatus(String, String),
-    /// An account's integration: check, install or uninstall.
-    AcctIntegration(String, String, meninx_client::IntegrationAction),
-    AcctIntegrationDone(String, String, Result<meninx_client::IntegrationInfo, ProtoError>),
-    AcctStatusDone(String, String, Result<AccountState, ProtoError>),
+    AcctStatus(String, Option<String>),
+    /// A login's integration: check, install or uninstall.
+    AcctIntegration(String, Option<String>, meninx_client::IntegrationAction),
+    AcctIntegrationDone(LoginKey, Result<meninx_client::IntegrationInfo, ProtoError>),
+    AcctStatusDone(LoginKey, Result<AccountState, ProtoError>),
     AcctStartRename(String, String),
     AcctRenameInput(String),
     AcctRenameCommit,
@@ -1878,17 +1889,27 @@ impl App {
         )
     }
 
-    /// Check the integration of accounts whose provider has one and that are not known yet.
-    fn integration_checks(&mut self) -> Task<Message> {
-        let todo: Vec<(String, String)> = self
-            .accounts
-            .iter()
-            .filter(|a| {
-                self.providers
+    /// Every login of the agents whose provider has `pick`: each provider's default login
+    /// (slug `None`), then its accounts.
+    fn logins(&self, pick: impl Fn(&ProviderInfo) -> bool) -> Vec<LoginKey> {
+        let mut keys = Vec::new();
+        for p in self.providers.iter().filter(|p| pick(p)) {
+            keys.push((p.id.clone(), None));
+            keys.extend(
+                self.accounts
                     .iter()
-                    .any(|p| p.id == a.provider && p.caps.integration)
-            })
-            .map(|a| (a.provider.clone(), a.slug.clone()))
+                    .filter(|a| a.provider == p.id)
+                    .map(|a| (p.id.clone(), Some(a.slug.clone()))),
+            );
+        }
+        keys
+    }
+
+    /// Check the integration of logins whose provider has one and that are not known yet.
+    fn integration_checks(&mut self) -> Task<Message> {
+        let todo: Vec<LoginKey> = self
+            .logins(|p| p.caps.integration)
+            .into_iter()
             .filter(|k| !self.settings.acct_integration.iter().any(|(x, _)| x == k))
             .collect();
         Task::batch(todo.into_iter().map(|(p, s)| {
@@ -1896,14 +1917,20 @@ impl App {
         }))
     }
 
+    /// Agents page: ask whether the logins of installed agents are logged in (not known yet;
+    /// runs each CLI on the server).
+    pub(crate) fn login_checks(&mut self) -> Task<Message> {
+        let todo: Vec<LoginKey> = self
+            .logins(|p| p.caps.login && p.detection.usable)
+            .into_iter()
+            .filter(|k| !self.settings.acct_status.iter().any(|(x, _)| x == k))
+            .collect();
+        Task::batch(todo.into_iter().map(|(p, s)| self.update_inner(Message::AcctStatus(p, s))))
+    }
+
     /// Merge the server's session list: keep terminal models and web views of known sessions.
     fn apply_lists(&mut self, lists: Lists) -> Task<Message> {
         let (providers, accounts, configs, list) = lists;
-        if self.settings.acct_provider.is_empty()
-            && let Some(p) = providers.iter().find(|p| p.caps.accounts)
-        {
-            self.settings.acct_provider = p.id.clone();
-        }
         self.providers = providers;
         self.accounts = accounts;
         self.configs = configs;
@@ -2329,7 +2356,12 @@ impl App {
                     Ok(lists) => {
                         self.lists_applied = seq;
                         let t = self.apply_lists(lists);
-                        Task::batch([t, self.integration_checks(), self.load_profile_history()])
+                        let logins = if self.ui.page == Page::Agents {
+                            self.login_checks()
+                        } else {
+                            Task::none()
+                        };
+                        Task::batch([t, self.integration_checks(), logins, self.load_profile_history()])
                     }
                     Err(e) => {
                         if e.id != "disconnected" {
@@ -2837,7 +2869,7 @@ impl App {
             Message::Page(page) => {
                 if page == self.ui.page {
                     // The profiles / repos page's button shows / hides its list (Desk).
-                    if matches!(page, Page::Configurations | Page::Repos | Page::Widgets) {
+                    if matches!(page, Page::Agents | Page::Configurations | Page::Repos | Page::Widgets) {
                         self.ui.sessions_open = !self.ui.sessions_open;
                         self.save_ui();
                     }
@@ -2874,6 +2906,11 @@ impl App {
                             Page::Repos => self.load_repos(),
                             Page::Widgets => self.load_widgets(),
                             Page::Configurations => self.load_profile_history(),
+                            // Logged in since (a login terminal)? Ask again.
+                            Page::Agents => {
+                                self.settings.acct_status.clear();
+                                self.login_checks()
+                            }
                             Page::Settings => {
                                 self.load_approvals()
                             }
@@ -3299,19 +3336,51 @@ impl App {
                 self.settings.repo_input = path;
                 self.update(Message::RepoAdd)
             }
-            Message::AcctProvider(p) => self.with_settings(|f| f.acct_provider = p),
+            Message::AgentSelect(id) => self.with_settings(|f| {
+                if f.agent_sel.as_deref() != Some(id.as_str()) {
+                    f.agent_sel = Some(id);
+                    f.acct_name.clear();
+                    f.acct_renaming = None;
+                    f.error = None;
+                }
+            }),
+            Message::AgentsRecheck => {
+                let Some(c) = self.online() else {
+                    return Task::none();
+                };
+                self.settings.agents_checking = true;
+                Task::perform(async move { c.providers(true).await }, Message::AgentsDetected)
+            }
+            Message::AgentsDetected(r) => {
+                self.settings.agents_checking = false;
+                match r {
+                    Ok(p) => {
+                        crate::script::log(&format!("agents detected: {}", p.len()));
+                        self.providers = p;
+                        // Logins are asked again: a CLI may have been installed or logged in.
+                        self.settings.acct_status.clear();
+                        self.settings.acct_integration.clear();
+                        Task::batch([self.login_checks(), self.integration_checks()])
+                    }
+                    Err(e) => self.with_settings(|f| f.error = Some(i18n::proto_error(&e))),
+                }
+            }
             Message::AcctName(v) => self.with_settings(|f| f.acct_name = v),
             Message::AcctAdd => {
                 let Some(c) = self.online() else {
                     return Task::none();
                 };
+                let Some(provider) = self.agent_shown().filter(|p| p.caps.accounts).map(|p| p.id.clone())
+                else {
+                    return Task::none();
+                };
                 let f = &mut self.settings;
-                if f.busy || f.acct_provider.is_empty() {
+                if f.busy {
                     return Task::none();
                 }
                 f.busy = true;
                 f.error = None;
-                let (provider, name) = (f.acct_provider.clone(), f.acct_name.trim().to_owned());
+                let name = f.acct_name.trim().to_owned();
                 Task::perform(
                     async move { c.create_account(&provider, &name).await },
                     Message::AcctCreated,
@@ -3327,7 +3396,7 @@ impl App {
                         if login {
                             Task::batch([
                                 refresh,
-                                self.update(Message::AcctLogin(a.provider, a.slug)),
+                                self.update(Message::AcctLogin(a.provider, Some(a.slug))),
                             ])
                         } else {
                             let _ = self.with_settings(|f| f.busy = false);
@@ -3350,7 +3419,7 @@ impl App {
                     .unwrap_or(INITIAL_GRID);
                 let _ = self.with_settings(|f| f.busy = true);
                 Task::perform(
-                    async move { c.login_account(&provider, &slug, cols, rows).await },
+                    async move { c.login_account(&provider, slug.as_deref(), cols, rows).await },
                     Message::LoginOpened,
                 )
             }
@@ -3387,9 +3456,9 @@ impl App {
                 Task::perform(
                     {
                         let (p, s) = (provider.clone(), slug.clone());
-                        async move { c.account_status(&p, &s).await }
+                        async move { c.account_status(&p, s.as_deref()).await }
                     },
-                    move |r| Message::AcctStatusDone(provider.clone(), slug.clone(), r),
+                    move |r| Message::AcctStatusDone((provider.clone(), slug.clone()), r),
                 )
             }
             Message::AcctIntegration(provider, slug, action) => {
@@ -3404,15 +3473,14 @@ impl App {
                 Task::perform(
                     {
                         let (p, s) = (provider.clone(), slug.clone());
-                        async move { c.account_integration(&p, &s, action).await }
+                        async move { c.account_integration(&p, s.as_deref(), action).await }
                     },
-                    move |r| Message::AcctIntegrationDone(provider.clone(), slug.clone(), r),
+                    move |r| Message::AcctIntegrationDone((provider.clone(), slug.clone()), r),
                 )
             }
-            Message::AcctIntegrationDone(provider, slug, r) => {
-                crate::script::log(&format!("account integration {provider}/{slug}: {r:?}"));
+            Message::AcctIntegrationDone(key, r) => {
+                crate::script::log(&format!("account integration {key:?}: {r:?}"));
                 self.with_settings(|f| {
-                    let key = (provider, slug);
                     f.acct_integration.retain(|(k, _)| k != &key);
                     match r {
                         Ok(i) => f.acct_integration.push((key, Some(i))),
@@ -3420,10 +3488,9 @@ impl App {
                     }
                 })
             }
-            Message::AcctStatusDone(provider, slug, r) => {
-                crate::script::log(&format!("account status {provider}/{slug}: {r:?}"));
+            Message::AcctStatusDone(key, r) => {
+                crate::script::log(&format!("account status {key:?}: {r:?}"));
                 self.with_settings(|f| {
-                    let key = (provider, slug);
                     f.acct_status.retain(|(k, _)| k != &key);
                     f.acct_status
                         .push((key, Some(r.unwrap_or(AccountState::Unknown))));
@@ -4570,7 +4637,7 @@ impl App {
         }
         self.selected = Some(id);
         self.modal = None;
-        // A login terminal opened from the accounts page is shown on the work page.
+        // A login terminal opened from the agents page is shown on the work page.
         self.ui.page = Page::Work;
         self.save_ui();
         self.after_select()

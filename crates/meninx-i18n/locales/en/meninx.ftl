@@ -13,7 +13,7 @@ language-name = English
 ## Navigation rail (left edge: pages and the server status)
 
 nav-work = Work
-nav-accounts = Accounts
+nav-agents = Agents
 nav-configurations = Profiles
 nav-repos = Repos
 nav-widgets = Widgets
@@ -638,7 +638,7 @@ err-def-not-found = No definition found for “{ $name }”.
 configuration-label = PROFILE
 account-label = ACCOUNT
 account-default = Default login (the CLI's own settings)
-accounts-note = An account is one login of an agent CLI with its own config folder. Adding one opens its login in a terminal.
+accounts-note = Add accounts to use several logins of this agent: each has its own CLI login and config folder. Adding one opens its login in a terminal.
 account-name-placeholder = Account name
 account-add = Add and log in
 account-check = Status
@@ -648,6 +648,30 @@ account-logged-in = logged in
 account-logged-out = not logged in
 account-status-unknown = unknown
 account-delete-tooltip = Delete the account and its login files
+agent-accounts-title = Accounts
+agent-accounts-none = No accounts yet.
+agent-accounts-count = { $count ->
+    [one] { $count } account
+   *[other] { $count } accounts
+}
+agents-hide = Hide the agent list
+agents-show = Show the agent list
+agents-none = This server knows no agent CLIs.
+agents-not-installed = Not installed
+agents-recheck = Check again
+agents-recheck-tooltip = Look for the agent CLIs again (installed, updated or logged in since)
+agent-state-ready = Ready
+agent-state-setup = Needs setup
+agent-state-old = Update needed
+agent-state-missing = Not installed
+agent-version = v{ $version }
+agent-min-version = needs { $version }+
+agent-not-found = The server can’t find this CLI on its PATH. Install it (or add it to PATH), then press Check again.
+agent-too-old = This CLI (version { $version }) is older than Meninx supports: update it to { $min } or newer, then press Check again.
+agent-default-note = The login sessions use when no account is picked: the CLI’s own config folder. Log in once and install the Meninx integration before the first session.
+agent-step-cli = CLI installed
+agent-step-login = Login
+integration-not-needed = Meninx integration: not needed
 configurations-note = Skills, MCP servers and instructions, added to any agent and account.
 configuration-name-placeholder = Profile name
 configuration-name-label = Name
@@ -832,7 +856,7 @@ integration-outdated = Meninx integration: outdated
 integration-install = Install
 integration-update = Update
 integration-uninstall = Remove
-integration-tooltip = Adds only what Meninx needs to this account’s CLI settings (your own settings stay). Depending on the CLI: Meninx’s hooks (so Meninx sees what the agent does and can refuse edits in shared folders), or Meninx’s folders (session folders, registered repositories) as trusted folders, so sessions start without folder trust questions. If the CLI needs its sandbox set up to write, that is done once too (Windows: an administrator prompt).
+integration-tooltip = Adds only what Meninx needs to this login’s CLI settings (your own settings stay). Depending on the CLI: Meninx’s hooks (so Meninx sees what the agent does and can refuse edits in shared folders), or Meninx’s folders (session folders, registered repositories) as trusted folders, so sessions start without folder trust questions. If the CLI needs its sandbox set up to write, that is done once too (Windows: an administrator prompt).
 integration-approve = Approve Meninx’s hooks once in the { $provider } CLI with { $command }.
 update-button = Build Meninx and restart
 update-ready = New build ready · click to restart

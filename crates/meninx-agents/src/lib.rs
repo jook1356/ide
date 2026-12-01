@@ -284,7 +284,8 @@ pub trait AgentProvider: Send + Sync {
         None
     }
     /// Logged in? Asks the CLI (blocking, local only); default [`AccountStatus::Unknown`].
-    fn account_status(&self, _acct: &AccountDir, _env: &HostEnv) -> AccountStatus {
+    /// `acct` `None`: the CLI's default login (its own config home, no account env).
+    fn account_status(&self, _acct: Option<&AccountDir>, _env: &HostEnv) -> AccountStatus {
         AccountStatus::Unknown
     }
     /// What the login has used: subscription windows or recent tokens (blocking: may read
@@ -478,20 +479,21 @@ pub trait AgentProvider: Send + Sync {
     fn integration_follows_folders(&self) -> bool {
         false
     }
-    /// The account's integration with `hooks` ([`integration`]). Default: not needed.
-    fn integration_status(&self, _acct: &AccountDir, _hooks: &HookTargets) -> IntegrationStatus {
+    /// The account's integration with `hooks` ([`integration`]); `acct` `None`: the CLI's
+    /// default config home (sessions without an account). Default: not needed.
+    fn integration_status(&self, _acct: Option<&AccountDir>, _hooks: &HookTargets) -> IntegrationStatus {
         IntegrationStatus::NotNeeded
     }
     /// Install (or update) the account's integration: only Meninx's entries are written.
     fn integration_install(
         &self,
-        _acct: &AccountDir,
+        _acct: Option<&AccountDir>,
         _hooks: &HookTargets,
     ) -> Result<IntegrationReport> {
         Ok(IntegrationReport::default())
     }
     /// Remove Meninx's entries from the account.
-    fn integration_uninstall(&self, _acct: &AccountDir) -> Result<()> {
+    fn integration_uninstall(&self, _acct: Option<&AccountDir>) -> Result<()> {
         Ok(())
     }
     /// The CLI's hook output for a decision. Default: print nothing, exit 0 (no opinion).
@@ -940,10 +942,11 @@ fn runs_through_cmd(spec: &LaunchSpec) -> bool {
     cfg!(windows) && spec.args.len() >= 3 && spec.args[..3] == ["/d", "/s", "/c"]
 }
 
-/// The spec of an account's login command (in `cwd`), or [`meninx_core::Error::ProviderNoLogin`].
+/// The spec of an account's login command (in `cwd`; `acct` `None`: the CLI's default login),
+/// or [`meninx_core::Error::ProviderNoLogin`].
 pub fn login_spec(
     provider: &dyn AgentProvider,
-    acct: &AccountDir,
+    acct: Option<&AccountDir>,
     cwd: &Path,
     env: &HostEnv,
 ) -> Result<LaunchSpec> {
@@ -951,7 +954,8 @@ pub fn login_spec(
         .login_args()
         .filter(|_| provider.capabilities().accounts)
         .ok_or_else(|| meninx_core::Error::ProviderNoLogin(provider.id().to_owned()))?;
-    let mut env_vars = provider.account_env(acct);
+    // No account: the CLI's default login, in its own config home (no account env).
+    let mut env_vars = acct.map(|a| provider.account_env(a)).unwrap_or_default();
     env_vars.push(("TERM".into(), "xterm-256color".into()));
     env_vars.push(("COLORTERM".into(), "truecolor".into()));
     let program = provider.program_path(env)?;

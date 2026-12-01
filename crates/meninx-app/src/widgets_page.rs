@@ -353,7 +353,7 @@ fn open_dot<'a>(open: bool) -> El<'a> {
 
 impl App {
     /// A page's content column, centred and scrollable like the repos page.
-    fn page_frame<'a>(&self, c: Column<El<'a>>) -> El<'a> {
+    pub(crate) fn page_frame<'a>(&self, c: Column<El<'a>>) -> El<'a> {
         let avail = self.window_size.width - self.left_w();
         let width = (avail - 64.0).clamp(320.0, 896.0);
         container(scrollable(container(c.width(width)).center_x(Fill).padding([32, 0])))

@@ -422,16 +422,16 @@ impl Client {
         )
     }
 
-    /// `account.status` (runs the CLI on the server; slow).
+    /// `account.status` (runs the CLI on the server; slow). `slug` `None`: the default login.
     pub async fn account_status(
         &self,
         provider: &str,
-        slug: &str,
+        slug: Option<&str>,
     ) -> Result<AccountState, ProtoError> {
         expect(
             self.call(Request::AccountStatus {
                 provider: provider.into(),
-                slug: slug.into(),
+                slug: slug.map(String::from),
             })
             .await,
             |r| match r {
@@ -441,18 +441,19 @@ impl Client {
         )
     }
 
-    /// `account.login`: a started login session (terminal) for the account.
+    /// `account.login`: a started login session (terminal) for the account (`None`: the
+    /// provider's default login).
     pub async fn login_account(
         &self,
         provider: &str,
-        slug: &str,
+        slug: Option<&str>,
         cols: u16,
         rows: u16,
     ) -> Result<SessionInfo, ProtoError> {
         expect(
             self.call(Request::AccountLogin {
                 provider: provider.into(),
-                slug: slug.into(),
+                slug: slug.map(String::from),
                 cols,
                 rows,
             })
@@ -1194,17 +1195,18 @@ impl Client {
         }
     }
 
-    /// `account.integration`: the account's integration state, install or uninstall.
+    /// `account.integration`: the account's integration state, install or uninstall (`None`:
+    /// the provider's default config home).
     pub async fn account_integration(
         &self,
         provider: &str,
-        slug: &str,
+        slug: Option<&str>,
         action: meninx_proto::IntegrationAction,
     ) -> Result<meninx_proto::IntegrationInfo, ProtoError> {
         match self
             .call(Request::AccountIntegration {
                 provider: provider.into(),
-                slug: slug.into(),
+                slug: slug.map(String::from),
                 action,
             })
             .await?

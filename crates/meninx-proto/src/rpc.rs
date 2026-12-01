@@ -593,10 +593,12 @@ pub enum Request {
         slug: String,
         remove_files: bool,
     },
-    /// Ask the CLI whether the account is logged in (slow: runs the CLI).
+    /// Ask the CLI whether the account is logged in (slow: runs the CLI). `slug` `None` = the
+    /// provider's default login (its own config home; sessions without an account).
     AccountStatus {
         provider: String,
-        slug: String,
+        #[serde(default)]
+        slug: Option<String>,
     },
     /// What an account has used (`docs/usage.md`); `slug` `None` = the provider's default
     /// login (sessions without an account). The server keeps the last answer per account and
@@ -607,10 +609,12 @@ pub enum Request {
         refresh: bool,
     },
     /// Start the provider's login command for the account in a new login session (a
-    /// terminal without repository; delete it when done). Returns the session.
+    /// terminal without repository; delete it when done). Returns the session. `slug` `None` =
+    /// the provider's default login.
     AccountLogin {
         provider: String,
-        slug: String,
+        #[serde(default)]
+        slug: Option<String>,
         cols: u16,
         rows: u16,
     },
@@ -861,10 +865,11 @@ pub enum Request {
         id: String,
     },
     /// An account's integration (`Integration`): its state, install or uninstall (only the
-    /// user asks for it: the accounts page).
+    /// user asks for it: the agents page). `slug` `None` = the provider's default config home.
     AccountIntegration {
         provider: String,
-        slug: String,
+        #[serde(default)]
+        slug: Option<String>,
         action: crate::IntegrationAction,
     },
     /// Agent bridge connections only: the tools of the bridge (`AgentTools`).

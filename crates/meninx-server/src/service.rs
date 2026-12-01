@@ -55,6 +55,8 @@ const INPUT_SETTLE: Duration = Duration::from_millis(1500);
 pub const GH_ENV: &str = "MENINX_GH";
 const DEFAULT_COLS: u16 = 120;
 const DEFAULT_ROWS: u16 = 30;
+/// The provider's default login (no account) in audit lines.
+const DEFAULT_LOGIN: &str = "(default)";
 
 /// Server setup.
 pub struct ServerConfig {
@@ -2263,31 +2265,26 @@ impl UserCtx {
                 use meninx_agents::IntegrationStatus as S;
                 use meninx_proto::{IntegrationAction as A, IntegrationInfo, IntegrationState as I};
                 let p = self.provider(&provider)?;
-                let acct = self
-                    .accounts
-                    .lock()
-                    .unwrap()
-                    .require(&provider, &slug)
-                    .map_err(core)?
-                    .clone();
+                let acct = self.account_or_default(&provider, slug.as_deref())?;
                 let targets = self.integration_targets();
                 if action != A::Status && p.integration_hooks() && targets.program.is_none() {
                     return Err(ProtoError::new("bad-request")
                         .arg("detail", "the integration needs the Meninx daemon"));
                 }
+                let what = format!("{provider}/{}", slug.as_deref().unwrap_or(DEFAULT_LOGIN));
                 let mut approve_with = None;
                 match action {
                     A::Status => {}
                     A::Install => {
-                        approve_with = p.integration_install(&acct, &targets).map_err(core)?.approve_with;
-                        self.audit("account.integration_install", &format!("{provider}/{slug}"));
+                        approve_with = p.integration_install(acct.as_ref(), &targets).map_err(core)?.approve_with;
+                        self.audit("account.integration_install", &what);
                     }
                     A::Uninstall => {
-                        p.integration_uninstall(&acct).map_err(core)?;
-                        self.audit("account.integration_uninstall", &format!("{provider}/{slug}"));
+                        p.integration_uninstall(acct.as_ref()).map_err(core)?;
+                        self.audit("account.integration_uninstall", &what);
                     }
                 }
-                let state = match p.integration_status(&acct, &targets) {
+                let state = match p.integration_status(acct.as_ref(), &targets) {
                     S::NotNeeded => I::NotNeeded,
                     S::Missing => I::Missing,
                     S::Installed => I::Installed,
@@ -2301,14 +2298,8 @@ impl UserCtx {
             }
             Request::AccountStatus { provider, slug } => {
                 let p = self.provider(&provider)?;
-                let acct = self
-                    .accounts
-                    .lock()
-                    .unwrap()
-                    .require(&provider, &slug)
-                    .map_err(core)?
-                    .clone();
-                let st = match p.account_status(&acct, &self.launch_env) {
+                let acct = self.account_or_default(&provider, slug.as_deref())?;
+                let st = match p.account_status(acct.as_ref(), &self.launch_env) {
                     meninx_agents::AccountStatus::LoggedIn => AccountState::LoggedIn,
                     meninx_agents::AccountStatus::LoggedOut => AccountState::LoggedOut,
                     meninx_agents::AccountStatus::Unknown => AccountState::Unknown,
@@ -2324,7 +2315,7 @@ impl UserCtx {
                 cols,
                 rows,
             } => self
-                .account_login(&provider, &slug, cols, rows)
+                .account_login(&provider, slug.as_deref(), cols, rows)
                 .map(Response::Session),
             Request::ConfigurationList => {
                 let store = self.configs.lock().unwrap();
@@ -2512,17 +2503,7 @@ impl UserCtx {
         const FRESH: Duration = Duration::from_secs(60);
         const MIN_REFRESH: Duration = Duration::from_secs(5);
         let p = self.provider(provider)?;
-        let acct = match &slug {
-            Some(s) => Some(
-                self.accounts
-                    .lock()
-                    .unwrap()
-                    .require(provider, s)
-                    .map_err(|e| core_error(&e))?
-                    .clone(),
-            ),
-            None => None,
-        };
+        let acct = self.account_or_default(provider, slug.as_deref())?;
         let key = (provider.to_owned(), slug);
         if let Some((at, u)) = self.usage.lock().unwrap().get(&key) {
             let age = at.elapsed();
@@ -2535,26 +2516,43 @@ impl UserCtx {
         Ok(u)
     }
 
+    /// Account `slug` of `provider`, or `None` for `slug` `None`: the provider's default login
+    /// (the CLI's own config home, as sessions without an account use it).
+    fn account_or_default(
+        &self,
+        provider: &str,
+        slug: Option<&str>,
+    ) -> Result<Option<meninx_core::Account>, ProtoError> {
+        let Some(slug) = slug else {
+            return Ok(None);
+        };
+        self.accounts
+            .lock()
+            .unwrap()
+            .require(provider, slug)
+            .map(|a| Some(a.clone()))
+            .map_err(|e| core_error(&e))
+    }
+
+    /// A login session running the provider's login command for account `slug` (`None`: the
+    /// CLI's default login).
     fn account_login(
         &self,
         provider: &str,
-        slug: &str,
+        slug: Option<&str>,
         cols: u16,
         rows: u16,
     ) -> Result<SessionInfo, ProtoError> {
         let core = |e: meninx_core::Error| core_error(&e);
         let p = self.provider(provider)?;
-        let acct = self
-            .accounts
-            .lock()
-            .unwrap()
-            .require(provider, slug)
-            .map_err(core)?
-            .clone();
+        let acct = self.account_or_default(provider, slug)?;
         // Fail before creating anything if there is no login command / program.
         let probe_cwd = self.paths.root().to_path_buf();
-        meninx_agents::login_spec(p, &acct, &probe_cwd, &self.launch_env).map_err(core)?;
-        let title = format!("{} · {}", p.display_name(), acct.name);
+        meninx_agents::login_spec(p, acct.as_ref(), &probe_cwd, &self.launch_env).map_err(core)?;
+        let title = match &acct {
+            Some(a) => format!("{} · {}", p.display_name(), a.name),
+            None => p.display_name().to_owned(),
+        };
         let session =
             meninx_core::create_login_session(&self.paths, provider, slug, &title).map_err(core)?;
         self.sessions
@@ -2569,7 +2567,7 @@ impl UserCtx {
         );
         self.audit(
             "account.login",
-            &format!("{provider}/{slug} {}", session.id),
+            &format!("{provider}/{} {}", slug.unwrap_or(DEFAULT_LOGIN), session.id),
         );
         self.notify(Notify::SessionsChanged);
         self.start(&session)?;
@@ -3445,9 +3443,8 @@ impl UserCtx {
             None => None,
         };
         if s.kind == SessionKind::Login {
-            let acct = account
-                .ok_or_else(|| core(meninx_core::Error::ProviderNoLogin(s.provider.clone())))?;
-            return meninx_agents::login_spec(p, &acct, &s.root, &self.launch_env)
+            // No account: the CLI's default login.
+            return meninx_agents::login_spec(p, account.as_ref(), &s.root, &self.launch_env)
                 .map(|spec| meninx_agents::Assembled {
                     spec,
                     notes: Vec::new(),

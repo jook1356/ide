@@ -71,11 +71,13 @@ pub enum Icon {
     Star,
     /// `star.svg` filled in when loaded (Tabler's own filled star has another shape).
     StarFilled,
+    // Agents page (agents_page.rs).
+    Robot,
     // Running work (notice_view.rs), turned by [`spinner`].
     Loader,
 }
 
-const SOURCES: [&str; 49] = [
+const SOURCES: [&str; 50] = [
     include_str!("../assets/icons/messages.svg"),
     include_str!("../assets/icons/key.svg"),
     include_str!("../assets/icons/stack-2.svg"),
@@ -124,6 +126,7 @@ const SOURCES: [&str; 49] = [
     include_str!("../assets/icons/shield.svg"),
     include_str!("../assets/icons/star.svg"),
     include_str!("../assets/icons/star.svg"),
+    include_str!("../assets/icons/robot.svg"),
     include_str!("../assets/icons/loader-2.svg"),
 ];
 

@@ -23,7 +23,8 @@ fn folder_key(p: &Path) -> String {
 
 impl UserCtx {
     /// Whether `s`'s writes go unguarded because its provider's hooks need an account
-    /// integration that is not in place (missing or outdated, or no account to hold it).
+    /// integration that is not in place (missing or outdated; without an account, that of the
+    /// CLI's default config home).
     /// Providers that inject their hooks per session, or have none, are not reported here.
     pub(crate) fn unguarded(&self, s: &Session) -> bool {
         use meninx_agents::IntegrationStatus as S;
@@ -46,13 +47,15 @@ impl UserCtx {
             // No bridge: no hooks for any provider.
             return false;
         }
-        let Some(slug) = &s.account else {
-            return true;
+        // No account: the integration of the CLI's default config home.
+        let acct = match &s.account {
+            Some(slug) => match self.accounts.lock().unwrap().get(&s.provider, slug).cloned() {
+                Some(a) => Some(a),
+                None => return false,
+            },
+            None => None,
         };
-        let Some(acct) = self.accounts.lock().unwrap().get(&s.provider, slug).cloned() else {
-            return false;
-        };
-        matches!(p.integration_status(&acct, &targets), S::Missing | S::Outdated)
+        matches!(p.integration_status(acct.as_ref(), &targets), S::Missing | S::Outdated)
     }
 
     /// Where `s` writes without asking.

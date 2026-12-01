@@ -322,7 +322,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
     }
     // A login session for an account of a provider without a login command cannot exist;
     // for a missing account the error names it.
-    let e = c.login_account("claude", "nope", 80, 24).await.unwrap_err();
+    let e = c.login_account("claude", Some("nope"), 80, 24).await.unwrap_err();
     assert_eq!(
         (e.id.as_str(), e.get("provider")),
         ("account-not-found", Some("claude"))
