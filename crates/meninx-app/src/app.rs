@@ -1373,12 +1373,17 @@ impl App {
         }
         meninx_i18n::apply(ui.language);
         meninx_views::theme::set_code_font(&ui.fonts.code);
+        let (fonts, mono_fonts) = installed_font_families();
+        // A proportional terminal font saved before the picker offered only monospaced ones
+        // falls back to the default.
+        if !mono_fonts.contains(&ui.fonts.terminal) {
+            ui.fonts.terminal.clear();
+        }
         let mut term_config = TermConfig::default();
         if !ui.fonts.terminal.is_empty() {
             term_config.font_family = ui.fonts.terminal.clone();
         }
-        let fonts = installed_font_families();
-        let font_pickers = [(); 3].map(|_| iced::widget::combo_box::State::new(fonts.clone()));
+        let font_pickers = [fonts.clone(), fonts, mono_fonts].map(iced::widget::combo_box::State::new);
         let boot_ui_font = ui.fonts.ui.clone();
         let settings = SettingsForm::default();
         let conn = match &target.transport {
@@ -4975,27 +4980,71 @@ pub fn same_path(a: &str, b: &str) -> bool {
     norm(a) == norm(b)
 }
 
-/// Font families installed on this machine (first, usually English, name of each face),
-/// sorted and deduplicated: the Settings font pickers' choices.
-fn installed_font_families() -> Vec<String> {
+use iced::advanced::graphics::text::cosmic_text;
+
+/// Font families installed on this machine (first, usually English, name of each face), sorted
+/// and deduplicated: the Settings font pickers' choices. The second list holds only the monospaced
+/// ones ([`face_is_monospaced`]): the terminal draws on a fixed cell grid, so it offers only those.
+fn installed_font_families() -> (Vec<String>, Vec<String>) {
     let mut fs = iced::advanced::graphics::text::font_system()
         .write()
         .unwrap_or_else(|e| e.into_inner());
-    let mut names: Vec<String> = fs
-        .raw()
-        .db()
-        .faces()
-        .filter_map(|f| f.families.first().map(|(n, _)| n.clone()))
-        .filter(|n| !n.is_empty() && !n.starts_with('.') && n != "Iced-Icons")
-        .collect();
-    names.sort_by_key(|n| n.to_lowercase());
-    names.dedup();
-    names
+    let db = fs.raw().db();
+    let mut all = Vec::new();
+    let mut mono = Vec::new();
+    for f in db.faces() {
+        let Some((name, _)) = f.families.first() else { continue };
+        if name.is_empty() || name.starts_with('.') || name == "Iced-Icons" {
+            continue;
+        }
+        all.push(name.clone());
+        if face_is_monospaced(db, f) {
+            mono.push(name.clone());
+        }
+    }
+    for names in [&mut all, &mut mono] {
+        names.sort_by_key(|n| n.to_lowercase());
+        names.dedup();
+    }
+    (all, mono)
+}
+
+/// A face whose `post` table says fixed pitch, or whose `i`, `M`, `W`, `.` and `0` have the same
+/// advance: Korean coding fonts (double-width Hangul) often leave the flag off.
+fn face_is_monospaced(db: &cosmic_text::fontdb::Database, face: &cosmic_text::fontdb::FaceInfo) -> bool {
+    use skrifa::MetadataProvider;
+    if face.monospaced {
+        return true;
+    }
+    db.with_face_data(face.id, |data, index| {
+        let font = skrifa::FontRef::from_index(data, index).ok()?;
+        let charmap = font.charmap();
+        let metrics = font.glyph_metrics(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::default());
+        let mut advances = ['i', 'M', 'W', '.', '0'].into_iter().map(|c| charmap.map(c).and_then(|g| metrics.advance_width(g)));
+        let first = advances.next()??;
+        advances.try_fold(true, |same, a| Some(same && (a? - first).abs() < 0.5))
+    })
+    .flatten()
+    .unwrap_or(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{PickRootForm, crumbs, is_fs_root, same_path};
+
+    /// The terminal font picker lists Windows' monospaced fonts and leaves out proportional ones.
+    #[cfg(windows)]
+    #[test]
+    fn terminal_fonts_are_monospaced() {
+        let (all, mono) = super::installed_font_families();
+        for f in ["Consolas", "Courier New", "Cascadia Mono"] {
+            assert!(!all.contains(&f.to_owned()) || mono.contains(&f.to_owned()), "{f} missing");
+        }
+        for f in ["Arial", "Segoe UI", "Malgun Gothic", "Times New Roman"] {
+            assert!(!mono.contains(&f.to_owned()), "{f} listed");
+        }
+        assert!(mono.len() < all.len());
+    }
     use meninx_client::{BrowseEntry, BrowseListing};
 
     fn c(path: &str) -> Vec<(&'static str, &'static str)> {
