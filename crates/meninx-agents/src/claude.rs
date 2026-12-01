@@ -283,16 +283,24 @@ pub(crate) fn background_running(jsonl: &str) -> Vec<String> {
             _ => None,
         };
         if let Some(note) = note.filter(|n| n.trim_start().starts_with("<task-notification>")) {
-            let tag = |t: &str| {
-                let open = format!("<{t}>");
-                let at = note.find(&open)? + open.len();
-                let len = note[at..].find(&format!("</{t}>"))?;
-                Some(note[at..at + len].trim().to_owned())
+            // Every `<t>…</t>` of the note: one notification can end several tasks (the
+            // CLI's restart marks the tasks its previous process left as stopped in one note).
+            let tags = |t: &str| {
+                let (open, close) = (format!("<{t}>"), format!("</{t}>"));
+                let mut out = Vec::new();
+                let mut rest = note.as_str();
+                while let Some(at) = rest.find(&open) {
+                    rest = &rest[at + open.len()..];
+                    let Some(len) = rest.find(&close) else { break };
+                    out.push(rest[..len].trim().to_owned());
+                    rest = &rest[len + close.len()..];
+                }
+                out
             };
-            if let Some(id) = tag("task-id")
-                && !matches!(tag("status").as_deref(), Some("running" | "pending"))
-            {
-                running.retain(|r| *r != id);
+            let status = tags("status").into_iter().next();
+            if !matches!(status.as_deref(), Some("running" | "pending")) {
+                let ids = tags("task-id");
+                running.retain(|r| !ids.contains(r));
             }
             continue;
         }

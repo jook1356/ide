@@ -1419,6 +1419,13 @@ fn claude_background_tasks() {
         enqueue("a1", "running"),
     );
     assert_eq!(run(&older), ["b1", "a1"]);
+    // A restarted CLI ends the tasks its previous process left in one notification.
+    let orphans = format!(
+        "{lines}\n{}",
+        serde_json::json!({"type": "queue-operation", "operation": "enqueue", "content":
+            "<task-notification>\n<task-id>b1</task-id>\n<task-id>a1</task-id>\n<task-id>__orphan_summary__:shell</task-id>\n<status>stopped</status>\n<summary>2 background shell command tasks didn't finish before the previous session ended.</summary>\n</task-notification>"}),
+    );
+    assert_eq!(run(&orphans), ["b2"]);
 
     // The Stop hook reads the transcript it is given; without one it says nothing about tasks.
     let t = TempDir::new("bgtasks");
