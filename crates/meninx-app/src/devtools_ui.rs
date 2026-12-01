@@ -215,13 +215,13 @@ impl App {
             if self.devtools_windows.iter().any(|(_, b)| *b == id) {
                 continue;
             }
-            let (win, open) = window::open(window::Settings {
+            let (win, open) = window::open(crate::frame::with_icon(window::Settings {
                 size: WINDOW_SIZE,
                 min_size: Some(WINDOW_MIN),
                 // Its close button closes the DevTools (handled by the app).
                 exit_on_close_request: false,
                 ..window::Settings::default()
-            });
+            }));
             self.devtools_windows.push((win, id));
             tasks.push(open.discard());
         }
