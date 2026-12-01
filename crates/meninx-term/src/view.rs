@@ -11,6 +11,10 @@
 //! draws a layer's quads below its text). Box-drawing/block chars are pixel-snapped quads.
 //! IME: `Shell::request_input_method` with the cursor cell rect on every redraw while focused;
 //! the preedit is drawn on-the-spot at the cursor in a top layer; keys are ignored while composing.
+//! Fit: the grid has the session's size (the server's, from the stream's size markers), which can
+//! be larger than this widget when another client set it. It is then drawn scaled down to fit
+//! ([`Fit`], not below [`MIN_FIT`]; below that the bottom rows stay in view), and pointer
+//! positions are mapped back to cells.
 use std::time::Instant;
 
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -29,7 +33,7 @@ use iced::advanced::text::{self, Paragraph as _, Renderer as _};
 use iced::advanced::widget::{self, Id, Tree, Widget, operation, tree};
 use iced::advanced::{Renderer as _, Shell};
 use iced::keyboard::{self, Key, key::Named};
-use iced::{Background, Color, Event, Font, Length, Pixels, Point, Rectangle, Size, Theme, alignment, mouse, window};
+use iced::{Background, Color, Event, Font, Length, Pixels, Point, Rectangle, Size, Theme, Transformation, alignment, mouse, window};
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::{Palette, TermConfig};
@@ -61,6 +65,64 @@ struct Metrics {
     ch: f32,
 }
 
+/// Smallest scale a grid larger than the widget is drawn at (text stays readable); a grid that
+/// needs less is drawn at this scale with its bottom rows in view and the rest cut off.
+const MIN_FIT: f32 = 0.7;
+
+/// How the grid is placed in the widget: scaled by `scale` (at most 1) from the widget's top-left
+/// corner and moved up by `lift` logical pixels (when even [`MIN_FIT`] leaves it taller than the
+/// widget: the agent's input and status lines are at the bottom).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Fit {
+    scale: f32,
+    lift: f32,
+}
+
+impl Fit {
+    const NONE: Fit = Fit { scale: 1.0, lift: 0.0 };
+
+    fn is_none(&self) -> bool {
+        *self == Fit::NONE
+    }
+
+    /// Screen point -> grid space (where the cell maths of an unscaled grid applies).
+    fn unmap(&self, origin: Point, p: Point) -> Point {
+        Point::new(
+            origin.x + (p.x - origin.x) / self.scale,
+            origin.y + (p.y - origin.y + self.lift) / self.scale,
+        )
+    }
+
+    /// Grid space -> screen.
+    fn map(&self, origin: Point, r: Rectangle) -> Rectangle {
+        Rectangle::new(
+            Point::new(
+                origin.x + (r.x - origin.x) * self.scale,
+                origin.y + (r.y - origin.y) * self.scale - self.lift,
+            ),
+            Size::new(r.width * self.scale, r.height * self.scale),
+        )
+    }
+
+    /// The grid space of a widget at `bounds`: as large as the scaled-down grid needs.
+    fn grid_bounds(&self, bounds: Rectangle) -> Rectangle {
+        if self.is_none() {
+            return bounds;
+        }
+        Rectangle::new(
+            Point::new(bounds.x, bounds.y),
+            Size::new(bounds.width / self.scale, (bounds.height + self.lift) / self.scale),
+        )
+    }
+
+    /// The draw transformation (grid space -> screen).
+    fn transformation(&self, origin: Point) -> Transformation {
+        Transformation::translate(origin.x, origin.y - self.lift)
+            * Transformation::scale(self.scale)
+            * Transformation::translate(-origin.x, -origin.y)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct MetricsKey {
     family: String,
@@ -87,6 +149,8 @@ struct State {
     mods: keyboard::Modifiers,
     report_button: Option<report::Button>,
     report_cell: Option<(usize, usize)>,
+    /// The grid's placement at the last event ([`Fit`]).
+    fit: Fit,
 }
 
 impl State {
@@ -106,6 +170,7 @@ impl State {
             mods: keyboard::Modifiers::empty(),
             report_button: None,
             report_cell: None,
+            fit: Fit::NONE,
         }
     }
     fn m(&self) -> Option<Metrics> {
@@ -238,6 +303,20 @@ impl<'a, Message> TerminalView<'a, Message> {
         });
         let b = p.min_bounds();
         Metrics { cw: b.width / 40.0, ch: key.line_height.max(b.height.round()) }
+    }
+
+    /// How the model's grid fits `bounds` ([`Fit`]).
+    fn fit(&self, m: Metrics, bounds: Rectangle) -> Fit {
+        let pad = self.config.padding;
+        let g = self.model.grid_size();
+        let (gw, gh) = (g.cols as f32 * m.cw, g.rows as f32 * m.ch);
+        let (aw, ah) = ((bounds.width - 2.0 * pad).max(1.0), (bounds.height - 2.0 * pad).max(1.0));
+        let scale = (aw / gw).min(ah / gh).min(1.0);
+        if scale >= 1.0 {
+            return Fit::NONE;
+        }
+        let scale = scale.max(MIN_FIT);
+        Fit { scale, lift: (gh * scale - ah).max(0.0) }
     }
 
     /// The viewport cell under `p` (0-based column, row).
@@ -407,7 +486,7 @@ impl<'a, Message> TerminalView<'a, Message> {
             Event::Window(window::Event::RedrawRequested(_)) => {
                 if state.focused {
                     let w = UnicodeWidthStr::width(state.preedit.as_str());
-                    let rect = self.cursor_rect(m, bounds, w);
+                    let rect = state.fit.map(Point::new(bounds.x, bounds.y), self.cursor_rect(m, bounds, w));
                     if state.last_ime != Some(rect) {
                         state.last_ime = Some(rect);
                         self.model.diagnostics().ime_rects.push(rect);
@@ -708,6 +787,35 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalView<'_, Message> {
             state.reported = state.grid;
             shell.publish(f(cols, rows));
         }
+        // A scaled grid: the cell maths runs in grid space (pointer positions mapped back, the
+        // bounds as large as the grid).
+        state.fit = state.m().map_or(Fit::NONE, |m| self.fit(m, bounds));
+        let fit = state.fit;
+        let origin = Point::new(bounds.x, bounds.y);
+        let grid_bounds = fit.grid_bounds(bounds);
+        let fitted = |ev: &Event, cur: mouse::Cursor| -> (Event, mouse::Cursor) {
+            if fit.is_none() {
+                return (ev.clone(), cur);
+            }
+            let ev = match ev {
+                Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                    Event::Mouse(mouse::Event::CursorMoved { position: fit.unmap(origin, *position) })
+                }
+                e => e.clone(),
+            };
+            let cur = match cur {
+                // A press or wheel outside the widget is not one on the (larger) grid.
+                mouse::Cursor::Available(p)
+                    if !bounds.contains(p)
+                        && matches!(ev, Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. })) =>
+                {
+                    mouse::Cursor::Unavailable
+                }
+                mouse::Cursor::Available(p) => mouse::Cursor::Available(fit.unmap(origin, p)),
+                c => c,
+            };
+            (ev, cur)
+        };
         let injected: Vec<_> = self.model.0.inject.lock().unwrap().drain(..).collect();
         for inj in injected {
             let (ev, cur) = match inj.pos {
@@ -721,9 +829,11 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalView<'_, Message> {
                 }
                 None => (inj.event, cursor),
             };
-            self.handle(state, &ev, bounds, cur, shell);
+            let (ev, cur) = fitted(&ev, cur);
+            self.handle(state, &ev, grid_bounds, cur, shell);
         }
-        self.handle(state, event, bounds, cursor, shell);
+        let (ev, cur) = fitted(event, cursor);
+        self.handle(state, &ev, grid_bounds, cur, shell);
     }
 
     fn mouse_interaction(&self, _t: &Tree, layout: Layout, cursor: mouse::Cursor, _v: &Rectangle, _r: &Renderer) -> mouse::Interaction {
@@ -740,12 +850,31 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalView<'_, Message> {
         _cursor: mouse::Cursor,
         _viewport: &Rectangle,
     ) {
-        let t0 = Instant::now();
         let state = tree.state.downcast_ref::<State>();
         let Some(m) = state.m() else { return };
+        let bounds = layout.bounds();
+        let fit = self.fit(m, bounds);
+        if fit.is_none() {
+            self.draw_grid(state, renderer, bounds, m);
+            return;
+        }
+        // Scaled: the widget's background, then the grid in grid space, clipped to the widget.
+        renderer.fill_quad(Quad { bounds, ..Quad::default() }, Background::Color(self.config.palette.background));
+        let origin = Point::new(bounds.x, bounds.y);
+        renderer.with_layer(bounds, |renderer| {
+            renderer.with_transformation(fit.transformation(origin), |renderer| {
+                self.draw_grid(state, renderer, fit.grid_bounds(bounds), m);
+            });
+        });
+    }
+}
+
+impl<Message> TerminalView<'_, Message> {
+    /// The grid (background, cells, cursor, preedit) drawn into `bounds`.
+    fn draw_grid(&self, state: &State, renderer: &mut Renderer, bounds: Rectangle, m: Metrics) {
+        let t0 = Instant::now();
         let cfg = self.config;
         let pal = &cfg.palette;
-        let bounds = layout.bounds();
         let clip = bounds;
         let scale = renderer.scale().map(|s| s.total()).unwrap_or(1.0);
         let hint = state.metrics.as_ref().and_then(|(k, _)| k.hint);
@@ -994,6 +1123,28 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalView<'_, Message> {
         }
         if diag.measure {
             diag.frames.push((t0, t0.elapsed().as_secs_f32() * 1000.0));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A point on screen maps to the grid point drawn there, and back.
+    #[test]
+    fn fit_maps_both_ways() {
+        let origin = Point::new(100.0, 50.0);
+        for fit in [Fit::NONE, Fit { scale: 0.8, lift: 0.0 }, Fit { scale: 0.7, lift: 40.0 }] {
+            let grid = Point::new(300.0, 420.0);
+            let screen = fit.map(origin, Rectangle::new(grid, Size::new(0.0, 0.0)));
+            let back = fit.unmap(origin, Point::new(screen.x, screen.y));
+            assert!((back.x - grid.x).abs() < 1e-3 && (back.y - grid.y).abs() < 1e-3, "{fit:?}");
+            // The widget's bottom-right corner is the grid space's.
+            let b = Rectangle::new(origin, Size::new(400.0, 300.0));
+            let g = fit.grid_bounds(b);
+            let corner = fit.unmap(origin, Point::new(b.x + b.width, b.y + b.height));
+            assert!((corner.x - (g.x + g.width)).abs() < 1e-3 && (corner.y - (g.y + g.height)).abs() < 1e-3);
         }
     }
 }
