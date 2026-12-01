@@ -16,8 +16,6 @@ use crate::view::{icon_button, tip};
 
 type El<'a> = Element<'a, Message>;
 
-/// A browser tab's icon while it has no favicon.
-pub(crate) const GLOBE: &str = "◍";
 
 /// Google search for what is not an address (Desk's `SEARCH_URL`).
 const SEARCH_URL: &str = "https://www.google.com/search?q=";
@@ -70,7 +68,7 @@ impl Browser {
     pub fn icon<'a>(&self, size: f32) -> El<'a> {
         match &self.favicon {
             Some(h) => image(h.clone()).width(size).height(size).boxed(),
-            None => text(GLOBE).size(size).color(style::DIM).boxed(),
+            None => globe(size),
         }
     }
 
@@ -549,20 +547,25 @@ impl App {
         // The address field holds, on its left, the route badge of a remote server's tab
         // (`remote_browser.rs`) and the page's icon (like a browser's site button): drawn over
         // the field's left padding, so the field keeps its focus border.
+        // Every icon sits in an ICON_BOX square, ADDRESS_INSET from the field's top, bottom and
+        // left edges alike (the field is ADDRESS_H tall: fixed line height + padding).
         let badge = self.route_badge(b);
-        let left = if badge.is_some() { ADDRESS_ICONS_W + ROUTE_BADGE_W } else { ADDRESS_ICONS_W };
+        let boxes = 1.0 + f32::from(u8::from(badge.is_some()));
+        let left = ADDRESS_INSET + boxes * (ICON_BOX + ADDRESS_GAP);
         let mut icons: Vec<El<'a>> = Vec::new();
         icons.extend(badge);
-        icons.push(container(b.icon(14.0)).center(18).boxed());
+        icons.push(container(b.icon(14.0)).center(ICON_BOX).boxed());
+        let pad_y = (ADDRESS_H - ADDRESS_LINE) / 2.0;
         let field = iced::widget::stack![
             text_input(tr::url_placeholder(), &b.url_input)
                 .id(URL_ID)
                 .on_input(Message::UrlInput)
                 .on_submit(Message::UrlSubmit)
                 .size(13)
+                .line_height(iced::widget::text::LineHeight::Absolute(ADDRESS_LINE.into()))
                 .padding(iced::Padding {
-                    top: 7.0,
-                    bottom: 7.0,
+                    top: pad_y,
+                    bottom: pad_y,
                     left,
                     right: 10.0,
                 })
@@ -570,10 +573,13 @@ impl App {
                 .width(Fill),
             container(
                 iced::widget::Row::with_children(icons)
-                    .spacing(6)
+                    .spacing(ADDRESS_GAP)
                     .align_y(Alignment::Center)
             )
-            .padding([0, 7])
+            .padding(iced::Padding {
+                left: ADDRESS_INSET,
+                ..iced::Padding::ZERO
+            })
             .height(Fill)
             .center_y(Fill),
         ]
@@ -617,10 +623,21 @@ impl App {
     }
 }
 
-/// The address field's left padding for the page's icon (its 18 px box, the gaps), and the
-/// extra for the route badge in front of it (`remote_browser.rs::route_badge`).
-const ADDRESS_ICONS_W: f32 = 32.0;
-const ROUTE_BADGE_W: f32 = crate::remote_browser::ROUTE_BADGE + 6.0;
+/// A page's icon while it has no favicon: Tabler's globe, drawn centred in its box (a "◍"
+/// glyph sat high on the font's baseline).
+pub(crate) fn globe<'a>(size: f32) -> El<'a> {
+    crate::icons::icon(crate::icons::Icon::World, size, style::DIM)
+}
+
+/// The address field: its height (a fixed line height plus equal top / bottom padding), the
+/// square box of each icon inside it on the left (the route badge, `remote_browser.rs`, and
+/// the page's icon), the inset of the first box from the field's edges (the same at the top,
+/// bottom and left: `(height - box) / 2`) and the gap after each box.
+const ADDRESS_H: f32 = 32.0;
+const ADDRESS_LINE: f32 = 18.0;
+const ICON_BOX: f32 = crate::remote_browser::ROUTE_BADGE;
+const ADDRESS_INSET: f32 = (ADDRESS_H - ICON_BOX) / 2.0;
+const ADDRESS_GAP: f32 = 6.0;
 
 /// The bookmark name field of "+ 새로 열기".
 pub const BOOKMARK_EDIT_ID: &str = "meninx-bookmark-edit";

@@ -164,9 +164,9 @@ pub(crate) fn item_icon<'a>(app: &App, live: &Live, key: &ItemKey) -> El<'a> {
         // A page: its favicon (the globe until it is loaded or when it has none).
         ItemKey::Browser(id) => match app.browser(live, *id) {
             Some(b) => b.icon(14.0),
-            None => text(crate::browser::GLOBE).size(14).color(style::DIM).boxed(),
+            None => crate::browser::globe(14.0),
         },
-        ItemKey::Nothing => text(crate::browser::GLOBE).size(14).color(style::DIM).boxed(),
+        ItemKey::Nothing => crate::browser::globe(14.0),
         // A terminal opened as administrator: the shield.
         ItemKey::Terminal(id) if live.uterm(id).is_some_and(|t| t.info.admin) => {
             crate::icons::icon(Icon::Shield, 13.0, style::AMBER)
