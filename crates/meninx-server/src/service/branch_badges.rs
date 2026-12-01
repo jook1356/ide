@@ -132,8 +132,10 @@ pub(crate) fn aggregate(bs: &[BranchState]) -> BranchState {
 /// amends, cherry-picks, reverts, `am`, and a rebase of such work. Merges, fast-forwards,
 /// resets and the branch's creation are not work of its own (a child synced from its parent
 /// has none).
+/// Reflog subjects of work made on the branch itself.
+const OWN: [&str; 6] = ["commit:", "commit (amend):", "commit (initial):", "cherry-pick:", "revert:", "am:"];
+
 fn work_tip(reflog: &str) -> Option<&str> {
-    const OWN: [&str; 6] = ["commit:", "commit (amend):", "commit (initial):", "cherry-pick:", "revert:", "am:"];
     let mut work = None;
     for line in reflog.lines().rev() {
         let Some((sha, subject)) = line.trim().split_once('\t') else {
@@ -145,6 +147,34 @@ fn work_tip(reflog: &str) -> Option<&str> {
         }
     }
     work
+}
+
+/// Work was made on the branch (commits, amends, cherry-picks, reverts, `am`) since it was last
+/// at `head` (a merged PR's head), from its reflog (`%H<TAB>%gs`, newest first). Rebases and
+/// syncs that only bring in others' merges are not work. `false` when the reflog never had
+/// `head` (the PR was pushed from elsewhere).
+fn work_since(reflog: &str, head: &str) -> bool {
+    let mut own = false;
+    for line in reflog.lines() {
+        let Some((sha, subject)) = line.trim().split_once('\t') else {
+            continue;
+        };
+        if sha == head {
+            return own;
+        }
+        own |= OWN.iter().any(|p| subject.starts_with(p));
+    }
+    false
+}
+
+/// The branch checked out in `dir` got commits of its own after it was at `head` ([`work_since`]).
+fn merged_pr_has_new_work(dir: &Path, head: &str) -> bool {
+    let branch = try_git(dir, &["symbolic-ref", "--quiet", "HEAD"]).unwrap_or_default();
+    if branch.is_empty() || head.is_empty() {
+        return false;
+    }
+    let reflog = try_git(dir, &["reflog", "show", "--format=%H%x09%gs", &branch]).unwrap_or_default();
+    work_since(&reflog, head)
 }
 
 /// Where the work checked out in `dir` is, by git's ancestry only (`docs/branch-badge.md`):
@@ -281,11 +311,14 @@ impl UserCtx {
                 b.open_pr = Some(pr.state == PrState::Open);
                 b.pr_conflict = pr.state == PrState::Open && pr.mergeable_state == "dirty";
                 // Merged on GitHub, yet git does not see the commits in a target (a squash, or
-                // not fetched yet): reported apart, while nothing was added since.
+                // not fetched yet): reported apart, while nothing was added since — no edits,
+                // nothing to push, and no commit on the branch after it was at the PR's head
+                // (rebases / syncs onto others' merges are not new work).
                 b.pr_merged = pr.state == PrState::Merged
                     && unlanded > 0
                     && b.dirty == Some(false)
-                    && sync.ahead == 0;
+                    && sync.ahead == 0
+                    && !merged_pr_has_new_work(&wt.path, &pr.head_sha);
             }
             Some(Response::PrStatus(None)) => b.open_pr = Some(false),
             _ => {}
@@ -459,6 +492,22 @@ mod tests {
         assert_eq!(work_tip("b\tcherry-pick: w\na\tbranch: Created\n"), Some("b"));
         // A merge commit (e.g. a sync with conflicts) is not.
         assert_eq!(work_tip("b\tcommit (merge): Merge meninx/p\na\tbranch: Created\n"), None);
+    }
+
+    #[test]
+    fn work_since_a_merged_prs_head() {
+        // A commit after the PR's head (`b`), even rebased onto the base since: new work.
+        let log = "d\trebase (finish): refs/heads/x onto 9\nc\tcommit: fix\nb\trebase (finish): refs/heads/x onto 8\na\tcommit: one\n";
+        assert!(work_since(log, "b"));
+        // Only rebased / synced onto others' merges since: no new work.
+        let log = "d\trebase (finish): refs/heads/x onto 9\nc\tmerge origin/main: Fast-forward\nb\tcommit: one\n";
+        assert!(!work_since(log, "b"));
+        // The branch is still at the head.
+        assert!(!work_since("b\tcommit: one\na\tbranch: Created\n", "b"));
+        // An amend of the merged commit is new work.
+        assert!(work_since("c\tcommit (amend): one\nb\tcommit: one\n", "b"));
+        // The reflog never had the head (pushed from elsewhere): unknown, not new work.
+        assert!(!work_since("c\tcommit: x\n", "z"));
     }
 
     /// Run git in `dir` with a fixed identity and none of the user's config.
