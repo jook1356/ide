@@ -27,7 +27,7 @@ page lists what each piece does there and what is still open.
 
 Checked on this machine: `cargo check --target aarch64-apple-darwin` and
 `--target x86_64-unknown-linux-gnu` for `meninx-proto`, `meninx-core`, `meninx-agents`, `meninx-i18n`,
-`meninx-term`, `meninx-views`, `meninx-client`. `meninx-server` (`ring`, a C build) and `meninx-web` / `meninx-app`
+`meninx-term`, `meninx-views`, `meninx-client`, `xtask` (2026-12-01, with `--all-targets` for `meninx-core` and `xtask`). `meninx-server` (`ring`, a C build) and `meninx-web` / `meninx-app`
 (the CEF wrapper, CMake + CEF binaries of the target) need that OS's toolchain: the CI workflow
 `.github/workflows/unix-check.yml` builds them on macOS and Linux runners (see "CI" below).
 
