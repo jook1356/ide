@@ -16,7 +16,10 @@ const OVERSCAN: usize = 8;
 #[derive(Debug)]
 pub struct VList {
     pub id: iced::widget::Id,
-    offset: f32,
+    /// Last known scroll offset. Kept in a `Cell` so that `view` can clamp it when the
+    /// content shrinks: iced's scrollable reports no scroll once the content fits, so a stale
+    /// offset from a longer list would otherwise build no rows at all (an empty-looking list).
+    offset: Cell<f32>,
     x: f32,
     height: Cell<f32>,
 }
@@ -25,7 +28,7 @@ impl Default for VList {
     fn default() -> Self {
         Self {
             id: iced::widget::Id::unique(),
-            offset: 0.0,
+            offset: Cell::new(0.0),
             x: 0.0,
             height: Cell::new(800.0),
         }
@@ -35,13 +38,13 @@ impl Default for VList {
 impl VList {
     pub fn on_scroll(&mut self, v: &Viewport) {
         let o = v.absolute_offset();
-        self.offset = o.y;
+        self.offset.set(o.y);
         self.x = o.x;
         self.height.set(v.bounds.height);
     }
 
     pub fn offset(&self) -> f32 {
-        self.offset
+        self.offset.get()
     }
 
     /// Visible height from the last layout.
@@ -53,9 +56,10 @@ impl VList {
     pub fn ensure_visible<M: Send + 'static>(&mut self, index: usize, row_h: f32) -> Task<M> {
         let top = index as f32 * row_h;
         let h = self.height.get();
-        let target = if top < self.offset {
+        let offset = self.offset.get();
+        let target = if top < offset {
             top
-        } else if top + row_h > self.offset + h {
+        } else if top + row_h > offset + h {
             top + row_h - h
         } else {
             return Task::none();
@@ -70,15 +74,24 @@ impl VList {
     }
 
     pub fn scroll_to<M: Send + 'static>(&mut self, y: f32) -> Task<M> {
-        self.offset = y.max(0.0);
+        let y = y.max(0.0);
+        self.offset.set(y);
         operation::scrollable::scroll_to(
             self.id.clone(),
             AbsoluteOffset {
                 x: None,
-                y: Some(self.offset),
+                y: Some(y),
             },
             operation::Animation::Instant,
         )
+    }
+
+    /// Clamps the stored offset to what a `total`-high content in a `height`-high view can
+    /// scroll to (the scrollable itself does the same) and returns it.
+    fn clamp(&self, total: f32, height: f32) -> f32 {
+        let o = clamp_offset(self.offset.get(), total, height);
+        self.offset.set(o);
+        o
     }
 
     /// Like [`VList::view`] with variable row heights: `offsets[i]` is the top of row `i` and
@@ -94,12 +107,13 @@ impl VList {
             self.height.set(size.height);
             let count = offsets.len().saturating_sub(1);
             let total = offsets.last().copied().unwrap_or(0.0);
+            let offset = self.clamp(total, size.height);
             let first = offsets
-                .partition_point(|&o| o <= self.offset)
+                .partition_point(|&o| o <= offset)
                 .saturating_sub(1)
                 .saturating_sub(OVERSCAN)
                 .min(count);
-            let bottom = self.offset + size.height;
+            let bottom = offset + size.height;
             let last = (offsets.partition_point(|&o| o < bottom) + OVERSCAN).min(count);
             let mut col = Column::new().push(space().height(offsets[first]).boxed());
             for i in first..last {
@@ -144,7 +158,8 @@ impl VList {
     ) -> Element<'a, M> {
         responsive(move |size| {
             self.height.set(size.height);
-            let first = ((self.offset / row_h).floor().max(0.0) as usize).saturating_sub(OVERSCAN);
+            let offset = self.clamp(count as f32 * row_h, size.height);
+            let first = ((offset / row_h).floor().max(0.0) as usize).saturating_sub(OVERSCAN);
             let visible = (size.height / row_h).ceil() as usize + 2 * OVERSCAN + 1;
             let first = first.min(count);
             let last = (first + visible).min(count);
@@ -179,6 +194,11 @@ impl VList {
     }
 }
 
+/// The largest offset a `total`-high content can be scrolled to in a `height`-high view.
+fn clamp_offset(offset: f32, total: f32, height: f32) -> f32 {
+    offset.min((total - height).max(0.0)).max(0.0)
+}
+
 fn bar() -> Scrollbar {
     Scrollbar::new().width(8).scroller_width(6).margin(1)
 }
@@ -207,4 +227,19 @@ pub fn scroll_style(theme: &Theme, status: scrollable::Status) -> scrollable::St
         s.vertical_rail.scroller.background = handle(0.28).into();
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_offset;
+
+    #[test]
+    fn offset_clamps_when_content_shrinks() {
+        // A list scrolled to 3000 px that now has 12 rows of 30 px in a 600 px view.
+        assert_eq!(clamp_offset(3000.0, 360.0, 600.0), 0.0);
+        // Still taller than the view: clamped to the bottom.
+        assert_eq!(clamp_offset(3000.0, 900.0, 600.0), 300.0);
+        // In range: unchanged.
+        assert_eq!(clamp_offset(120.0, 900.0, 600.0), 120.0);
+    }
 }

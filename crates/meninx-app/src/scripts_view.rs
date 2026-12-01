@@ -33,6 +33,8 @@ const MAX_H: f32 = 640.0;
 /// Width the ▶ button takes at a script row's end (kept while hidden, like Desk's
 /// `visibility: hidden`).
 const RUN_W: f32 = 24.0;
+/// Width of the ☆ button left of ▶ (tight padding, so it sits close to ▶).
+const STAR_W: f32 = 16.0;
 const SEARCH_ID: &str = "meninx-scripts-search";
 /// Open-state key of the 즐겨찾기 group (its files: `fav:<file>`).
 const FAV_KEY: &str = "fav";
@@ -800,15 +802,15 @@ fn script_row<'a>(
                     12.0,
                     if fav { style::YELLOW } else { style::DIM },
                 ))
-                .padding(4)
-                .width(RUN_W)
+                .padding(2)
+                .width(STAR_W)
                 .style(style::icon)
                 .on_press(fav_msg.clone())
                 .boxed(),
                 if fav { tr::scripts_favorite_remove() } else { tr::scripts_favorite_add() },
             )
         } else {
-            space().width(RUN_W).boxed()
+            space().width(STAR_W).boxed()
         };
         let body = row![
             mark,

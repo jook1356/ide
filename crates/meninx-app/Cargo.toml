@@ -45,3 +45,7 @@ tracing-subscriber.workspace = true
 time = { version = "0.3", features = ["local-offset"] }
 # In-app screenshots written by the MENINX_APP_SCRIPT test mode.
 png = "0.18"
+
+[build-dependencies]
+# Embeds `assets/meninx.ico` as the executable's icon on Windows (`build.rs`).
+winresource = "0.1"

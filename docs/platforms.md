@@ -21,6 +21,7 @@ page lists what each piece does there and what is still open.
 | Detail window place (`ui.json`) | restored rectangle in physical px + DPI + maximised (`meninx_web::window_placement` / `place_window`), clamped onto a monitor | logical px from `Moved` / resize | same as macOS |
 | Web key codes (`native_key_code`) | scan code (`MapVirtualKeyW`) | `kVK_*` from the physical key | X11 keycode (evdev + 8) |
 | Shortcuts in web views | Ctrl | Ctrl or Cmd | Ctrl |
+| App icon (`frame::with_icon`, `build.rs`) | window icon from `assets/meninx.png` + `meninx.ico` embedded in the exe (`winresource`) | window icon ignored by winit; needs `.icns` in the bundle | window icon on X11 only (Wayland: `.desktop` file + icon theme) |
 | Windowing (iced features) | — | — | X11 + Wayland (`wayland-dlopen`) |
 | Self-update script (`self_update.rs`) | `scripts/meninx-update.ps1` | `scripts/meninx-update.sh` (`/bin/sh`, own process group) | same as macOS |
 | Packaging (`cargo package-app`, `crates/xtask/src/package.rs`) | folder next to `libcef.dll` | refused: needs an app bundle | folder; `libcef.so` found through the `$ORIGIN` rpath (`meninx-app/build.rs`) |
@@ -134,6 +135,10 @@ builds the app and the server on macOS and Linux runners (see "CI" below).
   output log is OS-neutral; the test's Unix branch prints with an `sh` `while` loop (assumption:
   the shell provider's `sh` runs it as typed through the PTY). Check: `cargo test -p meninx-server
   --test restart_scrollback_e2e` on Linux / macOS.
+
+- [ ] **App icon** (`meninx-app/src/frame.rs` `with_icon`): winit's window icon is used on X11 and
+  ignored on Wayland. Assumption: a `.desktop` file with `Icon=meninx` and the PNG in the icon theme
+  is needed there (packaging). Check: taskbar / dock icon under GNOME on X11 and Wayland.
 
 ## macOS: to do
 
@@ -364,6 +369,9 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
 
 ### 3. Shipping
 
+- [ ] **App icon.** winit ignores the window icon on macOS; the Dock icon comes from the bundle's
+  `Info.plist` `CFBundleIconFile` (an `.icns` built from `assets/meninx.png`, e.g. `iconutil`). Check:
+  the Dock and Finder show the icon once the bundle exists.
 - [ ] **Signing and notarisation.** Sign the app, the framework and every helper (hardened
   runtime; the renderer helper needs CEF's JIT entitlements), notarise, staple. Without it
   Gatekeeper blocks a downloaded build. `scripts/macos-sign.sh` is an unrun skeleton of these
@@ -394,6 +402,8 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   Check: the first run on a pull request; fix what it finds, then make clippy blocking.
 
 ## Log
+- 2026-12-01: app icon: window icon from `assets/meninx.png` on every window (`frame::with_icon`),
+  exe icon `assets/meninx.ico` via `winresource` on Windows only; unchecked on macOS / Linux.
 
 Newest first; one line per change that touched another OS's code, so the Mac pass knows what to
 look at.

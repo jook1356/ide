@@ -16,19 +16,34 @@ use crate::ring::RING_CAPACITY;
 /// Bytes kept on disk (and restored) per session: as much as the ring holds.
 pub const LOG_CAP: usize = RING_CAPACITY;
 
-/// Written after restored output, before a new process' first byte:
-/// cancel a sequence the old output may have left open (CAN), back to the primary screen with
-/// default modes (scroll region, origin, SGR, mouse reporting, focus, bracketed paste,
-/// application cursor/keypad, autowrap, cursor shown, kitty keyboard stack), a dim rule under
+/// [`MODE_RESET`]'s bytes (a macro, for `concat!`).
+macro_rules! mode_reset {
+    () => {
+        concat!(
+            "\x18\x1b[?2026l",
+            "\x1b[?1049l\x1b[r\x1b[?6l\x1b[0m",
+            "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1004l\x1b[?2004l",
+            "\x1b[?1l\x1b>\x1b[?7h\x1b[?25h\x1b[<99u",
+        )
+    };
+}
+
+/// Written when a session's process ends: cancel a sequence it may have left open (CAN), end a
+/// synchronized update, back to the primary screen with default modes (scroll region, origin,
+/// SGR, mouse reporting, focus, bracketed paste, application cursor/keypad, autowrap, cursor
+/// shown, kitty keyboard stack). A process that is killed (stop, restart, handoff) does not undo
+/// what it set: Claude Code's fullscreen mode left the alternate screen and mouse reporting on,
+/// so the next process (which did not use them) got the clicks as mouse reports it ignored and
+/// the terminal could not select or scroll.
+pub const MODE_RESET: &[u8] = mode_reset!().as_bytes();
+
+/// Written after restored output, before a new process' first byte: [`MODE_RESET`], a dim rule under
 /// the old output at the bottom row, then a cleared screen with the cursor at the top. A
 /// terminal moves a cleared primary screen's lines into its scrollback (alacritty, xterm), so the
 /// old output and the rule stay scrollable while the new process (ConPTY asks for the cursor and
 /// draws from there) starts on an empty screen, as on a fresh terminal.
 pub const RESUME_TRAILER: &[u8] = concat!(
-    "\x18",
-    "\x1b[?1049l\x1b[r\x1b[?6l\x1b[0m",
-    "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1004l\x1b[?2004l",
-    "\x1b[?1l\x1b>\x1b[?7h\x1b[?25h\x1b[<99u",
+    mode_reset!(),
     "\x1b[999;1H\r\n\x1b[2m",
     "────────────────────────────────────────",
     "\x1b[0m\x1b[2J\x1b[H",

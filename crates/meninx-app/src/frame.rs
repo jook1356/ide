@@ -91,6 +91,7 @@ pub fn lead_x(label: &str) -> f32 {
 /// rounded corners are kept on Windows so the window still reads as a window); macOS keeps its
 /// frame and traffic lights with the title bar transparent and the content drawn under it.
 pub fn frameless(settings: window::Settings) -> window::Settings {
+    let settings = with_icon(settings);
     #[cfg(target_os = "macos")]
     return window::Settings {
         platform_specific: window::settings::PlatformSpecific {
@@ -111,6 +112,19 @@ pub fn frameless(settings: window::Settings) -> window::Settings {
         },
         ..settings
     }
+}
+
+/// The app's icon (`assets/meninx.png`, 256 px) on a window's title bar, taskbar button and
+/// Alt+Tab entry; the executable's own icon (Explorer, shortcuts) is `assets/meninx.ico`, embedded
+/// by `build.rs`. Keeps an icon `settings` already has.
+pub fn with_icon(settings: window::Settings) -> window::Settings {
+    static PNG: &[u8] = include_bytes!("../assets/meninx.png");
+    let icon = settings.icon.or_else(|| {
+        window::icon::from_file_data(PNG, None)
+            .inspect_err(|e| tracing::warn!("app icon: {e}"))
+            .ok()
+    });
+    window::Settings { icon, ..settings }
 }
 
 impl App {

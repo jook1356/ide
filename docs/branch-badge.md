@@ -41,7 +41,11 @@ where copied files came from).
   the footer does): the remote branch is often deleted on merge (`gone`), and before the base
   is fetched every commit of the PR would otherwise ask to be published.
 - **PR** (with a remote): open, conflict (`mergeable_state == "dirty"`); `pr_merged` when the PR
-  is merged, git still sees unlanded commits, and nothing was added or edited since.
+  is merged, git still sees unlanded commits, and nothing was added or edited since: no edits,
+  nothing to push, and no commit, amend, cherry-pick, revert or `am` in the branch's reflog after
+  it was last at the PR's head (a rebase or sync onto others' merges is not new work; a reflog
+  that never had the head, a PR pushed from elsewhere, counts as none). New work after a merged
+  PR shows as 커밋 보유 until a new PR opens.
 
 ## Aggregation and display
 
@@ -64,6 +68,6 @@ PR 충돌 / PR 열림, 커밋 필요, 푸시 필요 / 게시 필요, 커밋 보�
 | When | Only while a client is connected: a full check right after a client connects and every 30 s (`FULL_EVERY`); a session whose files or git state changed (`FsChanged` / `GitChanged`) sooner (at most every 5 s), **with its children** (their work may have landed in it); new sessions as soon as they have repos. Sessions still creating worktrees are skipped. |
 | Remote base | Never fetched by the badges: a background fetch raced the user's own fetches (기준 브랜치 최신화 failed on the `origin/<base>` ref lock). `origin/<base>` is as fresh as the last fetch (최신화, pull, the branch picker); a PR merged on GitHub shows as PR 머지됨 until then. |
 | Off switch | `ServerConfig::branch_badges` / `MENINX_BRANCH_BADGES=0` (tests that script every GitHub answer in order, e.g. `pr_e2e`) |
-| Tests | `branch_badges.rs` tests: aggregation, own work from the reflog, and `landing` on a real repo (a merge with a resolved conflict, a fast-forward, a squash, a child that only synced) |
+| Tests | `branch_badges.rs` tests: aggregation, own work from the reflog (also since a merged PR's head), and `landing` on a real repo (a merge with a resolved conflict, a fast-forward, a squash, a child that only synced) |
 
 [`landing`]: ../crates/meninx-server/src/service/branch_badges.rs

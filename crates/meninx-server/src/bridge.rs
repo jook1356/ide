@@ -137,6 +137,44 @@ pub struct BridgeConfig {
     pub socket: String,
 }
 
+/// The `meninx-server` program agents run (hooks, `meninx-server mcp`): a copy of `exe` under
+/// `<data>/bin/`, named by its build, made once. Agents must not run the build output itself: a
+/// rebuild (`docs/self-update.md`) renames it away for minutes and then replaces it, so hooks
+/// fired meanwhile failed (a turn's `Stop` was lost and the session showed 답변 중 after its
+/// answer) and later ones ran another build than the daemon. Copies of other builds are removed
+/// when no process uses them. Falls back to `exe` when the copy cannot be made.
+pub fn stable_exe(data: &std::path::Path, exe: &std::path::Path, build: &str) -> PathBuf {
+    let dir = data.join("bin");
+    let ext = exe.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let tag: String = build
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let target = dir.join(format!("meninx-server-{tag}{ext}"));
+    if !target.is_file() {
+        let tmp = dir.join(format!("meninx-server-{tag}.{}.tmp", std::process::id()));
+        let made = std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::copy(exe, &tmp))
+            .and_then(|_| std::fs::rename(&tmp, &target));
+        if let Err(e) = made {
+            let _ = std::fs::remove_file(&tmp);
+            tracing::warn!("agent program copy {}: {e}; agents run {}", target.display(), exe.display());
+            return exe.to_path_buf();
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            // In use (Windows) or not: an old copy goes when it can.
+            if p != target && name.starts_with("meninx-server-") {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+    target
+}
+
 /// A user's bridge state: the config, the sessions' tokens and the app calls in flight.
 #[derive(Default)]
 pub struct BridgeState {
@@ -1348,6 +1386,31 @@ impl AgentLink {
 mod tests {
     use super::*;
     use meninx_agents::AgentProvider;
+
+    /// Agents get a copy of the program named by its build: a rebuild that renames or replaces
+    /// the original does not touch it; the copy of an older build goes.
+    #[test]
+    fn stable_exe_copies_once_per_build() {
+        let d = crate::jail::testutil::tmp("stable-exe");
+        let exe = d.join("meninx-server.exe");
+        std::fs::write(&exe, b"build a").unwrap();
+        let data = d.join("data");
+        let a = stable_exe(&data, &exe, "0.1.0 aaa 1");
+        assert_ne!(a, exe);
+        assert_eq!(std::fs::read(&a).unwrap(), b"build a");
+        // The build output moves away (a rebuild): the copy stays.
+        std::fs::rename(&exe, d.join("meninx-server.exe.old")).unwrap();
+        assert!(a.is_file());
+        assert_eq!(stable_exe(&data, &exe, "0.1.0 aaa 1"), a, "made once");
+        std::fs::write(&exe, b"build b").unwrap();
+        let b = stable_exe(&data, &exe, "0.1.0 bbb 2");
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read(&b).unwrap(), b"build b");
+        assert!(!a.exists(), "the unused copy of the old build is removed");
+        // No copy possible (missing program): the program itself.
+        let gone = d.join("missing.exe");
+        assert_eq!(stable_exe(&data, &gone, "0.1.0 ccc 3"), gone);
+    }
 
     /// The screen as the server's terminal model sees it (escape sequences applied), read by
     /// the providers' screen rules.

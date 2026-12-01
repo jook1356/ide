@@ -96,6 +96,13 @@ A major-version mismatch is a clear error shown to the user.
   resizes): ConPTY draws with absolute rows, so on a smaller grid Claude Code's status block stacked
   up, and the history replayed after an app or server restart stayed that way whatever the window
   size. Logs written before the markers still replay at the current size.
+- **Session size**: the server owns it (the PTY size, kept across server restarts: a host made from
+  a restored output log starts at the log's last size marker). It follows the client in use: a
+  client sends its terminal size when its widget's grid changes, when the session is shown, when
+  its window or terminal gets the focus (`App::take_size`) and before input after a pause
+  (`reassert_size`). A client whose widget is smaller than the session draws the grid scaled down to
+  fit (`meninx-term` `Fit`, not below 70 %; below that the bottom rows stay in view) and maps
+  pointer positions back to cells; a larger widget shows the grid at its size with the rest blank.
 - Input: `term.write{session, bytes}` (committed IME text, keys, paste), `term.resize{session, cols, rows}`.
   IME composition stays client-side. PTY size follows the most recently active client.
 - Title, bell and exit status are server events (`Notify`), available without a client.
