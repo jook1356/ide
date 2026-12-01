@@ -2015,6 +2015,18 @@ impl App {
         Task::batch(tasks)
     }
 
+    /// Send this client's size of terminal `id` again now (the user came back to it): the
+    /// session's size follows the client in use (`docs/server-architecture.md`, size markers).
+    fn take_size(&mut self, id: &str) {
+        let Some((size, at)) = self.term_sizes.get_mut(id) else {
+            return;
+        };
+        *at = std::time::Instant::now();
+        let (c, r) = *size;
+        crate::script::log(&format!("take size {id}: {c}x{r}"));
+        self.send_input(Input::Resize(id.to_owned(), c, r));
+    }
+
     /// Before input to terminal `id`: send this client's size again if it was sent more than
     /// [`SIZE_REASSERT`] ago (another client may have resized it since; the server ignores a
     /// resize to the size it has). Ordered before the input by the same pump.
@@ -2375,6 +2387,13 @@ impl App {
                         Some(sid) => self.terminal_paste_not_text(&sid),
                         None => Task::none(),
                     },
+                    // Using this client's terminal: the session takes its size again.
+                    ViewEvent::Focused => {
+                        if let Some(sid) = self.selected.clone() {
+                            self.take_size(&sid);
+                        }
+                        Task::none()
+                    }
                     _ => Task::none(),
                 }
             }
@@ -3985,6 +4004,14 @@ impl App {
                 }
                 if Some(id) == self.window {
                     self.focused = on;
+                    // Back in this window: the session shown here takes this client's size
+                    // (the active client's, if another one resized it meanwhile).
+                    if on
+                        && self.connected()
+                        && let Some(sid) = self.selected.clone()
+                    {
+                        self.take_size(&sid);
+                    }
                     // Looking at the selected session again: its notices are read.
                     if on
                         && self.on_work_page()

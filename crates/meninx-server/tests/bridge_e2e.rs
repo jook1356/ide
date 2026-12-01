@@ -549,7 +549,10 @@ async fn mcp_stdio_against_a_daemon() {
     )
     .unwrap();
     let meninx = &mcp["mcpServers"]["meninx-bridge"];
-    assert!(meninx_core::same_path(Path::new(meninx["command"].as_str().unwrap()), Path::new(exe)));
+    // Agents run the daemon's copy of the program (`bridge::stable_exe`), not the build output.
+    let command = Path::new(meninx["command"].as_str().unwrap());
+    assert!(meninx_core::same_path(command.parent().unwrap(), &data.join("bin")), "{command:?}");
+    assert_eq!(std::fs::read(command).unwrap(), std::fs::read(exe).unwrap());
 
     let mut cmd = tokio::process::Command::new(meninx["command"].as_str().unwrap());
     cmd.args(["mcp"])
