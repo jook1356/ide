@@ -2126,6 +2126,8 @@ impl App {
             .size(13.0)
             .padding([5, 8])
             .input_style(style::input)
+            // Without a cap the list takes all the room above or below the field (often hundreds of fonts).
+            .menu_height(320)
             .width(Fill);
             c = c.push(
                 row![
