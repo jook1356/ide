@@ -120,7 +120,7 @@ pub(crate) fn parse_keychain_secret(s: &str) -> Option<Value> {
     if let Ok(v) = serde_json::from_str::<Value>(s) {
         return Some(v);
     }
-    if s.len() % 2 != 0 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !s.len().is_multiple_of(2) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let bytes: Vec<u8> = (0..s.len())
