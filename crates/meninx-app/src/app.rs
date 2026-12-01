@@ -693,6 +693,9 @@ pub enum Message {
     Select(String),
     Start(String),
     Stop(String),
+    /// Stop and start the session's process again (session list menu); an agent resumes its
+    /// conversation.
+    Restart(String),
     SessionOp(String, Result<SessionInfo, ProtoError>),
     /// Pin / unpin (`.1`) and archive / unarchive (`.2`) a session (`None` = unchanged).
     SetSessionFlags(String, Option<bool>, Option<bool>),
@@ -2408,6 +2411,23 @@ impl App {
                     {
                         let id = id.clone();
                         async move { c.stop_session(&id).await }
+                    },
+                    move |r| Message::SessionOp(id.clone(), r),
+                )
+            }
+            Message::Restart(id) => {
+                let Some(c) = self.online() else {
+                    return Task::none();
+                };
+                crate::script::log(&format!("restart session {id}"));
+                if let Some(l) = self.live_mut(&id) {
+                    l.state = RunState::Starting;
+                    l.error = None;
+                }
+                Task::perform(
+                    {
+                        let id = id.clone();
+                        async move { c.restart_session(&id).await }
                     },
                     move |r| Message::SessionOp(id.clone(), r),
                 )
