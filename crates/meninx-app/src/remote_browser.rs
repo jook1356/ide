@@ -14,7 +14,12 @@ use meninx_web::{BrowserContext, Proxy};
 use crate::app::{App, Message};
 use crate::browser::{Browser, BrowserMsg};
 use crate::i18n::tr;
+use crate::icons::{self, Icon};
 use crate::style;
+
+/// The route badge: a square of this side with an icon of this size (`route_badge`).
+pub(crate) const ROUTE_BADGE: f32 = 24.0;
+const ROUTE_ICON: f32 = 15.0;
 
 type El<'a> = Element<'a, Message>;
 
@@ -236,21 +241,17 @@ impl App {
         let url = b.view.as_ref().map(|v| v.url()).unwrap_or_else(|| b.url_input.clone());
         let (host, route) = self.page_route(&url)?;
         let server = route == Route::Server;
-        // A dot only: the header is narrow when the detail pane is (a name squeezed the address
-        // field away, seen in the `rbrowser` screenshots); the tooltip and popover name it.
-        let (color, bg) = if server {
-            (style::TEAL, style::TEAL_BG)
+        // A square with where the page came from: a server (teal) or this PC's laptop (grey).
+        // No name: the header is narrow when the detail pane is (a name squeezed the address
+        // field away); the tooltip and popover name the server.
+        let (icon, color, bg) = if server {
+            (Icon::Server, style::TEAL, style::TEAL_BG)
         } else {
-            (style::DIM, style::HOVER)
+            (Icon::DeviceLaptop, style::DIM, style::HOVER)
         };
         let open = self.route_menu == Some(b.id);
-        // A drawn circle, centred in the badge (a "●" glyph sat low on the font's baseline).
-        let dot = container(iced::widget::space())
-            .width(8)
-            .height(8)
-            .style(style::dot(color));
-        let chip = button(container(dot).center(16))
-        .padding([2, 4])
+        let chip = button(container(icons::icon(icon, ROUTE_ICON, color)).center(ROUTE_BADGE))
+        .padding(0)
         .style(style::badge(bg))
         .on_press_maybe((!open).then_some(Message::Browser(BrowserMsg::RouteMenu(Some(b.id)))));
         let tip_text = if server {

@@ -620,7 +620,7 @@ impl App {
 /// The address field's left padding for the page's icon (its 18 px box, the gaps), and the
 /// extra for the route badge in front of it (`remote_browser.rs::route_badge`).
 const ADDRESS_ICONS_W: f32 = 32.0;
-const ROUTE_BADGE_W: f32 = 30.0;
+const ROUTE_BADGE_W: f32 = crate::remote_browser::ROUTE_BADGE + 6.0;
 
 /// The bookmark name field of "+ 새로 열기".
 pub const BOOKMARK_EDIT_ID: &str = "meninx-bookmark-edit";
