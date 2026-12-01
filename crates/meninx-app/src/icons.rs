@@ -69,7 +69,7 @@ pub enum Icon {
     Shield,
     // Script favourites (scripts_view.rs).
     Star,
-    /// Tabler's filled star (no stroke).
+    /// `star.svg` filled in when loaded (Tabler's own filled star has another shape).
     StarFilled,
     // Running work (notice_view.rs), turned by [`spinner`].
     Loader,
@@ -123,7 +123,7 @@ const SOURCES: [&str; 49] = [
     include_str!("../assets/icons/eye.svg"),
     include_str!("../assets/icons/shield.svg"),
     include_str!("../assets/icons/star.svg"),
-    include_str!("../assets/icons/star-filled.svg"),
+    include_str!("../assets/icons/star.svg"),
     include_str!("../assets/icons/loader-2.svg"),
 ];
 
@@ -141,7 +141,11 @@ static HANDLES: LazyLock<Vec<svg::Handle>> = LazyLock::new(|| {
             // Checkbox marks are bold like Mantine's.
             let bold = [Icon::ArrowUp, Icon::Check, Icon::Minus].map(|x| x as usize);
             let w = if bold.contains(&i) { STROKE_BOLD } else { STROKE };
-            let s = s.replace("stroke-width=\"2\"", &format!("stroke-width=\"{w}\""));
+            let mut s = s.replace("stroke-width=\"2\"", &format!("stroke-width=\"{w}\""));
+            // The filled star is the outline star filled in: same shape and size as ☆.
+            if i == Icon::StarFilled as usize {
+                s = s.replace("fill=\"none\"", "fill=\"currentColor\"");
+            }
             svg::Handle::from_memory(s.into_bytes())
         })
         .collect()
@@ -188,7 +192,7 @@ mod tests {
     fn icons_are_tabler_outlines_with_thin_strokes() {
         for (i, s) in SOURCES.iter().enumerate() {
             assert!(s.contains("viewBox=\"0 0 24 24\""));
-            if [Icon::PinFilled, Icon::PlayerPlayFilled, Icon::StarFilled].map(|x| x as usize).contains(&i) {
+            if [Icon::PinFilled, Icon::PlayerPlayFilled].map(|x| x as usize).contains(&i) {
                 assert!(s.contains("fill=\"currentColor\"") && !s.contains("stroke=\"currentColor\""));
                 continue;
             }
