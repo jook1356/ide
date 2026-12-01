@@ -213,17 +213,16 @@ async fn claude_and_codex_specs_from_a_configuration() {
         assert!(meninx_core::same_path(&spec.cwd, &repo));
         if provider == "claude" {
             assert_eq!(s.title, "Claude Code · repo");
-            // A fresh conversation: `--session-id <uuid>` right after the name.
+            // The title is automatic (none given), so no `-n`: Claude Code names the
+            // conversation itself. A fresh conversation: `--session-id <uuid>` first.
             let mut args = spec.args.clone();
-            assert_eq!(args.get(2).map(String::as_str), Some("--session-id"));
-            assert_eq!(args.get(3).map(String::len), Some(36));
-            args.drain(2..4);
+            assert_eq!(args.first().map(String::as_str), Some("--session-id"));
+            assert_eq!(args.get(1).map(String::len), Some(36));
+            args.drain(0..2);
             assert_eq!(
                 args,
                 vec![
-                    "-n".to_owned(),
-                    "Claude Code · repo".into(),
-                    "--plugin-dir".into(),
+                    "--plugin-dir".to_owned(),
                     p(scratch.join("plugin")),
                     "--mcp-config".into(),
                     p(scratch.join("mcp.json")),
@@ -244,7 +243,9 @@ async fn claude_and_codex_specs_from_a_configuration() {
             assert_eq!(spec.args[0], "--no-daemon");
             // No sandbox in the account's config.toml: what a trusted project gets.
             assert_eq!(spec.args[1..3], ["--sandbox".to_owned(), "workspace-write".into()]);
-            let a = spec.args[2..].to_vec();
+            // The profile's memory replaces Codex's own (`meninx_core::memory`).
+            assert_eq!(spec.args[3..5], ["-c".to_owned(), "features.memories=false".into()]);
+            let a = spec.args[4..].to_vec();
             assert_eq!(
                 a[1..4],
                 [
