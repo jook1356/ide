@@ -41,7 +41,9 @@ the session). A provider answering the same kind reuses the id; a new kind needs
 
 ## Safety
 
-- A rule with `path_after` answers only when the named folder is the session's folder, one of
+- A rule with `path_after` answers only when the named folder is the session's folder, its
+  handoff folder (`sessions/<id>/handoff`, an `--add-dir` of every agent of the session; seen
+  2026-12-01: refused, a handoff waited on "Adding a new directory"), one of
   its worktrees or one of their repositories (a worktree's git dir lives there), worktrees still
   being created included (the agent starts with their git dirs; seen 2026-11-25: refused, the
   "Adding a new directory" dialog blocked the session for 14 s until the worktree was made);
