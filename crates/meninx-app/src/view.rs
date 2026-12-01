@@ -1616,9 +1616,10 @@ impl App {
                 );
             }
             if workspace {
+                // The server refuses a detach while worktrees are being created.
                 row_el = row_el.push(icon_button(
                     I_DELETE,
-                    (!f.busy && self.connected())
+                    (!f.busy && !s.preparing && self.connected())
                         .then(|| Message::SessionRepoDetach(r.repo.clone())),
                     tr::session_repo_detach(),
                 ).boxed());
@@ -1630,7 +1631,29 @@ impl App {
                     .boxed(),
             );
         }
-        if s.repos.is_empty() {
+        // Repos added in the background whose worktrees are still being created.
+        for id in &s.pending_repos {
+            let name = self
+                .repos
+                .iter()
+                .find(|r| r.id == *id)
+                .map_or(id.as_str(), |r| r.name.as_str());
+            list = list.push(
+                container(
+                    row![
+                        icons::icon(Icon::GitBranch, 14.0, style::FAINT),
+                        text(name).size(13).color(style::DIM).width(Fill),
+                        text(tr::activity_preparing()).size(11).color(style::AMBER),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 8])
+                .style(style::bg(style::HEADER))
+                .boxed(),
+            );
+        }
+        if s.repos.is_empty() && s.pending_repos.is_empty() {
             list = list.push(text(tr::no_repos()).size(12).color(style::DIM).boxed());
         }
         c = c.push(list.boxed());
@@ -1638,7 +1661,7 @@ impl App {
             let addable: Vec<&meninx_client::RepoInfo> = self
                 .repos
                 .iter()
-                .filter(|r| !s.repos.iter().any(|x| x.repo == r.id))
+                .filter(|r| !s.repos.iter().any(|x| x.repo == r.id) && !s.pending_repos.contains(&r.id))
                 .collect();
             if !addable.is_empty() {
                 c = c.push(

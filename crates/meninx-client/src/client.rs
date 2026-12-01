@@ -757,6 +757,26 @@ impl Client {
                 id: id.into(),
                 repo: repo.into(),
                 base: base.map(Into::into),
+                background: false,
+            })
+            .await,
+        )
+    }
+
+    /// `session.attach_repo { background }`: answer at once, the worktree is created in the
+    /// background (`SessionInfo::preparing` meanwhile, `Notify::SessionPrepared` at the end).
+    pub async fn attach_repo_background(
+        &self,
+        id: &str,
+        repo: &str,
+        base: Option<&str>,
+    ) -> Result<SessionInfo, ProtoError> {
+        expect_session(
+            self.call(Request::SessionAttachRepo {
+                id: id.into(),
+                repo: repo.into(),
+                base: base.map(Into::into),
+                background: true,
             })
             .await,
         )

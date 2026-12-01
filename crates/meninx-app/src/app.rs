@@ -3171,8 +3171,10 @@ impl App {
                         crate::script::log(&format!(
                             "session settings save {sid}: rename {rename:?}, bases {changes:?}, attach {add:?}"
                         ));
-                        // Desk: `wsSetSessionBase` for changed bases, then one worktree after
-                        // the other (`wsAddRepoToSessions` with the picked base).
+                        // Desk: `wsSetSessionBase` for changed bases, then the added repos
+                        // (`wsAddRepoToSessions` with the picked base). Their worktrees are made in
+                        // the background: the dialog closes at once and the session list shows
+                        // 워크트리 생성 중 (failures come with `SessionPrepared`).
                         Task::perform(
                             async move {
                                 let mut last = None;
@@ -3183,7 +3185,7 @@ impl App {
                                     last = Some(c.set_session_base(&sid, &r, Some(&b)).await?);
                                 }
                                 for (r, b) in add {
-                                    last = Some(c.attach_repo_base(&sid, &r, b.as_deref()).await?);
+                                    last = Some(c.attach_repo_background(&sid, &r, b.as_deref()).await?);
                                 }
                                 Ok(last.expect("something to save"))
                             },

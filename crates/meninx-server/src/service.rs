@@ -1580,6 +1580,7 @@ impl UserCtx {
             writer: self.shares_folder(s)
                 && self.bridge.writer(self.folder_owner(s).as_str()) == s.id.as_str(),
             preparing: s.preparing(),
+            pending_repos: s.pending.iter().map(|p| p.repo.to_string()).collect(),
             unguarded,
             resume_on_open: s.autostart
                 && s.kind == SessionKind::Agent
@@ -1824,11 +1825,46 @@ impl UserCtx {
                 self.notify(Notify::SessionsChanged);
                 Ok(Response::Session(self.info(&updated)))
             }
-            Request::SessionAttachRepo { id, repo, base } => {
+            Request::SessionAttachRepo { id, repo, base, background } => {
                 let s = self.resolve_session(&id)?;
-                Self::not_preparing(&s)?;
                 let rid = self.parse_repo(&repo)?;
                 let r = self.repos.lock().unwrap().require(&rid).map_err(core)?.clone();
+                if background && s.parent.is_none() {
+                    // Recorded as pending; the session's preparing job makes it (it picks up
+                    // repos added while it runs).
+                    let mut updated = s.clone();
+                    if !meninx_core::attach_repo_pending(&mut updated, &r, base.as_deref())
+                        .map_err(core)?
+                    {
+                        return Ok(Response::Session(self.info(&s)));
+                    }
+                    let pending = updated.pending.last().cloned();
+                    let stored = {
+                        let mut sessions = self.sessions.lock().unwrap();
+                        sessions
+                            .update(&s.id, |cur| {
+                                if let Some(p) = &pending
+                                    && cur.worktree(&p.repo).is_none()
+                                    && !cur.pending.iter().any(|x| x.repo == p.repo)
+                                {
+                                    cur.pending.push(p.clone());
+                                }
+                            })
+                            .map_err(core)?;
+                        sessions.get(&s.id).cloned()
+                    };
+                    let updated = stored.unwrap_or(updated);
+                    let _ = meninx_core::write_pending_marker(&updated);
+                    self.refresh_root(&updated);
+                    self.audit(
+                        "session.attach_repo",
+                        &format!("{id} {repo} background"),
+                    );
+                    self.notify(Notify::SessionsChanged);
+                    self.spawn_prepare(&updated.id);
+                    return Ok(Response::Session(self.info(&updated)));
+                }
+                Self::not_preparing(&s)?;
                 let mut updated = s.clone();
                 if let Some(pid) = &s.parent {
                     // A child: only its parent's repos, branched from the parent's.
@@ -3295,8 +3331,23 @@ impl UserCtx {
         }
         let id = id.clone();
         std::thread::spawn(move || {
-            ctx.prepare_worktrees(&id);
-            ctx.preparing.lock().unwrap().remove(id.as_str());
+            loop {
+                ctx.prepare_worktrees(&id);
+                // Leave the set and its pending list under the set's lock: a repo attached in
+                // the background meanwhile either sees the job running (and is picked up by
+                // its loop) or starts a new one; one added right before is taken here.
+                let mut set = ctx.preparing.lock().unwrap();
+                let more = ctx
+                    .sessions
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .is_some_and(|s| s.preparing());
+                if !more {
+                    set.remove(id.as_str());
+                    break;
+                }
+            }
         });
     }
 
