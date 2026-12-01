@@ -17,7 +17,7 @@ use meninx_proto::{Notify, ProtoError, SessionState};
 use portable_pty::{ChildKiller, MasterPty, PtySize};
 use tokio::sync::{broadcast, watch};
 
-use crate::outlog::{LOG_CAP, OutputLog, RESUME_TRAILER};
+use crate::outlog::{LOG_CAP, MODE_RESET, OutputLog, RESUME_TRAILER};
 use crate::ring::{RING_CAPACITY, Ring, RingRead};
 use crate::runner::PtyChild;
 
@@ -637,6 +637,11 @@ impl TermHost {
                 *input = None;
             }
         }
+        // The terminal outlives the process: undo the modes it left on (see `MODE_RESET`),
+        // unless a newer process already runs.
+        if self.proc.lock().unwrap().is_none() {
+            self.ingest(MODE_RESET);
+        }
         let state = if self.stopping.load(Ordering::Acquire) {
             SessionState::Stopped
         } else {
@@ -697,9 +702,27 @@ impl Drop for TermHost {
 mod tests {
     use super::*;
 
+    /// A process that ends leaves no modes behind: the next one (a restart, a handoff) starts
+    /// on the primary screen without mouse reporting.
+    #[test]
+    fn process_end_resets_modes() {
+        use alacritty_terminal::term::TermMode;
+        let (ev, _ev_rx) = broadcast::channel(16);
+        let host = TermHost::with_capacity("s1", 20, 5, ev, 1 << 20);
+        // A fullscreen TUI: alternate screen, mouse reporting.
+        host.ingest(b"\x1b[?1049h\x1b[?1000h\x1b[?1003h\x1b[?1006h\x1b[?2004h");
+        let mode = |h: &TermHost| *h.core.lock().unwrap().term.mode();
+        assert!(mode(&host).contains(TermMode::ALT_SCREEN | TermMode::MOUSE_MOTION));
+        host.finish(1, Some(1));
+        let m = mode(&host);
+        assert!(!m.intersects(TermMode::ALT_SCREEN | TermMode::MOUSE_MODE | TermMode::SGR_MOUSE | TermMode::BRACKETED_PASTE), "{m:?}");
+        // Clients replaying the stream get the reset too.
+        assert!(host.read(0, 1 << 20).bytes.ends_with(MODE_RESET));
+    }
+
     /// A resize puts a size marker into the ring where the Term changed size, and only when the
     /// size changes. Output on both sides of it, read by a client that follows the markers,
-    /// gives the server's screen; read at one fixed size (no markers), it does not.
+    /// gives the server's screen.
     #[test]
     fn resize_marks_the_stream() {
         use meninx_proto::term::{MarkerAt, marker_at, size_marker};
