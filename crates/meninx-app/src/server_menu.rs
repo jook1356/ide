@@ -50,8 +50,10 @@ fn tab_badge(b: &ServerBrief, shown: bool) -> Option<(usize, Color)> {
 }
 
 /// A server tab's width as [`App::server_tabs`] lays it out: padding, dot, name and badge.
+/// The name is measured in bold for every tab (the shown one is bold): picking another tab
+/// does not change the tabs' widths, so the ones after it and the chevron stay where they are.
 fn tab_w(b: &ServerBrief, shown: bool) -> f32 {
-    let font = if shown { style::bold() } else { style::ui() };
+    let font = style::bold();
     let badge = tab_badge(b, shown).map_or(0.0, |(n, _)| {
         6.0 + 2.0 * 5.0 + style::text_width(&pill_label(n), 10.0, style::bold())
     });
@@ -339,7 +341,7 @@ impl App {
         let tabs: f32 = self
             .servers_brief
             .iter()
-            .map(|b| tab_w(b, b.id == self.server_id) + TAB_GAP)
+            .map(|b| tab_w(b, b.id == self.server_id).ceil() + TAB_GAP)
             .sum();
         let w = tabs + TABS_MENU_W;
         let room = self.window_size.width - lead_x() - crate::frame::WINDOW_BUTTONS_W - TABS_DRAG_ROOM;
@@ -376,7 +378,9 @@ impl App {
             if let Some((n, color)) = badge {
                 line = line.push(count_pill(n, color));
             }
-            let tab = button(line)
+            // A fixed width ([`tab_w`], the name in bold), the content centred in it.
+            let tab = button(container(line).center_x(Fill))
+                .width(tab_w(b, shown).ceil())
                 .padding([3, 8])
                 .style(style::row(shown))
                 .on_press_maybe((!shown).then(|| Message::PickServer(b.id.clone())))
