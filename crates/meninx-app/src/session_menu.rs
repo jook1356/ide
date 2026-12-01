@@ -117,7 +117,10 @@ impl App {
                 .boxed()
         };
         let act = |a: SessionAct| Some(Message::SessionAct(a));
+        // Rules are 1 px tall, not a row: counted apart for the menu's height.
+        let rules = std::cell::Cell::new(0u16);
         let rule = || -> El<'_> {
+            rules.set(rules.get() + 1);
             container(space())
                 .height(1)
                 .width(Fill)
@@ -241,14 +244,16 @@ impl App {
                 true,
             ),
         ]);
-        let rows = items.len() as f32;
+        // Rows of ITEM_H (the remote note is about one) and 1 px rules, 1 px apart, padding 4.
+        let n = items.len() as f32;
+        let rules = f32::from(rules.get());
+        let h = (n - rules) * ITEM_H + rules + (n - 1.0).max(0.0) + 8.0;
         let card = container(Column::with_children(items).spacing(1))
             .padding(4)
             .width(MENU_W)
             .style(style::modal_card);
         // Kept inside the window: flipped to the left / upwards near an edge.
         let win = self.window_size;
-        let h = rows * (ITEM_H + 1.0) + 8.0;
         let iced::Point { x, y } = meninx_views::menu_origin(m.at, iced::Size::new(MENU_W, h), win);
         let backdrop = mouse_area(space().width(Fill).height(Fill))
             .on_press(Message::SessionMenu(None))
