@@ -34,6 +34,25 @@ impl App {
             return self.agent_preview(request, session, &args);
         }
         let result: Result<String, String> = match tool.as_str() {
+            meninx_proto::browser::OPEN_URL => {
+                // A program in a terminal of the server opened a browser (`$BROWSER`,
+                // `remote_browser.rs`).
+                let url = args.get("url").and_then(|u| u.as_str()).unwrap_or("").to_owned();
+                let (r, task) = self.open_url_from_terminal(&session, url);
+                let Some(c) = self.online() else {
+                    return task;
+                };
+                return Task::batch([
+                    task,
+                    Task::perform(
+                        async move {
+                            let _ = c.agent_reply(request, r).await;
+                        },
+                        |_| (),
+                    )
+                    .discard(),
+                ]);
+            }
             AGENT_TOOL_SHOW_MESSAGE => {
                 let message = args
                     .get("message")

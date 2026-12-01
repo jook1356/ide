@@ -195,6 +195,10 @@ pub fn proto_error(e: &ProtoError) -> String {
         "disconnected" => tr::err_disconnected(),
         "timeout" => tr::err_timeout(),
         "connect-failed" => tr::err_connect_failed(&a("detail")),
+        // browser tunnels (`net.connect`, docs/remote-browser.md)
+        "net-refused" => tr::err_net_refused(&a("host"), &a("port")),
+        "net-unreachable" => tr::err_net_unreachable(&a("host"), &a("port"), &a("detail")),
+        "net-timeout" => tr::err_net_timeout(&a("host"), &a("port")),
         // PR backend and prompt delivery (gh-*, github-*, pr-*, prompt-*; `footer.rs`)
         id if ["gh-", "github-", "pr-", "prompt-"].iter().any(|p| id.starts_with(p)) => {
             crate::footer::proto_error_text(e).unwrap_or_else(|| tr::err_unknown(id, ""))

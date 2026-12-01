@@ -281,6 +281,10 @@ pub struct UiState {
     /// Browser 즐겨찾기, shared by every session (Desk's `browser-bookmarks.json`).
     #[serde(deserialize_with = "lenient")]
     pub bookmarks: Vec<Bookmark>,
+    /// Per server: which hosts this server's browser tabs reach through the server
+    /// (`docs/remote-browser.md`; loopback always does). Unused for Local.
+    #[serde(deserialize_with = "lenient")]
+    pub browser_routes: BrowserRoutes,
     /// Where a browser tab's 개발자 도구 open, and their share of the pane when docked.
     #[serde(deserialize_with = "lenient")]
     pub devtools: DevToolsPrefs,
@@ -328,6 +332,25 @@ pub enum DevToolsDock {
     Bottom,
     Right,
     Window,
+}
+
+/// A remote server's browser routes (`meninx_client::browser_proxy::RouteRules`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowserRoutes {
+    /// 모든 주소를 서버로.
+    pub all: bool,
+    /// Route hosts (`jenkins.corp`, `*.corp`, `10.0.0.0/8`).
+    pub hosts: Vec<String>,
+}
+
+impl BrowserRoutes {
+    pub fn rules(&self) -> meninx_client::browser_proxy::RouteRules {
+        meninx_client::browser_proxy::RouteRules {
+            all: self.all,
+            hosts: self.hosts.clone(),
+        }
+    }
 }
 
 /// A browser bookmark.
@@ -420,6 +443,7 @@ impl Default for UiState {
             script_favorites: BTreeMap::new(),
             explore_hide_ignored: true,
             bookmarks: Vec::new(),
+            browser_routes: BrowserRoutes::default(),
             devtools: DevToolsPrefs::default(),
             default_shell: None,
             recent_term_dirs: Vec::new(),

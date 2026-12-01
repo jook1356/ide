@@ -65,6 +65,9 @@ mod new_repos_steps;
 /// Terminal OSC 52 copy steps (`script_osc52.rs`).
 #[path = "script_osc52.rs"]
 mod osc52_steps;
+/// The browser of a remote server (`script_remote_browser.rs`).
+#[path = "script_remote_browser.rs"]
+mod rbrowser_steps;
 
 /// Session index meaning "the phase 2 session" (created through the folder browser).
 const P2: usize = 99;
@@ -406,6 +409,7 @@ enum Step {
     Preview(preview_steps::PStep),
     Browser(browser_steps::BStep),
     Osc52(osc52_steps::OStep),
+    RBrowser(rbrowser_steps::RStep),
     NewRepos(new_repos_steps::NStep),
 }
 
@@ -536,6 +540,8 @@ impl Script {
         let only_secrets = only == "secrets";
         // `MENINX_APP_SCRIPT_ONLY=osc52`: startup, the terminal OSC 52 copy checks and the server stop.
         let only_osc52 = only == "osc52";
+        // `MENINX_APP_SCRIPT_ONLY=rbrowser`: startup, the remote browser checks and the server stop.
+        let only_rbrowser = only == "rbrowser";
         log(&format!(
             "script {mode:?}: data dir {}, repo {}, evidence {}, claude {claude}",
             data.display(),
@@ -547,6 +553,8 @@ impl Script {
             steps: {
                 let mut s = if only_osc52 {
                     osc52_steps::steps_only()
+                } else if only_rbrowser {
+                    rbrowser_steps::steps_only()
                 } else if only_servers {
                     steps_servers_only()
                 } else if only_secrets {
@@ -566,7 +574,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 {
+                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -4373,6 +4381,11 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
             }
             Step::Osc52(x) => {
                 let (n, t) = osc52_steps::run(sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
+            Step::RBrowser(x) => {
+                let (n, t) = rbrowser_steps::run(sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }

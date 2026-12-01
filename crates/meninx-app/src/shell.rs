@@ -226,6 +226,11 @@ impl Shell {
                         };
                         return self.deliver(j, msg);
                     }
+                    // Settings -> servers: another server's browser routes live in its `App`.
+                    Message::SetBrowserRoutes(id, _) if *id != self.slots[k].app.server_id => {
+                        let Some(j) = self.index_of(id) else { return Task::none() };
+                        return self.deliver(j, msg);
+                    }
                     // Settings -> servers: restart another (outdated) server in its `App`.
                     Message::OldServer(OldServerMsg::Restart(id)) if *id != self.slots[k].app.server_id => {
                         let Some(j) = self.index_of(id) else {

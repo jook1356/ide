@@ -3,7 +3,7 @@
 //! PR links and by agents; 공용 ones belong to no session. And the 즐겨찾기 (bookmarks,
 //! `ui.json`, shared by every session), toggled with ☆ in a page's header.
 
-use iced::widget::{button, container, image, row, text, text_input};
+use iced::widget::{button, container, image, text, text_input};
 use iced::{Alignment, Element, Fill, Size, Task, Widget as _};
 use meninx_web::{WebView, WebViewWidget};
 
@@ -42,6 +42,9 @@ pub struct Browser {
     pub favicon: Option<image::Handle>,
     /// Open 개발자 도구 (`devtools_ui.rs`).
     pub devtools: Option<crate::devtools_ui::DevToolsOpen>,
+    /// A remote server's tab whose page on this host failed from this PC: the banner
+    /// suggesting the server's route (`remote_browser.rs`, C).
+    pub route_hint: Option<String>,
 }
 
 impl Browser {
@@ -59,6 +62,7 @@ impl Browser {
             preview: None,
             favicon: None,
             devtools: None,
+            route_hint: None,
         }
     }
 
@@ -100,6 +104,12 @@ pub enum BrowserMsg {
     BookmarkEdit(String),
     BookmarkEditInput(String),
     BookmarkEditDone,
+    /// A remote server's tab: open / close the route badge's popover (`remote_browser.rs`).
+    RouteMenu(Option<u32>),
+    /// The badge's choice for a host: through the server or from this PC.
+    Route { host: String, server: bool },
+    /// The suggestion banner's 닫기 (tab id).
+    RouteHintDismiss(u32),
 }
 
 /// What the address field means (Desk's `addressToUrl`): a web address (http for local hosts
@@ -196,7 +206,11 @@ impl App {
         // Another server is shown: every tab of this one stays hidden (`shell.rs`).
         let shown = shown.filter(|_| self.shown);
         let runtime = self.runtime.clone();
+        // A remote server's tabs wait for its browser proxy (`remote_browser.rs`): created
+        // now they would open on this PC's network.
+        let context = self.web_context();
         if let Some(id) = shown
+            && let Ok(context) = context
             && let Some(b) = self.browser_mut(id)
             && b.view.is_none()
         {
@@ -205,7 +219,12 @@ impl App {
             } else {
                 address_to_url(&b.url_input).unwrap_or_else(|| crate::app::DEFAULT_URL.into())
             };
-            match WebView::new(&runtime, &url, Size::new(640.0, 600.0), 1.0) {
+            let options = meninx_web::ViewOptions {
+                size: Size::new(640.0, 600.0),
+                context,
+                ..Default::default()
+            };
+            match WebView::with_options(&runtime, &url, options) {
                 Ok(v) => b.view = Some(v),
                 Err(e) => b.error = Some(tr::err_web_view(&format!("{e:#}"))),
             }
@@ -336,6 +355,11 @@ impl App {
     pub(crate) fn browser_web_event(&mut self, ev: &meninx_web::WebViewEvent) {
         use meninx_web::WebEvent;
         let shown = self.shown_browser();
+        // A remote server's tab: a page that failed from this PC may open through the server.
+        let route_hint = match &ev.event {
+            WebEvent::LoadError { url, error } => self.route_hint_for(url, error),
+            _ => None,
+        };
         let mut new_tab = None;
         let Some(b) = self
             .sessions
@@ -358,6 +382,11 @@ impl App {
                 if site(u) != site(&b.url_input) {
                     b.favicon = None;
                 }
+                if b.route_hint.is_some()
+                    && crate::remote_browser::url_host(u) != crate::remote_browser::url_host(&b.url_input)
+                {
+                    b.route_hint = None;
+                }
                 b.url_input = u.clone();
             }
             WebEvent::FaviconChanged(f) => {
@@ -377,8 +406,14 @@ impl App {
                 b.can_forward = *can_go_forward;
             }
             WebEvent::NewWindowRequested(url) => new_tab = Some((b.id, url.clone())),
+            // A real page of the host loaded: the suggestion is moot.
+            WebEvent::LoadEnd { http_status } if (100..600).contains(http_status) => b.route_hint = None,
             WebEvent::LoadError { url, error } => {
                 tracing::warn!("browser tab load error {url}: {error}");
+                crate::script::log(&format!("browser tab load error {url}: {error}"));
+                if route_hint.is_some() {
+                    b.route_hint = route_hint;
+                }
                 if let Some(n) = crate::notice_view::load_error_notice(url, error) {
                     self.notices.push(n);
                 }
@@ -468,6 +503,9 @@ impl App {
                 }
                 Task::none()
             }
+            BrowserMsg::RouteMenu(id) => self.on_route_menu(id),
+            BrowserMsg::Route { host, server } => self.on_route(host, server),
+            BrowserMsg::RouteHintDismiss(id) => self.on_route_hint_dismiss(id),
         }
     }
 
@@ -508,11 +546,15 @@ impl App {
         if let Some(p) = b.preview.as_ref().filter(|p| p.is_page()) {
             return self.preview_identity(b, p);
         }
-        row![
+        let mut items: Vec<El<'a>> = vec![
             icon_button("←", b.can_back.then_some(Message::WebBack), tr::web_back()),
             icon_button("→", b.can_forward.then_some(Message::WebForward), tr::web_forward()),
             icon_button("⟳", Some(Message::WebReload), tr::web_reload()),
-            container(b.icon(14.0)).center(18),
+        ];
+        // A remote server's tab: where the page opened (`remote_browser.rs`).
+        items.extend(self.route_badge(b));
+        items.extend([
+            container(b.icon(14.0)).center(18).boxed(),
             text_input(tr::url_placeholder(), &b.url_input)
                 .id(URL_ID)
                 .on_input(Message::UrlInput)
@@ -520,26 +562,35 @@ impl App {
                 .size(12)
                 .padding([4, 8])
                 .style(style::input)
-                .width(Fill),
+                .width(Fill)
+                .boxed(),
             self.bookmark_star(&b.url_input, &b.title),
             self.devtools_buttons(b),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center)
-        .boxed()
+        ]);
+        iced::widget::Row::with_children(items)
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .boxed()
     }
 
     /// The pane's body for a browser tab.
     pub(crate) fn browser_body<'a>(&'a self, live: &'a Live, id: u32) -> El<'a> {
         match self.browser(live, id) {
-            Some(b @ Browser { view: Some(v), .. }) => self.with_devtools(
-                b,
-                WebViewWidget::new(v)
-                    .width(Fill)
-                    .height(Fill)
-                    .dimmed(self.web_covered())
-                    .boxed(),
-            ),
+            Some(b @ Browser { view: Some(v), .. }) => {
+                let page = self.with_devtools(
+                    b,
+                    WebViewWidget::new(v)
+                        .width(Fill)
+                        .height(Fill)
+                        .dimmed(self.web_covered())
+                        .boxed(),
+                );
+                // A remote server's tab whose page failed from this PC (`remote_browser.rs`).
+                match self.route_banner(b) {
+                    Some(banner) => iced::widget::column![banner, page].boxed(),
+                    None => page,
+                }
+            }
             Some(Browser { error: Some(e), .. }) => {
                 container(text(e.clone()).size(12)).center(Fill).boxed()
             }

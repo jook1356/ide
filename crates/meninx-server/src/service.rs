@@ -1007,6 +1007,10 @@ impl UserCtx {
     /// Agent bridge: carry out a tool call of `session`'s agent (the daemon answers itself or
     /// asks the connected apps).
     pub async fn agent_call(self: &Arc<Self>, session: &str, tool: &str, args: &str) -> meninx_proto::AgentToolResult {
+        if tool == meninx_proto::browser::OPEN_URL {
+            let apps = self.subscriber_count() > 0;
+            return crate::bridge::open_url(&self.bridge, session, args, apps, |n| self.notify(n)).await;
+        }
         if let Some(r) = self.terminal_tool(session, tool, args).await {
             return r;
         }
@@ -4182,11 +4186,14 @@ impl UserCtx {
     /// to its output (Desk's `[종료됨: code N]`; terminal content is not translated).
     fn uterm_spawn(
         &self,
+        session: &str,
         host: &Arc<TermHost>,
         program: &std::path::Path,
         args: &[String],
         cwd: &std::path::Path,
     ) -> Result<(), ProtoError> {
+        // Programs that open a browser (`gh auth login`) open a tab of the window instead.
+        let env = self.bridge.browser_env(session);
         host.start(|cols, rows| {
             self.runner.spawn_pty(
                 &self.user,
@@ -4194,7 +4201,7 @@ impl UserCtx {
                     program: program.to_path_buf(),
                     args: args.to_vec(),
                     cwd: cwd.to_path_buf(),
-                    env: Vec::new(),
+                    env: env.clone(),
                     env_remove: Vec::new(),
                     cols,
                     rows,
@@ -4311,7 +4318,7 @@ impl UserCtx {
                 }
             });
         let host = TermHost::with_scrollback(&id, DEFAULT_COLS, DEFAULT_ROWS, self.events.clone(), terminals::SCROLLBACK);
-        self.uterm_spawn(&host, &program, &args, &cwd)?;
+        self.uterm_spawn(session, &host, &program, &args, &cwd)?;
         let entry = UTermEntry {
             id: id.clone(),
             session: session.to_owned(),
@@ -4499,18 +4506,18 @@ impl UserCtx {
                 Ok(Response::Unit)
             }
             Request::UTermRerun { id } => {
-                let (program, args, cwd, host) = {
+                let (session, program, args, cwd, host) = {
                     let u = self.uterms.lock().unwrap();
                     let t = u
                         .list
                         .iter()
                         .find(|t| t.id == id)
                         .ok_or_else(|| ProtoError::new("uterm-not-found").arg("id", &id))?;
-                    (t.program.clone(), t.args.clone(), t.cwd.clone(), t.host.clone())
+                    (t.session.clone(), t.program.clone(), t.args.clone(), t.cwd.clone(), t.host.clone())
                 };
                 if !host.is_running() {
                     self.audit("uterm.rerun", &id);
-                    self.uterm_spawn(&host, &program, &args, &cwd)?;
+                    self.uterm_spawn(&session, &host, &program, &args, &cwd)?;
                 }
                 Ok(Response::Unit)
             }

@@ -339,6 +339,44 @@ impl Stream {
     pub fn close(&self) {
         self.tx.shared.close_stream(self.tx.id);
     }
+
+    /// Copy bytes between this stream and `io` (a TCP connection: `net.connect` tunnels) until
+    /// either side ends. Streams have no half-close, so the first side that finishes (EOF or
+    /// error) closes both, after the data it read was sent.
+    pub async fn splice<T>(self, io: T)
+    where
+        T: AsyncRead + AsyncWrite + Send + Unpin,
+    {
+        const BUF: usize = 64 * 1024;
+        let (mut rd, mut wr) = tokio::io::split(io);
+        let (tx, mut rx) = self.split();
+        let up = async {
+            let mut buf = vec![0u8; BUF];
+            loop {
+                match rd.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.send(Bytes::copy_from_slice(&buf[..n])).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        };
+        let down = async {
+            while let Some(b) = rx.recv().await {
+                if wr.write_all(&b).await.is_err() {
+                    break;
+                }
+            }
+            let _ = wr.shutdown().await;
+        };
+        tokio::select! {
+            _ = up => {}
+            _ = down => {}
+        }
+        tx.close();
+    }
 }
 
 /// Sending half. Only one task should send on a stream at a time (sends are not atomic).

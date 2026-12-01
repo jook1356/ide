@@ -185,6 +185,20 @@ fn flat(background: Option<Color>, text: Color) -> button::Style {
     }
 }
 
+/// Background of the remote browser badge when the page went through the server.
+pub const TEAL_BG: Color = color!(0x1d3b33);
+
+/// A small filled badge button (the remote browser's route badge), brighter on hover.
+pub fn badge(bg: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let bg = match status {
+            button::Status::Hovered | button::Status::Pressed => Color { a: 0.8, ..bg },
+            _ => bg,
+        };
+        flat(Some(bg), TEXT)
+    }
+}
+
 /// Transparent icon button, highlighted on hover.
 pub fn icon(_: &Theme, status: button::Status) -> button::Style {
     match status {

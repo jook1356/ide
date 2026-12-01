@@ -137,6 +137,15 @@ pub(crate) fn install_factories() {
     }
 }
 
+/// Install the handler factories on a request context of its own (`crate::BrowserContext`):
+/// the global registration covers the global context only.
+pub(crate) fn install_factories_on(ctx: &mut RequestContext) {
+    for name in SCHEMES.get().into_iter().flatten() {
+        let mut f = FactoryBuilder::new(name.clone());
+        ctx.register_scheme_handler_factory(Some(&name.as_str().into()), None, Some(&mut f));
+    }
+}
+
 /// `cef::Callback` is ref-counted and thread-safe in CEF; the Rust wrapper is just not marked so.
 struct SendCallback(Callback);
 // SAFETY: CefCallback is a ref-counted CEF object with atomic counts; Continue()/Cancel() may

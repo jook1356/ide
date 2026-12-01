@@ -139,6 +139,10 @@ builds the app and the server on macOS and Linux runners (see "CI" below).
 - [ ] **App icon** (`meninx-app/src/frame.rs` `with_icon`): winit's window icon is used on X11 and
   ignored on Wayland. Assumption: a `.desktop` file with `Icon=meninx` and the PNG in the icon theme
   is needed there (packaging). Check: taskbar / dock icon under GNOME on X11 and Wayland.
+- [ ] **Browser contexts** (`meninx-web/src/context.rs`, `docs/remote-browser.md`): a request
+  context with its own cache below the root cache, `fixed_servers` + `<-loopback>`, scheme
+  factories on it. Checked on Windows only. Assumption: the same on Linux. Check: `cargo run -p
+  meninx-web --example proxy_spike` (from a folder with CEF's files) prints only PASS lines.
 
 ## macOS: to do
 
@@ -240,6 +244,14 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   `MENINX_APP_SCRIPT_ONLY=widget`.
 - [ ] **Preview scheme (`meninx-preview://`).** As the widget scheme (also in `url_schemes::ALL`).
   Check: `MENINX_APP_SCRIPT_ONLY=preview`.
+- [ ] **Browser contexts** (`meninx-web/src/context.rs`): as on Linux; the profile folder rule
+  (directly below the root cache) and the string comparison of paths are assumed the same. Check:
+  the `proxy_spike` example run inside the app bundle layout.
+- [ ] **`$BROWSER` of terminals on a Mac server** (`meninx-server/src/bridge.rs` `browser_env`,
+  `open_helper_script`; `docs/remote-browser.md` §4). Checked on Linux (WSL). Assumption: macOS
+  CLIs that use `BROWSER` (gh, Python) take it; those that call `open` directly do not, and the
+  helper's desktop fallback is `xdg-open` (absent on macOS: it exits 1, the CLI prints the URL).
+  Check: `"$BROWSER" https://example.com` in a terminal of a Mac server opens a Meninx tab.
 - [ ] **Login-shell `PATH`** (`meninx-core/src/login_env.rs`). An app started from Finder / Dock
   gets `/usr/bin:/bin:/usr/sbin:/sbin`, so `claude`, `codex`, `gh`, Homebrew `git` and `node` would
   not be found. The daemon (and `--stdio --no-daemon`) runs `$SHELL -i -l -c 'printf MARK; command
@@ -404,6 +416,10 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   Check: run it once; fix what it finds, then make clippy blocking.
 
 ## Log
+- 2026-12-01: Unix daemons give terminals and agents `BROWSER=<data>/bin/meninx-open`
+  (`bridge.rs` `browser_env`; Windows: nothing); checked on Linux (WSL), unbuilt on macOS.
+- 2026-12-01: `meninx_web::BrowserContext` (a request context per remote server with a SOCKS5
+  proxy preference; `docs/remote-browser.md`): spike passed on Windows; unbuilt on macOS / Linux.
 - 2026-12-01: app icon: window icon from `assets/meninx.png` on every window (`frame::with_icon`),
   exe icon `assets/meninx.ico` via `winresource` on Windows only; unchecked on macOS / Linux.
 

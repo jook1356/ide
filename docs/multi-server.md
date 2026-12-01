@@ -11,7 +11,7 @@ The rule: **data lives where the agents run**. The app stays a client and moves 
 
 | Per server (its daemon, as before) | Per PC (the app) |
 |---|---|
-| sessions, worktrees, terminals, repos, accounts (CLI logins stay on the machine that runs the CLI), profiles (MCP servers are programs of that machine), providers, approvals, auto-answers, widgets (files and data: the app's CEF renders them, their files come through `widget.file`) | the server list, UI language, fonts, window and panel layout, the CEF browser profile, bookmarks |
+| sessions, worktrees, terminals, repos, accounts (CLI logins stay on the machine that runs the CLI), profiles (MCP servers are programs of that machine), providers, approvals, auto-answers, widgets (files and data: the app's CEF renders them, their files come through `widget.file`) | the server list, UI language, fonts, window and panel layout, the CEF browser profiles (Local's, and one per remote server: `docs/remote-browser.md`), each server's browser routes, bookmarks |
 
 The same name on two servers is two things (a "기본" profile on each). Copying a profile to
 another server is a later addition.
@@ -103,8 +103,12 @@ server's.
   a folder cannot be (a notice).
 - **탐색기에서 열기, VS Code로 열기, 작업 폴더 열기**: off for another server, with a line saying the
   files are the server's. Explore's copy does not put the server's files on the OS clipboard.
-- **실행 중인 서버** (ports of the session's terminals): listed but not opened for another server
-  (its `localhost` is not this PC's), with a hint about a port forward.
+- **Browser tabs** (`docs/remote-browser.md`): a server with `net-connect` gets a browser
+  proxy and a CEF browser profile of its own (`<data>/cef/server-<id>`: its own cookies), so
+  `localhost` in its tabs is the server's; a badge before the address says where the page went.
+  Older servers: tabs on this PC's network, as before.
+- **실행 중인 서버** (ports of the session's terminals): opened in the server's tabs once its
+  browser proxy runs; for an older server listed but not opened, with a hint about a port forward.
 - **Focus**: the window's focus is shared with every server's `App` (only the shown one hears
   it), so a background server's agent notice flashes the taskbar while the window is unfocused.
 

@@ -683,8 +683,9 @@ impl App {
             if !self.ports.is_empty() {
                 col = col.push(label(tr::new_running_servers(i18n::count(self.ports.len()))));
                 // The ports listen on the server's machine: `localhost` is this PC's only with a
-                // local server, so another server's are listed (not opened) with a hint.
-                let local = self.target.local;
+                // local server, or the server's in a remote server's tabs once its browser
+                // proxy runs (`remote_browser.rs`); else they are listed (not opened) with a hint.
+                let local = self.target.local || self.remote_ready();
                 if !local {
                     col = col.push(
                         container(text(tr::new_running_servers_remote(&self.server_name)).size(11).color(style::FAINT))

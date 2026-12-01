@@ -19,6 +19,7 @@
 //! ```
 
 pub mod askpass;
+pub mod browser_proxy;
 mod client;
 pub mod remote_install;
 pub mod transport;

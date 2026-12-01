@@ -217,7 +217,18 @@ impl App {
                 // Connection files may have changed since the start.
                 crate::connections::reload();
                 let entry = self.ui.servers.iter().find(|e| e.id == id);
-                self.modal = Some(Modal::Server(ServerForm::new(id.clone(), entry)));
+                let mut f = ServerForm::new(id.clone(), entry);
+                // Its browser routes live in its own `App` / UI state file.
+                f.routes = if id == self.server_id {
+                    self.ui.browser_routes.clone()
+                } else if id.is_empty() {
+                    Default::default()
+                } else {
+                    crate::ui_state::UiState::load_from(&crate::ui_state::UiState::server_file(&self.data_dir, &id))
+                        .browser_routes
+                };
+                f.browser = f.routes.all || !f.routes.hosts.is_empty();
+                self.modal = Some(Modal::Server(f));
                 return iced::widget::operation::focus(SSH_HOST_ID);
             }
             Message::ServerRemove(id) => {
@@ -276,6 +287,24 @@ impl App {
             }
             Message::ServerFormAdvanced => f.advanced = !f.advanced,
             Message::ServerFormAuto(on) => f.auto_connect = on,
+            Message::ServerFormBrowser => f.browser = !f.browser,
+            Message::ServerFormRouteInput(v) => {
+                f.route_input = v;
+                f.route_error = None;
+            }
+            Message::ServerFormRouteAdd => match crate::remote_browser::add_route(&mut f.routes, &f.route_input) {
+                Ok(()) => {
+                    f.route_input.clear();
+                    f.route_error = None;
+                }
+                Err(e) => f.route_error = Some(e),
+            },
+            Message::ServerFormRouteRemove(i) => {
+                if i < f.routes.hosts.len() {
+                    f.routes.hosts.remove(i);
+                }
+            }
+            Message::ServerFormRouteAll(on) => f.routes.all = on,
             Message::ServerTest | Message::ServerInstall => {
                 let pref = match f.pref() {
                     Ok(p) => p,
@@ -332,8 +361,14 @@ impl App {
                     e.pref = pref;
                     e.auto_connect = auto_connect;
                 }
+                // A text still in the add field counts when it is valid.
+                let mut routes = f.routes.clone();
+                let _ = crate::remote_browser::add_route(&mut routes, &f.route_input);
                 self.modal = None;
                 self.save_ui();
+                if !id.is_empty() {
+                    return Task::done(Message::SetBrowserRoutes(id, routes));
+                }
             }
             _ => {}
         }
@@ -715,6 +750,106 @@ impl App {
 
     /// The server dialog (A안): host and name with labels and hints, the server command under
     /// 고급, auto-connect, a connection test, then 추가 / 저장.
+    /// The server dialog's 브라우저 경로 (`docs/remote-browser.md` D): folded by default (open
+    /// when the server has routes), localhost fixed on top, the route hosts with ✕, an add
+    /// field checked by `check_route_host`, and 모든 주소를 서버로.
+    fn server_browser_section<'a>(&'a self, f: &'a ServerForm) -> El<'a> {
+        let count = f.routes.hosts.len() + usize::from(f.routes.all);
+        let mut title = row![
+            icons::icon(
+                if f.browser { Icon::ChevronDown } else { Icon::ChevronRight },
+                12.0,
+                style::DIM
+            ),
+            text(tr::server_browser()).size(12).color(style::DIM),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
+        if count > 0 && !f.browser {
+            title = title.push(text(format!("({count})")).size(12).color(style::FAINT).boxed());
+        }
+        let toggle = button(title)
+            .padding([2, 0])
+            .style(style::ghost_choice(false))
+            .on_press(Message::ServerFormBrowser);
+        if !f.browser {
+            return toggle.boxed();
+        }
+        let line = |content: El<'a>| -> El<'a> {
+            container(content)
+                .padding([4, 8])
+                .width(Fill)
+                .style(style::bg(style::PANEL))
+                .boxed()
+        };
+        let mut list = column![line(
+            row![
+                text("localhost, 127.0.0.1, [::1]").size(12).width(Fill),
+                text(tr::server_browser_always()).size(11).color(style::FAINT),
+            ]
+            .align_y(Alignment::Center)
+            .boxed()
+        )]
+        .spacing(1);
+        for (i, h) in f.routes.hosts.iter().enumerate() {
+            list = list.push(line(
+                row![
+                    text(h.clone()).size(12).width(Fill),
+                    button(text("✕").size(11).color(style::DIM))
+                        .padding([0, 6])
+                        .style(style::icon)
+                        .on_press(Message::ServerFormRouteRemove(i)),
+                ]
+                .align_y(Alignment::Center)
+                .boxed(),
+            ));
+        }
+        let add = row![
+            text_input(tr::server_browser_placeholder(), &f.route_input)
+                .on_input(Message::ServerFormRouteInput)
+                .on_submit(Message::ServerFormRouteAdd)
+                .size(12)
+                .padding([5, 8])
+                .style(style::input)
+                .width(Fill),
+            button(text(tr::add()).size(12))
+                .padding([5, 10])
+                .style(style::secondary)
+                .on_press_maybe((!f.route_input.trim().is_empty()).then_some(Message::ServerFormRouteAdd)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        let mut col = column![
+            toggle,
+            text(tr::server_browser_hint())
+                .size(11)
+                .color(style::FAINT)
+                .wrapping(text::Wrapping::WordOrGlyph),
+            list,
+            add,
+        ]
+        .spacing(6);
+        if let Some(e) = &f.route_error {
+            col = col.push(text(e.clone()).size(11).color(style::AMBER).boxed());
+        }
+        col = col.push(
+            column![
+                iced::widget::checkbox(f.routes.all)
+                    .label(tr::server_browser_all())
+                    .on_toggle(Message::ServerFormRouteAll)
+                    .size(15)
+                    .text_size(13),
+                text(tr::server_browser_all_hint())
+                    .size(11)
+                    .color(style::FAINT)
+                    .wrapping(text::Wrapping::WordOrGlyph),
+            ]
+            .spacing(3)
+            .boxed(),
+        );
+        col.boxed()
+    }
+
     pub(crate) fn server_dialog<'a>(&'a self, f: &'a ServerForm) -> El<'a> {
         let field = |label: String, input: El<'a>, hint: Option<String>| -> El<'a> {
             let mut c = column![text(label).size(12).color(style::DIM), input].spacing(4);
@@ -822,6 +957,9 @@ impl App {
                 .text_size(13)
                 .boxed(),
         );
+        if !new {
+            c = c.push(self.server_browser_section(f));
+        }
         if let Some(e) = &f.error {
             c = c.push(crate::view::error_box(e));
         }
@@ -923,6 +1061,12 @@ pub struct ServerForm {
     pub advanced: bool,
     pub error: Option<String>,
     pub test: ServerTest,
+    /// 브라우저 경로 (an existing server only): unfolded, the routes as edited, the add field
+    /// and why its text was refused.
+    pub browser: bool,
+    pub routes: crate::ui_state::BrowserRoutes,
+    pub route_input: String,
+    pub route_error: Option<String>,
 }
 
 /// The dialog's connection check (`docs/remote-install.md`).
