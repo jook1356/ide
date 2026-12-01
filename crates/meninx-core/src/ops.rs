@@ -5,12 +5,12 @@ use crate::error::{Error, IoAction, Result};
 use crate::paths::Paths;
 use crate::session::{Session, SessionId, SessionKind, SessionMode, SessionTarget};
 
-/// A login session for an account: no repository; its root (the process cwd) is an empty dir
-/// `sessions/<id>/cwd`. Not persisted.
+/// A login session for an account (`None`: the CLI's default login): no repository; its root
+/// (the process cwd) is an empty dir `sessions/<id>/cwd`. Not persisted.
 pub fn create_login_session(
     paths: &Paths,
     provider: &str,
-    account: &str,
+    account: Option<&str>,
     title: &str,
 ) -> Result<Session> {
     let id = SessionId::new();
@@ -21,7 +21,7 @@ pub fn create_login_session(
         title,
         SessionTarget {
             provider: provider.to_owned(),
-            account: Some(account.to_owned()),
+            account: account.map(str::to_owned),
             configuration: String::new(),
         },
         SessionMode::Workspace,
@@ -57,7 +57,7 @@ mod tests {
         test_repo::init(&repo_dir);
         let paths = Paths::new(repo_dir.join("data"));
         let mut store = SessionStore::open(&paths).unwrap();
-        let s = create_login_session(&paths, "claude", "work", "login").unwrap();
+        let s = create_login_session(&paths, "claude", Some("work"), "login").unwrap();
         assert_eq!(s.kind, SessionKind::Login);
         assert!(s.root.is_dir());
         assert!(s.root.starts_with(paths.session_dir(s.id.as_str())));

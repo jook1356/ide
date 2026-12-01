@@ -283,8 +283,8 @@ Runs when the server opens a user's data (`meninx_core::migrate_profiles`), befo
 |---|---|
 | `provider.list { refresh }` | `Providers(Vec<ProviderInfo { id, name, glyph, color, detection { path, version, min_version, usable, error }, caps { accounts, login, skills, mcp, instructions, hooks: Support, resume, session_name, original_repo { skills, mcp, instructions } } }>)` (detection cached per server until `refresh`) |
 | `account.list` / `account.create { provider, name }` / `account.rename { provider, slug, name }` / `account.delete { provider, slug, remove_files }` | `Accounts` / `Account` / `Account` / `Unit` (`account-in-use` while sessions use it) |
-| `account.status { provider, slug }` | `AccountState(LoggedIn / LoggedOut / Unknown)` (runs the CLI's status command) |
-| `account.login { provider, slug, cols, rows }` | `Session`: a started *login session* (`kind: Login`, cwd `sessions/<id>/cwd`, no repo/branch) running the login command; the app shows it like a session tab; delete it when done |
+| `account.status { provider, slug? }` | `AccountState(LoggedIn / LoggedOut / Unknown)` (runs the CLI's status command; no `slug`: the CLI's default login, its own config home without account env) |
+| `account.login { provider, slug?, cols, rows }` | `Session`: a started *login session* (`kind: Login`, cwd `sessions/<id>/cwd`, no repo/branch) running the login command; the app shows it like a session tab; delete it when done. No `slug`: the default login (session without account, titled with the agent's name) |
 | `configuration.list` / `.create { name }` / `.update(ConfigurationInfo)` / `.delete { slug }` | `Configurations` / `Configuration` / `Configuration` / `Unit` (`configuration-in-use`, `last-configuration`) |
 | `session.create { provider, account?, configuration, repos, original_repo?, ... }` | `SessionCreated { session, failures }` (`SessionInfo` has `kind`, `provider`, `account`, `configuration`, `mode`, `root`, `repos`) |
 
@@ -292,9 +292,20 @@ Notifications `AccountsChanged`, `ConfigurationsChanged` replace `ProfilesChange
 capabilities `providers`, `accounts`, `configurations` replace `profiles`.
 
 ## UI (minimal, to be redesigned)
-- Accounts page (navigation rail -> 계정): **Accounts**: all accounts (provider icon, name, provider), Status (asks the CLI),
-  Log in (opens a login session), rename (display name), delete (with its dir). Add = provider +
-  name -> creates the account and opens its login command in a terminal tab (settings close).
+- Agents page (navigation rail -> 에이전트, robot icon; `agents_page.rs`; was the 계정 page, `ui.json`'s
+  `"accounts"` page still opens it): the agent list sits beside the rail like the profiles list
+  (same `sessions_open` toggle). It lists the providers with a login, accounts or an integration
+  (not the shell): installed ones first, then a 설치 안 됨 group, each row with glyph, name,
+  `v<version>` and a state dot: 사용 가능 (green), 초기 설정 필요 (amber: no accounts and the default
+  login is logged out or its integration missing / outdated), 업데이트 필요 / 설치 안 됨 (red:
+  `detection.usable` false). 다시 확인 asks `provider.list {refresh: true}` and checks every
+  login again. Nothing is picked: the first agent that needs setting up, else the first installed.
+  The picked agent shows its detection (version, path, minimum version; not usable: why, with the
+  detection error), then **기본 로그인 (CLI 자체 설정)**, the first-run setup that needs no account:
+  CLI installed, login state (상태 / 로그인: `account.status` / `account.login` without slug), Meninx
+  integration (설치 / 갱신 / 제거: `account.integration` without slug), and **계정**: the agent's
+  accounts (status, log in, integration, rename, delete) and an add row (name -> creates the account
+  and opens its login in a terminal tab). Login states are asked when the page opens.
 - Profiles page (navigation rail -> 프로필; `profiles_view.rs`), like Hermes Desk's agents page:
   the profile list sits beside the rail where the work page has its session list (rows: name,
   "세션 N개 · 스킬 M개"; "프로필 추가" opens a name dialog and shows the new profile; the page's

@@ -55,6 +55,8 @@ const INPUT_SETTLE: Duration = Duration::from_millis(1500);
 pub const GH_ENV: &str = "MENINX_GH";
 const DEFAULT_COLS: u16 = 120;
 const DEFAULT_ROWS: u16 = 30;
+/// The provider's default login (no account) in audit lines.
+const DEFAULT_LOGIN: &str = "(default)";
 
 /// Server setup.
 pub struct ServerConfig {
@@ -1582,6 +1584,7 @@ impl UserCtx {
             writer: self.shares_folder(s)
                 && self.bridge.writer(self.folder_owner(s).as_str()) == s.id.as_str(),
             preparing: s.preparing(),
+            pending_repos: s.pending.iter().map(|p| p.repo.to_string()).collect(),
             unguarded,
             resume_on_open: s.autostart
                 && s.kind == SessionKind::Agent
@@ -1826,11 +1829,46 @@ impl UserCtx {
                 self.notify(Notify::SessionsChanged);
                 Ok(Response::Session(self.info(&updated)))
             }
-            Request::SessionAttachRepo { id, repo, base } => {
+            Request::SessionAttachRepo { id, repo, base, background } => {
                 let s = self.resolve_session(&id)?;
-                Self::not_preparing(&s)?;
                 let rid = self.parse_repo(&repo)?;
                 let r = self.repos.lock().unwrap().require(&rid).map_err(core)?.clone();
+                if background && s.parent.is_none() {
+                    // Recorded as pending; the session's preparing job makes it (it picks up
+                    // repos added while it runs).
+                    let mut updated = s.clone();
+                    if !meninx_core::attach_repo_pending(&mut updated, &r, base.as_deref())
+                        .map_err(core)?
+                    {
+                        return Ok(Response::Session(self.info(&s)));
+                    }
+                    let pending = updated.pending.last().cloned();
+                    let stored = {
+                        let mut sessions = self.sessions.lock().unwrap();
+                        sessions
+                            .update(&s.id, |cur| {
+                                if let Some(p) = &pending
+                                    && cur.worktree(&p.repo).is_none()
+                                    && !cur.pending.iter().any(|x| x.repo == p.repo)
+                                {
+                                    cur.pending.push(p.clone());
+                                }
+                            })
+                            .map_err(core)?;
+                        sessions.get(&s.id).cloned()
+                    };
+                    let updated = stored.unwrap_or(updated);
+                    let _ = meninx_core::write_pending_marker(&updated);
+                    self.refresh_root(&updated);
+                    self.audit(
+                        "session.attach_repo",
+                        &format!("{id} {repo} background"),
+                    );
+                    self.notify(Notify::SessionsChanged);
+                    self.spawn_prepare(&updated.id);
+                    return Ok(Response::Session(self.info(&updated)));
+                }
+                Self::not_preparing(&s)?;
                 let mut updated = s.clone();
                 if let Some(pid) = &s.parent {
                     // A child: only its parent's repos, branched from the parent's.
@@ -2267,31 +2305,26 @@ impl UserCtx {
                 use meninx_agents::IntegrationStatus as S;
                 use meninx_proto::{IntegrationAction as A, IntegrationInfo, IntegrationState as I};
                 let p = self.provider(&provider)?;
-                let acct = self
-                    .accounts
-                    .lock()
-                    .unwrap()
-                    .require(&provider, &slug)
-                    .map_err(core)?
-                    .clone();
+                let acct = self.account_or_default(&provider, slug.as_deref())?;
                 let targets = self.integration_targets();
                 if action != A::Status && p.integration_hooks() && targets.program.is_none() {
                     return Err(ProtoError::new("bad-request")
                         .arg("detail", "the integration needs the Meninx daemon"));
                 }
+                let what = format!("{provider}/{}", slug.as_deref().unwrap_or(DEFAULT_LOGIN));
                 let mut approve_with = None;
                 match action {
                     A::Status => {}
                     A::Install => {
-                        approve_with = p.integration_install(&acct, &targets).map_err(core)?.approve_with;
-                        self.audit("account.integration_install", &format!("{provider}/{slug}"));
+                        approve_with = p.integration_install(acct.as_ref(), &targets).map_err(core)?.approve_with;
+                        self.audit("account.integration_install", &what);
                     }
                     A::Uninstall => {
-                        p.integration_uninstall(&acct).map_err(core)?;
-                        self.audit("account.integration_uninstall", &format!("{provider}/{slug}"));
+                        p.integration_uninstall(acct.as_ref()).map_err(core)?;
+                        self.audit("account.integration_uninstall", &what);
                     }
                 }
-                let state = match p.integration_status(&acct, &targets) {
+                let state = match p.integration_status(acct.as_ref(), &targets) {
                     S::NotNeeded => I::NotNeeded,
                     S::Missing => I::Missing,
                     S::Installed => I::Installed,
@@ -2305,14 +2338,8 @@ impl UserCtx {
             }
             Request::AccountStatus { provider, slug } => {
                 let p = self.provider(&provider)?;
-                let acct = self
-                    .accounts
-                    .lock()
-                    .unwrap()
-                    .require(&provider, &slug)
-                    .map_err(core)?
-                    .clone();
-                let st = match p.account_status(&acct, &self.launch_env) {
+                let acct = self.account_or_default(&provider, slug.as_deref())?;
+                let st = match p.account_status(acct.as_ref(), &self.launch_env) {
                     meninx_agents::AccountStatus::LoggedIn => AccountState::LoggedIn,
                     meninx_agents::AccountStatus::LoggedOut => AccountState::LoggedOut,
                     meninx_agents::AccountStatus::Unknown => AccountState::Unknown,
@@ -2328,7 +2355,7 @@ impl UserCtx {
                 cols,
                 rows,
             } => self
-                .account_login(&provider, &slug, cols, rows)
+                .account_login(&provider, slug.as_deref(), cols, rows)
                 .map(Response::Session),
             Request::ConfigurationList => {
                 let store = self.configs.lock().unwrap();
@@ -2516,17 +2543,7 @@ impl UserCtx {
         const FRESH: Duration = Duration::from_secs(60);
         const MIN_REFRESH: Duration = Duration::from_secs(5);
         let p = self.provider(provider)?;
-        let acct = match &slug {
-            Some(s) => Some(
-                self.accounts
-                    .lock()
-                    .unwrap()
-                    .require(provider, s)
-                    .map_err(|e| core_error(&e))?
-                    .clone(),
-            ),
-            None => None,
-        };
+        let acct = self.account_or_default(provider, slug.as_deref())?;
         let key = (provider.to_owned(), slug);
         if let Some((at, u)) = self.usage.lock().unwrap().get(&key) {
             let age = at.elapsed();
@@ -2539,26 +2556,43 @@ impl UserCtx {
         Ok(u)
     }
 
+    /// Account `slug` of `provider`, or `None` for `slug` `None`: the provider's default login
+    /// (the CLI's own config home, as sessions without an account use it).
+    fn account_or_default(
+        &self,
+        provider: &str,
+        slug: Option<&str>,
+    ) -> Result<Option<meninx_core::Account>, ProtoError> {
+        let Some(slug) = slug else {
+            return Ok(None);
+        };
+        self.accounts
+            .lock()
+            .unwrap()
+            .require(provider, slug)
+            .map(|a| Some(a.clone()))
+            .map_err(|e| core_error(&e))
+    }
+
+    /// A login session running the provider's login command for account `slug` (`None`: the
+    /// CLI's default login).
     fn account_login(
         &self,
         provider: &str,
-        slug: &str,
+        slug: Option<&str>,
         cols: u16,
         rows: u16,
     ) -> Result<SessionInfo, ProtoError> {
         let core = |e: meninx_core::Error| core_error(&e);
         let p = self.provider(provider)?;
-        let acct = self
-            .accounts
-            .lock()
-            .unwrap()
-            .require(provider, slug)
-            .map_err(core)?
-            .clone();
+        let acct = self.account_or_default(provider, slug)?;
         // Fail before creating anything if there is no login command / program.
         let probe_cwd = self.paths.root().to_path_buf();
-        meninx_agents::login_spec(p, &acct, &probe_cwd, &self.launch_env).map_err(core)?;
-        let title = format!("{} · {}", p.display_name(), acct.name);
+        meninx_agents::login_spec(p, acct.as_ref(), &probe_cwd, &self.launch_env).map_err(core)?;
+        let title = match &acct {
+            Some(a) => format!("{} · {}", p.display_name(), a.name),
+            None => p.display_name().to_owned(),
+        };
         let session =
             meninx_core::create_login_session(&self.paths, provider, slug, &title).map_err(core)?;
         self.sessions
@@ -2573,7 +2607,7 @@ impl UserCtx {
         );
         self.audit(
             "account.login",
-            &format!("{provider}/{slug} {}", session.id),
+            &format!("{provider}/{} {}", slug.unwrap_or(DEFAULT_LOGIN), session.id),
         );
         self.notify(Notify::SessionsChanged);
         self.start(&session)?;
@@ -3301,8 +3335,23 @@ impl UserCtx {
         }
         let id = id.clone();
         std::thread::spawn(move || {
-            ctx.prepare_worktrees(&id);
-            ctx.preparing.lock().unwrap().remove(id.as_str());
+            loop {
+                ctx.prepare_worktrees(&id);
+                // Leave the set and its pending list under the set's lock: a repo attached in
+                // the background meanwhile either sees the job running (and is picked up by
+                // its loop) or starts a new one; one added right before is taken here.
+                let mut set = ctx.preparing.lock().unwrap();
+                let more = ctx
+                    .sessions
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .is_some_and(|s| s.preparing());
+                if !more {
+                    set.remove(id.as_str());
+                    break;
+                }
+            }
         });
     }
 
@@ -3449,9 +3498,8 @@ impl UserCtx {
             None => None,
         };
         if s.kind == SessionKind::Login {
-            let acct = account
-                .ok_or_else(|| core(meninx_core::Error::ProviderNoLogin(s.provider.clone())))?;
-            return meninx_agents::login_spec(p, &acct, &s.root, &self.launch_env)
+            // No account: the CLI's default login.
+            return meninx_agents::login_spec(p, account.as_ref(), &s.root, &self.launch_env)
                 .map(|spec| meninx_agents::Assembled {
                     spec,
                     notes: Vec::new(),

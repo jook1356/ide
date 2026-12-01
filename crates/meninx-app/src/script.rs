@@ -201,7 +201,7 @@ enum Step {
     /// The saved configuration has the filled values (server list and its folder's files).
     WaitConfigSaved(&'static str, u64),
     CfgDelete(&'static str),
-    /// Accounts page: add an account (provider, name): creates it and opens its login terminal.
+    /// Agents page: add an account (provider, name): creates it and opens its login terminal.
     AcctAdd(&'static str, &'static str),
     /// A login session appeared and is selected; remember it as the next session index.
     WaitLogin(u64),
@@ -844,13 +844,13 @@ fn steps(claude: bool) -> Vec<Step> {
         Pause("new_session_configuration"),
         CloseModal,
         Log("--- accounts: add -> login terminal (fake provider), rename, status, delete"),
-        GoPage(Page::Accounts),
+        GoPage(Page::Agents),
         AcctAdd("fake", "Script login"),
         WaitLogin(15_000),
         WaitText(2, "FAKE-LOGIN-OK", 15_000),
         Wait(500),
         Shot("09b_login_terminal"),
-        GoPage(Page::Accounts),
+        GoPage(Page::Agents),
         WaitAccount("fake", "script-login", true, 5000),
         AcctRename("fake", "script-login", "Renamed login"),
         WaitAccountName("fake", "script-login", "Renamed login", 5000),
@@ -889,7 +889,7 @@ fn steps(claude: bool) -> Vec<Step> {
         AskDelete(2),
         ConfirmDelete,
         WaitDeleted(2, 15_000),
-        GoPage(Page::Accounts),
+        GoPage(Page::Agents),
         AcctDelete("fake", "script-login"),
         WaitAccount("fake", "script-login", false, 5000),
         GoPage(Page::Configurations),
@@ -964,7 +964,7 @@ fn steps(claude: bool) -> Vec<Step> {
         App(Message::RailHover(Page::Work, false)),
         App(Message::Page(Page::Work)),
         ExpectSessionsOpen(true),
-        GoPage(Page::Accounts),
+        GoPage(Page::Agents),
         Wait(300),
         Shot("ko_rail_3_accounts"),
         Pause("ko_rail_3_accounts"),
@@ -3915,7 +3915,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
             }
             Step::CfgDelete(slug) => tasks.push(app.update(Message::CfgDelete(slug.into()))),
             Step::AcctAdd(provider, name) => {
-                tasks.push(app.update(Message::AcctProvider(provider.into())));
+                tasks.push(app.update(Message::AgentSelect(provider.into())));
                 tasks.push(app.update(Message::AcctName(name.into())));
                 tasks.push(app.update(Message::AcctAdd));
             }
@@ -3987,14 +3987,14 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 }
             }
             Step::AcctStatus(provider, slug) => {
-                tasks.push(app.update(Message::AcctStatus(provider.into(), slug.into())));
+                tasks.push(app.update(Message::AcctStatus(provider.into(), Some(slug.into()))));
             }
             Step::WaitAccountStatus(provider, slug, ms) => {
                 let st = app
                     .settings
                     .acct_status
                     .iter()
-                    .find(|(k, _)| k.0 == provider && k.1 == slug)
+                    .find(|(k, _)| k.0 == provider && k.1.as_deref() == Some(slug))
                     .and_then(|(_, s)| *s);
                 match st {
                     // The fake provider has no status command.

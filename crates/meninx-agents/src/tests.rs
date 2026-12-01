@@ -616,18 +616,24 @@ fn missing_program_fails_cleanly() {
 fn login_specs() {
     let f = fixture("agents-login");
     let c = account(&f, "claude");
-    let spec = login_spec(&Claude, &c, &f.cwd, &f.env).unwrap();
+    let spec = login_spec(&Claude, Some(&c), &f.cwd, &f.env).unwrap();
     assert_eq!(spec.program, f.bin.join(exe("claude")));
     assert_eq!(spec.args, ["auth", "login"]);
     assert_eq!(env_of(&spec, "CLAUDE_CONFIG_DIR"), Some(s(&c.dir).as_str()));
     let x = account(&f, "codex");
-    let spec = login_spec(&Codex, &x, &f.cwd, &f.env).unwrap();
+    let spec = login_spec(&Codex, Some(&x), &f.cwd, &f.env).unwrap();
     assert_eq!(spec.args, ["login"]);
     assert_eq!(env_of(&spec, "CODEX_HOME"), Some(s(&x.dir).as_str()));
     assert!(matches!(
-        login_spec(&Shell, &x, &f.cwd, &f.env),
+        login_spec(&Shell, Some(&x), &f.cwd, &f.env),
         Err(meninx_core::Error::ProviderNoLogin(_))
     ));
+    // The default login (no account): the CLI's own config home, so no account env.
+    let spec = login_spec(&Claude, None, &f.cwd, &f.env).unwrap();
+    assert_eq!(spec.args, ["auth", "login"]);
+    assert_eq!(env_of(&spec, "CLAUDE_CONFIG_DIR"), None);
+    let spec = login_spec(&Codex, None, &f.cwd, &f.env).unwrap();
+    assert_eq!(env_of(&spec, "CODEX_HOME"), None);
 }
 
 const GEMINI: &str = r#"
@@ -703,7 +709,7 @@ fn declarative_parse_and_spec() {
         out.notes
     );
     assert_eq!(
-        login_spec(&p, &acct, &f.cwd, &f.env).unwrap().args,
+        login_spec(&p, Some(&acct), &f.cwd, &f.env).unwrap().args,
         ["auth", "login"]
     );
 
@@ -937,7 +943,7 @@ fn real_cli_checks() {
     );
     println!("claude auth status (scratch account): {code:?} {so}");
     assert_eq!(
-        Claude.account_status(&acct, &real),
+        Claude.account_status(Some(&acct), &real),
         AccountStatus::LoggedOut
     );
 
@@ -1011,7 +1017,7 @@ fn real_cli_checks() {
     );
     let (_, help, _) = run(&out.spec.program, &["--help".into()], &out.spec.env, &f.cwd);
     assert!(help.contains("--no-daemon"));
-    assert_eq!(Codex.account_status(&acct, &real), AccountStatus::LoggedOut);
+    assert_eq!(Codex.account_status(Some(&acct), &real), AccountStatus::LoggedOut);
 }
 
 /// The profile's memory index goes into the instructions (before the bridge's text) only when
@@ -1259,9 +1265,9 @@ fn claude_integration() {
         trusted_mcp: None,
         trust_dirs: vec![data.clone(), own.join("sub")],
     };
-    assert_eq!(Claude.integration_status(&acct, &targets), IntegrationStatus::Missing);
-    assert_eq!(Claude.integration_install(&acct, &targets).unwrap(), IntegrationReport::default());
-    assert_eq!(Claude.integration_status(&acct, &targets), IntegrationStatus::Installed);
+    assert_eq!(Claude.integration_status(Some(&acct), &targets), IntegrationStatus::Missing);
+    assert_eq!(Claude.integration_install(Some(&acct), &targets).unwrap(), IntegrationReport::default());
+    assert_eq!(Claude.integration_status(Some(&acct), &targets), IntegrationStatus::Installed);
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(v["numStartups"], 3);
     assert_eq!(v["projects"][key(&data)]["hasTrustDialogAccepted"], true);
@@ -1269,19 +1275,19 @@ fn claude_integration() {
     assert!(v["projects"].get(key(&own.join("sub"))).is_none(), "under a trusted folder: {v}");
     // A repository registered later: outdated until installed again.
     targets.trust_dirs.push(repo.clone());
-    assert_eq!(Claude.integration_status(&acct, &targets), IntegrationStatus::Outdated);
-    Claude.integration_install(&acct, &targets).unwrap();
-    assert_eq!(Claude.integration_status(&acct, &targets), IntegrationStatus::Installed);
+    assert_eq!(Claude.integration_status(Some(&acct), &targets), IntegrationStatus::Outdated);
+    Claude.integration_install(Some(&acct), &targets).unwrap();
+    assert_eq!(Claude.integration_status(Some(&acct), &targets), IntegrationStatus::Installed);
     // Uninstall: Meninx's trust goes, the user's stays.
-    Claude.integration_uninstall(&acct).unwrap();
-    assert_eq!(Claude.integration_status(&acct, &targets), IntegrationStatus::Missing);
+    Claude.integration_uninstall(Some(&acct)).unwrap();
+    assert_eq!(Claude.integration_status(Some(&acct), &targets), IntegrationStatus::Missing);
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(v["projects"][key(&own)]["hasTrustDialogAccepted"], true);
     assert_eq!(v["projects"][key(&repo)]["hasTrustDialogAccepted"], false);
     // No file yet (an account never started): created.
     std::fs::remove_file(&file).unwrap();
-    Claude.integration_install(&acct, &targets).unwrap();
-    assert_eq!(Claude.integration_status(&acct, &targets), IntegrationStatus::Installed);
+    Claude.integration_install(Some(&acct), &targets).unwrap();
+    assert_eq!(Claude.integration_status(Some(&acct), &targets), IntegrationStatus::Installed);
 }
 
 /// Codex's account integration: Meninx's entries in `CODEX_HOME/hooks.json` next to the user's
@@ -1301,14 +1307,14 @@ fn codex_integration() {
     };
     assert!(Codex.capabilities().integration && Codex.integration_hooks());
     // Claude Code's integration trusts folders: none given, nothing to do.
-    assert_eq!(Claude.integration_status(&acct, &targets), IntegrationStatus::NotNeeded);
-    assert_eq!(Codex.integration_status(&acct, &targets), IntegrationStatus::Missing);
+    assert_eq!(Claude.integration_status(Some(&acct), &targets), IntegrationStatus::NotNeeded);
+    assert_eq!(Codex.integration_status(Some(&acct), &targets), IntegrationStatus::Missing);
     // The user's own hook stays.
     let own = serde_json::json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify-me"}]}]}, "description": "mine"});
     std::fs::write(acct.dir.join("hooks.json"), own.to_string()).unwrap();
-    let r = Codex.integration_install(&acct, &targets).unwrap();
+    let r = Codex.integration_install(Some(&acct), &targets).unwrap();
     assert_eq!(r.approve_with.as_deref(), Some("/hooks"));
-    assert_eq!(Codex.integration_status(&acct, &targets), IntegrationStatus::Installed);
+    assert_eq!(Codex.integration_status(Some(&acct), &targets), IntegrationStatus::Installed);
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(acct.dir.join("hooks.json")).unwrap()).unwrap();
     assert_eq!(v["description"], "mine");
     let stop = v["hooks"]["Stop"].as_array().unwrap();
@@ -1320,7 +1326,7 @@ fn codex_integration() {
     assert!(cmd.ends_with(" hook --provider codex PreToolUse"), "{cmd}");
     assert!(cmd.starts_with('"'), "a path with blanks is quoted: {cmd}");
     // Installing again replaces Meninx's entries instead of adding more.
-    Codex.integration_install(&acct, &targets).unwrap();
+    Codex.integration_install(Some(&acct), &targets).unwrap();
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(acct.dir.join("hooks.json")).unwrap()).unwrap();
     assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
     // Another program (Meninx moved): outdated.
@@ -1329,17 +1335,17 @@ fn codex_integration() {
         trusted_mcp: None,
         trust_dirs: Vec::new(),
     };
-    assert_eq!(Codex.integration_status(&acct, &moved), IntegrationStatus::Outdated);
+    assert_eq!(Codex.integration_status(Some(&acct), &moved), IntegrationStatus::Outdated);
     // An older install's tool hook time limit (330 s): outdated; installing again fixes it.
     assert_eq!(pre["hooks"][0]["timeout"], crate::hooks::TOOL_HOOK_SECS);
     let mut old = v.clone();
     old["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"] = 330.into();
     std::fs::write(acct.dir.join("hooks.json"), old.to_string()).unwrap();
-    assert_eq!(Codex.integration_status(&acct, &targets), IntegrationStatus::Outdated);
-    Codex.integration_install(&acct, &targets).unwrap();
-    assert_eq!(Codex.integration_status(&acct, &targets), IntegrationStatus::Installed);
-    Codex.integration_uninstall(&acct).unwrap();
-    assert_eq!(Codex.integration_status(&acct, &targets), IntegrationStatus::Missing);
+    assert_eq!(Codex.integration_status(Some(&acct), &targets), IntegrationStatus::Outdated);
+    Codex.integration_install(Some(&acct), &targets).unwrap();
+    assert_eq!(Codex.integration_status(Some(&acct), &targets), IntegrationStatus::Installed);
+    Codex.integration_uninstall(Some(&acct)).unwrap();
+    assert_eq!(Codex.integration_status(Some(&acct), &targets), IntegrationStatus::Missing);
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(acct.dir.join("hooks.json")).unwrap()).unwrap();
     assert_eq!(v, own, "only the user's hooks are left");
 

@@ -280,11 +280,11 @@ impl AgentProvider for Codex {
             .collect()
     }
 
-    fn integration_status(&self, acct: &AccountDir, hooks: &HookTargets) -> IntegrationStatus {
+    fn integration_status(&self, acct: Option<&AccountDir>, hooks: &HookTargets) -> IntegrationStatus {
         let Some(program) = &hooks.program else {
             return IntegrationStatus::NotNeeded;
         };
-        let Ok(v) = read_hooks(acct) else {
+        let Some(Ok(v)) = codex_home(acct).map(|h| read_hooks(&h)) else {
             return IntegrationStatus::Missing;
         };
         let ours = our_commands(&v);
@@ -292,7 +292,7 @@ impl AgentProvider for Codex {
             IntegrationStatus::Missing
         } else if ours != expected_commands(program) || !timeouts_current(&v) {
             IntegrationStatus::Outdated
-        } else if !sandbox_ready(Some(acct)) {
+        } else if !sandbox_ready(acct) {
             // The Windows sandbox of this Codex home is not set up yet: install does it.
             IntegrationStatus::Missing
         } else {
@@ -302,13 +302,14 @@ impl AgentProvider for Codex {
 
     fn integration_install(
         &self,
-        acct: &AccountDir,
+        acct: Option<&AccountDir>,
         hooks: &HookTargets,
     ) -> Result<IntegrationReport> {
         let Some(program) = &hooks.program else {
             return Ok(IntegrationReport::default());
         };
-        let mut v = read_hooks(acct)?;
+        let home = require_home(acct)?;
+        let mut v = read_hooks(&home)?;
         if !v.is_object() {
             v = serde_json::json!({});
         }
@@ -337,16 +338,16 @@ impl AgentProvider for Codex {
             }
             list.as_array_mut().expect("array").push(group);
         }
-        let path = hooks_file(acct);
-        meninx_core::ensure_dir(&acct.dir)?;
+        let path = hooks_file(&home);
+        meninx_core::ensure_dir(&home)?;
         let text = serde_json::to_string_pretty(&v).expect("json");
         std::fs::write(&path, text)
             .map_err(|e| meninx_core::Error::io(meninx_core::IoAction::Writing, &path, e))?;
         // Windows: Codex writes only inside its sandbox, set up once per Codex home (UAC).
-        if !sandbox_ready(Some(acct)) {
+        if !sandbox_ready(acct) {
             let codex = self.program_path(&crate::HostEnv::from_process())?;
-            setup_windows_sandbox(&codex, &acct.dir)?;
-            if !sandbox_ready(Some(acct)) {
+            setup_windows_sandbox(&codex, &home)?;
+            if !sandbox_ready(acct) {
                 return Err(meninx_core::Error::SandboxSetup(
                     "Codex reported success but its sandbox setup is not recorded".into(),
                 ));
@@ -357,12 +358,13 @@ impl AgentProvider for Codex {
         })
     }
 
-    fn integration_uninstall(&self, acct: &AccountDir) -> Result<()> {
-        let path = hooks_file(acct);
+    fn integration_uninstall(&self, acct: Option<&AccountDir>) -> Result<()> {
+        let home = require_home(acct)?;
+        let path = hooks_file(&home);
         if !path.exists() {
             return Ok(());
         }
-        let mut v = read_hooks(acct)?;
+        let mut v = read_hooks(&home)?;
         strip_ours(&mut v);
         let text = serde_json::to_string_pretty(&v).expect("json");
         std::fs::write(&path, text)
@@ -451,12 +453,13 @@ impl AgentProvider for Codex {
     fn login_args(&self) -> Option<Vec<String>> {
         Some(vec!["login".into()])
     }
-    fn account_status(&self, acct: &AccountDir, env: &HostEnv) -> AccountStatus {
+    fn account_status(&self, acct: Option<&AccountDir>, env: &HostEnv) -> AccountStatus {
         let Ok(path) = self.program_path(env) else {
             return AccountStatus::Unknown;
         };
         let args = ["login", "status"].map(String::from);
-        match run_capture(&path, &args, &self.account_env(acct), env, PROBE_TIMEOUT) {
+        let vars = acct.map(|a| self.account_env(a)).unwrap_or_default();
+        match run_capture(&path, &args, &vars, env, PROBE_TIMEOUT) {
             Ok(out) if out.status == Some(0) => AccountStatus::LoggedIn,
             Ok(out) if format!("{}{}", out.stdout, out.stderr).contains("Not logged in") => {
                 AccountStatus::LoggedOut
@@ -869,12 +872,24 @@ fn hook_command(program: &std::path::Path, event: &str) -> String {
     format!("{p}{MARK}{event}")
 }
 
-fn hooks_file(acct: &AccountDir) -> std::path::PathBuf {
-    acct.dir.join("hooks.json")
+/// [`codex_home`], or an error when there is no home folder to find it in.
+fn require_home(acct: Option<&AccountDir>) -> Result<std::path::PathBuf> {
+    codex_home(acct).ok_or_else(|| {
+        meninx_core::Error::io(
+            meninx_core::IoAction::Reading,
+            ".codex",
+            std::io::Error::new(std::io::ErrorKind::NotFound, "no home folder"),
+        )
+    })
 }
 
-fn read_hooks(acct: &AccountDir) -> Result<serde_json::Value> {
-    let path = hooks_file(acct);
+/// `hooks.json` in a Codex home.
+fn hooks_file(home: &std::path::Path) -> std::path::PathBuf {
+    home.join("hooks.json")
+}
+
+fn read_hooks(home: &std::path::Path) -> Result<serde_json::Value> {
+    let path = hooks_file(home);
     match std::fs::read_to_string(&path) {
         Ok(t) if t.trim().is_empty() => Ok(serde_json::json!({})),
         Ok(t) => serde_json::from_str(&t).map_err(|e| {

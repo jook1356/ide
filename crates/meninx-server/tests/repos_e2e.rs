@@ -508,6 +508,31 @@ async fn background_worktrees() {
     assert!(!root.join("lib").exists());
     // Ready: attaching works again.
     assert_eq!(c.detach_repo(&s.id, &ra.id).await.unwrap().repos.len(), 0);
+    // The session settings' add: answered at once with the repos pending, a second one while
+    // the first is still being made, both made by the background job.
+    let first = c.attach_repo_background(&s.id, &ra.id, None).await.unwrap();
+    assert!(first.preparing || first.repos.len() == 1, "{first:?}");
+    let second = c.attach_repo_background(&s.id, &rb.id, None).await.unwrap();
+    assert!(second.preparing || second.repos.len() == 2, "{second:?}");
+    // Already pending or attached: nothing new.
+    let again = c.attach_repo_background(&s.id, &rb.id, None).await.unwrap();
+    assert!(again.repos.len() + again.pending_repos.len() == 2, "{again:?}");
+    let ready = |c: &Client| {
+        let c = c.clone();
+        let id = s.id.clone();
+        async move {
+            let x = c.sessions().await.unwrap().into_iter().find(|x| x.id == id).unwrap();
+            !x.preparing && x.repos.len() == 2
+        }
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !ready(&c).await {
+        assert!(std::time::Instant::now() < deadline, "background attach did not finish");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(root.join("app").join("README.md").is_file());
+    assert!(root.join("lib").join("README.md").is_file());
+    assert!(!root.join(meninx_core::PENDING_MARKER).exists());
     c.delete_session(&s.id, true).await.unwrap();
     assert!(!root.exists());
     drop(c);

@@ -41,6 +41,7 @@ mod old_server;
 mod approvals_ui;
 mod auto_answers_ui;
 mod widgets_page;
+mod agents_page;
 mod widgets_ui;
 mod previews_ui;
 mod item_menu;

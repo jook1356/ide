@@ -79,7 +79,7 @@ pub use ops::{create_login_session, remove_session_dir};
 pub use base::{BasePlan, BaseBranchRule, BaseRuleResult, repo_default_base, short_branch};
 pub use registry::{BaseBranch, RegisteredRepo, RepoId, RepoStore, detect_base};
 pub use workspace::{
-    NewSession, PENDING_MARKER, RepoFailure, WorkspaceMigration, add_worktree, attach_repo,
+    NewSession, PENDING_MARKER, RepoFailure, WorkspaceMigration, add_worktree, attach_repo, attach_repo_pending,
     create_session, detach_repo, is_managed_path, migrate_workspaces, pin_session_bases,
     remove_session_files, session_guidance, set_session_base, write_pending_marker,
 };

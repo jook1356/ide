@@ -338,7 +338,10 @@ impl App {
                 .boxed()
         };
         let act = |a: ItemAct| Some(Message::ItemAct(a));
+        // Rules are 1 px tall, not a row: counted apart for the menu's height.
+        let rules = std::cell::Cell::new(0u16);
         let rule = || -> El<'_> {
+            rules.set(rules.get() + 1);
             container(space())
                 .height(1)
                 .width(Fill)
@@ -424,7 +427,10 @@ impl App {
         items.push(entry(tr::close_idle(), any.then(|| close(CloseSet::Idle)).flatten()));
         items.push(entry(tr::close_all(), any.then(|| close(CloseSet::All)).flatten()));
 
-        let rows = items.len() as f32;
+        // Rows of ITEM_H (the remote note is about one) and 1 px rules, 1 px apart, padding 4.
+        let n = items.len() as f32;
+        let rules = f32::from(rules.get());
+        let h = (n - rules) * ITEM_H + rules + (n - 1.0).max(0.0) + 8.0;
         let card = container(Column::with_children(items).spacing(1))
             .padding(4)
             .width(MENU_W)
@@ -435,7 +441,6 @@ impl App {
         } else {
             self.window_size
         };
-        let h = rows * (ITEM_H + 1.0) + 8.0;
         // Flipped to the left / upwards near an edge.
         let iced::Point { x, y } = meninx_views::menu_origin(m.at, iced::Size::new(MENU_W, h), win);
         let backdrop = mouse_area(space().width(Fill).height(Fill))

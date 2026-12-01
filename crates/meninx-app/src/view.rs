@@ -1,5 +1,5 @@
 //! Window layout: navigation rail | page, where the work page is session list | terminal |
-//! divider | detail; other pages (accounts, configurations, repos, settings) cover the work page,
+//! divider | detail; other pages (agents, configurations, repos, settings) cover the work page,
 //! which stays in the widget tree. Modal dialogs on top.
 
 use iced::widget::{
@@ -8,7 +8,7 @@ use iced::widget::{
     row, scrollable, space, stack, text, text_input, tooltip,
 };
 use iced::{Alignment, Color, Element, Fill, FillPortion, Length, Widget as _, mouse};
-use meninx_client::{AccountState, BrowseEntry};
+use meninx_client::BrowseEntry;
 use meninx_i18n::LanguagePref;
 use meninx_term::{TermConfig, TerminalView};
 
@@ -36,8 +36,8 @@ const I_PLUS: &str = "+";
 // U+25B8: U+25B6 would get the emoji presentation from Segoe UI Emoji.
 const I_PLAY: &str = "▸";
 const I_RESTART: &str = "↻";
-const I_EDIT: &str = "✎";
-const I_DELETE: &str = "✕";
+pub(crate) const I_EDIT: &str = "✎";
+pub(crate) const I_DELETE: &str = "✕";
 const I_DOT: &str = "●";
 
 /// Icon and colour of a provider (from the server's provider list).
@@ -377,15 +377,16 @@ impl App {
     pub fn rail_entry(&self, page: Page) -> (Icon, String) {
         let (icon, label) = match page {
             Page::Work => (Icon::Messages, tr::nav_work()),
-            Page::Accounts => (Icon::Key, tr::nav_accounts()),
+            Page::Agents => (Icon::Robot, tr::nav_agents()),
             Page::Configurations => (Icon::Stack2, tr::nav_configurations()),
             Page::Repos => (Icon::GitBranch, tr::nav_repos()),
             Page::Widgets => (Icon::Puzzle, tr::nav_widgets()),
             Page::Settings => (Icon::Settings, tr::settings()),
         };
-        // On its own page the work / profiles / repos button shows or hides the list beside the rail.
+        // On its own page the work / agents / profiles / repos / widgets button shows or hides the
+        // list beside the rail.
         if page != self.ui.page
-            || !matches!(page, Page::Work | Page::Configurations | Page::Repos | Page::Widgets)
+            || !matches!(page, Page::Work | Page::Agents | Page::Configurations | Page::Repos | Page::Widgets)
         {
             return (icon, label);
         }
@@ -402,6 +403,8 @@ impl App {
             (Page::Repos, false) => tr::repos_show(),
             (Page::Widgets, true) => tr::widgets_hide(),
             (Page::Widgets, false) => tr::widgets_show(),
+            (Page::Agents, true) => tr::agents_hide(),
+            (Page::Agents, false) => tr::agents_show(),
             (_, true) => tr::profiles_hide(),
             (_, false) => tr::profiles_show(),
         };
@@ -463,12 +466,12 @@ impl App {
             Page::Configurations,
             Page::Repos,
             Page::Widgets,
-            Page::Accounts,
+            Page::Agents,
             Page::Settings,
         ] {
             let (icon, label) = self.rail_entry(page);
             let mut b: El<'static> = link(icon, self.ui.page == page, Message::Page(page)).boxed();
-            if matches!(page, Page::Work | Page::Configurations | Page::Repos | Page::Widgets) {
+            if matches!(page, Page::Work | Page::Agents | Page::Configurations | Page::Repos | Page::Widgets) {
                 b = mouse_area(b)
                     .on_enter(Message::RailHover(page, true))
                     .on_exit(Message::RailHover(page, false))
@@ -1613,9 +1616,10 @@ impl App {
                 );
             }
             if workspace {
+                // The server refuses a detach while worktrees are being created.
                 row_el = row_el.push(icon_button(
                     I_DELETE,
-                    (!f.busy && self.connected())
+                    (!f.busy && !s.preparing && self.connected())
                         .then(|| Message::SessionRepoDetach(r.repo.clone())),
                     tr::session_repo_detach(),
                 ).boxed());
@@ -1627,7 +1631,29 @@ impl App {
                     .boxed(),
             );
         }
-        if s.repos.is_empty() {
+        // Repos added in the background whose worktrees are still being created.
+        for id in &s.pending_repos {
+            let name = self
+                .repos
+                .iter()
+                .find(|r| r.id == *id)
+                .map_or(id.as_str(), |r| r.name.as_str());
+            list = list.push(
+                container(
+                    row![
+                        icons::icon(Icon::GitBranch, 14.0, style::FAINT),
+                        text(name).size(13).color(style::DIM).width(Fill),
+                        text(tr::activity_preparing()).size(11).color(style::AMBER),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([6, 8])
+                .style(style::bg(style::HEADER))
+                .boxed(),
+            );
+        }
+        if s.repos.is_empty() && s.pending_repos.is_empty() {
             list = list.push(text(tr::no_repos()).size(12).color(style::DIM).boxed());
         }
         c = c.push(list.boxed());
@@ -1635,7 +1661,7 @@ impl App {
             let addable: Vec<&meninx_client::RepoInfo> = self
                 .repos
                 .iter()
-                .filter(|r| !s.repos.iter().any(|x| x.repo == r.id))
+                .filter(|r| !s.repos.iter().any(|x| x.repo == r.id) && !s.pending_repos.contains(&r.id))
                 .collect();
             if !addable.is_empty() {
                 c = c.push(
@@ -1986,10 +2012,8 @@ impl App {
         let online = self.connected();
         let (title, sections): (String, Vec<El<'_>>) = match self.ui.page {
             Page::Work => (String::new(), Vec::new()),
-            Page::Accounts => (
-                tr::nav_accounts(),
-                vec![card(self.accounts_section(f, online))],
-            ),
+            // Its own layout (list beside the rail + the picked agent): `agents_page.rs`.
+            Page::Agents => return self.agents_page(),
             // Its own layout (list beside the rail + sections): `profiles_view.rs`.
             Page::Configurations => return self.profiles_page(),
             // Its own layout (list beside the rail + the picked repository), like profiles.
@@ -2018,7 +2042,7 @@ impl App {
         ]
         .spacing(20);
         let error = match self.ui.page {
-            Page::Accounts | Page::Configurations => f.error.as_deref(),
+            Page::Configurations => f.error.as_deref(),
             _ => None,
         };
         if let Some(e) = error {
@@ -2601,184 +2625,6 @@ impl App {
                 label: c.name.clone(),
             })
             .collect()
-    }
-
-    /// An account's integration state and its button (providers that have one; `docs/agent-bridge.md`).
-    fn integration_controls<'a>(
-        &'a self,
-        f: &'a SettingsForm,
-        a: &'a meninx_client::AccountInfo,
-        online: bool,
-    ) -> El<'a> {
-        use meninx_client::{IntegrationAction as A, IntegrationState as S};
-        if !self.provider(&a.provider).is_some_and(|p| p.caps.integration) {
-            return space().width(0).boxed();
-        }
-        let key = (a.provider.clone(), a.slug.clone());
-        let state = f.acct_integration.iter().find(|(k, _)| *k == key).map(|(_, i)| i.as_ref().map(|i| i.state));
-        let (label, action, button_label) = match state {
-            None | Some(None) => (tr::integration_checking(), None, None),
-            Some(Some(S::NotNeeded)) => return space().width(0).boxed(),
-            Some(Some(S::Missing)) => (tr::integration_missing(), Some(A::Install), Some(tr::integration_install())),
-            Some(Some(S::Outdated)) => (tr::integration_outdated(), Some(A::Install), Some(tr::integration_update())),
-            Some(Some(S::Installed)) => (tr::integration_installed(), Some(A::Uninstall), Some(tr::integration_uninstall())),
-        };
-        let mut r = row![text(label).size(11).color(style::DIM)]
-            .spacing(6)
-            .align_y(Alignment::Center);
-        if let (Some(action), Some(bl)) = (action, button_label) {
-            r = r.push(tip(
-                button(text(bl).size(11))
-                    .padding([3, 8])
-                    .style(style::secondary)
-                    .on_press_maybe(online.then(|| {
-                        Message::AcctIntegration(a.provider.clone(), a.slug.clone(), action)
-                    }))
-                    .boxed(),
-                tr::integration_tooltip(),
-            ));
-        }
-        r.boxed()
-    }
-
-    /// Accounts page: accounts per provider (add = create + open the login command).
-    fn accounts_section<'a>(&'a self, f: &'a SettingsForm, online: bool) -> El<'a> {
-        let mut list: Column<El<'_>> = Column::new().spacing(4);
-        for a in &self.accounts {
-            let (g, gc) = provider_glyph(self, &a.provider);
-            let can_login = self.provider(&a.provider).is_some_and(|p| p.caps.login);
-            let key = (a.provider.clone(), a.slug.clone());
-            let status = f
-                .acct_status
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, s)| match s {
-                    None => tr::account_status_checking(),
-                    Some(AccountState::LoggedIn) => tr::account_logged_in(),
-                    Some(AccountState::LoggedOut) => tr::account_logged_out(),
-                    Some(AccountState::Unknown) => tr::account_status_unknown(),
-                })
-                .unwrap_or_default();
-            let row_el: El<'_> = match &f.acct_renaming {
-                Some((p, sl, new)) if *p == a.provider && *sl == a.slug => row![
-                    text_input(tr::account_name_placeholder(), new)
-                        .on_input(Message::AcctRenameInput)
-                        .on_submit(Message::AcctRenameCommit)
-                        .size(13)
-                        .padding([4, 8])
-                        .style(style::input)
-                        .width(Fill),
-                    button(text(tr::save()).size(12))
-                        .padding([4, 10])
-                        .style(style::primary)
-                        .on_press_maybe(online.then_some(Message::AcctRenameCommit)),
-                ]
-                .spacing(6)
-                .boxed(),
-                _ => {
-                    let integration = self.integration_controls(f, a, online);
-                    row![
-                    text(g).size(13).color(gc),
-                    text(a.name.as_str()).size(13),
-                    text(self.provider_name(&a.provider))
-                        .size(11)
-                        .color(style::DIM),
-                    space().width(Fill),
-                    text(status).size(11).color(style::DIM),
-                    integration,
-                    button(text(tr::account_check()).size(11))
-                        .padding([3, 8])
-                        .style(style::secondary)
-                        .on_press_maybe(
-                            online.then(|| Message::AcctStatus(a.provider.clone(), a.slug.clone()))
-                        ),
-                    button(text(tr::account_login()).size(11))
-                        .padding([3, 8])
-                        .style(style::secondary)
-                        .on_press_maybe(
-                            (online && can_login).then(|| {
-                                Message::AcctLogin(a.provider.clone(), a.slug.clone())
-                            })
-                        ),
-                    icon_button(
-                        I_EDIT,
-                        online
-                            .then(|| Message::AcctStartRename(a.provider.clone(), a.slug.clone())),
-                        tr::rename()
-                    ),
-                    icon_button(
-                        I_DELETE,
-                        online.then(|| Message::AcctDelete(a.provider.clone(), a.slug.clone())),
-                        tr::account_delete_tooltip()
-                    ),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .boxed()
-                }
-            };
-            // After an install: how to approve the hooks in the CLI.
-            let key = (a.provider.clone(), a.slug.clone());
-            let approve = f
-                .acct_integration
-                .iter()
-                .find(|(k, _)| *k == key)
-                .and_then(|(_, i)| i.as_ref())
-                .filter(|i| i.state == meninx_client::IntegrationState::Installed)
-                .and_then(|i| i.approve_with.clone());
-            let row_el: El<'_> = match approve {
-                Some(cmd) => column![
-                    row_el,
-                    text(tr::integration_approve(&self.provider_name(&a.provider), &cmd))
-                        .size(11)
-                        .color(style::AMBER),
-                ]
-                .spacing(4)
-                .boxed(),
-                None => row_el,
-            };
-            list = list.push(
-                container(row_el)
-                    .padding([4, 8])
-                    .style(style::bg(style::HEADER))
-                    .boxed(),
-            );
-        }
-        let providers: Vec<Choice> = self
-            .providers
-            .iter()
-            .filter(|p| p.caps.accounts)
-            .map(|p| Choice {
-                key: p.id.clone(),
-                label: p.name.clone(),
-            })
-            .collect();
-        let sel = providers.iter().find(|c| c.key == f.acct_provider).cloned();
-        column![
-            text(tr::accounts_note()).size(12).color(style::DIM),
-            list,
-            row![
-                pick_list(sel, providers, |c: &Choice| c.label.clone())
-                    .on_select(|c: Choice| Message::AcctProvider(c.key))
-                    .text_size(13)
-                    .padding([5, 8])
-                    .width(150),
-                text_input(tr::account_name_placeholder(), &f.acct_name)
-                    .on_input(Message::AcctName)
-                    .on_submit(Message::AcctAdd)
-                    .size(13)
-                    .padding([5, 8])
-                    .style(style::input)
-                    .width(Fill),
-                button(text(tr::account_add()).size(13))
-                    .padding([5, 12])
-                    .style(style::secondary)
-                    .on_press_maybe((online && !f.busy).then_some(Message::AcctAdd)),
-            ]
-            .spacing(6),
-        ]
-        .spacing(8)
-        .boxed()
     }
 
     fn modal_view<'a>(&'a self, modal: &'a Modal) -> El<'a> {

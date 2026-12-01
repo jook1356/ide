@@ -69,8 +69,14 @@ synchronous mode (the app shows the same notices). Meanwhile:
 - The guidance lists pending worktrees as *being created* and tells the agent to answer what does
   not need them at once, and otherwise to say it is waiting and poll until the marker is gone;
   `--add-dir` already includes their repos' git dirs.
-- attach / detach / child creation are refused (`session-preparing`); deleting the session is
-  allowed (a worktree finished afterwards is removed again with its branch).
+- detach / child creation and a synchronous attach are refused (`session-preparing`); deleting
+  the session is allowed (a worktree finished afterwards is removed again with its branch).
+- The session settings dialog adds repos the same way: `session.attach_repo { background: true }`
+  (`meninx_core::attach_repo_pending`) records the repo as pending, rewrites the marker and the
+  guidance and starts the session's job (or lets the running one pick it up; the job checks for
+  more under the `preparing` lock before it ends), so the dialog closes at once. Allowed while
+  the session is preparing; children still attach synchronously. `SessionInfo.pending_repos`
+  lists the repos being made (the dialog shows them as 워크트리 생성 중).
 - A server that went away mid-way resumes the pending worktrees on its next start.
 
 ## Deviations (no Desk equivalent or deliberately different)

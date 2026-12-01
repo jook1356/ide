@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 25;
+pub const PROTO_VERSION: u32 = 26;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -362,6 +362,9 @@ pub struct SessionInfo {
     /// Its worktrees are still being created in the background (`NewSession::background`).
     #[serde(default)]
     pub preparing: bool,
+    /// Ids of the repos whose worktrees are still being created (`preparing`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_repos: Vec<String>,
     /// Writes outside the session are not guarded: the provider's hooks come from an account
     /// integration (`AccountIntegration`) that is missing or outdated (`docs/write-guard.md`).
     #[serde(default)]
@@ -593,10 +596,12 @@ pub enum Request {
         slug: String,
         remove_files: bool,
     },
-    /// Ask the CLI whether the account is logged in (slow: runs the CLI).
+    /// Ask the CLI whether the account is logged in (slow: runs the CLI). `slug` `None` = the
+    /// provider's default login (its own config home; sessions without an account).
     AccountStatus {
         provider: String,
-        slug: String,
+        #[serde(default)]
+        slug: Option<String>,
     },
     /// What an account has used (`docs/usage.md`); `slug` `None` = the provider's default
     /// login (sessions without an account). The server keeps the last answer per account and
@@ -607,10 +612,12 @@ pub enum Request {
         refresh: bool,
     },
     /// Start the provider's login command for the account in a new login session (a
-    /// terminal without repository; delete it when done). Returns the session.
+    /// terminal without repository; delete it when done). Returns the session. `slug` `None` =
+    /// the provider's default login.
     AccountLogin {
         provider: String,
-        slug: String,
+        #[serde(default)]
+        slug: Option<String>,
         cols: u16,
         rows: u16,
     },
@@ -745,6 +752,11 @@ pub enum Request {
         /// Base branch for the new worktree (origin's branch; `None` = the repo's default).
         #[serde(default)]
         base: Option<String>,
+        /// Answer at once and create the worktree in the background (as `NewSession::background`:
+        /// `SessionInfo::preparing` meanwhile, `Notify::SessionPrepared` at the end). Allowed
+        /// while the session is preparing. Children attach synchronously.
+        #[serde(default)]
+        background: bool,
     },
     /// Remove a repo's worktree from a workspace session (uncommitted changes are discarded;
     /// the branch is kept).
@@ -861,10 +873,11 @@ pub enum Request {
         id: String,
     },
     /// An account's integration (`Integration`): its state, install or uninstall (only the
-    /// user asks for it: the accounts page).
+    /// user asks for it: the agents page). `slug` `None` = the provider's default config home.
     AccountIntegration {
         provider: String,
-        slug: String,
+        #[serde(default)]
+        slug: Option<String>,
         action: crate::IntegrationAction,
     },
     /// Agent bridge connections only: the tools of the bridge (`AgentTools`).
@@ -1865,6 +1878,22 @@ impl RpcMessage {
         rmp_serde::from_slice(bytes)
             .map_err(|e| ProtoError::new("bad-message").arg("detail", e.to_string()))
     }
+
+    /// The id of a request frame that [`decode`](Self::decode) rejects (an unknown request, or
+    /// a field of another type from a peer built from other sources), so the receiver can
+    /// answer that request with an error instead of dropping the connection. `None` if the
+    /// frame is no request.
+    pub fn request_id(bytes: &[u8]) -> Option<u64> {
+        // Struct variants ignore unknown fields: `req` is skipped whatever it holds.
+        #[derive(Deserialize)]
+        enum Peek {
+            Request { id: u64 },
+        }
+        match rmp_serde::from_slice(bytes) {
+            Ok(Peek::Request { id }) => Some(id),
+            Err(_) => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2116,6 +2145,41 @@ mod tests {
             RpcMessage::decode(b"\xc1").unwrap_err().id,
             "bad-message".to_string()
         );
+    }
+
+    #[test]
+    fn request_id_of_an_undecodable_request() {
+        // A request of another build: an unknown one, and a known one whose field has
+        // another type (`cols` as a string).
+        #[derive(Serialize)]
+        enum Other {
+            Unknown { x: u8 },
+            AccountLogin { provider: String, slug: Option<String>, cols: String, rows: u16 },
+        }
+        #[derive(Serialize)]
+        enum Frame {
+            Request { id: u64, req: Other },
+        }
+        let unknown = Frame::Request { id: 7, req: Other::Unknown { x: 1 } };
+        let wrong = Frame::Request {
+            id: 42,
+            req: Other::AccountLogin {
+                provider: "claude".into(),
+                slug: None,
+                cols: "80".into(),
+                rows: 24,
+            },
+        };
+        for (f, id) in [(unknown, 7), (wrong, 42)] {
+            let b = rmp_serde::to_vec_named(&f).unwrap();
+            assert!(RpcMessage::decode(&b).is_err());
+            assert_eq!(RpcMessage::request_id(&b), Some(id));
+        }
+        let ok = RpcMessage::Request { id: 3, req: Request::Ping }.encode();
+        assert_eq!(RpcMessage::request_id(&ok), Some(3));
+        let resp = RpcMessage::Response { id: 1, result: Ok(Response::Pong) }.encode();
+        assert_eq!(RpcMessage::request_id(&resp), None);
+        assert_eq!(RpcMessage::request_id(b"\xc1"), None);
     }
 
     // --- pull requests and agent prompts

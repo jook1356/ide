@@ -113,7 +113,7 @@ provider's file:
 
 ## Account integration (protocol 15)
 
-For what a CLI can only be told in its config home. Only on the user's request (accounts page:
+For what a CLI can only be told in its config home. Only on the user's request (agents page:
 설치 / 갱신 / 제거), the one exception to "accounts are never written":
 
 - Claude Code (2026-12-01): Meninx's folders trusted in the account's `.claude.json`
@@ -146,11 +146,17 @@ For what a CLI can only be told in its config home. Only on the user's request (
   `sandbox-setup`). Without it every Codex session is read-only and refuses `--add-dir` (v 0.172.0).
   Never run from tests (`MENINX_TEST_TMP`).
 - After an install Codex must trust the new hooks once: `approve_with = "/hooks"`, shown on
-  the accounts page ("Approve Meninx's hooks once in the Codex CLI with /hooks").
+  the agents page ("Approve Meninx's hooks once in the Codex CLI with /hooks").
 - `account.integration {provider, slug, action: Status | Install | Uninstall}` ->
   `Integration {state, approve_with}`; install / uninstall need the daemon (the hook program)
   and are audited. The hooks run for every Codex start with that account, also outside Meninx:
   without a Meninx session's env the hook program exits at once with no opinion.
+- Without `slug` the request is about the CLI's default login, the config home sessions without
+  an account use (no account env): Claude Code's `$CLAUDE_CONFIG_DIR/.claude.json`, else
+  `~/.claude.json` (beside, not inside, `~/.claude`); Codex's `$CODEX_HOME`, else `~/.codex`
+  (`hooks.json`, its Windows sandbox). Sessions without an account are `unguarded` by that
+  integration's state, and `refresh_integrations` keeps it current like an account's. The agents
+  page offers it as the agent's first-run setup, so no account is needed for it.
 - (a) Not checked against the real Codex: that it reads the entries, the trust prompt, the
   shell used on Windows, the hook input fields.
 - (a) Not yet checked against the real Claude Code: that `--settings` hooks load next to the
