@@ -22,7 +22,7 @@ use crate::browser::Browser;
 use crate::detail::ItemKey;
 use crate::i18n::tr;
 use crate::style;
-use crate::view::{icon_button, tip};
+use crate::view::{svg_button, tip};
 
 type El<'a> = Element<'a, Message>;
 
@@ -890,7 +890,7 @@ impl App {
                 .wrapping(text::Wrapping::None)
                 .ellipsis(text::Ellipsis::End)
                 .width(Fill),
-            icon_button("⟳", Some(Message::Widget(WidgetMsg::Reload(b.id))), tr::web_reload()),
+            svg_button(crate::icons::Icon::Refresh, style::DIM, Some(Message::Widget(WidgetMsg::Reload(b.id))), tr::web_reload()),
             self.devtools_buttons(b),
         ]
         .spacing(6)

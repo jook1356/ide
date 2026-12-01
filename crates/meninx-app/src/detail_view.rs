@@ -18,15 +18,11 @@ use crate::history::{self, CommitFiles};
 use crate::i18n::{self, tr};
 use crate::icons::Icon;
 use crate::style;
-use crate::view::{close_button, icon_button, svg_button, tip};
+use crate::view::{close_button, svg_button, tip};
 
 type El<'a> = Element<'a, Message>;
 
 const I_DIFF: &str = "±";
-const I_RELOAD_DISK: &str = "↻";
-const I_OVERWRITE: &str = "⤓";
-const I_COMPARE: &str = "⇄";
-const I_SETTINGS: &str = "⚙";
 /// Height of the header row.
 const HEADER_H: f32 = 40.0;
 
@@ -168,7 +164,7 @@ pub(crate) fn item_icon<'a>(app: &App, live: &Live, key: &ItemKey) -> El<'a> {
         ItemKey::Terminal(id) if live.uterm(id).is_some_and(|t| t.info.admin) => {
             crate::icons::icon(Icon::Shield, 13.0, style::AMBER)
         }
-        ItemKey::Terminal(_) => text(">_").size(11).font(style::mono()).color(style::DIM).boxed(),
+        ItemKey::Terminal(_) => crate::icons::icon(Icon::Terminal2, 14.0, style::DIM),
         ItemKey::File(p) => icons::file_icon(file_name(p)),
         ItemKey::Diff { path, .. } | ItemKey::Compare(path) => row![
             icons::file_icon(file_name(path)),
@@ -766,8 +762,9 @@ impl App {
         container(
             row![
                 picker,
-                icon_button(
-                    I_SETTINGS,
+                svg_button(
+                    Icon::Settings,
+                    style::DIM,
                     self.connected()
                         .then(|| Message::SessionRepos(sid.clone())),
                     tr::session_repos_open()
@@ -1051,10 +1048,11 @@ impl App {
             list = list.push(
                 button(
                     row![
-                        text(if collapsed { "▸" } else { "▾" })
-                            .size(10)
-                            .color(style::DIM)
-                            .width(10),
+                        crate::icons::icon(
+                            if collapsed { Icon::ChevronRight } else { Icon::ChevronDown },
+                            12.0,
+                            style::DIM,
+                        ),
                         icons::file_icon(file_name(path)),
                         text(file_name(path))
                             .size(12)
@@ -1500,7 +1498,7 @@ fn file_bar<'a>(sid: &str, path: &str, bar: FileBar) -> El<'a> {
         FileBar::Deleted => tr::file_deleted_on_disk(),
     };
     let mut r = row![
-        text("⚠").size(13).color(style::AMBER),
+        crate::icons::icon(Icon::AlertTriangle, 14.0, style::AMBER),
         text(msg)
             .size(12)
             .wrapping(text::Wrapping::WordOrGlyph)
@@ -1509,20 +1507,23 @@ fn file_bar<'a>(sid: &str, path: &str, bar: FileBar) -> El<'a> {
     .spacing(8)
     .align_y(Alignment::Center);
     if bar != FileBar::Deleted {
-        r = r.push(icon_button(
-            I_RELOAD_DISK,
+        r = r.push(svg_button(
+            Icon::Refresh,
+            style::DIM,
             m(DetailMsg::BarReload(p())),
             tr::bar_reload(),
         ));
     }
-    r = r.push(icon_button(
-        I_OVERWRITE,
+    r = r.push(svg_button(
+        Icon::DeviceFloppy,
+        style::DIM,
         m(DetailMsg::BarOverwrite(p())),
         tr::bar_overwrite(),
     ));
     if bar != FileBar::Deleted {
-        r = r.push(icon_button(
-            I_COMPARE,
+        r = r.push(svg_button(
+            Icon::GitCompare,
+            style::DIM,
             m(DetailMsg::BarCompare(p())),
             tr::bar_compare(),
         ));

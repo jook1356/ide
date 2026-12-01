@@ -9,7 +9,7 @@
 
 use iced::widget::{button, column, container, mouse_area, row, space, text};
 use iced::{
-    Alignment, Element, Fill, FillPortion, Length, Rectangle, Size, Task, Widget as _, mouse,
+    Alignment, Element, Fill, FillPortion, Rectangle, Size, Task, Widget as _, mouse,
     window,
 };
 use meninx_web::{ViewOptions, WebView, WebViewWidget};
@@ -17,6 +17,7 @@ use meninx_web::{ViewOptions, WebView, WebViewWidget};
 use crate::app::{App, Message};
 use crate::browser::Browser;
 use crate::i18n::tr;
+use crate::icons::Icon;
 use crate::style;
 use crate::ui_state::DevToolsDock;
 use crate::view::tip;
@@ -309,11 +310,11 @@ impl App {
         let id = b.id;
         let popup = menu_open.then(|| {
             let current = open;
-            let item = |glyph: &'static str, label: String, msg: DevToolsMsg, on: bool| -> El<'a> {
+            let item = |glyph: Icon, label: String, msg: DevToolsMsg, on: bool| -> El<'a> {
                 let color = if on { style::ACCENT_TEXT } else { style::DIM };
                 button(
                     row![
-                        text(glyph).size(13).color(color).width(16).align_x(Alignment::Center),
+                        container(crate::icons::icon(glyph, 14.0, color)).center_x(16),
                         text(label).size(12),
                     ]
                     .spacing(8)
@@ -327,14 +328,14 @@ impl App {
             };
             let place = |glyph, label, to| item(glyph, label, DevToolsMsg::Dock(id, to), current == Some(to));
             let mut list = column![
-                place("⬓", tr::devtools_dock_bottom(), DevToolsDock::Bottom),
-                place("◨", tr::devtools_dock_right(), DevToolsDock::Right),
-                place("⧉", tr::devtools_dock_window(), DevToolsDock::Window),
+                place(Icon::LayoutBottombar, tr::devtools_dock_bottom(), DevToolsDock::Bottom),
+                place(Icon::LayoutSidebarRight, tr::devtools_dock_right(), DevToolsDock::Right),
+                place(Icon::AppWindow, tr::devtools_dock_window(), DevToolsDock::Window),
             ];
             if current.is_some() {
                 list = list
                     .push(container(space()).width(Fill).height(1).style(style::bg(style::BORDER)).boxed())
-                    .push(item("✕", tr::devtools_close(), DevToolsMsg::Close(id), false));
+                    .push(item(Icon::X, tr::devtools_close(), DevToolsMsg::Close(id), false));
             }
             container(list.spacing(2))
             .padding(4)
@@ -397,23 +398,23 @@ impl App {
 
     /// The strip above docked DevTools: their name and where they go.
     fn devtools_strip<'a>(&'a self, id: u32, dock: DevToolsDock) -> El<'a> {
-        let place = |glyph: &'static str, to: DevToolsDock, label: String| -> El<'a> {
-            let b = button(text(glyph).size(12).width(Length::Fixed(14.0)).align_x(Alignment::Center))
+        let place = |glyph: Icon, to: DevToolsDock, label: String| -> El<'a> {
+            let b = button(container(crate::icons::icon(glyph, 13.0, if dock == to { style::ACCENT_TEXT } else { style::DIM })).center(14))
                 .padding([1, 4])
                 .style(style::icon_toggle(dock == to))
                 .on_press_maybe((dock != to).then_some(Message::DevTools(DevToolsMsg::Dock(id, to))));
             tip(b.boxed(), label)
         };
-        let close = button(text("✕").size(11).width(Length::Fixed(14.0)).align_x(Alignment::Center))
+        let close = button(container(crate::icons::icon(Icon::X, 12.0, style::DIM)).center(14))
             .padding([1, 4])
             .style(style::icon)
             .on_press(Message::DevTools(DevToolsMsg::Close(id)));
         container(
             row![
                 text(tr::devtools_title()).size(11).color(style::DIM).width(Fill),
-                place("⬓", DevToolsDock::Bottom, tr::devtools_dock_bottom()),
-                place("◨", DevToolsDock::Right, tr::devtools_dock_right()),
-                place("⧉", DevToolsDock::Window, tr::devtools_dock_window()),
+                place(Icon::LayoutBottombar, DevToolsDock::Bottom, tr::devtools_dock_bottom()),
+                place(Icon::LayoutSidebarRight, DevToolsDock::Right, tr::devtools_dock_right()),
+                place(Icon::AppWindow, DevToolsDock::Window, tr::devtools_dock_window()),
                 tip(close.boxed(), tr::devtools_close()),
             ]
             .spacing(2)
