@@ -905,7 +905,8 @@ async fn write_guard_asks_per_folder() {
         assert_eq!(a.len(), 1);
         assert_eq!(a[0]["capability"], "folder.write");
         assert_eq!(a[0]["target"].as_str(), Some(repo_s.as_str()));
-        assert_eq!(a[0]["target_title"].as_str(), Some(repo_s.as_str()));
+        let title = format!("{repo_s} · git merge");
+        assert_eq!(a[0]["target_title"].as_str(), Some(title.as_str()));
         assert!(a[0]["detail"].as_str().unwrap().contains("git merge"), "{}", a[0]);
     }
 
@@ -914,22 +915,37 @@ async fn write_guard_asks_per_folder() {
     assert_eq!(hook(shell("git push origin HEAD:main", &wt)).await, None);
     assert_eq!(asked.lock().unwrap().len(), 2);
     assert!(asked.lock().unwrap()[1]["detail"].as_str().unwrap().contains("branch main"));
-    // Kept for the session: no more questions for that folder and what is below it.
-    assert_eq!(hook(shell(&format!("cd {repo_s} && git merge meninx/x"), &s.root)).await, None);
-    let edit = AgentHookEvent::PreEdit { tool: "Write".into(), paths: vec![format!("{repo_s}/src/a.rs")] };
-    assert_eq!(hook(edit).await, None);
+    // Kept for the session, for that kind of write only: pushing again (any branch, from the
+    // folder or below it) is not asked; another kind of write there is.
+    assert_eq!(hook(shell("git push origin HEAD:release", &wt)).await, None);
+    assert_eq!(hook(shell(&format!("cd {repo_s} && git push origin main"), &s.root)).await, None);
     assert_eq!(asked.lock().unwrap().len(), 2);
     let kept = app.approval_list().await.unwrap();
     assert_eq!(kept.len(), 1);
-    assert_eq!((kept[0].capability.as_str(), kept[0].target_title.as_str()), ("folder.write", repo_s.as_str()));
+    let title = format!("{repo_s} · git push");
+    assert_eq!((kept[0].capability.as_str(), kept[0].target_title.as_str()), ("folder.write", title.as_str()));
+    // A new worktree of the repository is another kind of write: asked although `git push`
+    // is allowed there.
+    answers.lock().unwrap().push_back(Err("refused".into()));
+    let deny = hook(shell("git worktree add -b meninx/x-2 ../x-2 origin/main", &wt)).await.expect("refused");
+    assert!(deny.contains("meninx_create_child_session"), "{deny}");
+    assert_eq!(asked.lock().unwrap().len(), 3);
+    assert!(asked.lock().unwrap()[2]["detail"].as_str().unwrap().contains("git worktree add"));
+    answers.lock().unwrap().push_back(Ok("session".into()));
+    let edit = AgentHookEvent::PreEdit { tool: "Write".into(), paths: vec![format!("{repo_s}/src/a.rs")] };
+    assert_eq!(hook(edit).await, None);
+    assert_eq!(asked.lock().unwrap().len(), 4);
+    let edit = AgentHookEvent::PreEdit { tool: "Write".into(), paths: vec![format!("{repo_s}/src/b.rs")] };
+    assert_eq!(hook(edit).await, None);
+    assert_eq!(asked.lock().unwrap().len(), 4, "file writes kept for the folder");
 
     // Another folder is asked for separately.
     answers.lock().unwrap().push_back(Ok("once".into()));
     let edit = AgentHookEvent::PreEdit { tool: "Write".into(), paths: vec![format!("{}/x.txt", fwd(&other))] };
     assert_eq!(hook(edit).await, None);
     let a = asked.lock().unwrap().clone();
-    assert_eq!(a.len(), 3);
-    assert_eq!(a[2]["target"].as_str(), Some(fwd(&other).as_str()));
+    assert_eq!(a.len(), 5);
+    assert_eq!(a[4]["target"].as_str(), Some(fwd(&other).as_str()));
 
     app.delete_session(&s.id, true).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);

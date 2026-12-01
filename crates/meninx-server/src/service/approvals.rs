@@ -26,10 +26,11 @@ impl UserCtx {
         }
     }
 
-    /// What a grant's target is called: a session's title, or the folder itself.
-    fn target_title(&self, capability: &str, target: &str) -> String {
+    /// What a grant's target is called: a session's title, or the folder itself with the
+    /// action a folder grant is for (`D:/repo · git push`).
+    fn target_title(&self, capability: &str, target: &str, action: &str) -> String {
         if capability == super::write_guard::CAP_WRITE {
-            target.to_owned()
+            if action.is_empty() { target.to_owned() } else { format!("{target} · {action}") }
         } else {
             self.title_of(target)
         }
@@ -45,7 +46,20 @@ impl UserCtx {
         target: &str,
         detail: &str,
     ) -> Result<(), String> {
-        if self.grants.lock().unwrap().allows(capability, requester, target) {
+        self.approve_action(requester, capability, target, "", detail).await
+    }
+
+    /// [`UserCtx::approve`] for one kind of `action` on `target` (folder writes: `file`,
+    /// `git push`, ...; `docs/write-guard.md`): the answer is kept for that action only.
+    pub(crate) async fn approve_action(
+        self: &Arc<Self>,
+        requester: &str,
+        capability: &str,
+        target: &str,
+        action: &str,
+        detail: &str,
+    ) -> Result<(), String> {
+        if self.grants.lock().unwrap().allows_action(capability, requester, target, action) {
             return Ok(());
         }
         let args = serde_json::json!({
@@ -53,7 +67,7 @@ impl UserCtx {
             "requester": requester,
             "requester_title": self.title_of(requester),
             "target": target,
-            "target_title": self.target_title(capability, target),
+            "target_title": self.target_title(capability, target, action),
             "detail": detail,
         });
         let r = crate::bridge::ask_app_within(
@@ -78,7 +92,7 @@ impl UserCtx {
                 _ => "refused",
             },
         };
-        self.audit("approval", &format!("{capability} {requester} -> {target}: {why}"));
+        self.audit("approval", &format!("{capability} {requester} -> {target} {action}: {why}"));
         let Some(answer) = answer else {
             return Err(format!(
                 "the user did not allow it ({}): do not retry or work around it; tell the user in your reply what was not allowed and ask them",
@@ -88,7 +102,7 @@ impl UserCtx {
         self.grants
             .lock()
             .unwrap()
-            .record(&self.paths, capability, requester, target, answer)
+            .record_action(&self.paths, capability, requester, target, action, answer)
             .map_err(|e| format!("could not keep the approval: {e}"))?;
         Ok(())
     }
@@ -118,7 +132,7 @@ impl UserCtx {
             list.into_iter()
                 .map(|g| ApprovalInfo {
                     requester_title: self.title_of(&g.requester),
-                    target_title: self.target_title(&g.capability, &g.target),
+                    target_title: self.target_title(&g.capability, &g.target, &g.action),
                     id: g.id,
                     capability: g.capability,
                     requester: g.requester,

@@ -582,6 +582,12 @@ pub fn session_guidance(s: &Session, repos: &RepoStore) -> Option<String> {
          repositories, edit their worktrees here; they can all be modified freely.\n\
          - Commit to each worktree's branch ({commit}). Do not check out branches that are already \
          checked out elsewhere (git will refuse).\n\
+         - Never create other checkouts of a repository (`git worktree add`, `git clone`, a \
+         copy), in this folder or anywhere else: Meninx does not track them (branch badge, \
+         changes, merge, cleanup). For separate work (another \
+         branch or base, a second pull request, a clean checkout to verify on, parallel work) \
+         start a child session with the Meninx tool `meninx_create_child_session`: it gets its \
+         own worktree and branch that Meninx tracks.\n\
          - Before working in a repository, read its own AGENTS.md / CLAUDE.md / README if present.\n\
          - If the task needs another registered repository, ask the user to attach it in the app \
          (repository picker of the session's detail area); it then appears in this list.\n\

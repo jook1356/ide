@@ -1,7 +1,8 @@
 //! Write guard (`docs/write-guard.md`): an agent writes freely only inside its session (the
 //! session folder, its worktrees on their own branch, the repository's current branch for
 //! original-repo sessions, its scratch and account folders). Every other folder needs the
-//! user's approval, per folder, through the approval system (`docs/approvals.md`).
+//! user's approval, per folder and kind of write (`file`, `git push`, `git worktree`, ...),
+//! through the approval system (`docs/approvals.md`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -125,12 +126,12 @@ impl UserCtx {
                 .grants
                 .lock()
                 .unwrap()
-                .allows_folder(CAP_WRITE, session, &n.folder)
+                .allows_folder(CAP_WRITE, session, &n.folder, &n.action)
             {
                 continue;
             }
             let folder = folder_key(&n.folder);
-            if let Err(why) = self.approve(session, CAP_WRITE, &folder, &n.what).await {
+            if let Err(why) = self.approve_action(session, CAP_WRITE, &folder, &n.action, &n.what).await {
                 self.audit("agent.write_refused", &format!("{session} {folder}"));
                 return Some(format!(
                     "Meninx refused this: it writes outside this session ({what}). This session may \
@@ -138,9 +139,12 @@ impl UserCtx {
                      anything else (another checkout, another branch such as main, another \
                      folder) needs the user's approval for the folder `{folder}`, and {why}. Do \
                      not work around this with other commands or tools: tell the user what you \
-                     wanted to do there and why, and let them do it or approve it.",
+                     wanted to do there and why, and let them do it or approve it. Work that \
+                     needs its own checkout or branch belongs in a child session \
+                     (`{child}`), never in a worktree or clone you create yourself.",
                     what = n.what.replace('\n', "; "),
                     root = folder_key(&s.root),
+                    child = crate::bridge::TOOL_CREATE_CHILD,
                 ));
             }
         }

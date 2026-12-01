@@ -1,5 +1,6 @@
 //! Approvals (`docs/approvals.md`): what the user allowed agents to do beyond their own
-//! session. A grant is keyed by `(capability, requester session, target)`; it lasts while the
+//! session. A grant is keyed by `(capability, requester session, target, action)` (the action
+//! only for folder writes, `docs/write-guard.md`; empty otherwise); it lasts while the
 //! daemon runs ("이 세션 동안") or always (kept in `<data>/approvals.json`).
 
 use std::path::PathBuf;
@@ -19,6 +20,10 @@ pub struct Grant {
     pub requester: String,
     /// What it acts on (a session id, a terminal id, a site origin, ...).
     pub target: String,
+    /// The kind of write a folder grant allows (`file`, `git push`, ...); empty for other
+    /// capabilities. A folder grant kept before actions existed has none and allows nothing.
+    #[serde(default)]
+    pub action: String,
     /// Kept across daemon restarts.
     pub always: bool,
     /// Unix seconds.
@@ -145,17 +150,24 @@ impl Grants {
 
     /// Is `(capability, requester, target)` allowed?
     pub fn allows(&self, capability: &str, requester: &str, target: &str) -> bool {
-        self.list
-            .iter()
-            .any(|g| g.capability == capability && g.requester == requester && g.target == target)
+        self.allows_action(capability, requester, target, "")
     }
 
-    /// Is writing `folder` allowed to `requester` by a grant of `capability` on that folder or
-    /// one above it (folder grants, `docs/write-guard.md`)?
-    pub fn allows_folder(&self, capability: &str, requester: &str, folder: &std::path::Path) -> bool {
+    /// Is `(capability, requester, target, action)` allowed?
+    pub fn allows_action(&self, capability: &str, requester: &str, target: &str, action: &str) -> bool {
+        self.list.iter().any(|g| {
+            g.capability == capability && g.requester == requester && g.target == target && g.action == action
+        })
+    }
+
+    /// Is the write `action` in `folder` allowed to `requester` by a grant of `capability` for
+    /// that action on that folder or one above it (folder grants, `docs/write-guard.md`)?
+    pub fn allows_folder(&self, capability: &str, requester: &str, folder: &std::path::Path, action: &str) -> bool {
         self.list.iter().any(|g| {
             g.capability == capability
                 && g.requester == requester
+                && !g.action.is_empty()
+                && g.action == action
                 && crate::write_guard::covers(std::path::Path::new(&g.target), folder)
         })
     }
@@ -169,11 +181,25 @@ impl Grants {
         target: &str,
         answer: Answer,
     ) -> crate::Result<()> {
+        self.record_action(paths, capability, requester, target, "", answer)
+    }
+
+    /// [`Grants::record`] of a grant for one action (folder writes).
+    pub fn record_action(
+        &mut self,
+        paths: &Paths,
+        capability: &str,
+        requester: &str,
+        target: &str,
+        action: &str,
+        answer: Answer,
+    ) -> crate::Result<()> {
         if answer == Answer::Once {
             return Ok(());
         }
-        self.list
-            .retain(|g| !(g.capability == capability && g.requester == requester && g.target == target));
+        self.list.retain(|g| {
+            !(g.capability == capability && g.requester == requester && g.target == target && g.action == action)
+        });
         self.next += 1;
         let created = now_unix();
         self.list.push(Grant {
@@ -181,6 +207,7 @@ impl Grants {
             capability: capability.to_owned(),
             requester: requester.to_owned(),
             target: target.to_owned(),
+            action: action.to_owned(),
             always: answer == Answer::Always,
             created,
         });
@@ -275,6 +302,23 @@ mod tests {
         g.forget_target(&paths, "bb:t1").unwrap();
         assert!(g.list().is_empty());
         assert!(Grants::load(&paths).list().is_empty());
+    }
+
+    #[test]
+    fn folder_grants_are_per_action() {
+        let t = crate::paths::TempDir::new("approvals-action");
+        let paths = Paths::new(t.0.clone());
+        let mut g = Grants::load(&paths);
+        let (repo, sub) = (std::path::Path::new("D:/repo"), std::path::Path::new("D:/repo/src"));
+        g.record_action(&paths, "folder.write", "s", "D:/repo", "git push", Answer::Always).unwrap();
+        assert!(g.allows_folder("folder.write", "s", repo, "git push"));
+        assert!(g.allows_folder("folder.write", "s", sub, "git push"), "folders below");
+        assert!(!g.allows_folder("folder.write", "s", repo, "git worktree"), "another action");
+        assert!(!g.allows_folder("folder.write", "s", repo, "file"));
+        // A folder grant kept before actions existed allows nothing.
+        g.record(&paths, "folder.write", "s", "D:/other", Answer::Session).unwrap();
+        assert!(!g.allows_folder("folder.write", "s", std::path::Path::new("D:/other"), "file"));
+        assert!(Grants::load(&paths).allows_folder("folder.write", "s", repo, "git push"), "kept with its action");
     }
 
     #[test]
