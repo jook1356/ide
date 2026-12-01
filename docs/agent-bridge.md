@@ -191,6 +191,11 @@ fires only after a few seconds).
   `⎿  Interrupted …` ending the answer to the last prompt, region `last_exchange`) ends a
   Working turn (Idle, or Working while background work runs) when the screen turns to it,
   not on every read: right after the next prompt's hook the old screen may still show it.
+- Prompts cut short before their turn is drawn (Esc / Ctrl+C at once: Claude Code puts the
+  prompt back in the input, the screen may look as before and no hook reports it): when the
+  screen still shows the input (idle or interrupted) `UNSEEN_LIMIT` (2 s) after the prompt's
+  hook, with no working screen, dialog or tool hook since, the turn ends; that screen is read
+  again then even if it did not change.
 - Answers: `[[answers]]` rules type keys into dialogs the user left on, e.g. Claude Code's folder
   trust questions (`docs/auto-answers.md`).
 - (a) The rules are not yet checked against the real CLIs' screens here (tests use screens
