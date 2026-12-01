@@ -24,8 +24,11 @@ page lists what each piece does there and what is still open.
 
 Checked on this machine: `cargo check --target aarch64-apple-darwin` and
 `--target x86_64-unknown-linux-gnu` for `meninx-proto`, `meninx-core`, `meninx-agents`, `meninx-i18n`,
-`meninx-term`, `meninx-views`, `meninx-client`. `meninx-server` (`ring`, a C build) and `meninx-web` / `meninx-app`
-(the CEF wrapper, CMake + CEF binaries of the target) need that OS's toolchain.
+`meninx-term`, `meninx-views`, `meninx-client`. `meninx-server` (`ring`, a C build) needs that OS's toolchain.
+`meninx-web`, `meninx-app` and `xtask` type-check for macOS from Windows with cef-rs's `dox` feature,
+which skips the CEF wrapper build (nothing is linked, so link errors are not caught):
+`cargo clippy -p meninx-app -p meninx-web --all-targets --target aarch64-apple-darwin --features
+cef/dox,meninx-app/mac-helper --target-dir <separate dir>` (after `rustup target add aarch64-apple-darwin`).
 
 ## Linux: to do
 
@@ -90,33 +93,69 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 
 ### 1. Blockers (the app does not start)
 
-- [ ] **CEF framework loading.** `cef::library_loader::LibraryLoader::new(&current_exe, helper)`
-  and `.load()` before any CEF call, in the main process (`helper = false`, path
-  `../Frameworks/...`) and in every helper (`helper = true`, path `../../..`). Keep the loader
-  alive until after `cef::shutdown()` (its `Drop` unloads the framework). Where:
-  `meninx-web/src/runtime.rs` (`maybe_run_subprocess`, `initialize`).
-- [ ] **App bundle layout.** CEF needs `meninx.app/Contents/{MacOS/meninx, Frameworks/Chromium Embedded
-  Framework.framework, Frameworks/meninx Helper.app, Meninx Helper (GPU).app, (Renderer), (Plugin),
-  (Alerts)}` plus `Info.plist`s. cef-rs's `bundle-cef-app` (and `build_util::mac`) builds that
-  layout; helpers are separate executables, so the helper path of `maybe_run_subprocess` needs its
-  own small `main` (or the same binary copied and renamed per helper). `meninx-server` must sit next
-  to `meninx` (`Contents/MacOS/`): the app starts it from its own folder
-  (`meninx-client/src/transport.rs`).
-- [ ] **`NSApplication` and `CefAppProtocol`.** CEF requires the shared `NSApplication` to answer
-  `isHandlingSendEvent` / `setHandlingSendEvent:` (cef-rs `application_mac.rs` defines the
-  protocol). winit creates its own `NSApplication` subclass in `EventLoop::new`, so the methods
-  have to be added to winit's class at run time (objc2 `class_addMethod`) before CEF starts, or
-  winit has to use a CEF-aware subclass. Check: no "NSApp does not conform" assert; menus and
-  key events still reach iced.
-- [ ] **Message loop.** `multi_threaded_message_loop` is not supported on macOS
-  (`meninx-web/src/runtime.rs` sets it unconditionally). Use `external_message_pump = true` and call
-  `cef::do_message_loop_work()` on the main thread, scheduled from
-  `BrowserProcessHandler::on_schedule_message_pump_work`. Calling it from iced's `update()` hung
-  on Windows (spike 001b, comment at the top of `runtime.rs`): find a main-thread hook outside
-  `update()` (a `CFRunLoopTimer`, or a winit user event).
-- [ ] **Running without web views.** Optional but useful first: when `meninx_web::initialize` fails,
-  start the app without browser tabs instead of exiting (`meninx-app/src/main.rs`), so everything
-  else can be tested on a Mac before CEF works.
+All five are implemented (2026-12-01) but were only type-checked for `aarch64-apple-darwin` from
+Windows (see above): never linked, bundled or run. Tick each only after checking it on a Mac. Start
+with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx` from a terminal
+(stderr shows the CEF messages), then `open <target>/debug/meninx.app`.
+
+- [ ] **CEF framework loading** (`meninx-web/src/mac.rs` `load_framework`, called from
+  `runtime.rs` `maybe_run_subprocess` and `run_mac_helper`). cef-rs's `LibraryLoader` loads
+  `Chromium Embedded Framework.framework` before any CEF call: `../Frameworks/...` from the app
+  (`helper = false`), `../../..` from a helper (`helper = true`). The loader stays in a static until
+  `WebRuntime::shutdown` drops it after `cef::shutdown()`. A missing framework (e.g. the bare
+  `<target>/debug/meninx` run outside the bundle) is detected before `LibraryLoader::new` (which
+  would panic): stderr says so, no CEF function is called, and `initialize` fails (then the app runs
+  without web views, below). Assumed: `load_library` needs nothing else (cef-rs's demo does the
+  same). Check: the bundle starts without "not found" / "loading the CEF framework failed" on
+  stderr, the log says `CEF initialised`, and quitting does not crash (unload after shutdown).
+- [ ] **App bundle layout** (`crates/xtask/src/mac_bundle.rs`; `cargo app` / `cargo app-debug` on
+  macOS). Builds `meninx-app` with `--features mac-helper`, which adds the `meninx-helper` binary
+  (`meninx-app/src/mac_helper.rs`: loads the framework from the helper bundle, registers
+  `url_schemes::ALL`, runs `execute_process`), and writes `<target>/<profile>/meninx.app`:
+  `Contents/MacOS/{meninx, meninx-server, remote/}`, `Contents/Frameworks/Chromium Embedded
+  Framework.framework` (copied with `ditto` from `CEF_PATH` itself or `<CEF_PATH>/<version>/cef_macos_<arch>`,
+  else from cef-dll-sys's download under `<target>/<profile>/build/`), `Contents/Frameworks/meninx
+  Helper.app`, `meninx Helper (GPU).app`, `(Renderer)`, `(Plugin)`, `(Alerts)` (each a copy of
+  `meninx-helper` named like its bundle) and `Info.plist`s modelled on cef-rs's `build_util::mac`
+  (helpers have `LSUIElement`; ids `dev.meninx.meninx[.helper.*]`). Assumed: CEF finds the helpers
+  by the `<exe> Helper*` names; the linker's ad-hoc signature of each copied binary is enough to run
+  locally (no `codesign` step; if macOS kills the app with `Killed: 9`, add `codesign --force
+  --deep -s - meninx.app`); `remote/` in `Contents/MacOS` is found by `server_menu.rs` (it looks
+  next to the executable). Check: `ls -R meninx.app/Contents`, `plutil -lint` on the plists, and
+  `ps` shows `meninx Helper (Renderer)` / `(GPU)` processes while a page is open.
+- [ ] **`NSApplication` and `CefAppProtocol`** (`meninx-web/src/mac.rs` `install_app_protocol`,
+  called by `initialize`). This iced winit fork (0.30.13) no longer subclasses `NSApplication`: it
+  uses the plain shared app and swizzles `sendEvent:` on its class. So before `cef::initialize` the
+  app creates `NSApp` (`NSApplication::sharedApplication`; winit reuses it), adds
+  `isHandlingSendEvent` / `setHandlingSendEvent:` to its class (`class_addMethod`, objc2), adds the
+  `CrAppProtocol`, `CrAppControlProtocol` and `CefAppProtocol` protocols (the framework's own when
+  the runtime knows them, else new empty ones with that name) and wraps `sendEvent:` to set the flag
+  around it (like cefclient's `CefScopedSendingEvent`). winit swizzles afterwards and calls ours.
+  Assumed: Chromium checks the protocols by name (`conformsToProtocol:`) and calls the two methods;
+  objc2 gives the right `BOOL` encoding. Check: no "does not conform" / `CrAppProtocol` assert on
+  start; the log line `NSApp conforms to CefAppProtocol`; menus, keys (Cmd+Q, Cmd+C in a terminal)
+  and the mouse still reach iced; a `<select>` popup in a page opens and closes.
+- [ ] **Message loop** (`meninx-web/src/mac.rs` pump, `runtime.rs`). On macOS `initialize` sets
+  `multi_threaded_message_loop = false`, `external_message_pump = true`; the app's browser process
+  handler forwards `on_schedule_message_pump_work(delay)` to `schedule_work`, which queues
+  `cef::do_message_loop_work()` on the main dispatch queue (`dispatch2`, now or after `delay`; longer
+  delays are left to a 33 ms heartbeat that runs as long as CEF does). `[NSApp run]` drains the
+  main queue in every run loop mode (also during a window resize), never inside iced's `update()`;
+  a thread-local guard skips re-entrant calls from a nested run loop. Shutdown pumps while it waits
+  for the browsers to close (the run loop has stopped by then), stops the pump, then calls
+  `cef::shutdown()`. Assumed: iced's `run()` returns on macOS when the app quits (so `shutdown`
+  runs); CEF callbacks now run on the main thread between iced events, so no code may hold a `Mutex`
+  across a CEF call whose callback takes the same lock (harmless on Windows' separate UI thread;
+  `view.rs` looked fine, not proven). Check: pages load and animate; typing in a page; resizing
+  the window while a video plays; idle CPU with a static page (the heartbeat wakes the main thread
+  about 30 times a second); quitting with pages open exits within about 3 s without a hang or crash;
+  `MENINX_APP_SCRIPT_ONLY=browser`.
+- [ ] **Running without web views** (`meninx-app/src/main.rs`, `meninx-web` `WebRuntime::unavailable`).
+  On macOS, when `meninx_web::initialize` fails, the app logs `web views are off: <reason>` and
+  starts with a runtime without CEF: browser tabs, widgets, previews and DevTools fail to open with
+  that reason (`WebView::new` returns it as an error); the rest works. Windows still exits on that
+  error. Check: run `<target>/debug/meninx` outside the bundle: the app starts, sessions and
+  terminals work, opening a browser tab shows the error instead of crashing.
 
 ### 2. Needs checking on a Mac (code exists, untested)
 
@@ -139,11 +178,12 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
   bounce (`NSInformationalRequest`). Check: switch to another app, let an agent finish, and watch
   the Dock icon.
 
-- [ ] **Widget scheme (`meninx-widget://`).** As on Linux; on macOS CEF's helper processes are
-  separate app bundles (`bundle-cef-app`): they must call `meninx_web::register_custom_schemes` with
-  the same list too, or widget pages do not get their own origin. Check: `MENINX_APP_SCRIPT_ONLY=widget`.
-- [ ] **Preview scheme (`meninx-preview://`).** As the widget scheme: the helper bundles need
-  `previews_ui::SCHEME` in their list too. Check: `MENINX_APP_SCRIPT_ONLY=preview`.
+- [ ] **Widget scheme (`meninx-widget://`).** As on Linux; on macOS CEF's helper processes are a
+  separate executable (`meninx-helper`): `mac_helper.rs` registers the same `url_schemes::ALL` list
+  as `main.rs` (one file, `meninx-app/src/url_schemes.rs`, included by both). Check:
+  `MENINX_APP_SCRIPT_ONLY=widget`.
+- [ ] **Preview scheme (`meninx-preview://`).** As the widget scheme (also in `url_schemes::ALL`).
+  Check: `MENINX_APP_SCRIPT_ONLY=preview`.
 - [ ] **Login-shell `PATH`.** An app started from Finder / Dock gets
   `/usr/bin:/bin:/usr/sbin:/sbin`, so `claude`, `codex`, `gh`, Homebrew `git` and `node` are not
   found. The server should read the login shell's environment once (`$SHELL -lc env` or similar)
@@ -231,6 +271,11 @@ what is assumed and how to check it. Tick an item only after checking it on a Ma
 Newest first; one line per change that touched another OS's code, so the Mac pass knows what to
 look at.
 
+- 2026-12-01: macOS CEF bootstrap (the five blockers): framework loading, `NSApp` protocol methods,
+  external message pump on the main dispatch queue (`meninx-web/src/mac.rs`), `meninx-helper` and the
+  `meninx.app` bundle in `cargo app` (`xtask/src/mac_bundle.rs`), no web views when CEF fails (macOS
+  only); also fixed two macOS compile errors in `meninx-web` (`CursorHandle`, scheme option type).
+  Type-checked for `aarch64-apple-darwin` only; never linked or run.
 - 2026-11-30: account usage (`docs/usage.md`): Claude's login read from `.credentials.json`; on macOS
   reported as unavailable (keychain, unread). Unbuilt on macOS / Linux.
 - 2026-11-30: ssh asks through the app (`askpass.rs`: `SSH_ASKPASS`, `DISPLAY=:0` when unset off Windows);
