@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 25;
+pub const PROTO_VERSION: u32 = 26;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -1866,6 +1866,22 @@ impl RpcMessage {
         rmp_serde::from_slice(bytes)
             .map_err(|e| ProtoError::new("bad-message").arg("detail", e.to_string()))
     }
+
+    /// The id of a request frame that [`decode`](Self::decode) rejects (an unknown request, or
+    /// a field of another type from a peer built from other sources), so the receiver can
+    /// answer that request with an error instead of dropping the connection. `None` if the
+    /// frame is no request.
+    pub fn request_id(bytes: &[u8]) -> Option<u64> {
+        // Struct variants ignore unknown fields: `req` is skipped whatever it holds.
+        #[derive(Deserialize)]
+        enum Peek {
+            Request { id: u64 },
+        }
+        match rmp_serde::from_slice(bytes) {
+            Ok(Peek::Request { id }) => Some(id),
+            Err(_) => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2106,6 +2122,41 @@ mod tests {
             RpcMessage::decode(b"\xc1").unwrap_err().id,
             "bad-message".to_string()
         );
+    }
+
+    #[test]
+    fn request_id_of_an_undecodable_request() {
+        // A request of another build: an unknown one, and a known one whose field has
+        // another type (`cols` as a string).
+        #[derive(Serialize)]
+        enum Other {
+            Unknown { x: u8 },
+            AccountLogin { provider: String, slug: Option<String>, cols: String, rows: u16 },
+        }
+        #[derive(Serialize)]
+        enum Frame {
+            Request { id: u64, req: Other },
+        }
+        let unknown = Frame::Request { id: 7, req: Other::Unknown { x: 1 } };
+        let wrong = Frame::Request {
+            id: 42,
+            req: Other::AccountLogin {
+                provider: "claude".into(),
+                slug: None,
+                cols: "80".into(),
+                rows: 24,
+            },
+        };
+        for (f, id) in [(unknown, 7), (wrong, 42)] {
+            let b = rmp_serde::to_vec_named(&f).unwrap();
+            assert!(RpcMessage::decode(&b).is_err());
+            assert_eq!(RpcMessage::request_id(&b), Some(id));
+        }
+        let ok = RpcMessage::Request { id: 3, req: Request::Ping }.encode();
+        assert_eq!(RpcMessage::request_id(&ok), Some(3));
+        let resp = RpcMessage::Response { id: 1, result: Ok(Response::Pong) }.encode();
+        assert_eq!(RpcMessage::request_id(&resp), None);
+        assert_eq!(RpcMessage::request_id(b"\xc1"), None);
     }
 
     // --- pull requests and agent prompts

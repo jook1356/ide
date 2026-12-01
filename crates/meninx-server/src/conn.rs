@@ -261,7 +261,15 @@ where
             Ok(_) => continue,
             Err(e) => {
                 tracing::warn!("bad message: {e}");
-                break;
+                // A request this build cannot read (a client of other sources): answer it with
+                // the error and keep the connection, else the client reconnects and resends it.
+                match RpcMessage::request_id(&msg) {
+                    Some(id) => {
+                        conn.reply(id, Err(e));
+                        continue;
+                    }
+                    None => break,
+                }
             }
         };
         match req {
@@ -403,8 +411,16 @@ async fn serve_agent(
         })),
     );
     while let Some(msg) = rx.recv().await {
-        let Ok(RpcMessage::Request { id, req }) = RpcMessage::decode(&msg) else {
-            continue;
+        let (id, req) = match RpcMessage::decode(&msg) {
+            Ok(RpcMessage::Request { id, req }) => (id, req),
+            Ok(_) => continue,
+            Err(e) => {
+                // Answer a request this build cannot read so the bridge does not wait for it.
+                if let Some(id) = RpcMessage::request_id(&msg) {
+                    send(id, Err(e));
+                }
+                continue;
+            }
         };
         match req {
             Request::Ping => send(id, Ok(Response::Pong)),
