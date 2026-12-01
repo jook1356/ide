@@ -75,6 +75,17 @@ const TRAFFIC_LIGHTS_W: f32 = 78.0;
 /// Width the window's own buttons take in a title bar (the caption buttons on the right, or
 /// macOS' traffic lights on the left): room the server tabs cannot use.
 pub const WINDOW_BUTTONS_W: f32 = if NATIVE_BUTTONS { TRAFFIC_LIGHTS_W } else { 3.0 * CAPTION_W };
+/// The app window's title bar label.
+pub const APP_TITLE: &str = "Meninx";
+/// The title bar row's spacing and its title's horizontal padding ([`title_bar`]).
+const BAR_SPACING: f32 = 4.0;
+const TITLE_PAD: f32 = 12.0;
+
+/// Where [`title_bar`] puts its `lead` (the server menu button or tabs) for title `label`.
+pub fn lead_x(label: &str) -> f32 {
+    let lights = if NATIVE_BUTTONS { TRAFFIC_LIGHTS_W } else { 0.0 };
+    lights + BAR_SPACING + 2.0 * TITLE_PAD + style::text_width(label, 12.0, style::ui()) + BAR_SPACING
+}
 
 /// `settings` without the OS title bar: Windows and Linux lose the frame (DWM's shadow and
 /// rounded corners are kept on Windows so the window still reads as a window); macOS keeps its
@@ -221,14 +232,14 @@ pub fn title_bar<'a>(
         container(
             row![
                 space().width(if NATIVE_BUTTONS { TRAFFIC_LIGHTS_W } else { 0.0 }),
-                container(title).padding([0, 12]),
+                container(title).padding([0.0, TITLE_PAD]),
                 lead,
                 space().width(Fill),
                 actions,
                 space().width(8),
                 if NATIVE_BUTTONS { space().boxed() } else { captions.boxed() },
             ]
-            .spacing(4)
+            .spacing(BAR_SPACING)
             .height(Fill)
             .align_y(Alignment::Center),
         )

@@ -53,6 +53,25 @@ pub const RAIL_ACTIVE_ICON: Color = ACCENT_TEXT;
 
 pub use meninx_views::theme::{bold, mono, ui};
 
+/// Width of one line of `s` in `font` at `size` (measured, as the text widget lays it out).
+pub fn text_width(s: &str, size: f32, font: iced::Font) -> f32 {
+    use iced::advanced::text::{self as t, Paragraph as _};
+    iced::advanced::graphics::text::Paragraph::with_text(t::Text {
+        content: s,
+        bounds: iced::Size::INFINITE,
+        size: iced::Pixels(size),
+        line_height: t::LineHeight::default(),
+        font,
+        align_x: t::Alignment::Default,
+        align_y: iced::alignment::Vertical::Top,
+        shaping: t::Shaping::Advanced,
+        wrapping: t::Wrapping::None,
+        ellipsis: t::Ellipsis::None,
+        hint_factor: None,
+    })
+    .min_width()
+}
+
 pub fn theme() -> Theme {
     Theme::custom(
         "Meninx dark",

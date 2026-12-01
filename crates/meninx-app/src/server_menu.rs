@@ -17,21 +17,22 @@ type El<'a> = Element<'a, Message>;
 
 const DOT: &str = "●";
 const MENU_W: f32 = 300.0;
-/// Where the menu opens: under the title bar, below its button (where the tabs start too).
-const MENU_X: f32 = 64.0;
+/// Where the server button or tabs start in the app window's title bar.
+fn lead_x() -> f32 {
+    crate::frame::lead_x(crate::frame::APP_TITLE)
+}
 /// Title bar room the server tabs leave free on the right: a place to drag the window by.
 const TABS_DRAG_ROOM: f32 = 160.0;
 /// The server tabs' spacing, and the width of the menu button after them.
 const TAB_GAP: f32 = 2.0;
 const TABS_MENU_W: f32 = 28.0;
 
-/// A rough width of `s` in a `size` px font (no layout pass at `view` time): Latin about 0.6 em,
-/// wide scripts (Hangul, CJK) about 1 em.
-fn text_w(s: &str, size: f32) -> f32 {
-    s.chars()
-        .map(|c| if c.is_ascii() { 0.6 } else { 1.0 })
-        .sum::<f32>()
-        * size
+/// Gap between the window's edge and a popover kept inside it.
+const EDGE_GAP: f32 = 8.0;
+
+/// The count pill's label: "9+" over nine.
+fn pill_label(n: usize) -> String {
+    if n > 9 { "9+".to_owned() } else { n.to_string() }
 }
 
 /// The count badge of server `b`'s tab (not the shown one's): amber with the sessions waiting
@@ -48,10 +49,13 @@ fn tab_badge(b: &ServerBrief, shown: bool) -> Option<(usize, Color)> {
     }
 }
 
-/// A server tab's estimated width: padding, dot, name and badge.
+/// A server tab's width as [`App::server_tabs`] lays it out: padding, dot, name and badge.
 fn tab_w(b: &ServerBrief, shown: bool) -> f32 {
-    let badge = if tab_badge(b, shown).is_some() { 6.0 + 20.0 } else { 0.0 };
-    16.0 + 8.0 + 6.0 + text_w(&b.name, 12.0) + badge
+    let font = if shown { style::bold() } else { style::ui() };
+    let badge = tab_badge(b, shown).map_or(0.0, |(n, _)| {
+        6.0 + 2.0 * 5.0 + style::text_width(&pill_label(n), 10.0, style::bold())
+    });
+    2.0 * 8.0 + style::text_width(DOT, 9.0, style::ui()) + 6.0 + style::text_width(&b.name, 12.0, font) + badge
 }
 
 fn state_color(s: LinkState) -> Color {
@@ -65,8 +69,7 @@ fn state_color(s: LinkState) -> Color {
 
 /// The title bar's count badge: a filled pill, "9+" over nine (like the bell's).
 fn count_pill<'a>(n: usize, color: Color) -> El<'a> {
-    let label = if n > 9 { "9+".to_owned() } else { n.to_string() };
-    container(text(label).size(10).color(style::BG).font(style::bold()))
+    container(text(pill_label(n)).size(10).color(style::BG).font(style::bold()))
         .padding([0, 5])
         .style(move |_| container::Style {
             background: Some(color.into()),
@@ -339,7 +342,7 @@ impl App {
             .map(|b| tab_w(b, b.id == self.server_id) + TAB_GAP)
             .sum();
         let w = tabs + TABS_MENU_W;
-        let room = self.window_size.width - MENU_X - crate::frame::WINDOW_BUTTONS_W - TABS_DRAG_ROOM;
+        let room = self.window_size.width - lead_x() - crate::frame::WINDOW_BUTTONS_W - TABS_DRAG_ROOM;
         (w <= room).then_some(w)
     }
 
@@ -541,10 +544,20 @@ impl App {
         let backdrop = mouse_area(space().width(Fill).height(Fill))
             .on_press(Message::ServerMenu(false))
             .on_right_press(Message::ServerMenu(false));
-        // Under the drop-down button, or under the tabs' menu button (kept inside the window).
+        // Under the drop-down button, or under the tabs' menu button: its left edge on the
+        // button's left edge, or (no room for that before the window's right edge) its right
+        // edge on the button's right edge.
+        let lead = lead_x();
         let x = match self.tabs_w() {
-            Some(w) => (MENU_X + w - MENU_W).max(MENU_X),
-            None => MENU_X,
+            Some(w) => {
+                let (left, right) = (lead + w - TABS_MENU_W, lead + w);
+                if left + MENU_W <= self.window_size.width - EDGE_GAP {
+                    left
+                } else {
+                    (right - MENU_W).max(EDGE_GAP)
+                }
+            }
+            None => lead,
         };
         stack![
             backdrop,
