@@ -144,12 +144,18 @@ static HANDLES: LazyLock<Vec<svg::Handle>> = LazyLock::new(|| {
             let mut s = s.replace("stroke-width=\"2\"", &format!("stroke-width=\"{w}\""));
             // The filled star is the outline star filled in: same shape and size as ☆.
             if i == Icon::StarFilled as usize {
-                s = s.replace("fill=\"none\"", "fill=\"currentColor\"");
+                s = filled_in(&s);
             }
             svg::Handle::from_memory(s.into_bytes())
         })
         .collect()
 });
+
+/// An outline icon filled in: only the `<svg>` element's `fill="none"` (the first) becomes
+/// `currentColor`; Tabler's invisible 24×24 box path keeps its own `fill="none"`.
+fn filled_in(s: &str) -> String {
+    s.replacen("fill=\"none\"", "fill=\"currentColor\"", 1)
+}
 
 fn handle(icon: Icon) -> svg::Handle {
     HANDLES[icon as usize].clone()
@@ -200,5 +206,14 @@ mod tests {
             assert!(s.contains("stroke-width=\"2\""));
         }
         assert_eq!(HANDLES.len(), Icon::Loader as usize + 1);
+    }
+
+    #[test]
+    fn the_filled_star_fills_the_star_only() {
+        let s = filled_in(SOURCES[Icon::StarFilled as usize]);
+        let root = &s[..s.find('>').unwrap()];
+        assert!(root.contains("fill=\"currentColor\""));
+        // The box path stays unfilled (filling it drew a square).
+        assert!(s.contains("d=\"M0 0h24v24H0z\" fill=\"none\""));
     }
 }
