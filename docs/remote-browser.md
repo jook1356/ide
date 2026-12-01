@@ -128,7 +128,9 @@ listen on 3000 (a port clash on the server, as on one PC).
 
 Local tabs show none of this.
 
-- **A. Address badge** (remote server's tabs, before the address field; `route_badge`): where
+- **A. Address badge** (remote server's tabs, inside the address field on its left, before the
+  page's icon; `route_badge`, `browser.rs::browser_identity` draws both over the field's left
+  padding with a `stack`, so the field keeps its focus border): where
   the current page was opened, as a dot: teal when its host went to the server, grey for this PC
   (decided with the same `RouteRules` as the proxy); the tooltip names the server. A dot, not
   the server's name: the browser header is narrow when the detail pane is, and a name squeezed

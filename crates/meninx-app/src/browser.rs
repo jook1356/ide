@@ -546,31 +546,49 @@ impl App {
         if let Some(p) = b.preview.as_ref().filter(|p| p.is_page()) {
             return self.preview_identity(b, p);
         }
-        let mut items: Vec<El<'a>> = vec![
-            icon_button("←", b.can_back.then_some(Message::WebBack), tr::web_back()),
-            icon_button("→", b.can_forward.then_some(Message::WebForward), tr::web_forward()),
-            icon_button("⟳", Some(Message::WebReload), tr::web_reload()),
-        ];
-        // A remote server's tab: where the page opened (`remote_browser.rs`).
-        items.extend(self.route_badge(b));
-        items.extend([
-            container(b.icon(14.0)).center(18).boxed(),
+        // The address field holds, on its left, the route badge of a remote server's tab
+        // (`remote_browser.rs`) and the page's icon (like a browser's site button): drawn over
+        // the field's left padding, so the field keeps its focus border.
+        let badge = self.route_badge(b);
+        let left = if badge.is_some() { ADDRESS_ICONS_W + ROUTE_BADGE_W } else { ADDRESS_ICONS_W };
+        let mut icons: Vec<El<'a>> = Vec::new();
+        icons.extend(badge);
+        icons.push(container(b.icon(14.0)).center(18).boxed());
+        let field = iced::widget::stack![
             text_input(tr::url_placeholder(), &b.url_input)
                 .id(URL_ID)
                 .on_input(Message::UrlInput)
                 .on_submit(Message::UrlSubmit)
-                .size(12)
-                .padding([4, 8])
+                .size(13)
+                .padding(iced::Padding {
+                    top: 7.0,
+                    bottom: 7.0,
+                    left,
+                    right: 10.0,
+                })
                 .style(style::input)
-                .width(Fill)
-                .boxed(),
+                .width(Fill),
+            container(
+                iced::widget::Row::with_children(icons)
+                    .spacing(6)
+                    .align_y(Alignment::Center)
+            )
+            .padding([0, 7])
+            .height(Fill)
+            .center_y(Fill),
+        ]
+        .width(Fill);
+        iced::widget::Row::with_children([
+            icon_button("←", b.can_back.then_some(Message::WebBack), tr::web_back()),
+            icon_button("→", b.can_forward.then_some(Message::WebForward), tr::web_forward()),
+            icon_button("⟳", Some(Message::WebReload), tr::web_reload()),
+            field.boxed(),
             self.bookmark_star(&b.url_input, &b.title),
             self.devtools_buttons(b),
-        ]);
-        iced::widget::Row::with_children(items)
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .boxed()
+        ])
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .boxed()
     }
 
     /// The pane's body for a browser tab.
@@ -598,6 +616,11 @@ impl App {
         }
     }
 }
+
+/// The address field's left padding for the page's icon (its 18 px box, the gaps), and the
+/// extra for the route badge in front of it (`remote_browser.rs::route_badge`).
+const ADDRESS_ICONS_W: f32 = 32.0;
+const ROUTE_BADGE_W: f32 = 30.0;
 
 /// The bookmark name field of "+ 새로 열기".
 pub const BOOKMARK_EDIT_ID: &str = "meninx-bookmark-edit";
