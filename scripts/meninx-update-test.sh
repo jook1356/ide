@@ -28,15 +28,14 @@ fail() {
 }
 
 # The fake app (`meninx`): confirms a run like `confirm_started` (swapping -> done), then idles.
-# With BAD=1 in its repository's copy it exits at once instead.
+# A build of a commit with a `bad` file gives an app that exits at once instead.
 fake_app='#!/bin/sh
-[ -f "$(dirname "$0")/bad" ] && exit 3
 s=$(cat "$MU_STATUS"); case $s in *"\"phase\":\"swapping\""*)
   printf "%s" "$s" | sed "s/\"phase\":\"swapping\"/\"phase\":\"done\"/" >"$MU_STATUS.tmp" && mv "$MU_STATUS.tmp" "$MU_STATUS";; esac
 exec sleep 30'
 
 setup() {
-    rm -rf "$base/repo" "$base/origin" "$base/t" "$base/t-src" "$base/data"
+    rm -rf "$base/repo" "$base/origin" "$base/t" "$base/t-src" "$base/t-build" "$base/data"
     mkdir -p "$base/repo" "$base/t/release" "$base/data"
     (
         cd "$base/repo" || exit 1
@@ -54,8 +53,8 @@ setup() {
     : >"$base/data/update.log"
 }
 
-# The build: copies the checkout's fake app and version into <target>/release.
-build_ok='set -e; r="$CARGO_TARGET_DIR/release"; cp app.sh "$r/meninx"; chmod +x "$r/meninx"; cp version "$r/meninx-server"; mkdir -p "$r/remote"; cp version "$r/remote/marker"'
+# The build: copies the checkout's fake app and version into <cargo dir>/release (cargo makes it).
+build_ok='set -e; r="$CARGO_TARGET_DIR/release"; mkdir -p "$r"; cp app.sh "$r/meninx"; chmod +x "$r/meninx"; cp version "$r/meninx-server"; mkdir -p "$r/remote"; cp version "$r/remote/marker"'
 
 # start <run> <app pid> [build command] [extra args...]: the script in the background.
 start() {
@@ -101,7 +100,7 @@ echo "ok 1 update and restart"
 # 2. The new app exits at once: rolled back, the old files are back, the new ones *.failed.
 setup
 (cd "$base/repo" && : >bad && git add bad && git commit -qm bad)
-build_bad="$build_ok"'; cp bad "$r/bad"'
+build_bad="$build_ok"'; [ -f bad ] && printf "#!/bin/sh\nexit 3\n" >"$r/meninx"'
 sleep 60 & app=$!
 start r2 "$app" "$build_bad"
 wait_phase ready
@@ -171,10 +170,9 @@ kill "$app"
 wait "$script_pid"
 echo "ok 6 leftovers removed"
 
-# 7. The build compiles a package outside the build checkout (a stale xtask building another
-# checkout): failed, the old files are back. A stale xtask's cached build is dropped first.
+# 7. The build compiles a package outside the build checkout (another checkout's build in a shared
+# cargo dir): failed, the app folder untouched.
 setup
-mkdir -p "$base/t/debug/build/xtask/h" "$base/t/debug/.fingerprint/xtask-h"
 sleep 60 & app=$!
 start r7 "$app" "$build_ok"'; echo "   Compiling serde v1.0.0"; echo "   Compiling meninx-app v0.1.0 (/elsewhere/ide/crates/meninx-app)"'
 wait "$script_pid" && fail "script exit code 0 after a build of another checkout"
@@ -182,8 +180,7 @@ has "$base/data/status.json" '"phase":"failed"'
 has "$base/data/status.json" 'build used /elsewhere/ide/crates/meninx-app'
 has "$base/t/release/meninx" old-app
 has "$base/t/release/meninx-server" old-server
-[ -e "$base/t/debug/build/xtask" ] && fail "xtask's cached build kept"
-[ -e "$base/t/debug/.fingerprint/xtask-h" ] && fail "xtask's fingerprint kept"
+[ -e "$base/t/release/meninx.r7.old" ] && fail "meninx.r7.old left behind"
 kill "$app"
 # The same lines from the build checkout itself are fine.
 setup
@@ -193,4 +190,19 @@ wait_phase ready
 kill "$app"
 wait "$script_pid"
 echo "ok 7 build of another checkout refused"
+
+# 8. The build runs in its own cargo dir (`<target>-build`), never the app's `<target>` (a cargo
+# dir other checkouts may share); the app folder gets copies of its files.
+setup
+sleep 60 & app=$!
+start r8 "$app" "$build_ok"'; printf "%s" "$CARGO_TARGET_DIR" >"$CARGO_TARGET_DIR/../cargo-dir"'
+wait_phase ready
+has "$base/cargo-dir" "$base/t-build"
+has "$base/t-build/release/meninx-server" v1
+has "$base/t/release/meninx-server" v1
+has "$base/t/release/remote/marker" v1
+[ -e "$base/t/release/meninx.r8.old" ] || fail "no meninx.r8.old"
+kill "$app"
+wait "$script_pid"
+echo "ok 8 own cargo dir"
 echo "all passed"
