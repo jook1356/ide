@@ -25,8 +25,8 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Operation, Tree, Widget, tree};
 use iced::advanced::{Shell, mouse, overlay, renderer};
 use iced::{Element, Event, Length, Rectangle, Size, Vector};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicIsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::*};
+use std::sync::{Mutex, Weak};
 
 use crate::ViewId;
 use crate::gpu::PhysRect;
@@ -40,44 +40,105 @@ pub fn windowed_requested() -> bool {
 // ------------------------------------------------------------------ per view
 
 /// The windowed part of a view (in `ViewShared`).
+///
+/// Threads (`docs/windowed-browser.md`, Threads): the browser window belongs to CEF's UI
+/// thread. The app side ([`Windowed::show_at`], [`Windowed::hide`], [`Windowed::freeze`]: the
+/// render pass, `WebView::set_hidden`, an agent's `awake`) only records the state it wants and
+/// posts one task to CEF's UI thread; that task applies the newest state there (`apply`). No
+/// app thread waits for CEF's thread, and a newer state replaces an older one not yet applied,
+/// so an old region can never land after a new one.
 pub(crate) struct Windowed {
     /// The app window the browser window is a child of (HWND).
     pub parent: isize,
     /// CEF's browser window (HWND), 0 until the browser exists.
     pub hwnd: AtomicIsize,
-    /// What was last applied to the window.
-    pub applied: Mutex<Applied>,
     /// The browser window exists but was not placed yet: the widget asks for a frame.
-    pub unplaced: std::sync::atomic::AtomicBool,
+    pub unplaced: AtomicBool,
+    /// A freeze step waits for one more frame of the widget (`freeze`).
+    want_frame: AtomicBool,
+    /// App side: the state last asked for, so a frame that changes nothing posts nothing.
+    asked: Mutex<Option<Target>>,
+    /// The newest state not yet applied; taken by the task on CEF's UI thread.
+    pending: Mutex<Option<Target>>,
+    /// A task for `pending` is posted and has not started yet.
+    posted: AtomicBool,
+    /// CEF's UI thread only: what is on the window.
+    applied: Mutex<Applied>,
+    /// Progress of the current freeze (render pass + capture task).
+    freeze: Mutex<Freeze>,
+    /// The view this is part of (the posted task's way back to it).
+    view: Weak<ViewShared>,
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
-pub(crate) struct Applied {
-    pub rect: Option<PhysRect>,
-    /// The holes (window-relative px) of the region, `None`: no region.
-    pub holes: Option<Vec<PhysRect>>,
-    pub shown: Shown,
-    /// A frozen snapshot is on the widget's texture.
-    pub snapshot: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Shown {
-    #[default]
+/// A state of the browser window, asked for by the app and applied on CEF's UI thread.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Target {
     Hidden,
-    Visible,
     /// Shown with an empty region: hidden from the user, still painting (an agent captures or
     /// drives a page of a tab that is not shown).
     Ghost,
+    /// Over `rect` (parent client px) minus `holes` (window-relative px; `None`: no region).
+    Visible { rect: PhysRect, holes: Option<Vec<PhysRect>> },
+    /// Capture the shown window's picture into the view's frame (freeze `epoch`); the window
+    /// stays as it is.
+    Capture { epoch: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Applied {
+    rect: Option<PhysRect>,
+    /// The holes of the region, `None`: no region.
+    holes: Option<Vec<PhysRect>>,
+    shown: Shown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Shown {
+    #[default]
+    Hidden,
+    Visible,
+    Ghost,
+}
+
+/// A freeze (dialog backdrop, dimmed page): the window stays shown until the widget has drawn
+/// its snapshot once, then hides. The page never flashes blank in between.
+#[derive(Debug, Clone, Copy, Default)]
+struct Freeze {
+    /// Bumped by every freeze; a capture of an older one is ignored.
+    epoch: u64,
+    step: Step,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Step {
+    /// Not frozen.
+    #[default]
+    Off,
+    /// The capture task is posted.
+    Capturing,
+    /// The snapshot is the view's newest frame: the widget draws it in this frame.
+    Ready,
+    /// The widget drew the snapshot: the window may hide.
+    Drawn,
+    /// The capture failed (window not shown, nothing captured): hide without a snapshot.
+    Failed,
+    /// Frozen and hidden.
+    Done,
 }
 
 impl Windowed {
-    pub fn new(parent: isize) -> Self {
+    pub fn new(parent: isize, view: Weak<ViewShared>) -> Self {
         Self {
             parent,
             hwnd: AtomicIsize::new(0),
+            unplaced: AtomicBool::new(false),
+            want_frame: AtomicBool::new(false),
+            asked: Mutex::new(None),
+            pending: Mutex::new(None),
+            posted: AtomicBool::new(false),
             applied: Mutex::new(Applied::default()),
-            unplaced: std::sync::atomic::AtomicBool::new(false),
+            freeze: Mutex::new(Freeze::default()),
+            view,
         }
     }
 
@@ -85,82 +146,224 @@ impl Windowed {
         self.hwnd.load(SeqCst)
     }
 
-    /// Hides the window (or keeps it painting unseen while `awake`).
+    /// The widget should draw another frame (placement or a freeze step is due).
+    pub fn wants_frame(&self) -> bool {
+        self.unplaced.load(Acquire) || self.want_frame.load(Acquire)
+    }
+
+    /// Hides the window (or keeps it painting unseen while `awake`). Any thread.
     pub fn hide(&self, awake: bool) {
         if self.hwnd() == 0 {
             return;
         }
-        let mut a = self.applied.lock().unwrap();
-        let want = if awake { Shown::Ghost } else { Shown::Hidden };
-        if a.shown == want {
-            return;
-        }
-        #[cfg(windows)]
-        {
-            let h = self.hwnd();
-            if awake {
-                let (w, ht) = a.rect.map(|r| (r.width, r.height)).unwrap_or((1, 1));
-                crate::windowed_win::set_region(h, w, ht, Some(&[]), true);
-                crate::windowed_win::show(h, true);
-            } else {
-                crate::windowed_win::show(h, false);
-            }
-        }
-        a.holes = if awake { Some(Vec::new()) } else { a.holes.take() };
-        a.shown = want;
+        self.request(if awake { Target::Ghost } else { Target::Hidden });
     }
 
     /// Places the window over `rect` (parent client px) minus `holes` (window-relative px) and
-    /// shows it.
+    /// shows it. Render pass (app thread).
     pub fn show_at(&self, rect: PhysRect, holes: Vec<PhysRect>) {
         // Not created yet: placed by the frame its creation asks for (`unplaced`).
         if self.hwnd() == 0 {
             return;
         }
         self.unplaced.store(false, SeqCst);
-        let mut a = self.applied.lock().unwrap();
-        let holes = (!holes.is_empty()).then_some(holes);
-        let was_shown = a.shown;
-        #[cfg(windows)]
+        self.want_frame.store(false, SeqCst);
         {
-            let h = self.hwnd();
-            // The region first: a menu over the page must not flash under the window.
-            if a.holes != holes || was_shown == Shown::Ghost || a.rect.map(|r| (r.width, r.height)) != Some((rect.width, rect.height)) {
-                crate::windowed_win::set_region(h, rect.width, rect.height, holes.as_deref(), false);
-            }
-            if a.rect != Some(rect) || was_shown != Shown::Visible {
-                crate::windowed_win::place(h, rect, was_shown != Shown::Visible);
+            let mut f = self.freeze.lock().unwrap();
+            if f.step != Step::Off {
+                // A capture still under way belongs to the freeze that just ended.
+                f.epoch += 1;
+                f.step = Step::Off;
             }
         }
-        a.rect = Some(rect);
-        a.holes = holes;
-        a.shown = Shown::Visible;
-        a.snapshot = false;
+        let holes = (!holes.is_empty()).then_some(holes);
+        self.request(Target::Visible { rect, holes });
     }
 
-    /// Captures the window's picture as the view's frame (before it hides for a freeze).
-    pub fn snapshot(&self, sh: &ViewShared) {
+    /// The view is frozen (under a dialog's backdrop, dimmed): one step per frame of the render
+    /// pass. A shown window is captured on CEF's UI thread; the widget draws the snapshot once;
+    /// only then the window hides (`awake`: keeps painting unseen).
+    pub fn freeze(&self, sh: &ViewShared, awake: bool) {
+        self.want_frame.store(false, SeqCst);
+        if self.hwnd() == 0 {
+            return;
+        }
+        let hide = if awake { Target::Ghost } else { Target::Hidden };
+        let mut f = self.freeze.lock().unwrap();
+        let asked = self.asked.lock().unwrap().clone();
+        match f.step {
+            Step::Off => {
+                f.epoch += 1;
+                if matches!(asked, Some(Target::Visible { .. })) {
+                    f.step = Step::Capturing;
+                    let epoch = f.epoch;
+                    drop(f);
+                    self.request(Target::Capture { epoch });
+                } else {
+                    // Not on screen: nothing to capture, the widget keeps its last frame.
+                    f.step = Step::Done;
+                    drop(f);
+                    self.request(hide);
+                }
+            }
+            Step::Capturing => {
+                // Replaced before it ran (the tab was hidden meanwhile): no snapshot.
+                if asked != Some(Target::Capture { epoch: f.epoch }) {
+                    f.step = Step::Done;
+                    drop(f);
+                    self.request(hide);
+                }
+            }
+            Step::Ready => {
+                // This frame uploads and draws the snapshot (`gpu.rs` after this call); the
+                // next one hides the window over it.
+                f.step = Step::Drawn;
+                drop(f);
+                self.want_frame.store(true, SeqCst);
+                sh.wake();
+            }
+            Step::Drawn | Step::Failed | Step::Done => {
+                f.step = Step::Done;
+                drop(f);
+                self.request(hide);
+            }
+        }
+    }
+
+    /// Records `t` as the state to reach and posts the task that applies it on CEF's UI thread
+    /// (one task at a time; it applies the newest state). Never waits for CEF's thread.
+    fn request(&self, t: Target) {
+        let mut asked = self.asked.lock().unwrap();
+        if asked.as_ref() == Some(&t) {
+            return;
+        }
+        *asked = Some(t.clone());
+        // Under `asked`: two threads asking at once leave `pending` at the last one asked.
+        *self.pending.lock().unwrap() = Some(t);
+        drop(asked);
+        if !self.posted.swap(true, SeqCst) {
+            let view = self.view.clone();
+            crate::devtools::on_ui(move || {
+                if let Some(sh) = view.upgrade()
+                    && let Some(w) = &sh.windowed
+                {
+                    w.run(&sh);
+                }
+            });
+        }
+    }
+
+    /// CEF's UI thread: applies the newest asked state.
+    fn run(&self, sh: &ViewShared) {
+        // Cleared first: a state asked from now on posts a new task (that may find nothing).
+        self.posted.store(false, SeqCst);
+        let Some(t) = self.pending.lock().unwrap().take() else { return };
+        self.apply(sh, t);
+    }
+
+    #[cfg(windows)]
+    fn apply(&self, sh: &ViewShared, t: Target) {
+        use crate::windowed_win as win;
+        debug_assert!(cef::currently_on(cef::ThreadId::UI) == 1, "windowed: applied off CEF's UI thread");
+        let h = self.hwnd();
+        if !win::alive(h) {
+            return;
+        }
         let mut a = self.applied.lock().unwrap();
-        if a.snapshot {
-            return;
+        match t {
+            Target::Hidden => {
+                if a.shown != Shown::Hidden {
+                    win::show(h, false);
+                }
+                a.shown = Shown::Hidden;
+            }
+            Target::Ghost => {
+                if a.shown != Shown::Ghost {
+                    let (w, ht) = a.rect.map(|r| (r.width, r.height)).unwrap_or((1, 1));
+                    win::set_region(h, w, ht, Some(&[]), true);
+                    win::show(h, true);
+                }
+                a.holes = Some(Vec::new());
+                a.shown = Shown::Ghost;
+            }
+            Target::Visible { rect, holes } => {
+                let was = a.shown;
+                // The region first: a menu over the page must not flash under the window.
+                if a.holes != holes || was == Shown::Ghost || a.rect.map(|r| (r.width, r.height)) != Some((rect.width, rect.height)) {
+                    win::set_region(h, rect.width, rect.height, holes.as_deref(), false);
+                }
+                if a.rect != Some(rect) || was != Shown::Visible {
+                    win::place(h, rect, was != Shown::Visible);
+                }
+                a.rect = Some(rect);
+                a.holes = holes;
+                a.shown = Shown::Visible;
+            }
+            Target::Capture { epoch } => {
+                let picture = match (a.shown, a.rect) {
+                    (Shown::Visible, Some(r)) => win::capture(h, r.width, r.height).map(|bgra| (bgra, r)),
+                    _ => None,
+                };
+                drop(a);
+                let captured = picture.is_some();
+                if let Some((bgra, r)) = picture {
+                    let seq = sh.frame_seq.load(Acquire) + 1;
+                    *sh.cpu_frame.lock().unwrap() =
+                        Some((crate::view::CpuFrame { bgra, width: r.width, height: r.height }, seq));
+                    sh.frame_seq.fetch_add(1, Release);
+                }
+                {
+                    let mut f = self.freeze.lock().unwrap();
+                    if f.epoch == epoch && f.step == Step::Capturing {
+                        f.step = if captured { Step::Ready } else { Step::Failed };
+                    }
+                }
+                self.want_frame.store(true, SeqCst);
+                sh.wake();
+            }
         }
-        a.snapshot = true;
-        let Some(rect) = a.rect else { return };
-        if a.shown != Shown::Visible {
-            return;
-        }
-        drop(a);
-        #[cfg(windows)]
-        if let Some(bgra) = crate::windowed_win::capture(self.hwnd(), rect.width, rect.height) {
-            let seq = sh.frame_seq.load(Acquire) + 1;
-            *sh.cpu_frame.lock().unwrap() = Some((
-                crate::view::CpuFrame { bgra, width: rect.width, height: rect.height },
-                seq,
-            ));
-            sh.frame_seq.fetch_add(1, Release);
-        }
-        #[cfg(not(windows))]
-        let _ = sh;
+    }
+
+    #[cfg(not(windows))]
+    fn apply(&self, _sh: &ViewShared, _t: Target) {}
+}
+
+/// Test / diagnostics: a windowed view's browser window as the OS has it, read on the calling
+/// thread without waiting for CEF's (`windowed_state`). Rectangles are `(x, y, width, height)`
+/// physical pixels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowedState {
+    pub visible: bool,
+    /// In the app window's client area.
+    pub rect: (i32, i32, u32, u32),
+    /// Bounding box of the window's region (window-relative), `None`: no region.
+    pub region: Option<(i32, i32, u32, u32)>,
+    /// Where the last frame asked the window to be (`None`: hidden or not placed).
+    pub asked: Option<(i32, i32, u32, u32)>,
+    /// The last frame froze the view and its snapshot was drawn.
+    pub frozen: bool,
+}
+
+/// Test / diagnostics: see [`WindowedState`]. `None` for an off-screen view or before its
+/// browser window exists.
+pub fn windowed_state(view: &crate::WebView) -> Option<WindowedState> {
+    let sh = view.shared();
+    let w = sh.windowed.as_ref()?;
+    let t = |r: PhysRect| (r.x, r.y, r.width, r.height);
+    let asked = match &*w.asked.lock().unwrap() {
+        Some(Target::Visible { rect, .. }) => Some(t(*rect)),
+        _ => None,
+    };
+    let frozen = w.freeze.lock().unwrap().step == Step::Done;
+    #[cfg(windows)]
+    {
+        let (visible, rect, region) = crate::windowed_win::window_state(w.parent, w.hwnd())?;
+        Some(WindowedState { visible, rect: t(rect), region: region.map(t), asked, frozen })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (asked, frozen);
+        None
     }
 }
 
@@ -392,10 +595,13 @@ where
         viewport: &Rectangle,
     ) {
         // A press the app window got is a click on the app's UI (the browser windows take their
-        // own): the keyboard focus comes back from a page.
+        // own): the keyboard focus comes back from a page. Moving it away from a browser window
+        // waits for that window's thread, so it runs on CEF's UI thread (`docs/windowed-browser.md`).
         #[cfg(windows)]
-        if let (Kind::Host(parent), Event::Mouse(mouse::Event::ButtonPressed(_))) = (self.kind, event) {
-            crate::windowed_win::reclaim_focus(parent);
+        if let (Kind::Host(parent), Event::Mouse(mouse::Event::ButtonPressed(_))) = (self.kind, event)
+            && crate::windowed_win::page_has_focus(parent)
+        {
+            crate::devtools::on_ui(move || crate::windowed_win::reclaim_focus(parent));
         }
         let (layout, tree) = layout.iter_mut(&mut tree.children).next().unwrap();
         self.content.update(tree, event, layout, cursor, renderer, shell, viewport);

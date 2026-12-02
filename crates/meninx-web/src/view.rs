@@ -971,13 +971,10 @@ impl WebView {
             anyhow::bail!("web views are off: {reason}");
         }
         let id = ViewId(NEXT_ID.fetch_add(1, Relaxed));
-        let windowed = options
-            .parent_window
-            .filter(|_| cfg!(windows))
-            .map(crate::windowed::Windowed::new);
+        let windowed = options.parent_window.filter(|_| cfg!(windows));
         // A windowed browser has no frames to import: only frozen snapshots, as CPU frames.
         let gpu = !runtime::options().force_cpu && windowed.is_none();
-        let shared = Arc::new(ViewShared {
+        let shared = Arc::new_cyclic(|me| ViewShared {
             id,
             browser: Mutex::new(None),
             background: Color {
@@ -1015,7 +1012,7 @@ impl WebView {
             counters: Counters::default(),
             cdp: Default::default(),
             context: options.context.clone(),
-            windowed,
+            windowed: windowed.map(|parent| crate::windowed::Windowed::new(parent, me.clone())),
         });
         if !shared.create_browser(url) {
             anyhow::bail!("browser_host_create_browser failed");

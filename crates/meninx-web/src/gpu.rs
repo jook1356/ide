@@ -403,8 +403,7 @@ impl shader::Primitive for WebPrimitive {
             let (holes, covered) = crate::windowed::frame_of(w.parent, rect, scale);
             let awake = sh.cdp.awake.load(SeqCst) > 0;
             if sh.frozen.load(SeqCst) || covered {
-                w.snapshot(sh);
-                w.hide(awake);
+                w.freeze(sh, awake);
             } else if sh.app_hidden.load(SeqCst) {
                 w.hide(awake);
             } else {

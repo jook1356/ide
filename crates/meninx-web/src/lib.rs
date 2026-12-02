@@ -65,7 +65,8 @@ pub use runtime::run_mac_helper;
 pub use view::{FrameDump, RenderStats, ViewOptions, WebView};
 pub use widget::{DEFAULT_DIM, WebViewWidget, web_view};
 pub use windowed::{
-    AppShortcut, WindowedHost, covering_web, over_web, set_app_shortcuts, windowed_requested,
+    AppShortcut, WindowedHost, WindowedState, covering_web, over_web, set_app_shortcuts, windowed_requested,
+    windowed_state,
 };
 
 /// CEF log severity, for [`RuntimeSettings::log_severity`].
