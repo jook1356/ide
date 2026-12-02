@@ -3,6 +3,10 @@
 //! CEF runs with `multi_threaded_message_loop`: it owns its own UI thread, so iced's event loop is
 //! never re-entered (calling `do_message_loop_work()` from iced's `update()` hangs, see spike 001b).
 //! All CEF callbacks therefore arrive on the CEF UI thread and only touch `Mutex`/atomic state.
+//! Windowed browsers add native windows on that thread: the app thread never waits for it
+//! (their placement is posted there) and callbacks never wait for the app thread or hold an app
+//! lock across a call that may (`docs/windowed-browser.md`, Threads). Only shutdown waits, with
+//! a time limit.
 //!
 //! macOS has no `multi_threaded_message_loop`: there CEF's UI thread is the main thread and
 //! `crate::mac` pumps it from the main dispatch queue (`external_message_pump`), still outside
