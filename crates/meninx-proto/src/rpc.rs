@@ -463,6 +463,19 @@ pub struct BranchState {
     /// in a target (a squash or rebase merge, or not fetched yet).
     #[serde(default)]
     pub pr_merged: bool,
+    /// Each repo's own state, in the session's repo order, for the badge's tooltip (only on
+    /// the aggregate; empty in a repo's own state and from servers before this field).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<RepoBranch>,
+}
+
+/// One repo's part of a session's [`BranchState`] (Hermes Desk's `SessionRepositoryTooltip`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoBranch {
+    /// The repo's folder name in the session (`SessionWorktree::name`).
+    pub name: String,
+    /// Its state (`repos` empty).
+    pub state: BranchState,
 }
 
 /// The farthest target that contains a session's work ([`BranchState::landed`]).
