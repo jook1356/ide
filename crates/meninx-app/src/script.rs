@@ -3174,6 +3174,14 @@ pub fn tick(pc: &mut Pc, app: &mut ServerApp) -> Task<Message> {
     task
 }
 
+/// `app.json` as the app saved it. Script steps call `ServerApp::update` directly, not through
+/// the shell, whose `after_update` saves the PC's prefs: save them first, as the shell would after
+/// this message.
+fn saved_prefs(pc: &mut Pc) -> crate::ui_state::PcPrefs {
+    pc.save_if_changed();
+    crate::ui_state::PcPrefs::load(&pc.data_dir)
+}
+
 /// Mean luma of the detail pane (between the divider and the side panel, below the header and
 /// right of the centred modal card) of a screenshot.
 fn detail_luma(pc: &Pc, app: &ServerApp, shot: &window::Screenshot) -> f32 {
@@ -3798,7 +3806,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 );
             }
             Step::ExpectSavedRail(p, open) => {
-                let s = crate::ui_state::PcPrefs::load(&pc.data_dir);
+                let s = saved_prefs(pc);
                 sc.check(
                     s.page == p && s.sessions_open == open,
                     &format!(
@@ -4121,7 +4129,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 );
             }
             Step::ExpectSavedLang(pref) => {
-                let saved = crate::ui_state::PcPrefs::load(&pc.data_dir).language;
+                let saved = saved_prefs(pc).language;
                 sc.check(saved == pref, &format!("ui.json language {saved:?}"));
             }
             Step::MarkDaemon => {
@@ -4314,7 +4322,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 }
             }
             Step::ExpectSavedServers(n) => {
-                let saved = crate::ui_state::PcPrefs::load(&pc.data_dir).servers;
+                let saved = saved_prefs(pc).servers;
                 sc.check(saved.len() == n, &format!("ui.json servers {saved:?}"));
             }
             Step::ExpectFooter(needle) => {
@@ -4331,7 +4339,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             Step::CloseRemember(v) => tasks.push(app.update(pc, Message::CloseRemember(v))),
             Step::CloseStop => tasks.push(app.update(pc, Message::CloseStop)),
             Step::ExpectSavedOnClose(a) => {
-                let saved = crate::ui_state::PcPrefs::load(&pc.data_dir).on_close;
+                let saved = saved_prefs(pc).on_close;
                 sc.check(saved == a, &format!("ui.json on_close {saved:?}"));
             }
             Step::Retry => tasks.push(app.update(pc, Message::Retry)),
