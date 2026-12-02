@@ -426,6 +426,12 @@ font-reset = Default
 font-placeholder = Type or pick a font
 font-restart-note = The UI font applies after the app restarts.
 font-system = system
+browser-mode-label = BROWSER
+browser-mode-windowed = Windowed
+browser-mode-offscreen = Classic (off-screen)
+browser-mode-note = Windowed draws pages in windows of their own, like Chrome (drag and drop, select lists, dialogs, context menus). Trial feature. A change applies after the app restarts.
+browser-mode-restart-note = The new browser mode applies after the app restarts.
+browser-mode-env = Fixed by the environment variable MENINX_BROWSER_WINDOWED={ $value }.
 on-close-label = WHEN THE WINDOW CLOSES
 on-close-ask = Ask
 on-close-keep = Keep agents running

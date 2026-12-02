@@ -49,9 +49,62 @@ use crate::ViewId;
 use crate::gpu::PhysRect;
 use crate::view::ViewShared;
 
-/// `MENINX_BROWSER_WINDOWED=1`: the app creates its browser tabs as windowed browsers (spike).
+/// This run's browser mode (`true`: windowed), fixed once at start ([`set_windowed`]).
+static WINDOWED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// `MENINX_BROWSER_WINDOWED`: `Some(true)` for a value other than `0`, `Some(false)` for `0`,
+/// `None` when unset or blank (the app's setting decides). The test scripts set it.
+pub fn windowed_env() -> Option<bool> {
+    parse_windowed_env(std::env::var("MENINX_BROWSER_WINDOWED").ok().as_deref())
+}
+
+fn parse_windowed_env(v: Option<&str>) -> Option<bool> {
+    match v.map(str::trim) {
+        None | Some("") => None,
+        Some("0") => Some(false),
+        Some(_) => Some(true),
+    }
+}
+
+/// Fix this run's browser mode: the app's setting `setting` (Settings -> 이 PC -> 브라우저
+/// 방식), unless `MENINX_BROWSER_WINDOWED` says otherwise; never windowed off Windows. Call
+/// once at start, before [`crate::initialize`] (CEF's command line depends on it); the mode
+/// never changes during a run: windowed browsers and off-screen ones are not mixed
+/// (`docs/windowed-browser.md`, "Browser mode setting"). Returns the mode in effect.
+pub fn set_windowed(setting: bool) -> bool {
+    *WINDOWED.get_or_init(|| resolve_windowed(cfg!(windows), windowed_env(), setting))
+}
+
+fn resolve_windowed(supported: bool, env: Option<bool>, setting: bool) -> bool {
+    supported && env.unwrap_or(setting)
+}
+
+/// The app creates its browser tabs (and their DevTools) as windowed browsers this run (see
+/// [`set_windowed`]; without that call `MENINX_BROWSER_WINDOWED` alone decides).
 pub fn windowed_requested() -> bool {
-    cfg!(windows) && std::env::var("MENINX_BROWSER_WINDOWED").is_ok_and(|v| !v.is_empty() && v != "0")
+    *WINDOWED.get_or_init(|| resolve_windowed(cfg!(windows), windowed_env(), false))
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+
+    #[test]
+    fn env_overrides_the_setting() {
+        assert_eq!(parse_windowed_env(None), None);
+        assert_eq!(parse_windowed_env(Some("")), None);
+        assert_eq!(parse_windowed_env(Some(" ")), None);
+        assert_eq!(parse_windowed_env(Some("0")), Some(false));
+        assert_eq!(parse_windowed_env(Some("1")), Some(true));
+        assert_eq!(parse_windowed_env(Some("yes")), Some(true));
+        // The setting decides without the variable; the variable wins either way.
+        assert!(resolve_windowed(true, None, true));
+        assert!(!resolve_windowed(true, None, false));
+        assert!(!resolve_windowed(true, Some(false), true));
+        assert!(resolve_windowed(true, Some(true), false));
+        // Never windowed where it is not supported.
+        assert!(!resolve_windowed(false, Some(true), true));
+    }
 }
 
 // ------------------------------------------------------------------ per view

@@ -50,6 +50,11 @@ pub struct Pc {
     pub term_config: TermConfig,
     /// Settings page: the font pickers (UI, code, terminal), listing the installed families.
     pub font_pickers: [iced::widget::combo_box::State<String>; 3],
+    /// The browser mode in effect (`meninx_web::windowed_requested`, fixed at start: a change
+    /// of 브라우저 방식 applies after a restart).
+    pub boot_windowed: bool,
+    /// `MENINX_BROWSER_WINDOWED` fixes the browser mode (Settings says so).
+    pub env_windowed: Option<bool>,
     /// The UI font in effect (read at start; a change applies after a restart).
     pub boot_ui_font: String,
     /// The app window: one, whichever server it shows.
@@ -96,6 +101,8 @@ impl Pc {
             term_config: TermConfig::default(),
             font_pickers,
             boot_ui_font,
+            boot_windowed: meninx_web::windowed_requested(),
+            env_windowed: meninx_web::windowed_env().filter(|_| cfg!(windows)),
             win: AppWindow::default(),
             detail_win: DetailWindow::default(),
             drag: Drags::default(),
