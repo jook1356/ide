@@ -103,7 +103,7 @@ From a worker, `meninx_list_related_sessions` shows its bot with `relation` = `b
 - The profile list shows ordinary profiles, then the bot profiles under 봇, with their faces.
 - Sidebar: a foldable 봇 / Bots block above the session groups (fold key `:bots` in the
   server's `servers/<id>/ui.json` `folded_groups`, `docs/multi-server.md`; sorted by the app's
-  `session_sort`) listing the started bots (face, row, ⚙ for the profile); no
+  `session_sort`) listing the started bots (face and row; the row's right-click menu has 봇 설정, which opens the profile, in place of 세션 설정); no
   ＋ there: bots are made on the profiles page. Each bot is followed by its workers and their children,
   indented. Bots and their workers are left out of the configuration groups and are shown
   whatever the configuration filter is.

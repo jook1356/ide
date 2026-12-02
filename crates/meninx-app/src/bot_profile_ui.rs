@@ -3,7 +3,7 @@
 //! (봇, then 하는 일 = the profile's instructions, 실행, 권한, 자동화, then the ordinary sections),
 //! where the title row starts the bot ("▶ 봇 시작", then "대화 열기 →"). A bot's face is a Tabler
 //! icon in one of eight colours, picked in a popup under "변경". The sidebar's 봇 block lists the
-//! started bots; their ⚙ opens the profile.
+//! started bots; their row menu's 봇 설정 opens the profile.
 
 use iced::widget::{Column, Row, button, checkbox, column, container, pick_list, row, space, text, text_input};
 use iced::{Alignment, Border, Color, Element, Fill, Task, Widget as _};
@@ -47,7 +47,7 @@ const FACE_COLUMNS: usize = 8;
 pub enum BotMsg {
     /// The add dialog's kind: 봇 (`true`) or 일반.
     Kind(bool),
-    /// The sidebar's ⚙: the bot's profile.
+    /// A bot row menu's 봇 설정: the bot's profile.
     OpenProfile(String),
     /// The face popup open / closed (closing clears its search).
     FaceOpen(bool),

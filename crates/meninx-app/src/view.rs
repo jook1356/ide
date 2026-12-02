@@ -534,21 +534,13 @@ impl ServerApp {
             );
         }
         for b in bots {
-            // The bot's face, its row, and ⚙ for its profile (`bot_profile_ui.rs`).
+            // The bot's face and its row; its profile is in the row's menu (`session_menu.rs`).
             let slug = b.info.configuration.clone();
             col = col.push(
                 row![
                     self.bot_face(&slug, 20.0)
                         .unwrap_or_else(|| icons::icon(Icon::Robot, 16.0, style::DIM)),
                     container(self.session_row(b, 0, RowNote::default())).width(Fill),
-                    tip(
-                        button(icons::icon(Icon::Settings, 13.0, style::DIM))
-                            .padding([6, 3])
-                            .style(style::icon)
-                            .on_press(Message::Bot(crate::bot_profile_ui::BotMsg::OpenProfile(slug)))
-                            .boxed(),
-                        tr::bot_settings_tooltip(),
-                    ),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center)
