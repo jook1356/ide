@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 27;
+pub const PROTO_VERSION: u32 = 28;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -2004,10 +2004,9 @@ mod tests {
                     default_repos: Some(vec!["0a1b2c3d".into()]),
                     created_at: 1,
                     bot: Some(crate::BotInfo {
-                        avatar: "🦉".into(),
-                        purpose: "Watch.".into(),
+                        avatar: "eye".into(),
+                        color: "teal".into(),
                         provider: "claude".into(),
-                        worker_repos: vec!["0a1b2c3d".into()],
                         session: Some("0mx5abc".into()),
                         ..Default::default()
                     }),

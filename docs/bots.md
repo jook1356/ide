@@ -1,6 +1,6 @@
 # Bots
 
-Status: implemented (protocol 27). Model: `meninx-core/src/bot.rs` (`BotSettings`, `create_bot`,
+Status: implemented (protocol 28). Model: `meninx-core/src/bot.rs` (`BotSettings`, `create_bot`,
 `bot_guidance`) and `configuration.rs` (`Configuration::bot`); server: `configuration.create
 {bot}`, `bot.start` (`service.rs::bot_start`, `bot_worker`, `autostart_bots`), bridge tools as
 below, write guard (`service/write_guard.rs`); app: `bot_profile_ui.rs` (profile page parts,
@@ -19,14 +19,18 @@ all of them.
 A bot is set up as a **profile of the kind 봇** (one bot profile = one bot):
 
 - `configuration.create {name, bot: true}` makes it with defaults the server picks: a face from
-  the name (`default_avatar`), the first usable agent with its CLI's own login, writes asked
-  (`Ask`), workers of the first ordinary profile, no autostart. The kind never changes
+  the name (`default_avatar`, `default_color`), the first usable agent with its CLI's own login,
+  writes asked (`Ask`), no autostart. The kind never changes
   afterwards (`ConfigurationStore::update` keeps it).
-- `ConfigurationInfo::bot` (`BotInfo`): `avatar`, `purpose` (하는 일), `provider` / `account`,
-  `autostart`, `write_policy` (`read_only` / `ask` / `allow`), the worker defaults
-  (`worker_configuration`, `worker_provider` (none: the bot's agent), `worker_repos`) and
-  `session` (the bot session once started; filled in by the server, ignored on update). Stored
+- `ConfigurationInfo::bot` (`BotInfo`): `avatar` (a Tabler icon name of `AVATARS`), `color` (one
+  of `AVATAR_COLORS`), `provider` / `account`, `autostart`, `write_policy` (`read_only` / `ask` /
+  `allow`) and `session` (the bot session once started; filled in by the server, ignored on update). Stored
   in the profile's `profile.json`.
+- What the bot does (Orca's "Who it is and what it does") is the profile's **instructions**:
+  no separate field. A `purpose` of protocol 27 is moved to the front of the instructions when
+  the profile loads; an emoji face of that version becomes an icon from the name (`fill_face`).
+- No worker defaults (Orca has none either): the bot picks repositories, agent and profile per
+  task when it starts a worker.
 - Everything else of the profile (instructions, skills, MCP servers, secrets, memory, history)
   applies to the bot like to any session. Lasting memory goes in the profile's `memory/*.md`
   (`meninx_profile_edit`); `sessions/<id>/home` is scratch space.
@@ -48,7 +52,7 @@ A bot is set up as a **profile of the kind 봇** (one bot profile = one bot):
   children (`family-needs-workspace`), the pending marker and root files are all off.
 - Its own folder: `<data>/sessions/<id>/home/` (`bot_home`), made at creation, free to write,
   removed with the bot.
-- Guidance (`bot_guidance`, with the profile's purpose first as "Your job") goes through the
+- Guidance (`bot_guidance`; the profile's instructions follow as for any session) goes through the
   provider's instructions mechanism (Claude `--append-system-prompt-file`, Codex
   `developer_instructions`), like original-repo sessions: `Caps::mode(Bot)` =
   `Caps::original_repo`, and `prepare_root` runs only for workspaces. Never a `CLAUDE.md` /
@@ -78,26 +82,29 @@ worker's include its bot. So the family tools reach everything from a bot withou
 | `meninx_list_related_sessions` | every session; `relation` = `worker` (started by this bot) or `session`; `folder` = the session's workspace |
 | `meninx_read_session`, `meninx_terminal_list` / `_read`, `meninx_wait_session` | any session |
 | `meninx_send_to_session` | any session (`steer` / `interrupt` of a busy one still ask the user); a stopped worker is started by the message, like a stopped child |
-| `meninx_create_child_session` | a new **top-level workspace session** (not a child): `repos` = names (or ids) of registered repositories (default: the profile's worker repos), `agent` / `account` / `profile` as for children (defaults: the profile's worker agent and profile; never a bot profile); recorded as the bot's worker and started with `prompt` |
+| `meninx_create_child_session` | a new **top-level workspace session** (not a child): `repos` = names (or ids) of registered repositories (default none: an empty workspace), `agent` / `account` / `profile` as for children (defaults: the bot's agent and account, the first ordinary profile; never a bot profile); recorded as the bot's worker and started with `prompt` |
 | `meninx_merge_child`, `meninx_sync_from_parent` | not for bots (no worktrees) |
 
 From a worker, `meninx_list_related_sessions` shows its bot with `relation` = `bot`.
 
 ## App
 
-- 프로필 추가: the dialog asks only for the kind (◈ 일반 / 🤖 봇) and the name; the new profile
+- 프로필 추가: the dialog asks only for the kind (일반 with the profile icon, 봇 with the robot icon) and the name; the new profile
   opens on the profiles page.
 - Bot profile page: the title row has the face, a 봇 badge, the state (시작 전 / 실행 중 / 멈춤)
   and **▶ 봇 시작** (then **대화 열기 →**, which opens the bot's session); before the first start a
-  banner says what to do. Sections 봇 (face, name, 하는 일), 실행 (agent, account, autostart), 권한
-  (읽기만 / 매번 물어보기 / 묻지 않고 허용), 작업 세션 기본값 (profile, agent "봇과 같게", repositories),
-  자동화 (a later step), then the ordinary 지침 / 스킬 / MCP / 비밀값 / 변경 이력 (no 기본 / 기본 레포).
+  banner says what to do. Sections 봇 (face, name), 하는 일 (the
+  profile's instructions), 실행 (agent, account, autostart), 권한 (읽기만 / 매번 물어보기 / 묻지 않고
+  허용), 자동화 (a later step), then the ordinary 스킬 / MCP / 비밀값 / 변경 이력 (no 기본 / 기본 레포).
   Edits wait for 저장 like the rest of the profile.
+- The face: the icon in its colour on a tint of it (`bot_profile_ui::face`). "변경" opens a popup
+  under it with a search box (Tabler names and Korean words, `icons::AVATARS`), the 32 icons and
+  the 8 colours; picking an icon closes it.
 - The profile list shows ordinary profiles, then the bot profiles under 봇, with their faces.
 - Sidebar: a foldable 봇 / Bots block above the session groups (fold key `:bots` in the
   server's `servers/<id>/ui.json` `folded_groups`, `docs/multi-server.md`; sorted by the app's
-  `session_sort`) listing the started bots (face, row, ⚙ for the profile) with a
-  ＋ that opens 프로필 추가 with 봇 picked. Each bot is followed by its workers and their children,
+  `session_sort`) listing the started bots (face, row, ⚙ for the profile); no
+  ＋ there: bots are made on the profiles page. Each bot is followed by its workers and their children,
   indented. Bots and their workers are left out of the configuration groups and are shown
   whatever the configuration filter is.
 - The row menu, detail area and footer treat a bot like a session without repositories (no

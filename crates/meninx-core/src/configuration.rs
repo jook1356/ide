@@ -253,6 +253,23 @@ fn load_profile(paths: &Paths, slug: &str) -> Result<Option<Configuration>> {
         }
     }
     mcp_servers.sort_by(|a, b| a.name.cmp(&b.name));
+    // A bot's 'what it does' of an earlier version leads its instructions now (`docs/bots.md`);
+    // the next save writes it there and drops the old field.
+    let mut instructions = instructions;
+    let mut bot = meta.bot;
+    if let Some(b) = bot.as_mut() {
+        let purpose = std::mem::take(&mut b.purpose);
+        let purpose = purpose.trim();
+        if !purpose.is_empty() && !instructions.starts_with(purpose) {
+            instructions = match instructions.trim() {
+                "" => purpose.to_owned(),
+                rest => format!("{purpose}
+
+{rest}"),
+            };
+        }
+        b.fill_face(&meta.name);
+    }
     Ok(Some(Configuration {
         slug: slug.to_owned(),
         name: meta.name,
@@ -262,7 +279,7 @@ fn load_profile(paths: &Paths, slug: &str) -> Result<Option<Configuration>> {
         instructions,
         memory: Vec::new(),
         default_repos: meta.default_repos,
-        bot: meta.bot,
+        bot,
         created_at: meta.created_at,
     }))
 }
@@ -628,7 +645,7 @@ impl ConfigurationStore {
     }
 
     /// [`Self::create`] of a kind: `bot` = a bot profile with these settings (`docs/bots.md`;
-    /// an empty avatar gets [`crate::bot::default_avatar`]), `None` = an ordinary one.
+    /// an empty face gets one from the name, [`crate::bot::BotSettings::fill_face`]), `None` = an ordinary one.
     pub fn create_kind(
         &mut self,
         name: &str,
@@ -644,9 +661,7 @@ impl ConfigurationStore {
         }
         let mut c = Configuration::empty(&slug, &name);
         c.bot = bot.map(|mut b| {
-            if b.avatar.trim().is_empty() {
-                b.avatar = crate::bot::default_avatar(&name).to_owned();
-            }
+            b.fill_face(&name);
             b
         });
         self.configs.push(c);
@@ -684,9 +699,7 @@ impl ConfigurationStore {
             (None, _) => None,
             (Some(old), None) => Some(old.clone()),
             (Some(_), Some(mut new)) => {
-                if new.avatar.trim().is_empty() {
-                    new.avatar = crate::bot::default_avatar(&config.name).to_owned();
-                }
+                new.fill_face(&config.name);
                 Some(new)
             }
         };
@@ -919,6 +932,7 @@ mod tests {
             .clone();
         let b = bot.bot.clone().unwrap();
         assert_eq!(b.avatar, crate::bot::default_avatar("Watcher"), "a face from the name");
+        assert_eq!(b.color, crate::bot::default_color("Watcher"));
         // Saved in profile.json and read back.
         let again = ConfigurationStore::open(&paths).unwrap();
         assert_eq!(again.require(&bot.slug).unwrap().bot, Some(b.clone()));
@@ -926,7 +940,7 @@ mod tests {
         // ordinary.
         let edited = store.update(Configuration { bot: None, ..bot.clone() }).unwrap().clone();
         assert_eq!(edited.bot, Some(b.clone()));
-        let new = BotSettings { purpose: "Watch".into(), write_policy: BotWritePolicy::ReadOnly, ..b.clone() };
+        let new = BotSettings { color: "red".into(), write_policy: BotWritePolicy::ReadOnly, ..b.clone() };
         let edited = store.update(Configuration { bot: Some(new.clone()), ..bot.clone() }).unwrap().clone();
         assert_eq!(edited.bot, Some(new));
         let plain = store.require(DEFAULT_CONFIGURATION).unwrap().clone();
@@ -935,6 +949,20 @@ mod tests {
             .unwrap()
             .clone();
         assert_eq!(edited.bot, None);
+        // An earlier version's 'what it does' and emoji face: the text leads the instructions,
+        // the face becomes an icon.
+        let file = paths.configuration_dir(&bot.slug).join(profile_files::PROFILE_FILE);
+        let json = std::fs::read_to_string(&file)
+            .unwrap()
+            .replacen("\"bot\": {", "\"bot\": {\"purpose\": \"Watch PRs.\", \"worker_repos\": [],", 1)
+            .replace(&format!("\"avatar\": \"{}\"", b.avatar), "\"avatar\": \"🦉\"");
+        std::fs::write(&file, json).unwrap();
+        std::fs::write(paths.configuration_dir(&bot.slug).join(profile_files::INSTRUCTIONS_FILE), "Be brief.").unwrap();
+        let again = ConfigurationStore::open(&paths).unwrap();
+        let c = again.require(&bot.slug).unwrap();
+        assert_eq!(c.instructions, "Watch PRs.\n\nBe brief.");
+        let ob = c.bot.as_ref().unwrap();
+        assert!(ob.purpose.is_empty() && ob.avatar == crate::bot::default_avatar("Watcher"), "{ob:?}");
         // The last ordinary profile stays; a bot profile can go.
         assert!(matches!(store.delete(DEFAULT_CONFIGURATION), Err(Error::LastConfiguration(_))));
         store.delete(&bot.slug).unwrap();
