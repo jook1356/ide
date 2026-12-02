@@ -128,7 +128,7 @@ family tools); checks every 0.5 s.
 - Row menu: 하위 세션 만들기 (title; agent, account and profile, the parent's at first, as in
   the new-session dialog; 분리 / 공유; the parent's repos for 분리). The parent's agent is sent
   as no `agent`.
-- 부모 세션으로 묶기: the row menu of a top-level session and the list's edit mode (… menu, the checked top-level sessions) open one dialog: title, the new parent's agent (the first session's at first), and the top-level sessions to group (checkboxes).
+- 부모 세션으로 묶기: the list's edit mode (… menu, the checked top-level sessions; not the row menu: grouping is picking several) opens the dialog: title, the new parent's agent (the first session's at first), and the top-level sessions to group (checkboxes).
 - Errors above appear as the usual banner.
 - **The detail area is per folder**: the sessions of one folder (a parent and its shared
   children) share one detail area — open items (files, diffs, commits), browser tabs, the web

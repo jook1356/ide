@@ -200,13 +200,6 @@ impl App {
                 false,
             ));
         }
-        if self.can_group(sid) {
-            items.push(entry(
-                tr::group_menu(),
-                family(crate::family_ui::FamilyMsg::GroupOpen(vec![sid.to_owned()])),
-                false,
-            ));
-        }
         if s.parent.is_some() && !s.shared {
             items.push(entry(
                 tr::child_merge(),
@@ -219,7 +212,7 @@ impl App {
                 false,
             ));
         }
-        if self.can_have_child(sid) || self.can_group(sid) || (s.parent.is_some() && !s.shared) {
+        if self.can_have_child(sid) || (s.parent.is_some() && !s.shared) {
             items.push(rule());
         }
         items.extend([
