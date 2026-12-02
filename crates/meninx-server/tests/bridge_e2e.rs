@@ -1001,19 +1001,18 @@ async fn bots_reach_every_session() {
     let b = profile.bot.clone().expect("a bot profile");
     assert!(!b.avatar.is_empty() && b.session.is_none());
     assert_eq!(b.write_policy, BotWritePolicy::Ask);
-    assert_eq!(b.worker_configuration.as_deref(), Some("default"));
+    assert!(!b.color.is_empty());
     let plain = app.create_configuration_kind("Plain", false).await.unwrap();
     assert!(plain.bot.is_none());
-    // Filled in on the profile page; the bot runs the shell here (no real agent in tests).
+    // Filled in on the profile page (what it does is the instructions); the bot runs the shell
+    // here (no real agent in tests).
     let profile = app
         .update_configuration(ConfigurationInfo {
             bot: Some(meninx_proto::BotInfo {
-                purpose: "Watch every session.".into(),
                 provider: "shell".into(),
-                worker_provider: Some("shell".into()),
-                worker_repos: vec![repo_id.clone()],
                 ..b
             }),
+            instructions: "Watch every session.".into(),
             ..profile
         })
         .await
@@ -1063,17 +1062,17 @@ async fn bots_reach_every_session() {
     assert_eq!(row["relation"], "session");
     assert!(meninx_core::same_path(Path::new(row["folder"].as_str().unwrap()), Path::new(&w.root)));
 
-    // Workers: any registered repository, the profile's defaults when it names none, recorded
-    // as the bot's; never the bot profile itself.
+    // Workers: the registered repositories it picks, its own agent and an ordinary profile by
+    // default, recorded as the bot's; never the bot profile itself.
     let (e, v) = call("meninx_create_child_session", serde_json::json!({"repos": ["nope"]})).await;
     assert!(e && v.as_str().unwrap().contains("nope"), "{v}");
-    let (e, v) = call("meninx_create_child_session", serde_json::json!({"title": "Worker"})).await;
+    let (e, v) = call("meninx_create_child_session", serde_json::json!({"title": "Worker", "repos": ["repo"]})).await;
     assert!(!e, "{v}");
     let worker = v["id"].as_str().unwrap().to_owned();
     let sessions = app.sessions().await.unwrap();
     let wi = sessions.iter().find(|x| x.id == worker).unwrap();
     assert_eq!(wi.bot.as_deref(), Some(bot.id.as_str()));
-    // The profile's worker repos (being created in the background, or done).
+    // Its repository (being created in the background, or done).
     assert_eq!(wi.repos.len() + wi.pending_repos.len(), 1, "{wi:?}");
     assert_eq!(wi.mode, meninx_proto::SessionMode::Workspace);
     assert_eq!((wi.provider.as_str(), wi.configuration.as_str()), ("shell", "default"));

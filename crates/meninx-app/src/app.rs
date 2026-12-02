@@ -398,6 +398,8 @@ pub struct SettingsForm {
     pub cfg_name: String,
     /// The add dialog makes a bot profile (`docs/bots.md`).
     pub cfg_bot: bool,
+    /// The bot face popup of the profile page (`bot_profile_ui.rs`).
+    pub face: crate::bot_profile_ui::FacePicker,
     /// Profiles page (Desk's agents page): the profile picked in the list beside the rail
     /// (`None` = the first) and the armed delete of the title row.
     pub profile_sel: Option<String>,
@@ -548,9 +550,8 @@ pub struct ConfigEdit {
     pub mcp: Vec<McpRow>,
     /// Desk's "기본 레포" (`None` = every registered repo).
     pub default_repos: Option<Vec<String>>,
-    /// A bot profile's settings (`docs/bots.md`; `purpose` is edited in `purpose`).
+    /// A bot profile's settings (`docs/bots.md`).
     pub bot: Option<meninx_client::BotInfo>,
-    pub purpose: text_editor::Content,
     /// The saved profile changed elsewhere (e.g. a session's `meninx_profile_edit`) while this
     /// editor had unsaved edits: saving would overwrite that change.
     pub outdated: bool,
@@ -565,7 +566,6 @@ impl ConfigEdit {
             instructions: text_editor::Content::with_text(&c.instructions),
             skills: Default::default(),
             bot: c.bot.clone(),
-            purpose: text_editor::Content::with_text(c.bot.as_ref().map(|b| b.purpose.as_str()).unwrap_or_default()),
             default_repos: c.default_repos.clone(),
             mcp: c
                 .mcp_servers
@@ -611,10 +611,7 @@ impl ConfigEdit {
                         .collect(),
                 })
                 .collect(),
-            bot: self.bot.clone().map(|b| meninx_client::BotInfo {
-                purpose: self.purpose.text().trim_end_matches('\n').to_owned(),
-                ..b
-            }),
+            bot: self.bot.clone(),
             default_repos: self.default_repos.clone(),
             ..self.base.clone()
         }
