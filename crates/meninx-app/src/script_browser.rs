@@ -315,18 +315,26 @@ fn devtools_state(app: &mut ServerApp, want: Option<DevToolsDock>) -> Result<Str
     if !placed {
         return Err(format!("page {p:?}, devtools {d:?}"));
     }
-    // DevTools' UI has many colours; a blank or still loading front end has a few.
-    let colours = dt.take_frame_dump().map(|f| {
+    // DevTools' UI has many colours; a blank or still loading front end has a few. Windowed
+    // ones are read from their own browser window (they have no off-screen frames).
+    let count = |px: &[[u8; 4]]| {
         let mut seen = std::collections::HashSet::new();
-        for px in f.bgra.as_chunks::<4>().0.iter().step_by(7) {
+        for px in px.iter().step_by(7) {
             seen.insert([px[0], px[1], px[2]]);
         }
         seen.len()
-    });
-    dt.request_frame_dump();
+    };
+    let colours = if dt.is_windowed() {
+        meninx_web::testing::capture_windowed_view(dt).map(|(_, _, rgba)| count(rgba.as_chunks::<4>().0))
+    } else {
+        let n = dt.take_frame_dump().map(|f| count(f.bgra.as_chunks::<4>().0));
+        dt.request_frame_dump();
+        n
+    };
     match colours {
         Some(n) if n >= 24 => Ok(format!("page {p:?}, devtools {d:?}, {n} colours")),
         Some(n) => Err(format!("only {n} colours painted")),
+        None if dt.is_windowed() => Err(format!("not shown: {:?}", meninx_web::windowed_state(dt))),
         None => Err("no frame yet".into()),
     }
 }
