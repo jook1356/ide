@@ -28,7 +28,7 @@ pub fn side_popover<'a, Message: Clone + 'a>(
     gap: f32,
     on_close: Message,
 ) -> Element<'a, Message> {
-    let inner = iced::widget::popover(trigger, popup)
+    let inner = iced::widget::popover(trigger, popup.map(meninx_web::over_web))
         .position(Position::Right)
         .gap(gap)
         .snap_within_viewport(false)
@@ -47,7 +47,7 @@ pub fn end_popover<'a, Message: Clone + 'a>(
     gap: f32,
     on_close: Message,
 ) -> Element<'a, Message> {
-    let inner = iced::widget::popover(trigger, popup)
+    let inner = iced::widget::popover(trigger, popup.map(meninx_web::over_web))
         .position(Position::Bottom)
         .gap(gap)
         .snap_within_viewport(false)
@@ -67,7 +67,7 @@ pub fn start_popover<'a, Message: Clone + 'a>(
     gap: f32,
     on_close: Message,
 ) -> Element<'a, Message> {
-    let inner = iced::widget::popover(trigger, popup)
+    let inner = iced::widget::popover(trigger, popup.map(meninx_web::over_web))
         .position(Position::Bottom)
         .gap(gap)
         .snap_within_viewport(false)

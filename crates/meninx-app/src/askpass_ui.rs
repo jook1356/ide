@@ -217,6 +217,6 @@ impl AskpassUi {
         c = c.push(buttons.boxed());
         let card = container(c.width(480)).padding(20).style(style::modal_card);
         // No click-outside to close: a stray click must not cancel a login.
-        Some(opaque(center(opaque(card)).padding(24).style(style::backdrop)).into())
+        Some(meninx_web::covering_web(opaque(center(opaque(card)).padding(24).style(style::backdrop))).into())
     }
 }

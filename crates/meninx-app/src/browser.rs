@@ -182,6 +182,16 @@ impl ServerApp {
             .find(|b| b.id == id)
     }
 
+    /// The view of browser tab `id` (any session's or 공용), once created.
+    pub(crate) fn browser_view_of(&self, id: u32) -> Option<WebView> {
+        self.sessions
+            .iter()
+            .flat_map(|l| l.browsers.iter())
+            .chain(self.global_browsers.iter())
+            .find(|b| b.id == id)
+            .and_then(|b| b.view.clone())
+    }
+
     pub(crate) fn browser_mut(&mut self, id: u32) -> Option<&mut Browser> {
         if let Some(i) = self.global_browsers.iter().position(|b| b.id == id) {
             return self.global_browsers.get_mut(i);
@@ -222,11 +232,15 @@ impl ServerApp {
             let options = meninx_web::ViewOptions {
                 size: Size::new(640.0, 600.0),
                 context,
+                parent_window: windowed_parent(pc),
                 ..Default::default()
             };
-            match WebView::with_options(&runtime, &url, options) {
-                Ok(v) => b.view = Some(v),
-                Err(e) => b.error = Some(tr::err_web_view(&format!("{e:#}"))),
+            // A windowed browser waits for the app window's HWND (`ShellMsg::AppHwnd`).
+            if !meninx_web::windowed_requested() || options.parent_window.is_some() {
+                match WebView::with_options(&runtime, &url, options) {
+                    Ok(v) => b.view = Some(v),
+                    Err(e) => b.error = Some(tr::err_web_view(&format!("{e:#}"))),
+                }
             }
         }
         let all = self
@@ -616,6 +630,25 @@ impl ServerApp {
             _ => container(text("")).center(Fill).boxed(),
         }
     }
+}
+
+/// The parent of the browser tabs' windowed browsers (spike, `MENINX_BROWSER_WINDOWED=1`,
+/// `meninx_web::WindowedHost`): the app window, once its HWND is known; `None` keeps them
+/// off-screen.
+pub(crate) fn windowed_parent(pc: &Pc) -> Option<isize> {
+    meninx_web::windowed_requested().then_some(pc.win.hwnd).flatten()
+}
+
+/// UI drawn over browser tabs (menus, pop-overs, toasts): windowed browsers leave its rectangle
+/// to the app (`meninx_web::over_web`).
+pub(crate) fn over_web<'a>(e: impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> + 'a) -> meninx_web::WindowedHost<'a, Message, iced::Theme, iced::Renderer> {
+    meninx_web::over_web(e)
+}
+
+/// A dialog's backdrop: windowed browsers freeze into a snapshot under it
+/// (`meninx_web::covering_web`).
+pub(crate) fn covering_web<'a>(e: impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> + 'a) -> meninx_web::WindowedHost<'a, Message, iced::Theme, iced::Renderer> {
+    meninx_web::covering_web(e)
 }
 
 /// A page's icon while it has no favicon: Tabler's globe, drawn centred in its box (a "◍"

@@ -331,7 +331,7 @@ impl Shell {
                 .style(style::backdrop),
         )
         .on_press(Message::CloseModal);
-        opaque(backdrop).into()
+        crate::browser::covering_web(opaque(backdrop)).into()
     }
 }
 

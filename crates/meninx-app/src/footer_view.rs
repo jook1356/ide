@@ -363,7 +363,7 @@ impl ServerApp {
             Some(FooterMenu::Sync) => (SYNC_MENU_W, MORE_W + BAR_GAP),
             _ => (MORE_MENU_W, 0.0),
         };
-        let anchor = popover(space().width(menu_w).height(Fill), popup)
+        let anchor = popover(space().width(menu_w).height(Fill), popup.map(crate::browser::over_web))
             .position(iced::widget::popover::Position::Top)
             .gap(4)
             .on_close(fm(sid, FooterMsg::CloseMenu));
