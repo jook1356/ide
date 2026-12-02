@@ -41,6 +41,7 @@ Rules for humans and coding agents working in this repo. Read docs/architecture.
   dialog with many repos (search, chips, recent order, a short window) + server
   stop; `MENINX_APP_SCRIPT_ONLY=windowed` with `MENINX_BROWSER_WINDOWED=1` runs the windowed browser
   spike checks on real-window captures, `windowed-manual` opens its manual check page and waits for a person,
+  `overlays` (also run by `windowed`) checks that every menu, pop-over and tooltip over a windowed page is cut out of it,
   `docs/windowed-browser.md`). The phase 2 part creates its fixtures in the test repo on first use (TS import, Korean
   file name, binary file) and registers the repo on the repos page; a multi-repo pass (in Korean)
   registers the second repo, makes both a configuration's default repos, creates a two-worktree

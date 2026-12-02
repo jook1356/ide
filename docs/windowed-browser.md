@@ -23,17 +23,36 @@ Chrome on macOS and Linux.
   (`SetWindowPos`, `SWP_ASYNCWINDOWPOS`) and shows it. `meninx_web::WindowedHost` wraps the
   window's whole content: it starts a frame, and after the content was drawn hides the windowed
   views that were not drawn (another page, collapsed pane, session switch).
-- **Airspace, plan ①: holes**. The child window covers whatever iced draws over it. UI drawn
-  above web views is marked with `meninx_web::over_web` (app: `crate::browser::over_web`): every
-  item / session / server / side menu, the pop-overs (`side_popover`, the Changes and Explore
-  pop-overs, the rail and footer menus), the notification centre and toasts. Their layout
-  rectangles of the frame are removed from the browser window's region (`SetWindowRgn`): iced's
-  pixels show through and the OS sends their clicks to the app window.
-- **Translucent backdrops** (dialogs) cannot be holes: `meninx_web::covering_web` marks them
-  (app dialog, PC dialog, ssh question). Under one, and when the widget is `dimmed` (another page
-  over the work page), the view freezes: the window's picture is captured (`PrintWindow`,
-  `PW_RENDERFULLCONTENT`; screen copy as fallback) into the view's CPU frame, the iced texture
-  shows it (dimmed as before) and the window hides.
+- **Airspace, plan ①: holes**. The child window covers whatever iced draws over it. The
+  rectangles of UI drawn above web views are removed from the browser window's region
+  (`SetWindowRgn`): iced's pixels show through and the OS sends their clicks to the app window.
+  The holes are collected where the UI is put together, not per widget (see "UI over pages"
+  below):
+  - **iced overlays** (every pop-over, tooltip, `pick_list` / `combo_box` menu, nested ones):
+    `WindowedHost::overlay` wraps each overlay of the window's content; when it draws, its
+    rectangles become holes. iced's `Overlay` has no layout, so the rectangles come from an
+    `Operation` run over the overlay's widgets (`overlay_bounds`: the outermost bounds reported,
+    a pop-over's card, a tooltip's box, a menu's rows).
+  - **window layers** (`chrome.rs` `over_page` -> `meninx_web::web_layer`): the item, session,
+    Changes and server menus placed at a point, toasts, the notification centre, the file drag
+    ghost. A layer covers the whole window with a transparent backdrop, so its holes come from
+    the shape of its layout (`layer_holes`): boxes of half the layer or more and boxes with
+    several children (rows, columns, stacks) are looked into, a box much larger than its only
+    child (32 px on a side: `center`, `align_*`, a `pin`'s area) is looked through, the rest (a
+    card, a toast, a chip) is a hole.
+  - **shadows**: every hole grows by the reach of the floating cards' shadow
+    (`set_overlay_shadow(style::modal_card(..).shadow)`, `main.rs`: 24 px blur, 8 px down, so
+    24 px left / top / right and 32 px below). Around a card the hole shows the shadow on the
+    app's background (the pane colour), not on the page: the price of plan ①. The drag ghost
+    got the same shadow, so its hole is not larger than what is drawn.
+  - `meninx_web::over_web` still marks one widget by hand (UI over a page that is neither an
+    overlay nor in a layer; nothing uses it now).
+- **Translucent backdrops** (dialogs) cannot be holes: every dialog is made by
+  `crate::browser::dialog` (card, backdrop, click-outside), which applies
+  `meninx_web::covering_web` (app dialogs, PC dialogs, the ssh question). Under one, and when the
+  widget is `dimmed` (another page over the work page), the view freezes: the window's picture is
+  captured (`PrintWindow`, `PW_RENDERFULLCONTENT`; screen copy as fallback) into the view's CPU
+  frame, the iced texture shows it (dimmed as before) and the window hides.
 - **Hidden tabs and agents**: a hidden view hides its window (`ShowWindowAsync`). While an agent
   keeps it awake (`DevTools::awake`, CDP screenshots of a hidden tab) it stays shown with an
   empty region instead, so Chromium keeps painting (`document.visibilityState` stays
@@ -45,6 +64,35 @@ Chrome on macOS and Linux.
   `reclaim_focus`). The OSR input forwarding (mouse, keys, IME) is skipped for windowed views.
 - **Shutdown**: closing a windowed browser waits for its parent window's thread; the shutdown
   wait answers sent messages (`answer_sent_messages`), else the app hung at exit.
+
+## UI over pages: rules
+
+- A pop-over, tooltip, dropdown or any other **iced overlay** needs nothing: the host takes it.
+  Keep its visible part inside the widgets it lays out (a card drawn outside its own bounds,
+  other than the shared shadow, is not found).
+- A **layer over the whole window** (a menu at a point, a panel, a ghost) goes into the stacks
+  of `chrome.rs` through `over_page`. Its visible parts must be boxes of their own (a styled
+  `container`, a `button`): a background drawn by a box much larger than its only child, or by a
+  row / column / stack, is not seen as visible.
+- A **dialog** (anything with the dimmed backdrop) is made with `crate::browser::dialog`; do not
+  build a backdrop by hand (`style::backdrop` is used only there).
+- A floating card uses `style::modal_card` (or its shadow): holes grow by that shadow only.
+- New overlays and layers get a line in `script_overlays.rs` (`Ov`, opened over the page); the
+  tooltip sweep there covers new buttons above the page by itself.
+
+## Overlay check (`MENINX_APP_SCRIPT_ONLY=overlays`, also at the end of `windowed`)
+
+With `MENINX_BROWSER_WINDOWED=1` and a windowed page shown, `script_overlays.rs` turns on the
+probe colour (`meninx_web::set_probe_color`: the page's widget paints magenta in iced, under the
+browser window), opens each menu layer, pop-over, the drag ghost, a toast, the notification
+centre and the server menu (the last two with the session list hidden and the page widened to
+the left, so they reach it), and pins the cursor (inside the app, `hover_pin`; no OS input) on
+50 points along the rows above the page for their tooltips. After each it takes iced's screenshot
+and compares it with the holes applied to the browser window (`meninx_web::applied_holes`,
+`check_probe`): every non-magenta pixel over the page is UI and must lie in a hole (else the
+browser window hides it), no hole may reach more than 16 px past the UI in it, and the steps that
+must reach the page did. iced's screenshot needs no screen capture, so other windows do not
+matter.
 
 ## Checked
 
@@ -87,9 +135,12 @@ every event; a person uses the real mouse and keyboard, then presses Done), 2026
 - **App screenshots**: iced's `window::screenshot` has no child windows; the app script needs
   real-window captures (`meninx_web::testing::capture_window_on_screen`, a screen copy: other
   windows over the app spoil it) or CDP screenshots composited over iced's.
-- **Marking**: anything iced draws over the page but is not marked covers nothing and is
-  covered: tooltips (iced overlays), the drag ghost, new menus. Every new overlay must use
-  `over_web` / `covering_web`. Menu card shadows outside the card's bounds are cut off.
+- **Holes, limits**: a hole shows iced's pixels, so a card's shadow and a translucent overlay
+  (the drag ghost's chip) sit on the app's background, not on the page. Layers are read from
+  their layout's shape (see the rules above), which a widget drawing a background on a large or
+  many-child box would defeat; the overlay check finds that for the overlays it opens. The
+  detail window has no `WindowedHost` yet (step 4): its layers' marks land on the main window's
+  frame after that frame was applied (harmless, reset by the next frame).
 - **Focus**: while the page has the focus, iced sees its window as unfocused (`Unfocused`
   event); check effects on the terminal cursor and notices (`pc.win.focused`).
 - **Threads**: `SetWindowRgn` / `PrintWindow` wait for CEF's UI thread (sent messages). No
