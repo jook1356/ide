@@ -534,21 +534,13 @@ impl ServerApp {
             );
         }
         for b in bots {
-            // The bot's face, its row, and ⚙ for its profile (`bot_profile_ui.rs`).
+            // The bot's face and its row; its profile is in the row's menu (`session_menu.rs`).
             let slug = b.info.configuration.clone();
             col = col.push(
                 row![
                     self.bot_face(&slug, 20.0)
                         .unwrap_or_else(|| icons::icon(Icon::Robot, 16.0, style::DIM)),
                     container(self.session_row(b, 0, RowNote::default())).width(Fill),
-                    tip(
-                        button(icons::icon(Icon::Settings, 13.0, style::DIM))
-                            .padding([6, 3])
-                            .style(style::icon)
-                            .on_press(Message::Bot(crate::bot_profile_ui::BotMsg::OpenProfile(slug)))
-                            .boxed(),
-                        tr::bot_settings_tooltip(),
-                    ),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center)
@@ -567,7 +559,7 @@ impl ServerApp {
                 sort_item(l, self.family_profile_rank(l))
             });
             for (l, depth) in self.family_order(workers) {
-                col = col.push(self.session_row(l, depth + 1, RowNote::default()));
+                col = col.push(self.session_row(l, depth + 1, self.worker_note(l)));
             }
         }
         col.boxed()
@@ -620,6 +612,21 @@ impl ServerApp {
         RowNote {
             profile: differs.then(|| self.configuration_name(&info.configuration)),
             context: !self.in_filter(pc, info),
+        }
+    }
+
+    /// A row under a bot (`docs/bots.md`): a worker shows its profile (never the bot's), its
+    /// children theirs when it differs from their parent's.
+    fn worker_note(&self, l: &Live) -> RowNote {
+        let info = &l.info;
+        let same_as_parent = info
+            .parent
+            .as_deref()
+            .and_then(|p| self.live(p))
+            .is_some_and(|p| p.info.configuration == info.configuration);
+        RowNote {
+            profile: (!same_as_parent).then(|| self.configuration_name(&info.configuration)),
+            context: false,
         }
     }
 
