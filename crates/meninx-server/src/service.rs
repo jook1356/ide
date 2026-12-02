@@ -3202,10 +3202,15 @@ impl UserCtx {
                 repo,
                 dir,
                 include_ignored,
+                no_git,
             } => {
                 let (_, _, j) = self.worktree_root(&session, &repo)?;
                 let rel = normalize_rel(&dir)?;
-                let badges = git::badges(j.root(), &rel);
+                let badges = if no_git {
+                    Default::default()
+                } else {
+                    git::badges(j.root(), &rel)
+                };
                 fsops::list(&j, &rel, include_ignored, &badges).map(Response::Entries)
             }
             Request::FsStat {

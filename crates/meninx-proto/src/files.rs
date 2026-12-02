@@ -252,6 +252,37 @@ pub struct GitChange {
     pub kind: ChangeKind,
 }
 
+/// Explore's git marks of a `git.status`: each changed path with its kind, and every folder
+/// above one as `Modified` (the server's `fs.list` marks and the app's tree agree). A path in
+/// several lists: conflicted wins over untracked, untracked over unstaged, unstaged over staged.
+pub fn path_marks(
+    staged: &[GitChange],
+    unstaged: &[GitChange],
+    untracked: &[String],
+    conflicted: &[GitChange],
+) -> std::collections::HashMap<String, ChangeKind> {
+    let mut out = std::collections::HashMap::new();
+    let changes = staged.iter().chain(unstaged).map(|c| (c.path.as_str(), c.kind));
+    let untracked = untracked.iter().map(|p| (p.as_str(), ChangeKind::Untracked));
+    let conflicted = conflicted.iter().map(|c| (c.path.as_str(), ChangeKind::Conflicted));
+    for (path, kind) in changes.chain(untracked).chain(conflicted) {
+        let mut dir = path;
+        while let Some((parent, _)) = dir.rsplit_once('/') {
+            out.entry(parent.to_owned()).or_insert(ChangeKind::Modified);
+            dir = parent;
+        }
+        out.insert(path.to_owned(), kind);
+    }
+    out
+}
+
+impl GitStatus {
+    /// [`path_marks`] of this status.
+    pub fn path_marks(&self) -> std::collections::HashMap<String, ChangeKind> {
+        path_marks(&self.staged, &self.unstaged, &self.untracked, &self.conflicted)
+    }
+}
+
 /// Commits ahead/behind a reference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AheadBehind {
@@ -434,4 +465,34 @@ pub enum DefResult {
         /// Candidates, same directory first.
         targets: Vec<DefTarget>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(path: &str, kind: ChangeKind) -> GitChange {
+        GitChange {
+            path: path.into(),
+            orig_path: None,
+            kind,
+        }
+    }
+
+    #[test]
+    fn path_marks_files_and_folders() {
+        let m = path_marks(
+            &[change("a.txt", ChangeKind::Added), change("src/b.rs", ChangeKind::Added)],
+            &[change("src/b.rs", ChangeKind::Modified)],
+            &["src/new/한글.txt".into()],
+            &[change("a.txt", ChangeKind::Conflicted)],
+        );
+        assert_eq!(m.get("a.txt"), Some(&ChangeKind::Conflicted));
+        assert_eq!(m.get("src/b.rs"), Some(&ChangeKind::Modified));
+        assert_eq!(m.get("src/new/한글.txt"), Some(&ChangeKind::Untracked));
+        assert_eq!(m.get("src"), Some(&ChangeKind::Modified));
+        assert_eq!(m.get("src/new"), Some(&ChangeKind::Modified));
+        assert_eq!(m.len(), 5);
+        assert!(path_marks(&[], &[], &[], &[]).is_empty());
+    }
 }

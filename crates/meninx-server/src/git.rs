@@ -306,34 +306,14 @@ pub fn badges(root: &Path, dir: &str) -> HashMap<String, ChangeKind> {
     } else {
         format!("{dir}/")
     };
-    let mut out = HashMap::new();
-    let mut put = |path: &str, kind: ChangeKind| {
-        let Some(rest) = path.strip_prefix(&prefix) else {
-            return;
-        };
-        match rest.split_once('/') {
-            None => {
-                // The file's own kind; a conflict or an unstaged change wins over staged.
-                out.insert(rest.to_owned(), kind);
-            }
-            Some((child, _)) => {
-                out.entry(child.to_owned()).or_insert(ChangeKind::Modified);
-            }
-        }
-    };
-    for c in &s.staged {
-        put(&c.path, c.kind);
-    }
-    for c in &s.unstaged {
-        put(&c.path, c.kind);
-    }
-    for p in &s.untracked {
-        put(p, ChangeKind::Untracked);
-    }
-    for c in &s.conflicted {
-        put(&c.path, ChangeKind::Conflicted);
-    }
-    out
+    // The same marks as the app's tree (`meninx_proto::path_marks`), children of `dir` only.
+    meninx_proto::path_marks(&s.staged, &s.unstaged, &s.untracked, &s.conflicted)
+        .into_iter()
+        .filter_map(|(path, kind)| {
+            let rest = path.strip_prefix(&prefix)?;
+            (!rest.is_empty() && !rest.contains('/')).then(|| (rest.to_owned(), kind))
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------

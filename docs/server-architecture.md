@@ -370,6 +370,8 @@ only (no file contents), and every other RPC stays jailed. Choosing a folder in 
 goes through `repo.register` (git top level required, audited).
 
 Known gaps (phase 2): no file-list cache for `search.files` (walks per call); text search is
-single-threaded; diff lines strip a trailing `\r` (CRLF is not shown); `fs.list` badges run one
-`git status` per listing; no trash/recycle bin; the watcher does not follow links; writes are not
+single-threaded; diff lines strip a trailing `\r` (CRLF is not shown); `fs.list` git marks run one
+`git status` per listing (0.1-1 s on Windows, mostly starting git), so the app asks with `no_git`
+and marks Explore's tree from its own `git.status` (`meninx_proto::path_marks`, the same rule as
+the server's marks), and re-lists only expanded folders on changes; no trash/recycle bin; the watcher does not follow links; writes are not
 atomic (in-place, like the editor in Hermes Desk); git runs outside `Runner`.
