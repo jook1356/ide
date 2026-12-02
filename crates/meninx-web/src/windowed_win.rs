@@ -87,6 +87,12 @@ pub(crate) fn parent_of(h: isize) -> isize {
 }
 
 /// Shows (without activating) or hides the browser window. CEF's UI thread.
+/// Whether the window is shown (`IsWindowVisible`: reads a style bit, sends nothing).
+pub(crate) fn visible(h: isize) -> bool {
+    // SAFETY: `IsWindowVisible` accepts any value and only reads the window's state.
+    alive(h) && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd(h)) } != 0
+}
+
 pub(crate) fn show(h: isize, visible: bool) {
     if !alive(h) {
         return;
