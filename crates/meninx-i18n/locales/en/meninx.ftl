@@ -202,6 +202,21 @@ badge-in-parent = Merged to parent
 badge-in-parent-tip = Merged into the parent session's branch · not in the base branch yet
 badge-pr-merged = PR merged
 badge-pr-merged-tip = The PR was merged on GitHub · git does not see this branch's commits in the base branch (a squash merge, or not fetched yet)
+badge-repo-ahead = { $count ->
+    [one] 1 commit to push
+   *[other] { $count } commits to push
+}
+badge-repo-publish = { $count ->
+    [one] 1 commit to publish
+   *[other] { $count } commits to publish
+}
+badge-repo-unmerged = { $count ->
+    [one] 1 unmerged commit
+   *[other] { $count } unmerged commits
+}
+badge-repo-merged-local = Only in the local base branch
+badge-repo-in-parent = Not in the base branch yet
+badge-repo-pr-merged = Squash merge, or not fetched yet
 group-terminal = Terminal
 browser-new-tab = New tab
 browser-route-tip-server = This page went through the server “{ $server }”.

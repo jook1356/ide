@@ -69,8 +69,9 @@ PR 충돌 / PR 열림, 커밋 필요, 푸시 필요 / 게시 필요, 커밋 보�
 Hovering the badge lists each repo (Desk's `SessionRepositoryTooltip`): the server sends every
 repo's own state with the aggregate (`BranchState::repos`, `RepoBranch`), and the tooltip shows the
 repo's name, every state it is in (`branch_badge.rs::repo_kinds`: 커밋 필요, 푸시 / 게시 필요, then
-its PR, or else 커밋 보유 / PR 머지됨 / 부모에 머지됨 / 머지됨; none: 변경 없음) and a line for
-each that has more to say (counts, where it was merged). A server from before `repos` sends none:
+its PR, or else 커밋 보유 / PR 머지됨 / 부모에 머지됨 / 머지됨; none: 변경 없음) and a short line
+for each that has more to say (counts, where it was merged; `short_detail`, `badge-repo-*`
+messages, so the tooltip stays narrow). A server from before `repos` sends none:
 the tooltip then shows the aggregate's single line. A failed check is still one 조회 실패 with the
 error.
 
