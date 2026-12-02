@@ -261,6 +261,8 @@ enum Step {
     ExpectShown(&'static str),
     /// Wait until the server menu shows this server not connected (lost or off).
     WaitServerDown(&'static str, u64),
+    /// The server menu shows this server stopped (`LinkState::Stopped`: it stays off).
+    ExpectStopped(&'static str),
     /// `ui.json` lists this many SSH servers.
     ExpectSavedServers(usize),
     /// The footer names this server.
@@ -1341,6 +1343,42 @@ fn askpass_steps(host: &'static str, pass: &'static str) -> Vec<Step> {
     ]
 }
 
+/// Local stopped from Settings -> 이 PC stays stopped while another server is shown and when Local
+/// is shown again (nothing starts its daemon); 서버 시작 starts it.
+fn stopped_local_steps() -> Vec<Step> {
+    use Step::*;
+    vec![
+        Log("--- stop Local, show another server and Local again: Local stays stopped"),
+        App(Message::SettingsTab(SettingsTab::Pc)),
+        SettingsServer("ssh", UNREACHABLE),
+        ApplyServer,
+        GoPage(Page::Settings),
+        AskStopServer,
+        ConfirmStopServer,
+        WaitDisconnected(15_000),
+        WaitDaemonGone(10_000),
+        ExpectStopped(LOCAL_SERVER),
+        ShowServer(UNREACHABLE_ID),
+        Wait(1500),
+        ExpectShown(UNREACHABLE_ID),
+        ExpectStopped(LOCAL_SERVER),
+        ShowServer(LOCAL_SERVER),
+        Wait(1500),
+        ExpectShown(LOCAL_SERVER),
+        ExpectStopped(LOCAL_SERVER),
+        WaitDaemonGone(500),
+        GoPage(Page::Work),
+        Wait(300),
+        Shot("25_local_stopped"),
+        Pause("local_stopped"),
+        Log("--- 서버 시작: Local's daemon starts again"),
+        App(Message::Retry),
+        WaitReady(30_000),
+        MarkDaemon,
+        App(Message::ServerRemove(UNREACHABLE_ID.into())),
+    ]
+}
+
 /// Startup, the server list and the server stop (`MENINX_APP_SCRIPT_ONLY=servers`).
 fn steps_servers_only() -> Vec<Step> {
     use Step::*;
@@ -1357,6 +1395,7 @@ fn steps_servers_only() -> Vec<Step> {
     if let Some((host, pass)) = test_askpass() {
         s.extend(askpass_steps(host, pass));
     }
+    s.extend(stopped_local_steps());
     s.extend([
         GoPage(Page::Settings),
         AskStopServer,
@@ -4298,11 +4337,22 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 let shown = &pc.prefs.current_server;
                 sc.check(shown == id, &format!("shown server {shown:?}"));
             }
+            Step::ExpectStopped(id) => {
+                let state = pc.servers.iter().find(|b| b.id == id).map(|b| b.state);
+                sc.check(
+                    state == Some(crate::shell::LinkState::Stopped),
+                    &format!("server {id} stays stopped ({state:?})"),
+                );
+            }
             Step::WaitServerDown(id, ms) => {
                 let state = pc.servers.iter().find(|b| b.id == id).map(|b| b.state);
                 let down = matches!(
                     state,
-                    Some(crate::shell::LinkState::Lost | crate::shell::LinkState::Off)
+                    Some(
+                        crate::shell::LinkState::Lost
+                            | crate::shell::LinkState::Off
+                            | crate::shell::LinkState::Stopped
+                    )
                 );
                 if down {
                     sc.check(true, &format!("server {id} not connected ({state:?})"));

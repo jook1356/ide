@@ -12,7 +12,7 @@
 use iced::{Size, Subscription, Task, window};
 use meninx_web::{ViewId, WebRuntime, WebViewEvent};
 
-use crate::app::{ServerApp, Message, build_target};
+use crate::app::{Conn, ServerApp, Message, build_target};
 use crate::i18n::tr;
 use crate::notices::{ActionStyle, Notice, NoticeKey, Text};
 use crate::old_server::OldServerMsg;
@@ -28,8 +28,10 @@ pub enum LinkState {
     Connecting,
     /// Disconnected with a client (it retries, or the retry button does).
     Lost,
-    /// No client: auto-connect is off, or the server was stopped.
+    /// No client: auto-connect is off.
     Off,
+    /// The server was stopped (`Conn::Stopped`): it stays off until the user starts it.
+    Stopped,
 }
 
 /// One line of the server menu.
@@ -408,7 +410,8 @@ impl Shell {
         let sk = self.slots[k].serial;
         let to = &mut self.slots[k].app;
         crate::script::log(&format!("show server {}", to.server_id));
-        if to.link.is_none() && to.target.transport.is_ok() {
+        // A stopped server stays off (connecting would start it): its page offers 서버 시작.
+        if to.link.is_none() && to.conn != Conn::Stopped && to.target.transport.is_ok() {
             to.connect();
         }
         let shown = to.resume(&mut self.pc).map(move |m| ShellMsg::Server(sk, m));
@@ -446,7 +449,11 @@ impl Shell {
                     let mut s = old.remove(p);
                     s.app.server_name = e.name.clone();
                     let turned_on = e.auto_connect && !s.entry.as_ref().is_some_and(|x| x.auto_connect);
-                    if turned_on && s.app.link.is_none() && s.app.target.transport.is_ok() {
+                    if turned_on
+                        && s.app.link.is_none()
+                        && s.app.conn != Conn::Stopped
+                        && s.app.target.transport.is_ok()
+                    {
                         s.app.connect();
                     }
                     s.entry = Some(e.clone());
