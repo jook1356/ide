@@ -744,7 +744,7 @@ fn running(live: &Live, repo: &str, folder: &str, command: &str) -> Option<Strin
 }
 
 /// A script row: bullet (a pulsing dot while running), name, what it does, ☆ (shown on hover;
-/// a yellow ★ always while a favourite), ▶ (shown on hover or while running). A double click
+/// a yellow ★ for a favourite, also only on hover), ▶ (shown on hover or while running). A double click
 /// runs it; a click opens its running terminal.
 fn script_row<'a>(
     sid: &str,
@@ -815,7 +815,7 @@ fn script_row<'a>(
         } else {
             space().width(RUN_W).boxed()
         };
-        let star: El<'a> = if fav || hovered {
+        let star: El<'a> = if hovered {
             tip(
                 button(icon(
                     if fav { Icon::StarFilled } else { Icon::Star },
