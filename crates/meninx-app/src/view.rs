@@ -25,7 +25,7 @@ use crate::icons::{self, Icon};
 use crate::new_session_repos;
 use crate::session_sort::{SortDir, SortItem, SortKey};
 use crate::style;
-use crate::ui_state::{BOT_GROUP, LOGIN_GROUP, Page, SettingsTab};
+use crate::ui_state::{BOT_GROUP, LOGIN_GROUP, Page, SESSION_GROUP, SettingsTab};
 
 type El<'a> = Element<'a, Message>;
 
@@ -407,7 +407,8 @@ impl ServerApp {
         ]
         .align_y(Alignment::Center);
         let sessions_header = row![
-            text(tr::sessions_label()).size(13).font(style::bold()),
+            // The whole list (bots, sessions, login terminals): the page's name.
+            text(tr::nav_work()).size(13).font(style::bold()),
             space().width(Fill),
             self.sort_control(pc),
             self.edit_toggle(),
@@ -430,10 +431,10 @@ impl ServerApp {
 
         let mut list: Column<El<'_>> = Column::new().spacing(2);
         list = list.push(self.bots_section(pc));
-        let groups = self.sidebar_groups(pc);
-        let empty = groups.is_empty();
-        for (key, name, members) in groups {
+        for (key, name, members) in self.sidebar_groups(pc) {
             let folded = !key.is_empty() && self.ui.folded_groups.contains(&key);
+            // The sessions block shows even when empty (as the bots'), saying so.
+            let empty = members.is_empty();
             // Desk: each block is its live rows, then its 보관함 (archived rows, folded by default).
             let (archived, members): (Vec<&Live>, Vec<&Live>) =
                 members.into_iter().partition(|l| l.info.archived);
@@ -443,6 +444,13 @@ impl ServerApp {
                     self.edit_group_box(&key, &all)
                 });
                 list = list.push(group_divider(key.clone(), name, members.len(), folded, lead));
+            }
+            if !folded && empty && self.loaded {
+                list = list.push(
+                    container(text(tr::no_sessions()).size(12).color(style::DIM))
+                        .padding([4, 4])
+                        .boxed(),
+                );
             }
             if !folded {
                 // Children under their parent (docs/session-family.md).
@@ -459,13 +467,6 @@ impl ServerApp {
                     }
                 }
             }
-        }
-        if empty && self.loaded {
-            list = list.push(
-                container(text(tr::no_sessions()).size(12).color(style::DIM))
-                    .padding([8, 4])
-                    .boxed(),
-            );
         }
 
         let mut col = column![sessions_header, profile].spacing(10).padding(10);
@@ -623,7 +624,8 @@ impl ServerApp {
     }
 
     /// The session list's groups in display order: (key, divider label, sessions sorted by
-    /// the sort criteria). One block (key "") of every session family, its members in their
+    /// the sort criteria). The 세션 block (`SESSION_GROUP`, folds like the bots', shown when
+    /// empty too) of every session family, its members in their
     /// own profiles (parents and children may use different ones; the 프로필 sort orders
     /// families by their root's); one picked profile lists its sessions and, dimmed, their
     /// parents of other profiles (`row_note`), so a family never falls apart. Login terminals
@@ -666,19 +668,20 @@ impl ServerApp {
         });
         // Desk: pinned sessions first in their block (a stable sort keeps the order otherwise).
         mine.sort_by_key(|l| !l.info.pinned);
-        let mut groups: Vec<(String, String, Vec<&Live>)> = Vec::new();
+        let mut groups: Vec<(String, String, Vec<&Live>)> =
+            vec![(SESSION_GROUP.to_owned(), tr::sessions_label(), Vec::new())];
         for l in mine {
             let (key, name) = if l.info.kind == meninx_client::SessionKind::Login {
                 (LOGIN_GROUP.to_owned(), tr::group_login())
             } else {
-                (String::new(), String::new())
+                (SESSION_GROUP.to_owned(), tr::sessions_label())
             };
             match groups.iter_mut().find(|(k, _, _)| *k == key) {
                 Some((_, _, v)) => v.push(l),
                 None => groups.push((key, name, vec![l])),
             }
         }
-        groups.retain(|(_, _, v)| !v.is_empty());
+        groups.retain(|(k, _, v)| k == SESSION_GROUP || !v.is_empty());
         groups.sort_by_key(|(k, _, _)| k == LOGIN_GROUP);
         groups
     }
