@@ -524,7 +524,9 @@ impl AgentProvider for Claude {
             Some(a) => Some(a.dir.display().to_string()),
             None => std::env::var("CLAUDE_CONFIG_DIR").ok().filter(|d| !d.is_empty()),
         };
-        Some(crate::claude_usage::usage(&config_home(acct)?, config_dir.as_deref()))
+        let home = config_home(acct)?;
+        let config_file = crate::claude_trust::config_file(acct).unwrap_or_else(|| home.join(".claude.json"));
+        Some(crate::claude_usage::usage(&home, &config_file, config_dir.as_deref()))
     }
 
     fn begin(&self, plan: &mut LaunchPlan, acct: Option<&AccountDir>) {

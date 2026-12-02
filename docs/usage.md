@@ -19,10 +19,15 @@ account; 새로고침 reads the shown account again.
 - Subscription login (`<config home>/.credentials.json`, `claudeAiOauth`): `GET
   https://api.anthropic.com/api/oauth/usage` with the login's access token (header `anthropic-beta:
   oauth-2025-04-20`), the endpoint behind the CLI's `/usage`. The answer's `five_hour`, `seven_day`,
-  `seven_day_opus`, `seven_day_sonnet` (`utilization` 0-100, `resets_at` RFC 3339) become windows;
-  `subscriptionType` is the plan. The token is only read: an expired one (`expiresAt`) is left to the CLI
+  `seven_day_opus`, `seven_day_sonnet` (`utilization` 0-100, `resets_at` RFC 3339) become windows, and
+  so does each `weekly_scoped` entry of the newer `limits` list (a model family's weekly limit, e.g.
+  `Fable`: `percent`, `resets_at`, `scope.model.display_name`) whose model no key above gave. A plan
+  without a 5-hour limit (Ultra) answers `five_hour: null`: the chip then shows the weekly limit only.
+  The plan is the account profile's `oauthAccount.planDisplayName` in `.claude.json` (`Ultra`); the
+  credentials' `subscriptionType` (`max` for Max and Ultra alike) only when there is none. The token is only read: an expired one (`expiresAt`) is left to the CLI
   to renew (the account is never written), and the status bar says so.
-- API key (`primaryApiKey` in `<config home>/.claude.json`; only its presence is read): the token counts
+- API key (`primaryApiKey` in the login's `.claude.json`: `<account dir>/.claude.json`, for the default login
+  `$CLAUDE_CONFIG_DIR/.claude.json` or `~/.claude.json`; only its presence is read): the token counts
   of the assistant messages of the last 24 h in `projects/**/*.jsonl` (each message id once).
 - macOS keeps the login in the keychain: without the file, `security find-generic-password -s <item> -w`
   (item `Claude Code-credentials`, plus `-<first 8 hex digits of sha256(CLAUDE_CONFIG_DIR)>` for an
