@@ -69,6 +69,9 @@ mod osc52_steps;
 /// The browser of a remote server (`script_remote_browser.rs`).
 #[path = "script_remote_browser.rs"]
 mod rbrowser_steps;
+/// Windowed browsers (spike, `script_windowed.rs`).
+#[path = "script_windowed.rs"]
+mod windowed_steps;
 
 /// Session index meaning "the phase 2 session" (created through the folder browser).
 const P2: usize = 99;
@@ -411,6 +414,7 @@ enum Step {
     Browser(browser_steps::BStep),
     Osc52(osc52_steps::OStep),
     RBrowser(rbrowser_steps::RStep),
+    Windowed(windowed_steps::WStep),
     NewRepos(new_repos_steps::NStep),
 }
 
@@ -543,6 +547,9 @@ impl Script {
         let only_osc52 = only == "osc52";
         // `MENINX_APP_SCRIPT_ONLY=rbrowser`: startup, the remote browser checks and the server stop.
         let only_rbrowser = only == "rbrowser";
+        // `MENINX_APP_SCRIPT_ONLY=windowed`: startup, the windowed browser checks (spike; run with
+        // `MENINX_BROWSER_WINDOWED=1`) and the server stop.
+        let only_windowed = only == "windowed";
         log(&format!(
             "script {mode:?}: data dir {}, repo {}, evidence {}, claude {claude}",
             data.display(),
@@ -552,7 +559,9 @@ impl Script {
         Some(Script {
             ask_answered: None,
             steps: {
-                let mut s = if only_osc52 {
+                let mut s = if only_windowed {
+                    windowed_steps::steps_only()
+                } else if only_osc52 {
                     osc52_steps::steps_only()
                 } else if only_rbrowser {
                     rbrowser_steps::steps_only()
@@ -575,7 +584,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser {
+                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -4390,6 +4399,11 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             }
             Step::RBrowser(x) => {
                 let (n, t) = rbrowser_steps::run(pc, sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
+            Step::Windowed(x) => {
+                let (n, t) = windowed_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }
