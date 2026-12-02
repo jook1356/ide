@@ -232,6 +232,63 @@ pub fn spinner<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
         .boxed()
 }
 
+/// Bot faces (`meninx_core::bot::AVATARS`, the same order): Tabler name, file, search words.
+pub const AVATARS: [(&str, &str, &str); 32] = [
+    ("robot", include_str!("../assets/icons/robot.svg"), "로봇 봇"),
+    ("message-chatbot", include_str!("../assets/icons/message-chatbot.svg"), "챗봇 대화"),
+    ("brain", include_str!("../assets/icons/brain.svg"), "뇌 생각"),
+    ("sparkles", include_str!("../assets/icons/sparkles.svg"), "반짝 마법"),
+    ("eye", include_str!("../assets/icons/eye.svg"), "눈 감시"),
+    ("telescope", include_str!("../assets/icons/telescope.svg"), "망원경 탐색"),
+    ("radar", include_str!("../assets/icons/radar.svg"), "레이더 감시"),
+    ("search", include_str!("../assets/icons/search.svg"), "검색 찾기"),
+    ("bug", include_str!("../assets/icons/bug.svg"), "버그"),
+    ("shield-check", include_str!("../assets/icons/shield-check.svg"), "보안 방패"),
+    ("git-pull-request", include_str!("../assets/icons/git-pull-request.svg"), "PR 풀리퀘스트 리뷰"),
+    ("code", include_str!("../assets/icons/code.svg"), "코드"),
+    ("terminal-2", include_str!("../assets/icons/terminal-2.svg"), "터미널"),
+    ("flask", include_str!("../assets/icons/flask.svg"), "실험"),
+    ("rocket", include_str!("../assets/icons/rocket.svg"), "로켓 배포"),
+    ("bolt", include_str!("../assets/icons/bolt.svg"), "번개 빠름"),
+    ("book", include_str!("../assets/icons/book.svg"), "책 문서"),
+    ("pencil", include_str!("../assets/icons/pencil.svg"), "연필 글쓰기"),
+    ("clipboard-check", include_str!("../assets/icons/clipboard-check.svg"), "체크 할일"),
+    ("list-check", include_str!("../assets/icons/list-check.svg"), "목록 할일"),
+    ("chart-bar", include_str!("../assets/icons/chart-bar.svg"), "차트 통계"),
+    ("bell", include_str!("../assets/icons/bell.svg"), "알림 종"),
+    ("mail", include_str!("../assets/icons/mail.svg"), "메일"),
+    ("calendar", include_str!("../assets/icons/calendar.svg"), "달력 일정"),
+    ("compass", include_str!("../assets/icons/compass.svg"), "나침반"),
+    ("planet", include_str!("../assets/icons/planet.svg"), "행성"),
+    ("leaf", include_str!("../assets/icons/leaf.svg"), "잎 정리"),
+    ("flame", include_str!("../assets/icons/flame.svg"), "불"),
+    ("feather", include_str!("../assets/icons/feather.svg"), "깃털"),
+    ("ghost", include_str!("../assets/icons/ghost.svg"), "유령"),
+    ("cat", include_str!("../assets/icons/cat.svg"), "고양이"),
+    ("dog", include_str!("../assets/icons/dog.svg"), "강아지 개"),
+];
+
+static AVATAR_HANDLES: LazyLock<Vec<svg::Handle>> = LazyLock::new(|| {
+    AVATARS
+        .iter()
+        .map(|(_, s, _)| {
+            let s = s.replace("stroke-width=\"2\"", &format!("stroke-width=\"{STROKE}\""));
+            svg::Handle::from_memory(s.into_bytes())
+        })
+        .collect()
+});
+
+/// The bot face `name` (a Tabler name of [`AVATARS`]; an unknown one is the robot) at `size`
+/// in `color`.
+pub fn avatar<'a, M: 'a>(name: &str, size: f32, color: Color) -> Element<'a, M> {
+    let i = AVATARS.iter().position(|(n, _, _)| *n == name).unwrap_or(0);
+    svg(AVATAR_HANDLES[i].clone())
+        .width(size)
+        .height(size)
+        .style(move |_, _| svg::Style { color: Some(color) })
+        .boxed()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +305,10 @@ mod tests {
             assert!(s.contains("stroke-width=\"2\""));
         }
         assert_eq!(HANDLES.len(), Icon::CornerLeftUp as usize + 1);
+        for (name, s, _) in AVATARS {
+            assert!(s.contains("viewBox=\"0 0 24 24\"") && s.contains("stroke-width=\"2\""), "{name}");
+        }
+        assert_eq!(AVATAR_HANDLES.len(), AVATARS.len());
     }
 
     #[test]

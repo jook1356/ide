@@ -539,6 +539,9 @@ impl Script {
         let only_servers = only == "servers";
         // `MENINX_APP_SCRIPT_ONLY=secrets`: startup, the profile secrets section and the server stop.
         let only_secrets = only == "secrets";
+        // `MENINX_APP_SCRIPT_ONLY=bots`: startup, a bot profile (add dialog, page, face popup) and
+        // the server stop.
+        let only_bots = only == "bots";
         // `MENINX_APP_SCRIPT_ONLY=osc52`: startup, the terminal OSC 52 copy checks and the server stop.
         let only_osc52 = only == "osc52";
         // `MENINX_APP_SCRIPT_ONLY=rbrowser`: startup, the remote browser checks and the server stop.
@@ -560,6 +563,8 @@ impl Script {
                     steps_servers_only()
                 } else if only_secrets {
                     steps_secrets_only()
+                } else if only_bots {
+                    steps_bots_only()
                 } else if only_new_repos {
                     new_repos_steps::steps_only()
                 } else if only_preview {
@@ -575,7 +580,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser {
+                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_bots {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -1398,6 +1403,49 @@ fn steps_secrets_only() -> Vec<Step> {
         Wait(300),
         Shot("secrets_04_ko_empty"),
         SetLang(LanguagePref::Fixed(Lang::En)),
+        GoPage(Page::Settings),
+        AskStopServer,
+        ConfirmStopServer,
+        WaitDisconnected(15_000),
+        WaitDaemonGone(10_000),
+        Exit,
+    ]
+}
+
+/// Startup, a bot profile in Korean (the add dialog with 봇 picked, the new profile's page, its
+/// face popup: all, searched, picked) and the server stop (`MENINX_APP_SCRIPT_ONLY=bots`).
+fn steps_bots_only() -> Vec<Step> {
+    use crate::bot_profile_ui::BotMsg as B;
+    use Step::*;
+    let bot = |m: B| App(Message::Bot(m));
+    vec![
+        Log("--- startup (bots only)"),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        WaitReady(30_000),
+        MarkDaemon,
+        GoPage(Page::Configurations),
+        Wait(800),
+        App(Message::ProfileAdding(true)),
+        bot(B::Kind(true)),
+        Wait(300),
+        Shot("bots_01_add_dialog"),
+        CfgCreate("Watcher"),
+        WaitConfig("watcher", true, 10_000),
+        Wait(800),
+        Shot("bots_02_profile"),
+        bot(B::FaceOpen(true)),
+        Wait(400),
+        Shot("bots_03_face_popup"),
+        bot(B::FaceQuery("버그".into())),
+        Wait(300),
+        Shot("bots_04_face_search"),
+        bot(B::Color("green".into())),
+        bot(B::Avatar("bug".into())),
+        Wait(300),
+        Shot("bots_05_face_picked"),
+        App(Message::CfgEdit("default".into())),
+        Wait(500),
+        Shot("bots_06_default_profile"),
         GoPage(Page::Settings),
         AskStopServer,
         ConfirmStopServer,

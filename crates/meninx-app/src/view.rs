@@ -524,7 +524,8 @@ impl ServerApp {
             let slug = b.info.configuration.clone();
             col = col.push(
                 row![
-                    text(self.bot_avatar(&slug).unwrap_or("🤖").to_owned()).size(14),
+                    self.bot_face(&slug, 20.0)
+                        .unwrap_or_else(|| icons::icon(Icon::Robot, 16.0, style::DIM)),
                     container(self.session_row(b, 0)).width(Fill),
                     tip(
                         button(icons::icon(Icon::Settings, 13.0, style::DIM))

@@ -1,6 +1,6 @@
 //! Bots (Orca's sidebar Bots, `docs/bots.md`). A bot is a profile of the bot kind
-//! ([`crate::Configuration::bot`] = its [`BotSettings`]: face, what it does, its agent, its
-//! write policy, its workers' defaults) plus at most one session in [`SessionMode::Bot`] that
+//! ([`crate::Configuration::bot`] = its [`BotSettings`]: face, agent, write policy;
+//! what it does is the profile's instructions) plus at most one session in [`SessionMode::Bot`] that
 //! runs it. That session has no workspace of its own: its cwd is the parent folder of every
 //! session workspace (`<data>/workspaces/`), so it reads all of them; its related sessions are
 //! every other agent session (it lists, reads, messages and waits for them over the agent
@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::paths::{Paths, ensure_dir};
-use crate::registry::RepoId;
 use crate::session::{AutoTitle, Session, SessionId, SessionMode, SessionTarget};
 
 /// What a bot may do in other sessions' workspaces.
@@ -32,11 +31,16 @@ pub enum BotWritePolicy {
 /// The bot part of a bot profile (`profile.json` `bot`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BotSettings {
-    /// Its face: one emoji (empty = picked from the name, [`default_avatar`]).
+    /// Its face: a Tabler icon of [`AVATARS`] (empty or unknown = picked from the name,
+    /// [`default_avatar`]).
     #[serde(default)]
     pub avatar: String,
-    /// What it does (its job, in the user's words): first in its guidance.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// The face's colour, one of [`AVATAR_COLORS`] (empty or unknown = from the name).
+    #[serde(default)]
+    pub color: String,
+    /// Only read: what an earlier version kept as 'what it does'. Loading moves it to the front
+    /// of the profile's instructions ([`crate::configuration`]), and it is never written.
+    #[serde(default, skip_serializing)]
     pub purpose: String,
     /// The agent it runs (provider id).
     #[serde(default)]
@@ -50,26 +54,44 @@ pub struct BotSettings {
     /// Writes in other sessions' workspaces.
     #[serde(default)]
     pub write_policy: BotWritePolicy,
-    /// Profile of the worker sessions it starts (`None` = the first ordinary profile).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker_configuration: Option<String>,
-    /// Agent of its workers (`None` = its own).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worker_provider: Option<String>,
-    /// Repositories its workers get when it names none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub worker_repos: Vec<RepoId>,
 }
 
-/// The faces offered for bots.
+/// The faces offered for bots: Tabler icon names (the app draws them, `icons.rs`).
 pub const AVATARS: &[&str] = &[
-    "🦉", "🐙", "🌱", "🔭", "🦊", "🐝", "🧭", "🐋", "🦔", "🛰️", "🍀", "🔥",
+    "robot", "message-chatbot", "brain", "sparkles", "eye", "telescope", "radar", "search",
+    "bug", "shield-check", "git-pull-request", "code", "terminal-2", "flask", "rocket", "bolt",
+    "book", "pencil", "clipboard-check", "list-check", "chart-bar", "bell", "mail", "calendar",
+    "compass", "planet", "leaf", "flame", "feather", "ghost", "cat", "dog",
 ];
+
+/// The colours of a face (the app maps them to its palette).
+pub const AVATAR_COLORS: &[&str] = &["blue", "green", "amber", "red", "purple", "pink", "teal", "gray"];
+
+fn name_hash(name: &str) -> usize {
+    name.bytes().fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize))
+}
 
 /// A face for a bot named `name` (stable: the same name, the same face).
 pub fn default_avatar(name: &str) -> &'static str {
-    let sum = name.bytes().fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize));
-    AVATARS[sum % AVATARS.len()]
+    AVATARS[name_hash(name) % AVATARS.len()]
+}
+
+/// A face colour for a bot named `name` (stable).
+pub fn default_color(name: &str) -> &'static str {
+    AVATAR_COLORS[name_hash(name) / AVATARS.len() % AVATAR_COLORS.len()]
+}
+
+impl BotSettings {
+    /// An empty or unknown face (e.g. an emoji of an earlier version) or colour gets the one
+    /// picked from `name`.
+    pub fn fill_face(&mut self, name: &str) {
+        if !AVATARS.contains(&self.avatar.as_str()) {
+            self.avatar = default_avatar(name).to_owned();
+        }
+        if !AVATAR_COLORS.contains(&self.color.as_str()) {
+            self.color = default_color(name).to_owned();
+        }
+    }
 }
 
 /// Input of [`create_bot`].
@@ -129,11 +151,6 @@ pub fn bot_guidance(paths: &Paths, s: &Session, settings: Option<&BotSettings>) 
     let slash = |p: PathBuf| p.display().to_string().replace('\\', "/");
     let root = slash(s.root.clone());
     let home = slash(bot_home(paths, s.id.as_str()));
-    let purpose = settings
-        .map(|b| b.purpose.trim())
-        .filter(|p| !p.is_empty())
-        .map(|p| format!("## Your job\n\n{p}\n\n"))
-        .unwrap_or_default();
     let writes = match settings.map(|b| b.write_policy).unwrap_or_default() {
         BotWritePolicy::Ask => {
             "- Changing files or running git commands that write in another session's \
@@ -153,7 +170,6 @@ pub fn bot_guidance(paths: &Paths, s: &Session, settings: Option<&BotSettings>) 
     };
     Some(format!(
         "# Meninx bot \"{title}\" ({id})\n\n\
-         {purpose}\
          ## Where you work\n\n\
          You are a bot in Meninx: an agent that is not tied to one workspace. Your working folder \
          is `{root}`, the folder that holds the workspace of every Meninx session: each \
@@ -176,8 +192,8 @@ pub fn bot_guidance(paths: &Paths, s: &Session, settings: Option<&BotSettings>) 
          - meninx_send_to_session gives any session a message or a task; meninx_wait_session \
          waits until they are done.\n\
          - meninx_create_child_session starts a new worker session with its own workspace: \
-         `repos` are names of registered repositories (default: your profile's worker \
-         repositories). It shows under you in the Meninx sidebar.\n",
+         `repos` are names of registered repositories (default none: an \
+         empty workspace; pick them for the task). It shows under you in the Meninx sidebar.\n",
         title = s.title,
         id = s.id,
     ))
@@ -215,14 +231,11 @@ mod tests {
         assert_eq!(s.auto_title, AutoTitle::Pending);
         let g = bot_guidance(&paths, &s, None).unwrap();
         assert!(g.contains(&s.root.display().to_string().replace('\\', "/")));
-        assert!(!g.contains("Your job"));
         let settings = BotSettings {
-            purpose: "Review every open PR.".into(),
             write_policy: BotWritePolicy::ReadOnly,
             ..Default::default()
         };
         let g = bot_guidance(&paths, &s, Some(&settings)).unwrap();
-        assert!(g.contains("## Your job\n\nReview every open PR."));
         assert!(g.contains("Meninx refuses them"));
         // A failing precheck leaves nothing behind.
         let t2 = crate::paths::test_util::TempDir::new("bot-precheck");
@@ -253,7 +266,8 @@ mod tests {
     #[test]
     fn settings_round_trip_and_faces() {
         let b = BotSettings {
-            avatar: "🦉".into(),
+            avatar: "eye".into(),
+            color: "teal".into(),
             provider: "claude".into(),
             write_policy: BotWritePolicy::Allow,
             ..Default::default()
@@ -263,6 +277,15 @@ mod tests {
         assert_eq!(serde_json::from_str::<BotSettings>(&json).unwrap(), b);
         assert_eq!(serde_json::from_str::<BotSettings>("{}").unwrap(), BotSettings::default());
         assert_eq!(default_avatar("Watcher"), default_avatar("Watcher"));
-        assert!(AVATARS.contains(&default_avatar("")));
+        assert!(AVATARS.contains(&default_avatar("")) && AVATAR_COLORS.contains(&default_color("x")));
+        // An earlier version's emoji face, and its purpose and worker defaults, still load.
+        let mut old: BotSettings = serde_json::from_str(
+            r#"{"avatar":"🦉","purpose":"Watch.","worker_repos":["0a1b2c3d"],"provider":"claude"}"#,
+        )
+        .unwrap();
+        assert_eq!(old.purpose, "Watch.");
+        old.fill_face("Watcher");
+        assert_eq!((old.avatar.as_str(), old.color.as_str()), (default_avatar("Watcher"), default_color("Watcher")));
+        assert!(!serde_json::to_string(&old).unwrap().contains("purpose"));
     }
 }

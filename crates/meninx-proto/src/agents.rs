@@ -261,10 +261,10 @@ pub enum BotWritePolicy {
 /// The bot part of a bot profile (`docs/bots.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BotInfo {
-    /// Its face (one emoji).
+    /// Its face: a Tabler icon name (`meninx_core::bot::AVATARS`).
     pub avatar: String,
-    /// What it does.
-    pub purpose: String,
+    /// The face's colour: `blue`, `green`, `amber`, `red`, `purple`, `pink`, `teal` or `gray`.
+    pub color: String,
     /// Its agent (provider id).
     pub provider: String,
     /// Account slug of that provider (`None` = the CLI's own login).
@@ -273,12 +273,6 @@ pub struct BotInfo {
     pub autostart: bool,
     /// Writes in other sessions' workspaces.
     pub write_policy: BotWritePolicy,
-    /// Profile of its worker sessions (`None` = the first ordinary profile).
-    pub worker_configuration: Option<String>,
-    /// Agent of its workers (`None` = its own).
-    pub worker_provider: Option<String>,
-    /// Repo ids its workers get when it names none.
-    pub worker_repos: Vec<String>,
     /// Its session (the one in `SessionMode::Bot` with this profile), if it was started.
     pub session: Option<String>,
 }
