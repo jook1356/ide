@@ -395,7 +395,7 @@ Stage 5 (focus and input), 2026-12-02, same PC, the app window behind the person
   (the same minus the repos page base refs, a timing check);
 - with `MENINX_BROWSER_OCCLUSION=1` (Chromium's occlusion tracking kept) the covered-app check
   fails: the page is `hidden` with 0 animation frames;
-- `browser`: see Open, "DevTools crash".
+- `browser`: see Open, "DevTools crash" (fixed).
 
 Overlay check, 2026-12-02, same PC (iced screenshots, no OS input):
 
@@ -436,14 +436,16 @@ every event; a person uses the real mouse and keyboard, then presses Done), 2026
   4 of 4 windowed runs, 7 failed checks each). The check now takes the request's `Origin` header
   when the frame has no URL yet (`SchemeRequest::requester_origin`; the browser sets that header,
   a page cannot; an opaque `null` origin is refused); 3 of 3 runs then passed (46 checks).
-- **DevTools crash** (seen in stage 5, not caused by it as far as checked): the `browser` script
-  ends without `DONE` right after toggling the docked DevTools (`devtools Key`): an access
-  violation in `libcef.dll` at offset `0x2e2d32` (Windows' application log). It depends on the
-  build, not the run: one build crashed in 5 of 5 runs (windowed and off-screen), a rebuild of
-  the same source passed 5 of 5, the final build crashes windowed (2 of 2) and passes off-screen.
-  It crashes as well with the stage 5 focus handler switched off in the same binary, and the same
-  offset crashed a stage 6 (DevTools) build. Not yet run: the stage 4 build on that script on
-  this PC.
+- **DevTools crash**: fixed 2026-12-03 (`docs/browser-devtools.md`, "Closed before created").
+  The `browser` script ended without `DONE` right after toggling the docked DevTools (`devtools
+  Key`): an access violation in `libcef.dll` at offset `0x2e2d32`, windowed and off screen, from
+  stage 4 on, in some builds only. Cause: the script's Dock, Close, Key ran within 5 ms, so the
+  first DevTools view was closed before CEF made its browser; `on_after_created` then closed that
+  browser inside the callback, which CEF 156 does not survive. Stage 4's diff touches no
+  off-screen code (read, not bisected): it most likely only moved the timing. The close now
+  runs after the callback (posted). The script's `DevToolsChurn` step (open + close 8 times at
+  once) crashed every off-screen run of the unfixed source (6 of 6) and passes with the fix (5
+  of 5 windowed, 5 of 5 off-screen).
 - **Holes, limits**: a hole shows iced's pixels, so a card's shadow and a translucent overlay
   (the drag ghost's chip) sit on the app's background, not on the page. Layers are read from
   their layout's shape (see the rules above), which a widget drawing a background on a large or

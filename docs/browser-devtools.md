@@ -72,6 +72,26 @@ tooltips (holes), frozen into a snapshot under a dialog, hidden when not drawn, 
 - Chrome's own DevTools menu (⋮) has its dock-side items; CEF's DevTools are not docked by
   Chrome, and the app's own `▾` / strip move them. Not checked with real input.
 
+### Closed before created
+
+Opening and closing DevTools quickly (the app script's Dock, Close, Key within 5 ms) closes a
+view before CEF made its browser: `close_shared` finds no host and only marks the view
+closed. CEF then reports the browser (`on_after_created`) to a closed view, which closes it.
+Until 2026-12-03 it closed it right there, inside `OnAfterCreated`: CEF 156 then died with an
+access violation in `libcef.dll` (offset `0x2e2d32`, no log line) a moment later, off screen
+and windowed alike, whether or not the page's DevTools were opened again meanwhile. Whether
+the script's timing hit it changed from build to build. Now `on_after_created` posts the close
+to CEF's UI thread (`on_ui_later(0, ..)`, not `on_ui`, which would run it in place), so it
+runs after the callback. Windowed DevTools rarely get there: `show_dev_tools_task` sees the
+view closed first and creates nothing.
+
+Checked by the `browser` script's step `DevToolsChurn` (open + close 8 times in one step,
+then open; twice), 2026-12-03: without the fix every off-screen run crashed there (4 of 4; 2 of
+2 more with 2 s between the closes and the next open: opening again is not needed), windowed
+runs passed (the view is closed before `show_dev_tools_task` runs). With it 5 of 5 off-screen
+and 5 of 5 windowed runs pass (57 checks), and every late browser is closed (`MarkBrowsers` /
+`WaitBrowsers`: `meninx_web::live_browsers()` back to the count before).
+
 ### Off-screen pages: the inspector front end
 
 CEF's own DevTools are not used here:
