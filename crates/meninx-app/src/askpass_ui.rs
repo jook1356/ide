@@ -3,7 +3,7 @@
 //! in a queue (prompts of every server, background ones too) and shows the first over the shown
 //! server's window, with the server's name. One at a time; the rest wait.
 
-use iced::widget::{button, center, checkbox, column, container, opaque, row, space, text, text_input};
+use iced::widget::{button, checkbox, column, container, row, space, text, text_input};
 use iced::{Element, Fill, Subscription, Task, Widget as _};
 use meninx_client::askpass::{self, Answer, AskEvent, Prompt, PromptKind};
 
@@ -215,8 +215,7 @@ impl AskpassUi {
             );
         }
         c = c.push(buttons.boxed());
-        let card = container(c.width(480)).padding(20).style(style::modal_card);
         // No click-outside to close: a stray click must not cancel a login.
-        Some(meninx_web::covering_web(opaque(center(opaque(card)).padding(24).style(style::backdrop))).into())
+        Some(crate::browser::dialog(c.width(480), None))
     }
 }

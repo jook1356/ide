@@ -42,6 +42,7 @@ Rules for humans and coding agents working in this repo. Read docs/architecture.
   stop; `MENINX_APP_SCRIPT_ONLY=windowed` with `MENINX_BROWSER_WINDOWED=1` runs the windowed browser
   spike checks on composite captures (iced's screenshot + each browser window captured from itself, also with another
   window over the app), `windowed-manual` opens its manual check page and waits for a person,
+  `overlays` (also run by `windowed`) checks that every menu, pop-over and tooltip over a windowed page is cut out of it,
   `docs/windowed-browser.md` "Testing"). With `MENINX_BROWSER_WINDOWED=1` every script `Shot` composites the windowed
   pages in, so the whole script and its `ko_*` pass run windowed too (the script starts CEF with
   `paint_when_covered`: covered pages keep painting). The phase 2 part creates its fixtures in the test repo on first use (TS import, Korean

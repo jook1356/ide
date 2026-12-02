@@ -744,6 +744,9 @@ impl ServerApp {
             .padding([2, 8])
             .style(|_| container::Style {
                 background: Some(style::accent_alpha(0.3).into()),
+                // Floating like the menus: the same shadow (windowed pages leave exactly the
+                // floating cards' shadow to the app around it, `meninx_web::set_overlay_shadow`).
+                shadow: style::modal_card(&iced::Theme::Dark).shadow,
                 border: iced::Border {
                     color: style::accent_alpha(0.7),
                     width: 1.0,

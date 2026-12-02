@@ -49,10 +49,12 @@ impl Shell {
         let names = |n: &AppNotice| self.notice_session(n);
         let d = self.detail_shows();
         // Always a stack so opening / closing a dialog keeps the widget tree (terminal).
+        // Layers over the content are `over_page` (windowed browsers leave their cards to the
+        // app); dialogs cover pages themselves (`browser::dialog`).
         let mut root = stack![
             base,
-            pc.toast_layer(d.as_ref().map(|(s, id)| (*s, id.as_str())), false),
-            pc.notice_layer(&names),
+            over_page(pc.toast_layer(d.as_ref().map(|(s, id)| (*s, id.as_str())), false)),
+            over_page(pc.notice_layer(&names)),
             app.modal_layer(pc, false),
             self.pc_modal_layer(),
         ]
@@ -64,11 +66,11 @@ impl Shell {
             // Menus are placed in window coordinates: layers over the whole window.
             let window = stack![
                 column![bar, root],
-                app.item_menu_layer(pc, false),
-                app.session_menu_layer(pc),
-                app.drag_ghost(),
-                app.side_menu_layer(pc),
-                pc.server_menu_layer(),
+                over_page(app.item_menu_layer(pc, false)),
+                over_page(app.session_menu_layer(pc)),
+                over_page(app.drag_ghost()),
+                over_page(app.side_menu_layer(pc)),
+                over_page(pc.server_menu_layer()),
             ]
             .width(Fill)
             .height(Fill);
@@ -79,7 +81,7 @@ impl Shell {
             root = meninx_web::WindowedHost::new(hwnd, root).into();
         }
         if app.script.is_some() {
-            meninx_web::testing::Injector::new(root).into()
+            meninx_web::testing::Injector::new(crate::script::hover_pin(root)).into()
         } else {
             root
         }
@@ -101,4 +103,13 @@ impl Shell {
         };
         app.session_name(sid)
     }
+}
+
+/// A layer stacked over the app window's content (a menu at a point, toasts, the notification
+/// centre, the drag ghost): windowed browsers leave its visible parts to the app
+/// (`meninx_web::web_layer`, `docs/windowed-browser.md`). Every such layer goes through here;
+/// iced overlays (pop-overs, tooltips, `pick_list`) need nothing, the window's
+/// `WindowedHost` takes them all.
+fn over_page(layer: El<'_>) -> El<'_> {
+    meninx_web::web_layer(layer).into()
 }

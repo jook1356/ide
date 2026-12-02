@@ -442,6 +442,10 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
 Newest first; one line per change that touched another OS's code, so the Mac pass knows what to
 look at.
 
+- 2026-12-02: windowed browser holes collected for every iced overlay and window layer
+  (`meninx_web::web_layer`, `overlay_bounds`, `layer_holes`; app dialogs through
+  `browser::dialog`): plain iced code that runs on every OS but only matters with windowed views
+  (Windows); unrun on macOS / Linux.
 - 2026-12-02: windowed browser spike (`meninx-web/src/windowed.rs`, `windowed_win.rs`,
   `MENINX_BROWSER_WINDOWED=1`): Windows only, checked there; macOS / Linux keep the off-screen
   browser (the option is ignored), unbuilt.

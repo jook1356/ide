@@ -2,12 +2,16 @@
 //! the app window, placed, cut and hidden from the app's render pass; its picture for frozen
 //! snapshots; the keyboard focus between the two windows.
 //!
-//! Threads: CEF's browser window belongs to CEF's UI thread (`multi_threaded_message_loop`), the
-//! app window to iced's. Position and visibility changes use the asynchronous calls
-//! (`SWP_ASYNCWINDOWPOS`, `ShowWindowAsync`) so the render pass never waits for CEF's thread;
-//! `SetWindowRgn` and `PrintWindow` do wait (a sent message), which CEF's UI thread answers
-//! while it pumps. Nothing here injects input: the key forwarding posts the key message CEF got
-//! to the app's own window.
+//! Threads (`docs/windowed-browser.md`, Threads): CEF's browser window belongs to CEF's UI
+//! thread (`multi_threaded_message_loop`), the app window to iced's. A call that changes or
+//! reads a window through a message (`SetWindowPos`, `ShowWindow`, `SetWindowRgn`,
+//! `PrintWindow`, `SetFocus` away from it) waits for that window's thread. So the functions
+//! that touch the browser window ([`place`], [`show`], [`set_region`], [`capture`],
+//! [`reclaim_focus`]) run on CEF's UI thread (`windowed.rs` posts them) and never wait for
+//! another thread; the app thread only uses the calls that send nothing ([`alive`],
+//! [`page_has_focus`], the screen copy of tests). CEF's UI thread may wait for the app window
+//! (focus moves, a closing child), which iced's thread answers while it pumps. Nothing here
+//! injects input: the key forwarding posts the key message CEF got to the app's own window.
 
 #![cfg(windows)]
 
@@ -20,8 +24,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    IsChild, IsWindow, PostMessageW, SW_HIDE, SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOZORDER, SetWindowPos, ShowWindowAsync,
+    IsChild, IsWindow, PostMessageW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    ShowWindow,
 };
 
 use crate::gpu::PhysRect;
@@ -39,37 +43,39 @@ pub(crate) fn alive(h: isize) -> bool {
     h != 0 && unsafe { IsWindow(hwnd(h)) } != 0
 }
 
-/// Moves / sizes the browser window to `rect` (parent client pixels) without waiting for CEF's
-/// thread; shows it when `show`.
+/// Moves / sizes the browser window to `rect` (parent client pixels); shows it when `show`.
+/// CEF's UI thread (the window's own).
 pub(crate) fn place(h: isize, rect: PhysRect, show: bool) {
     if !alive(h) {
         return;
     }
-    let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+    let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
     if show {
         flags |= windows_sys::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW;
     }
-    // SAFETY: `h` is a live window of this process (checked above); SetWindowPos only reads the
-    // integer arguments. `SWP_ASYNCWINDOWPOS` posts the change to the window's own thread.
+    // SAFETY: `h` is a live window of this process (checked above) owned by the calling thread;
+    // SetWindowPos only reads the integer arguments.
     unsafe {
         SetWindowPos(hwnd(h), std::ptr::null_mut(), rect.x, rect.y, rect.width as i32, rect.height as i32, flags);
     }
 }
 
-/// Shows (without activating) or hides the browser window, asynchronously.
+/// Shows (without activating) or hides the browser window. CEF's UI thread.
 pub(crate) fn show(h: isize, visible: bool) {
     if !alive(h) {
         return;
     }
-    // SAFETY: live window of this process; `ShowWindowAsync` posts to its thread and returns.
+    // SAFETY: live window of this process owned by the calling thread; ShowWindow takes it and
+    // a show command by value.
     unsafe {
-        ShowWindowAsync(hwnd(h), if visible { SW_SHOWNA } else { SW_HIDE });
+        ShowWindow(hwnd(h), if visible { SW_SHOWNA } else { SW_HIDE });
     }
 }
 
 /// Clips the browser window to its `width` x `height` client minus `holes` (window-relative
 /// pixels): the app's UI drawn there shows through and gets the mouse. `None` removes the
 /// clip; `Some(&[])` with `empty` set leaves nothing visible (the window keeps painting).
+/// CEF's UI thread.
 pub(crate) fn set_region(h: isize, width: u32, height: u32, holes: Option<&[PhysRect]>, empty: bool) {
     if !alive(h) {
         return;
@@ -105,7 +111,8 @@ pub(crate) fn set_region(h: isize, width: u32, height: u32, holes: Option<&[Phys
 
 /// The browser window's picture, `width` x `height` pixels as opaque BGRA (top-down): what a
 /// frozen view shows instead of the hidden window. Tries `PrintWindow` (also GPU content), then
-/// a copy of the screen where the window is.
+/// a copy of the screen where the window is. CEF's UI thread (`PrintWindow` sends `WM_PRINT`
+/// to the window: answered at once on its own thread).
 pub(crate) fn capture(h: isize, width: u32, height: u32) -> Option<Vec<u8>> {
     if !alive(h) || width == 0 || height == 0 {
         return None;
@@ -164,12 +171,24 @@ pub(crate) fn capture(h: isize, width: u32, height: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// App thread: the keyboard focus is in one of `parent`'s child windows (a page). Sends
+/// nothing: `GetFocus` reads the input state the app window shares with its child windows.
+pub(crate) fn page_has_focus(parent: isize) -> bool {
+    // SAFETY: GetFocus takes nothing; IsChild compares two handles by value.
+    unsafe {
+        let f = GetFocus();
+        !f.is_null() && f != hwnd(parent) && IsChild(hwnd(parent), f) != 0
+    }
+}
+
 /// The app's UI was clicked: the keyboard focus leaves the browser window for the app window
-/// (`parent`). Without this the page kept the keys after a click on the terminal.
+/// (`parent`). Without this the page kept the keys after a click on the terminal. CEF's UI
+/// thread: the old focus window (a page) is answered at once; the app window's `WM_SETFOCUS`
+/// waits for iced's thread, which pumps.
 pub(crate) fn reclaim_focus(parent: isize) {
     // SAFETY: GetFocus / IsChild / SetFocus take window handles by value; the browser window is a
-    // child of `parent`, so the two threads share their input state and both calls are allowed
-    // from the app's thread.
+    // child of `parent`, so the two threads share their input state and SetFocus to `parent` is
+    // allowed from CEF's UI thread.
     unsafe {
         let f = GetFocus();
         if !f.is_null() && f != hwnd(parent) && IsChild(hwnd(parent), f) != 0 {
@@ -179,7 +198,8 @@ pub(crate) fn reclaim_focus(parent: isize) {
 }
 
 /// An app shortcut pressed in the page: the app window takes the focus and gets the same key
-/// message (posted, so iced reads it as its own key press with the current modifiers).
+/// message (posted, so iced reads it as its own key press with the current modifiers). CEF's
+/// UI thread, holding no lock (SetFocus waits for the app window's thread).
 pub(crate) fn forward_key(parent: isize, message: u32, wparam: WPARAM, lparam: LPARAM) {
     if !alive(parent) {
         return;
@@ -248,6 +268,39 @@ pub(crate) fn capture_client_on_screen(parent: isize) -> Option<(u32, u32, Vec<u
         px[3] = 255;
     }
     Some((w, h, bgra))
+}
+
+/// Test / diagnostics, app thread: the browser window `h` as the OS has it: visible, its
+/// rectangle in `parent`'s client pixels and the bounding box of its region (window-relative;
+/// `None`: no region). Sends nothing (reads window state only).
+pub(crate) fn window_state(parent: isize, h: isize) -> Option<(bool, PhysRect, Option<PhysRect>)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{GetWindowRgnBox, MapWindowPoints, NULLREGION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+    if !alive(h) || !alive(parent) {
+        return None;
+    }
+    let rect = |r: &RECT| PhysRect {
+        x: r.left,
+        y: r.top,
+        width: (r.right - r.left).max(0) as u32,
+        height: (r.bottom - r.top).max(0) as u32,
+    };
+    // SAFETY: `r` and `rb` are valid out buffers; MapWindowPoints converts the two points of `r`
+    // (a RECT is two POINTs) from screen to `parent`'s client coordinates. None of these calls
+    // sends a message to the window's thread.
+    unsafe {
+        let visible = IsWindowVisible(hwnd(h)) != 0;
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if GetWindowRect(hwnd(h), &mut r) == 0 {
+            return None;
+        }
+        MapWindowPoints(std::ptr::null_mut(), hwnd(parent), (&mut r as *mut RECT).cast(), 2);
+        let mut rb = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let kind = GetWindowRgnBox(hwnd(h), &mut rb);
+        let region = (kind >= NULLREGION).then(|| rect(&rb));
+        Some((visible, rect(&r), region))
+    }
 }
 
 /// Test only: posts a key press (down + up) of virtual key `vk` to Chromium's input window

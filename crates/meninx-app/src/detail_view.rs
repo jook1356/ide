@@ -810,7 +810,7 @@ impl ServerApp {
             .padding(10)
             .style(style::modal_card)
         });
-        popover(trigger, popup.map(crate::browser::over_web))
+        popover(trigger, popup)
             .position(iced::widget::popover::Position::Bottom)
             .gap(4)
             .on_close(Message::ExploreSettings(false))

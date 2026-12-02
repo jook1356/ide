@@ -137,6 +137,8 @@ fn main() -> anyhow::Result<()> {
     // window-wide shortcuts of `ServerApp::subscription` go to the app window from a page too.
     let key = |vk: u16, ctrl: bool, shift: bool| meninx_web::AppShortcut { vk, ctrl, shift, alt: false };
     meninx_web::set_app_shortcuts(vec![key(b'P'.into(), true, false), key(b'F'.into(), true, true), key(0x7B, false, false)]);
+    // Their holes for menus, pop-overs and tooltips include the floating cards' shadow.
+    meninx_web::set_overlay_shadow(style::modal_card(&iced::Theme::Dark).shadow);
 
     // The UI font (Settings) is iced's default font, fixed for the run.
     meninx_views::theme::init_ui_font(&ui_state::PcPrefs::load(&data).fonts.ui);
