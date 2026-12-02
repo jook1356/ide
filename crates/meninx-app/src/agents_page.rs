@@ -113,7 +113,7 @@ impl App {
         if !pc.prefs.sessions_open {
             return page;
         }
-        row![self.agent_list(pc), self.list_handle(), page].height(Fill).boxed()
+        row![self.agent_list(pc), self.list_handle(pc), page].height(Fill).boxed()
     }
 
     fn agent_list<'p>(&'p self, pc: &'p Pc) -> El<'p> {

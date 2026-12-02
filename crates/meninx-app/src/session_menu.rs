@@ -93,7 +93,7 @@ impl App {
     }
 
     /// The session menu as a layer over the app window (`space()` when it is not open).
-    pub(crate) fn session_menu_layer(&self) -> El<'_> {
+    pub(crate) fn session_menu_layer<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let Some(m) = &self.session_menu else {
             return space().boxed();
         };
@@ -254,7 +254,7 @@ impl App {
             .width(MENU_W)
             .style(style::modal_card);
         // Kept inside the window: flipped to the left / upwards near an edge.
-        let win = self.window_size;
+        let win = pc.win.size;
         let iced::Point { x, y } = meninx_views::menu_origin(m.at, iced::Size::new(MENU_W, h), win);
         let backdrop = mouse_area(space().width(Fill).height(Fill))
             .on_press(Message::SessionMenu(None))

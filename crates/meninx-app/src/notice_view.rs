@@ -276,13 +276,13 @@ impl App {
 
     /// The user looks at session `sid` (selected on the work page of the focused window).
     fn seeing(&self, pc: &Pc, sid: &str) -> bool {
-        self.focused && self.on_work_page(pc) && self.selected.as_deref() == Some(sid)
+        pc.win.focused && self.on_work_page(pc) && self.selected.as_deref() == Some(sid)
     }
 
     /// Flashes the app's taskbar button while the window is not focused (an agent notice).
-    fn attention(&self) -> iced::Task<Message> {
-        match self.window {
-            Some(id) if !self.focused => iced::window::request_user_attention(
+    fn attention(&self, pc: &Pc) -> iced::Task<Message> {
+        match pc.win.id {
+            Some(id) if !pc.win.focused => iced::window::request_user_attention(
                 id,
                 Some(iced::window::UserAttention::Informational),
             ),
@@ -290,7 +290,7 @@ impl App {
         }
     }
 
-    fn attention_notice(&mut self, sid: &str, n: AppNotice) -> iced::Task<Message> {
+    fn attention_notice(&mut self, pc: &mut Pc, sid: &str, n: AppNotice) -> iced::Task<Message> {
         self.notify(
             n.session(sid)
                 .key(NoticeKey::Attention {
@@ -299,7 +299,7 @@ impl App {
                 .open(Message::Notice(NoticeMsg::GoSession(sid.to_owned())))
                 .toast(),
         );
-        self.attention()
+        self.attention(pc)
     }
 
     /// The agent of `sid` went from `was` to `now` (Desk `onAttention`): it waits for the user
@@ -316,19 +316,19 @@ impl App {
             return iced::Task::none();
         }
         match (was, now) {
-            (_, A::NeedsInput) => self.attention_notice(sid, Notice::warning(Text::tr(tr::notice_needs_input))),
-            (A::Working, A::Idle) => self.attention_notice(sid, Notice::success(Text::tr(tr::notice_answered))),
+            (_, A::NeedsInput) => self.attention_notice(pc, sid, Notice::warning(Text::tr(tr::notice_needs_input))),
+            (A::Working, A::Idle) => self.attention_notice(pc, sid, Notice::success(Text::tr(tr::notice_answered))),
             _ => iced::Task::none(),
         }
     }
 
     /// The process of `sid` exited by itself: a failure (non-zero code) is announced like an
     /// agent notice, a clean exit is history only.
-    pub(crate) fn exit_notice(&mut self, sid: &str, code: Option<u32>) -> iced::Task<Message> {
+    pub(crate) fn exit_notice(&mut self, pc: &mut Pc, sid: &str, code: Option<u32>) -> iced::Task<Message> {
         match code {
             Some(c) if c != 0 => {
                 let c = c.to_string();
-                self.attention_notice(sid, Notice::error(Text::tr(move || tr::process_exited_code(&c))))
+                self.attention_notice(pc, sid, Notice::error(Text::tr(move || tr::process_exited_code(&c))))
             }
             _ => {
                 self.notify(
@@ -355,7 +355,7 @@ impl App {
                 })
                 .open(Message::Notice(NoticeMsg::GoSession(sid.to_owned()))),
         );
-        self.attention()
+        self.attention(pc)
     }
 
     /// Connection to the server lost / back (keyed: one notice follows it).
@@ -666,7 +666,7 @@ impl App {
     /// app window: the rest), bottom right.
     pub(crate) fn toast_layer<'p>(&'p self, pc: &'p Pc, detail: bool) -> El<'p> {
         let now = Instant::now();
-        let in_detail = self.detail_window.and(self.shown_detail(pc));
+        let in_detail = pc.detail_win.id.and(self.shown_detail(pc));
         let mine = |n: &&AppNotice| {
             let here = n.session.is_some() && n.session == in_detail;
             here == detail

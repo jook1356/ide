@@ -329,7 +329,7 @@ impl App {
         // The session list's slot keeps its place when hidden (same child count), so the
         // terminal and the detail area keep their widget state.
         let (list, list_border): (El<'_>, El<'_>) = if pc.prefs.sessions_open {
-            (self.sidebar(pc), self.list_handle())
+            (self.sidebar(pc), self.list_handle(pc))
         } else {
             (space().width(0).boxed(), space().width(0).boxed())
         };
@@ -355,14 +355,14 @@ impl App {
         let overlay = self.modal_layer(pc, false);
         let mut root = stack![base, self.toast_layer(pc, false), self.notice_layer(), overlay].boxed();
         // Frameless window (`frame.rs`): the title bar stays usable above modals.
-        if let Some(id) = self.window {
-            let max = self.window_maximized;
+        if let Some(id) = pc.win.id {
+            let max = pc.win.maximized;
             let bar = crate::frame::title_bar(id, crate::frame::APP_TITLE.into(), self.server_button(pc), space().boxed(), max);
             // The item menu is placed in window coordinates: a layer over the whole window.
             let window = stack![
                 column![bar, root],
                 self.item_menu_layer(pc, false),
-                self.session_menu_layer(),
+                self.session_menu_layer(pc),
                 self.drag_ghost(),
                 self.side_menu_layer(pc),
                 self.server_menu_layer(pc)
@@ -635,8 +635,8 @@ impl App {
 
     /// The session / profile list's right edge: a 1 px border that drags the list's width
     /// (like the side panel's left edge).
-    pub(crate) fn list_handle(&self) -> El<'_> {
-        let color = if self.list_dragging {
+    pub(crate) fn list_handle<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+        let color = if pc.drag.list {
             style::ACCENT
         } else {
             style::BORDER
@@ -1354,7 +1354,7 @@ impl App {
         if !self.detail_in_app(pc) {
             return space().width(0).boxed();
         }
-        let color = if self.dragging {
+        let color = if pc.drag.split {
             style::ACCENT
         } else {
             style::BORDER
@@ -2004,7 +2004,7 @@ impl App {
     /// picker) and the pane is in its own window: the dialog is drawn there.
     pub fn modal_in_detail(&self, pc: &Pc) -> bool {
         pc.prefs.detail_detached
-            && self.detail_window.is_some()
+            && pc.detail_win.id.is_some()
             && matches!(self.modal, Some(Modal::CloseDirty(_) | Modal::DefPicker(_)))
     }
 
@@ -2073,7 +2073,7 @@ impl App {
         for s in sections {
             c = c.push(s);
         }
-        let avail = self.window_size.width - RAIL_W;
+        let avail = pc.win.size.width - RAIL_W;
         let width = (avail - 64.0).clamp(320.0, 896.0);
         container(scrollable(
             container(c.width(width)).center_x(Fill).padding([32, 0]),
@@ -2241,7 +2241,7 @@ impl App {
         if !pc.prefs.sessions_open {
             return page;
         }
-        row![self.repo_list(pc), self.list_handle(), page]
+        row![self.repo_list(pc), self.list_handle(pc), page]
             .height(Fill)
             .boxed()
     }
@@ -2445,7 +2445,7 @@ impl App {
                 ));
             }
         }
-        let avail = self.window_size.width - self.left_w(pc);
+        let avail = pc.win.size.width - self.left_w(pc);
         let width = (avail - 64.0).clamp(320.0, 896.0);
         container(scrollable(
             container(c.width(width)).center_x(Fill).padding([32, 0]),

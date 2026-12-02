@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use iced::{Point, Size, keyboard, window};
 use meninx_term::TermConfig;
 use meninx_web::WebRuntime;
 
@@ -36,6 +37,12 @@ pub struct Pc {
     pub font_pickers: [iced::widget::combo_box::State<String>; 3],
     /// The UI font in effect (read at start; a change applies after a restart).
     pub boot_ui_font: String,
+    /// The app window: one, whichever server it shows.
+    pub win: AppWindow,
+    /// The detail area's own window (`detail_window.rs`): it shows the shown server's items.
+    pub detail_win: DetailWindow,
+    /// Edges of the layout being dragged (their sizes are in `prefs`).
+    pub drag: Drags,
 }
 
 impl Pc {
@@ -67,6 +74,9 @@ impl Pc {
             term_config: TermConfig::default(),
             font_pickers,
             boot_ui_font,
+            win: AppWindow::default(),
+            detail_win: DetailWindow::default(),
+            drag: Drags::default(),
         };
         pc.apply_terminal_font();
         pc
@@ -101,4 +111,77 @@ impl Pc {
     pub fn askpass(&self) -> Option<crate::askpass_ui::AskBrief> {
         self.ask.brief()
     }
+}
+
+/// The app window.
+#[derive(Debug)]
+pub struct AppWindow {
+    pub id: Option<window::Id>,
+    pub size: Size,
+    /// Maximised: its title bar shows the restore glyph, no resize grips.
+    pub maximized: bool,
+    /// Minimised; while it is, the pinned detail window's maximised flag is in
+    /// [`DetailWindow::remaximize`].
+    pub minimized: bool,
+    /// It has the keyboard focus (agent notices also flash the taskbar without).
+    pub focused: bool,
+    /// The keyboard's modifiers (Alt+클릭 = 공용).
+    pub modifiers: keyboard::Modifiers,
+}
+
+impl Default for AppWindow {
+    fn default() -> Self {
+        Self {
+            id: None,
+            size: Size::new(1400.0, 860.0),
+            maximized: false,
+            minimized: false,
+            focused: true,
+            modifiers: keyboard::Modifiers::default(),
+        }
+    }
+}
+
+/// The detail area's own window while it is open (`detail_window.rs`).
+#[derive(Debug)]
+pub struct DetailWindow {
+    pub id: Option<window::Id>,
+    pub size: Size,
+    /// Its owner as last set by the pin: (app window, owner) handles.
+    pub owner: Option<(Option<isize>, Option<isize>)>,
+    /// It was created (its `window::open` finished).
+    pub ready: bool,
+    /// Its position (logical px) once known.
+    pub pos: Option<Point>,
+    /// Maximised (its title bar shows the restore glyph, no resize grips).
+    pub maximized: bool,
+    /// The app window was minimised while this one was maximised: maximise it again.
+    pub remaximize: bool,
+}
+
+impl Default for DetailWindow {
+    fn default() -> Self {
+        Self {
+            id: None,
+            size: Size::new(960.0, 640.0),
+            owner: None,
+            ready: false,
+            pos: None,
+            maximized: false,
+            remaximize: false,
+        }
+    }
+}
+
+/// Layout edges being dragged.
+#[derive(Debug, Default)]
+pub struct Drags {
+    /// The divider between the terminal and the detail area.
+    pub split: bool,
+    /// The side panel's left edge.
+    pub side: bool,
+    /// The session / profile list's right edge.
+    pub list: bool,
+    /// The 스크립트 section's top edge: (pointer y at the first move, height then).
+    pub scripts: Option<(Option<f32>, f32)>,
 }

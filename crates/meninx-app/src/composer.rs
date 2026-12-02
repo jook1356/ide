@@ -696,7 +696,7 @@ impl App {
     /// window takes the foreground (winit's `focus_window`) so typing goes on right after the
     /// chip. Not for in-app scripts, which send `FileDropped` (the call fakes an Alt press).
     pub(crate) fn on_os_file_dropped(&mut self, pc: &mut Pc, path: std::path::PathBuf) -> Task<Message> {
-        let front = match (self.selected.is_some(), self.window) {
+        let front = match (self.selected.is_some(), pc.win.id) {
             (true, Some(id)) => iced::window::gain_focus(id),
             _ => Task::none(),
         };

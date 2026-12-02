@@ -3158,8 +3158,8 @@ pub fn tick(pc: &mut Pc, app: &mut App) -> Task<Message> {
 /// right of the centred modal card) of a screenshot.
 fn detail_luma(pc: &Pc, app: &App, shot: &window::Screenshot) -> f32 {
     let (w, h) = (shot.size.width as usize, shot.size.height as usize);
-    let scale = shot.size.width as f32 / app.window_size.width.max(1.0);
-    let lw = app.window_size.width;
+    let scale = shot.size.width as f32 / pc.win.size.width.max(1.0);
+    let lw = pc.win.size.width;
     let pane_l = app.left_w(pc) + pc.prefs.split_ratio * app.split_avail(pc) + crate::app::DIVIDER_W;
     let pane_r = lw - app.side_w(pc) - crate::app::DIVIDER_W - 8.0;
     let left = pane_l.max(lw / 2.0 + 270.0);
@@ -3489,7 +3489,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut App) -> Task<Message> {
                 log(&format!("split ratio now {:.3}", pc.prefs.split_ratio));
             }
             Step::Shot(name) => {
-                if let Some(w) = app.window {
+                if let Some(w) = pc.win.id {
                     sc.waiting_shot = true;
                     let name = name.to_string();
                     tasks.push(window::screenshot(w).map(move |s| Message::Shot(name.clone(), s)));

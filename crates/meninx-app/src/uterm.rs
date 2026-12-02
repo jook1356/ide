@@ -223,7 +223,7 @@ impl App {
                 let Some(c) = self.online() else {
                     return Task::none();
                 };
-                let global = self.new_global || self.modifiers.alt();
+                let global = self.new_global || pc.win.modifiers.alt();
                 let shell = shell.or_else(|| self.ui.default_shell.clone());
                 let mut o = meninx_client::UTermOpen {
                     shell,

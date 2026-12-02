@@ -438,9 +438,9 @@ impl App {
             .style(style::modal_card);
         // Kept inside the window.
         let win = if detail_window {
-            self.detail_window_size
+            pc.detail_win.size
         } else {
-            self.window_size
+            pc.win.size
         };
         // Flipped to the left / upwards near an edge.
         let iced::Point { x, y } = meninx_views::menu_origin(m.at, iced::Size::new(MENU_W, h), win);

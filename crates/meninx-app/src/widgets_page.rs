@@ -64,7 +64,7 @@ impl App {
         if !pc.prefs.sessions_open {
             return page;
         }
-        row![self.widget_list(pc), self.list_handle(), page]
+        row![self.widget_list(pc), self.list_handle(pc), page]
             .height(Fill)
             .boxed()
     }
@@ -355,7 +355,7 @@ fn open_dot<'a>(open: bool) -> El<'a> {
 impl App {
     /// A page's content column, centred and scrollable like the repos page.
     pub(crate) fn page_frame<'a>(&self, pc: &Pc, c: Column<El<'a>>) -> El<'a> {
-        let avail = self.window_size.width - self.left_w(pc);
+        let avail = pc.win.size.width - self.left_w(pc);
         let width = (avail - 64.0).clamp(320.0, 896.0);
         container(scrollable(container(c.width(width)).center_x(Fill).padding([32, 0])))
             .width(Fill)

@@ -246,9 +246,9 @@ fn steps() -> Vec<Step> {
 
 /// Mean (r, g, b) of the web area of a detail-window screenshot (below the window's bar and
 /// the detail header).
-fn web_rgb(app: &App, shot: &window::Screenshot) -> (f32, f32, f32) {
+fn web_rgb(pc: &Pc, shot: &window::Screenshot) -> (f32, f32, f32) {
     let (w, h) = (shot.size.width as usize, shot.size.height as usize);
-    let scale = shot.size.width as f32 / app.detail_window_size.width.max(1.0);
+    let scale = shot.size.width as f32 / pc.detail_win.size.width.max(1.0);
     let top = ((36.0 + 1.0 + 40.0 + 1.0 + 20.0) * scale) as usize;
     let bottom = h.saturating_sub((20.0 * scale) as usize);
     let (mut r, mut g, mut b, mut n) = (0f64, 0f64, 0f64, 0f64);
@@ -298,8 +298,8 @@ pub(super) fn run(pc: &mut Pc,
             true
         }
         PStep::WaitWindow(open, ms) => {
-            let now = app.detail_window.is_some() && app.detail_window_ready;
-            let gone = app.detail_window.is_none();
+            let now = pc.detail_win.id.is_some() && pc.detail_win.ready;
+            let gone = pc.detail_win.id.is_none();
             let ok = if open { now } else { gone };
             wait!(
                 ok,
@@ -307,7 +307,7 @@ pub(super) fn run(pc: &mut Pc,
                 format!(
                     "detail window {} ({:?})",
                     if open { "open" } else { "closed" },
-                    app.detail_window
+                    pc.detail_win.id
                 )
             )
         }
@@ -343,7 +343,7 @@ pub(super) fn run(pc: &mut Pc,
             )
         }
         PStep::Shot(name) => {
-            match app.detail_window {
+            match pc.detail_win.id {
                 Some(id) => {
                     sc.waiting_shot = true;
                     task = window::screenshot(id).map(move |s| Message::Shot(name.into(), s));
@@ -355,7 +355,7 @@ pub(super) fn run(pc: &mut Pc,
         PStep::ExpectWebDrawn => {
             match sc.last_shot.as_ref() {
                 Some((name, shot)) => {
-                    let (r, g, b) = web_rgb(app, shot);
+                    let (r, g, b) = web_rgb(pc, shot);
                     // The page is a blue-violet gradient; the empty pane is near-black grey.
                     sc.check(
                         b > 110.0 && b > g + 20.0 && b > r,
@@ -367,7 +367,7 @@ pub(super) fn run(pc: &mut Pc,
             true
         }
         PStep::ExpectTitle(needle) => {
-            let title = app.detail_window.map(|id| app.title(id)).unwrap_or_default();
+            let title = pc.detail_win.id.map(|id| app.title(pc, id)).unwrap_or_default();
             sc.check(
                 title.contains(needle),
                 &format!("detail window title {title:?} contains {needle:?}"),
@@ -375,13 +375,13 @@ pub(super) fn run(pc: &mut Pc,
             true
         }
         PStep::CloseButton => {
-            if let Some(id) = app.detail_window {
+            if let Some(id) = pc.detail_win.id {
                 task = app.update(pc, Message::WindowCloseRequest(id));
             }
             true
         }
         PStep::WaitOwner(pinned, ms) => {
-            let ok = match app.detail_owner {
+            let ok = match pc.detail_win.owner {
                 Some((Some(main), owner)) => {
                     if pinned {
                         owner == Some(main)
@@ -396,12 +396,12 @@ pub(super) fn run(pc: &mut Pc,
                 ms,
                 format!(
                     "detail window owner {:?} (pinned {pinned})",
-                    app.detail_owner
+                    pc.detail_win.owner
                 )
             )
         }
         PStep::Place(x, y, w, h) => {
-            if let Some(id) = app.detail_window {
+            if let Some(id) = pc.detail_win.id {
                 log(&format!("place the detail window at {x},{y} size {w}x{h}"));
                 // Then ask where it is (Windows sends the app no `Moved` messages).
                 task = Task::batch([
@@ -415,10 +415,10 @@ pub(super) fn run(pc: &mut Pc,
             true
         }
         PStep::WaitPlace(x, y, w, h, ms) => {
-            let s = app.detail_window_size;
-            let pos = app.detail_window_pos;
+            let s = pc.detail_win.size;
+            let pos = pc.detail_win.pos;
             let near = |a: f32, b: f32| (a - b).abs() <= 2.0;
-            let ok = app.detail_window_ready
+            let ok = pc.detail_win.ready
                 && pos.is_some_and(|p| near(p.x, x) && near(p.y, y))
                 && near(s.width, w)
                 && near(s.height, h);

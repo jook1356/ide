@@ -144,12 +144,7 @@ impl Shell {
     }
 
     fn new_slot(&mut self, entry: Option<ServerEntry>, server: (String, String), target: crate::app::Target, connect: bool) -> Slot {
-        let mut app = App::start(&self.pc, server, target, connect);
-        // Local's has the window when another server is shown too (`reconcile`).
-        if let Some(first) = self.slots.first() {
-            take_window(&first.app, &mut app);
-            app.focused = false;
-        }
+        let app = App::start(&self.pc, server, target, connect);
         self.next_serial += 1;
         Slot {
             serial: self.next_serial,
@@ -172,9 +167,7 @@ impl Shell {
     pub fn update(&mut self, m: ShellMsg) -> Task<ShellMsg> {
         match m {
             ShellMsg::WindowOpened(id) => {
-                for s in &mut self.slots {
-                    s.app.window = Some(id);
-                }
+                self.pc.win.id = Some(id);
                 self.deliver(self.cur, Message::WindowOpened(Some(id)))
             }
             ShellMsg::Ask(m) => self.on_ask(m),
@@ -205,15 +198,6 @@ impl Shell {
                 };
                 match &msg {
                     Message::Askpass(m) => return self.on_ask(m.clone()),
-                    // The window's focus is every server's (only the shown `App` hears it): a
-                    // background server's agent notice flashes the taskbar only while unfocused.
-                    Message::WindowFocus(w, on) => {
-                        for (i, s) in self.slots.iter_mut().enumerate() {
-                            if i != k && s.app.window == Some(*w) {
-                                s.app.focused = *on;
-                            }
-                        }
-                    }
                     Message::PickServer(id) if !self.single => {
                         let close = self.deliver(k, Message::ServerMenu(false));
                         let Some(j) = self.index_of(id) else { return close };
@@ -251,7 +235,7 @@ impl Shell {
                         return Task::batch([here, self.deliver(self.cur, msg)]);
                     }
                     Message::WindowCloseRequest(w)
-                        if k == self.cur && k != 0 && self.slots[k].app.window == Some(*w) =>
+                        if k == self.cur && k != 0 && self.pc.win.id == Some(*w) =>
                     {
                         // Local's running sessions: its question (or stop) needs it shown.
                         let local = &self.slots[0].app;
@@ -362,27 +346,15 @@ impl Shell {
         }
     }
 
-    /// Show `App` `k`: the old one hides its views and hands over the app window and the detail
-    /// window (kept open: it now shows the new one's items), the new one is connected if it was
-    /// not.
+    /// Show `App` `k`: the old one hides its views; the windows stay (they are the PC's) and now
+    /// show the new one, which is connected if it was not.
     fn switch_to(&mut self, k: usize) -> Task<ShellMsg> {
         if k == self.cur || k >= self.slots.len() {
             return Task::none();
         }
-        let old = self.cur;
-        let focused = self.slots[old].app.focused;
-        let (so, sk) = (self.slots[old].serial, self.slots[k].serial);
-        let (from, to) = if old < k {
-            let (a, b) = self.slots.split_at_mut(k);
-            (&mut a[old].app, &mut b[0].app)
-        } else {
-            let (a, b) = self.slots.split_at_mut(old);
-            (&mut b[0].app, &mut a[k].app)
-        };
-        from.hand_detail_window(to);
-        let hidden = from.suspend(&mut self.pc).map(move |m| ShellMsg::App(so, m));
-        take_window(from, to);
-        to.focused = focused;
+        self.slots[self.cur].app.suspend(&mut self.pc);
+        let sk = self.slots[k].serial;
+        let to = &mut self.slots[k].app;
         crate::script::log(&format!("show server {}", to.server_id));
         if to.link.is_none() && to.target.transport.is_ok() {
             to.connect();
@@ -397,7 +369,7 @@ impl Shell {
         // Its questions are on screen now: its toast goes.
         self.asking_toasts();
         self.refresh_briefs();
-        Task::batch([hidden, shown])
+        shown
     }
 
     /// Follow the server list: start `App`s for new entries, rebuild changed ones, drop
@@ -413,10 +385,6 @@ impl Shell {
         let cur_id = self.slots[self.cur].app.server_id.clone();
         if cur_id != LOCAL_SERVER && !want.iter().any(|e| e.id == cur_id) {
             tasks.push(self.switch_to(0));
-        }
-        if self.cur != 0 {
-            let (a, b) = self.slots.split_at_mut(self.cur);
-            take_window(&b[0].app, &mut a[0].app);
         }
         let cur_id = self.slots[self.cur].app.server_id.clone();
         let mut old: Vec<Slot> = self.slots.drain(1..).collect();
@@ -435,19 +403,13 @@ impl Shell {
                 found => {
                     // New, or another host / command: a new `App` (the old one is dropped,
                     // which disconnects it).
-                    let mut was = found.map(|p| old.remove(p));
+                    let was = found.map(|p| old.remove(p));
                     let shown = e.id == cur_id;
                     let connect = e.auto_connect || shown;
                     let target = build_target(&e.pref, None);
-                    let mut s = self.new_slot(Some(e.clone()), (e.id.clone(), e.name.clone()), target, connect);
-                    if shown && let Some(w) = &mut was {
-                        w.app.hand_detail_window(&mut s.app);
-                        let serial = w.serial;
-                        tasks.push(w.app.suspend(&mut self.pc).map(move |m| ShellMsg::App(serial, m)));
-                    }
-                    if let Some(w) = &was {
-                        take_window(&w.app, &mut s.app);
-                        s.app.focused = w.app.focused;
+                    let s = self.new_slot(Some(e.clone()), (e.id.clone(), e.name.clone()), target, connect);
+                    if shown && let Some(mut w) = was {
+                        w.app.suspend(&mut self.pc);
                     }
                     let serial = s.serial;
                     self.slots.push(s);
@@ -471,7 +433,7 @@ impl Shell {
         let serial = s.serial;
         let view = s.app.view_window(&self.pc, window).map(move |m| ShellMsg::App(serial, m));
         // ssh's question over the app window (not the detail window).
-        if s.app.window == Some(window)
+        if self.pc.win.id == Some(window)
             && let Some(ask) = self.pc.ask.view(|who| self.server_of(who))
         {
             return iced::widget::stack![view, ask.map(ShellMsg::Ask)].boxed();
@@ -480,7 +442,7 @@ impl Shell {
     }
 
     pub fn title(&self, window: window::Id) -> String {
-        self.slots[self.cur].app.title(window)
+        self.slots[self.cur].app.title(&self.pc, window)
     }
 
     pub fn theme(&self, window: window::Id) -> iced::Theme {
@@ -512,13 +474,4 @@ impl Shell {
 /// The key of server `id`'s "asks the user" toast.
 fn asking_key(id: &str) -> NoticeKey {
     NoticeKey::Other(format!("server-asking:{id}"))
-}
-
-/// The window as `from` has it (id, size, maximised / minimised, modifiers).
-fn take_window(from: &App, to: &mut App) {
-    to.window = from.window;
-    to.window_size = from.window_size;
-    to.window_maximized = from.window_maximized;
-    to.window_minimized = from.window_minimized;
-    to.modifiers = from.modifiers;
 }

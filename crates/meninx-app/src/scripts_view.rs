@@ -235,7 +235,7 @@ impl App {
             return Task::none();
         }
         if let ScriptsMsg::ResizePressed = m {
-            self.scripts_drag = Some((None, pc.prefs.scripts_height));
+            pc.drag.scripts = Some((None, pc.prefs.scripts_height));
             return Task::none();
         }
         if let ScriptsMsg::ToggleFavorite { file, name } = m {
@@ -351,11 +351,11 @@ impl App {
 
     /// The section's height while its top edge is dragged (`y`: the pointer).
     pub(crate) fn scripts_drag_to(&mut self, pc: &mut Pc, y: f32) {
-        let Some((start, h)) = self.scripts_drag else {
+        let Some((start, h)) = pc.drag.scripts else {
             return;
         };
         match start {
-            None => self.scripts_drag = Some((Some(y), h)),
+            None => pc.drag.scripts = Some((Some(y), h)),
             Some(y0) => pc.prefs.scripts_height = (h + y0 - y).round().clamp(MIN_H, MAX_H),
         }
     }
@@ -478,7 +478,7 @@ impl App {
                 ));
         }
 
-        let edge = self.scripts_edge(sid, collapsed);
+        let edge = self.scripts_edge(pc, sid, collapsed);
         if collapsed {
             return column![edge, head.boxed()].boxed();
         }
@@ -709,12 +709,12 @@ impl App {
     }
 
     /// The section's top border; while open it drags the height (Desk's `scripts-resizer`).
-    fn scripts_edge(&self, sid: &str, collapsed: bool) -> El<'_> {
+    fn scripts_edge<'p>(&'p self, pc: &'p Pc, sid: &str, collapsed: bool) -> El<'p> {
         let line = |c| container(space()).height(1).width(Fill).style(style::bg(c));
         if collapsed {
             return line(style::BORDER).boxed();
         }
-        let color = if self.scripts_drag.is_some() { style::ACCENT } else { style::BORDER };
+        let color = if pc.drag.scripts.is_some() { style::ACCENT } else { style::BORDER };
         mouse_area(container(line(color)).center_y(5).width(Fill))
             .on_press(sm(sid, ScriptsMsg::ResizePressed))
             .interaction(mouse::Interaction::ResizingVertically)

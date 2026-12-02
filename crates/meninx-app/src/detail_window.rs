@@ -108,18 +108,20 @@ impl App {
     /// Open or close the detail window so it matches the state: open while detached and shown
     /// (once there is a session to show; it then stays open without one), closed otherwise.
     pub(crate) fn sync_detail_window(&mut self, pc: &mut Pc) -> Task<Message> {
-        // Only the shown server has it (`shell.rs`).
-        let want = self.shown
-            && pc.prefs.detail_detached
+        // The window is the PC's: only the shown server opens or closes it (`shell.rs`).
+        if !self.shown {
+            return Task::none();
+        }
+        let want = pc.prefs.detail_detached
             && !pc.prefs.detail_collapsed
-            && self.window.is_some()
-            && (self.detail_window.is_some() || self.selected.is_some());
-        match (want, self.detail_window) {
+            && pc.win.id.is_some()
+            && (pc.detail_win.id.is_some() || self.selected.is_some());
+        match (want, pc.detail_win.id) {
             (true, None) => self.open_detail_window(pc),
             (false, Some(id)) => {
                 crate::script::log("detail window: close");
-                self.detail_window = None;
-                self.detail_window_ready = false;
+                pc.detail_win.id = None;
+                pc.detail_win.ready = false;
                 save_placement(id).chain(window::close(id))
             }
             _ => Task::none(),
@@ -151,10 +153,10 @@ impl App {
             ..window::Settings::default()
         }));
         crate::script::log(&format!("detail window: open {size:?} at {position:?}"));
-        self.detail_window = Some(id);
-        self.detail_window_maximized = false;
-        self.detail_window_size = size;
-        self.detail_window_pos = None;
+        pc.detail_win.id = Some(id);
+        pc.detail_win.maximized = false;
+        pc.detail_win.size = size;
+        pc.detail_win.pos = None;
         open.map(|id| Message::DetailWindow(WinMsg::Opened(id)))
     }
 
@@ -167,7 +169,7 @@ impl App {
                 self.open_items = false;
                 self.save_ui();
                 self.sync_web(pc);
-                let focus = match self.detail_window {
+                let focus = match pc.detail_win.id {
                     Some(id) => window::gain_focus(id),
                     None => Task::none(),
                 };
@@ -189,11 +191,11 @@ impl App {
                 self.apply_pin(pc)
             }
             WinMsg::Opened(id) => {
-                if Some(id) != self.detail_window {
+                if Some(id) != pc.detail_win.id {
                     return Task::none();
                 }
                 crate::script::log("detail window: opened");
-                self.detail_window_ready = true;
+                pc.detail_win.ready = true;
                 let size = Task::batch([
                     window::size(id).map(move |s| Message::WindowResized(id, s)),
                     window::position(id).map(move |p| Message::DetailWindow(WinMsg::Placed(id, p))),
@@ -215,7 +217,7 @@ impl App {
                 iced::exit()
             }
             WinMsg::Placed(id, p) => {
-                if Some(id) == self.detail_window
+                if Some(id) == pc.detail_win.id
                     && let Some(p) = p
                 {
                     self.on_detail_window_moved(pc, p);
@@ -226,7 +228,7 @@ impl App {
                 crate::script::log(&format!(
                     "detail window owner: {owner:?} (app window {app:?})"
                 ));
-                self.detail_owner = Some((app, owner));
+                pc.detail_win.owner = Some((app, owner));
                 Task::none()
             }
         }
@@ -278,8 +280,8 @@ impl App {
     }
 
     /// Quit the app, remembering the detail window's place first (Windows).
-    pub(crate) fn exit_after_saving_detail(&self) -> Task<Message> {
-        match self.detail_window {
+    pub(crate) fn exit_after_saving_detail(&self, pc: &Pc) -> Task<Message> {
+        match pc.detail_win.id {
             Some(id) if cfg!(windows) => read_placement(id, WinMsg::SavedThenExit),
             _ => iced::exit(),
         }
@@ -288,7 +290,7 @@ impl App {
     /// The detail window was resized: remember its size, then ask whether it is maximised
     /// (the title bar's maximise / restore glyph and the resize grips follow it).
     pub(crate) fn on_detail_window_resized(&mut self, pc: &mut Pc, id: window::Id, size: Size) -> Task<Message> {
-        self.detail_window_size = size;
+        pc.detail_win.size = size;
         self.remember_detail_geometry(pc);
         frame::query_maximized(id)
     }
@@ -296,7 +298,7 @@ impl App {
     /// Make the detail window owned by the app window (pinned) or a top-level window again:
     /// an owned window on Windows, a child window on macOS (`meninx_web::set_window_owner`).
     fn apply_pin(&self, pc: &Pc) -> Task<Message> {
-        let (Some(main), Some(detail)) = (self.window, self.detail_window) else {
+        let (Some(main), Some(detail)) = (pc.win.id, pc.detail_win.id) else {
             return Task::none();
         };
         let pinned = pc.prefs.detail_pinned;
@@ -334,11 +336,11 @@ impl App {
     /// A window is gone. The detail window closing by itself (not through the app) counts as
     /// hiding it.
     pub(crate) fn on_window_closed(&mut self, pc: &mut Pc, id: window::Id) -> Task<Message> {
-        if Some(id) != self.detail_window {
+        if Some(id) != pc.detail_win.id {
             return Task::none();
         }
-        self.detail_window = None;
-        self.detail_window_ready = false;
+        pc.detail_win.id = None;
+        pc.detail_win.ready = false;
         self.on_detail_window_close(pc)
     }
 
@@ -346,14 +348,14 @@ impl App {
     /// position and size are known; not while maximised or minimised. Windows reads the
     /// placement from the OS instead (`remember_placement`).
     fn remember_detail_geometry(&mut self, pc: &mut Pc) {
-        if cfg!(windows) || self.detail_window_maximized {
+        if cfg!(windows) || pc.detail_win.maximized {
             return;
         }
-        if let Some(p) = self.detail_window_pos
+        if let Some(p) = pc.detail_win.pos
             && p.x > -10_000.0
             && p.y > -10_000.0
         {
-            let s = self.detail_window_size;
+            let s = pc.detail_win.size;
             pc.prefs.detail_window = Some(WindowGeom {
                 x: p.x,
                 y: p.y,
@@ -366,34 +368,13 @@ impl App {
     }
 
     pub(crate) fn on_detail_window_moved(&mut self, pc: &mut Pc, p: Point) {
-        self.detail_window_pos = Some(p);
+        pc.detail_win.pos = Some(p);
         self.remember_detail_geometry(pc);
-    }
-
-    /// Another server is shown (`shell.rs`): hand the open detail window to its `App`, which
-    /// draws its own items in it, instead of closing it here and opening a new one there (the
-    /// detail flags are PC-wide, so the other `App` wants it too). Only a created window moves:
-    /// one still opening is left to [`App::suspend`], which closes it, and the shown `App`
-    /// opens its own.
-    pub(crate) fn hand_detail_window(&mut self, to: &mut App) {
-        if !self.detail_window_ready || to.detail_window.is_some() {
-            return;
-        }
-        let Some(id) = self.detail_window.take() else { return };
-        crate::script::log("detail window: handed to the shown server");
-        to.detail_window = Some(id);
-        to.detail_window_ready = true;
-        to.detail_window_size = self.detail_window_size;
-        to.detail_window_pos = self.detail_window_pos.take();
-        to.detail_window_maximized = std::mem::take(&mut self.detail_window_maximized);
-        to.detail_owner = self.detail_owner.take();
-        to.remaximize_detail = std::mem::take(&mut self.remaximize_detail);
-        self.detail_window_ready = false;
     }
 
     /// The view of a window: the app window or the detail window.
     pub fn view_window<'a>(&'a self, pc: &'a Pc, window: window::Id) -> El<'a> {
-        if Some(window) == self.detail_window {
+        if Some(window) == pc.detail_win.id {
             self.detail_window_view(pc)
         } else if self.devtools_window_tab(window).is_some() {
             self.devtools_window_view(window)
@@ -440,10 +421,10 @@ impl App {
         .padding([4, 8])
         .style(style::icon)
         .on_press(Message::DetailWindow(WinMsg::Merge));
-        let Some(id) = self.detail_window else {
+        let Some(id) = pc.detail_win.id else {
             return text("").boxed();
         };
-        let maximized = self.detail_window_maximized;
+        let maximized = pc.detail_win.maximized;
         let actions = row![
             tip(pin.boxed(), pin_tip),
             tip(merge.boxed(), tr::detail_window_merge_tip()),

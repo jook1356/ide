@@ -160,22 +160,14 @@ impl App {
             .any(|b| b.view.as_ref().is_some_and(|v| v.id() == view))
     }
 
-    /// Another server is shown: close menus, hide the web views, close the detail window
-    /// (it stays detached in the UI state and reopens when this server is shown again).
-    pub fn suspend(&mut self, pc: &mut Pc) -> Task<Message> {
+    /// Another server is shown: close this server's menus and hide its web views. The windows
+    /// are the PC's (`Pc::win`, `Pc::detail_win`): they stay and show the other server.
+    pub fn suspend(&mut self, pc: &mut Pc) {
         self.shown = false;
         pc.server_menu = false;
         self.session_menu = None;
         self.item_menu = None;
-        self.focused = false;
         self.sync_browsers(pc, None);
-        match self.detail_window.take() {
-            Some(id) => {
-                self.detail_window_ready = false;
-                crate::detail_window::save_placement(id).chain(iced::window::close(id))
-            }
-            None => Task::none(),
-        }
     }
 
     /// This server is shown again (after [`App::suspend`]): its web view, detail area and
@@ -391,7 +383,7 @@ impl App {
             .map(|b| tab_w(b, b.id == self.server_id).ceil() + TAB_GAP)
             .sum();
         let w = tabs + TABS_MENU_W;
-        let room = self.window_size.width - lead_x() - crate::frame::WINDOW_BUTTONS_W - TABS_DRAG_ROOM;
+        let room = pc.win.size.width - lead_x() - crate::frame::WINDOW_BUTTONS_W - TABS_DRAG_ROOM;
         (w <= room).then_some(w)
     }
 
@@ -634,7 +626,7 @@ impl App {
         let x = match self.tabs_w(pc) {
             Some(w) => {
                 let (left, right) = (lead + w - TABS_MENU_W, lead + w);
-                if left + MENU_W <= self.window_size.width - EDGE_GAP {
+                if left + MENU_W <= pc.win.size.width - EDGE_GAP {
                     left
                 } else {
                     (right - MENU_W).max(EDGE_GAP)

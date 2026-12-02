@@ -443,7 +443,7 @@ impl App {
         match m {
             BrowserMsg::Open { global, url } => {
                 // Alt+click / Alt+Enter opens as 공용 whatever the switch says (Desk).
-                let global = global || self.modifiers.alt();
+                let global = global || pc.win.modifiers.alt();
                 let Some(url) = address_to_url(&url) else {
                     return Task::none();
                 };

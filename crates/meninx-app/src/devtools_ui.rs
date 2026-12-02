@@ -133,7 +133,7 @@ impl App {
 
     /// The pointer moved while the split of `id` is dragged (window `win`'s coordinates).
     pub(crate) fn devtools_drag_to(&mut self, pc: &mut Pc, win: window::Id, p: iced::Point) {
-        let pane_window = if pc.prefs.detail_detached { self.detail_window } else { self.window };
+        let pane_window = if pc.prefs.detail_detached { pc.detail_win.id } else { pc.win.id };
         let Some(id) = self.devtools_drag else { return };
         if pane_window != Some(win) {
             return;

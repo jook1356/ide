@@ -1044,12 +1044,12 @@ impl App {
         };
         // Where the row was right-clicked; scripted menus open beside the side panel.
         let at = self.side_menu_at.unwrap_or(Point::new(
-            self.window_size.width - self.side_w(pc),
+            pc.win.size.width - self.side_w(pc),
             120.0,
         ));
         let h = rows * 30.0 + 12.0;
         // Kept inside the window: flipped to the left / upwards near an edge.
-        let Point { x, y } = meninx_views::menu_origin(at, iced::Size::new(width, h), self.window_size);
+        let Point { x, y } = meninx_views::menu_origin(at, iced::Size::new(width, h), pc.win.size);
         let backdrop = mouse_area(space().width(Fill).height(Fill))
             .on_press(act(sid, ActMsg::CloseMenus))
             .on_right_press(act(sid, ActMsg::CloseMenus));

@@ -222,7 +222,7 @@ impl App {
     pub fn side_area<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         match self.shown_live() {
             Some(live) if !pc.prefs.detail_collapsed => {
-                row![self.side_handle(), self.side_panel(pc, live)].boxed()
+                row![self.side_handle(pc), self.side_panel(pc, live)].boxed()
             }
             _ => space().width(0).boxed(),
         }
@@ -230,8 +230,8 @@ impl App {
 
     /// The side panel's left edge: a 1 px border that resizes the panel when dragged (Desk's
     /// `PanelResizer` beside the Changes panel).
-    fn side_handle(&self) -> El<'_> {
-        let color = if self.side_dragging {
+    fn side_handle<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+        let color = if pc.drag.side {
             style::ACCENT
         } else {
             style::BORDER

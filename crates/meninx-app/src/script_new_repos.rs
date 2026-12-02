@@ -233,7 +233,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: NStep, el: Du
             true
         }
         NStep::Resize(w, h) => {
-            if let Some(id) = app.window {
+            if let Some(id) = pc.win.id {
                 log(&format!("resize the main window to {w}x{h}"));
                 task = window::resize(id, iced::Size::new(w, h));
             }
@@ -255,7 +255,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: NStep, el: Du
             }
         }
         NStep::WaitHeight(h, ms) => {
-            let now = app.window_size.height;
+            let now = pc.win.size.height;
             if (now - h).abs() <= 2.0 {
                 sc.check(true, &format!("main window height {now}"));
                 true

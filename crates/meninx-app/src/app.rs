@@ -1186,31 +1186,6 @@ pub struct App {
     pub sessions: Vec<Live>,
     pub selected: Option<String>,
     pub ui: ServerUi,
-    pub window: Option<window::Id>,
-    pub window_size: Size,
-    /// The app window is maximised (its title bar shows the restore glyph, no resize grips).
-    pub window_maximized: bool,
-    /// The app window is minimised; while it is, whether the pinned detail window was maximised.
-    pub window_minimized: bool,
-    pub remaximize_detail: bool,
-    /// The detail area's own window while it is open (`detail_window.rs`).
-    pub detail_window: Option<window::Id>,
-    pub detail_window_size: Size,
-    /// The detail window's owner as last set by the pin: (app window, owner) handles.
-    pub detail_owner: Option<(Option<isize>, Option<isize>)>,
-    /// The detail window was created (its `window::open` finished).
-    pub detail_window_ready: bool,
-    /// The detail window's position (logical px) once known.
-    pub detail_window_pos: Option<Point>,
-    /// The detail window is maximised (its title bar shows the restore glyph, no resize grips).
-    pub detail_window_maximized: bool,
-    pub dragging: bool,
-    /// The side panel's left edge is dragged.
-    pub side_dragging: bool,
-    /// The session / profile list's right edge is dragged.
-    pub list_dragging: bool,
-    /// The 스크립트 section's top edge is dragged: (pointer y at the first move, height then).
-    pub scripts_drag: Option<(Option<f32>, f32)>,
     /// The split between this browser tab's page and its docked DevTools is dragged.
     pub devtools_drag: Option<u32>,
     /// The browser tab whose DevTools place menu (`▾`) is open.
@@ -1246,8 +1221,6 @@ pub struct App {
     pub deleting: std::collections::HashSet<String>,
     /// Numbers the deletion notices.
     pub delete_seq: u64,
-    /// The app window has the keyboard focus (agent notices also flash the taskbar without).
-    pub focused: bool,
     pub script: Option<Script>,
     /// Texts terminals put on the clipboard with OSC 52 (script mode records them instead of
     /// writing the OS clipboard, which is the user's).
@@ -1308,7 +1281,6 @@ pub struct App {
     pub new_dir_repo: Option<Option<String>>,
     pub new_dir_global: Option<String>,
     pub ports: Vec<meninx_client::PortInfo>,
-    pub modifiers: keyboard::Modifiers,
     pub next_browser: u32,
     /// Where the side panel's open menu was asked for.
     pub side_menu_at: Option<Point>,
@@ -1369,21 +1341,6 @@ impl App {
             sessions: Vec::new(),
             selected: None,
             ui,
-            window: None,
-            window_size: Size::new(1400.0, 860.0),
-            window_maximized: false,
-            window_minimized: false,
-            remaximize_detail: false,
-            detail_window: None,
-            detail_window_size: Size::new(960.0, 640.0),
-            detail_owner: None,
-            detail_window_ready: false,
-            detail_window_pos: None,
-            detail_window_maximized: false,
-            dragging: false,
-            side_dragging: false,
-            list_dragging: false,
-            scripts_drag: None,
             devtools_drag: None,
             devtools_menu: None,
             devtools_windows: Vec::new(),
@@ -1400,7 +1357,6 @@ impl App {
             notice_sigs: Default::default(),
             deleting: Default::default(),
             delete_seq: 0,
-            focused: true,
             script: None,
             osc52_copies: Vec::new(),
             term_sizes: Default::default(),
@@ -1431,7 +1387,6 @@ impl App {
             new_dir_repo: None,
             new_dir_global: None,
             ports: Vec::new(),
-            modifiers: keyboard::Modifiers::empty(),
             next_browser: 0,
             side_menu_at: None,
             explore_settings: false,
@@ -1507,8 +1462,8 @@ impl App {
         crate::style::theme()
     }
 
-    pub fn title(&self, window: window::Id) -> String {
-        if Some(window) == self.detail_window {
+    pub fn title(&self, pc: &Pc, window: window::Id) -> String {
+        if Some(window) == pc.detail_win.id {
             return self.detail_window_title();
         }
         if self.devtools_window_tab(window).is_some() {
@@ -1539,7 +1494,7 @@ impl App {
 
     /// The session / profile list's width: the dragged one, leaving the terminal its minimum.
     pub fn list_w(&self, pc: &Pc) -> f32 {
-        let max = (self.window_size.width - RAIL_W - DIVIDER_W - CENTRE_MIN).min(LIST_MAX);
+        let max = (pc.win.size.width - RAIL_W - DIVIDER_W - CENTRE_MIN).min(LIST_MAX);
         pc.prefs.list_width.clamp(LIST_MIN, max.max(LIST_MIN))
     }
 
@@ -1551,7 +1506,7 @@ impl App {
         } else {
             self.side_w(pc) + DIVIDER_W
         };
-        (self.window_size.width - self.left_w(pc) - DIVIDER_W - side).max(1.0)
+        (pc.win.size.width - self.left_w(pc) - DIVIDER_W - side).max(1.0)
     }
 
     /// The side panel's width: the dragged one, kept within what the window leaves it.
@@ -1561,7 +1516,7 @@ impl App {
         } else {
             0.0
         };
-        let max = self.window_size.width - self.left_w(pc) - DIVIDER_W - CENTRE_MIN - detail;
+        let max = pc.win.size.width - self.left_w(pc) - DIVIDER_W - CENTRE_MIN - detail;
         pc.prefs.side_width.clamp(SIDE_MIN, max.max(SIDE_MIN))
     }
 
@@ -2203,7 +2158,7 @@ impl App {
                 // The process ended by itself (not stopped from Meninx).
                 let flash = match (was, state) {
                     (Some(RunState::Running), SessionState::Exited(code)) => {
-                        self.exit_notice(&session, code)
+                        self.exit_notice(pc, &session, code)
                     }
                     _ => Task::none(),
                 };
@@ -3988,29 +3943,29 @@ impl App {
                 Task::none()
             }
             Message::DividerPressed => {
-                self.dragging = true;
+                pc.drag.split = true;
                 Task::none()
             }
             Message::SideResizePressed => {
-                self.side_dragging = true;
+                pc.drag.side = true;
                 Task::none()
             }
             Message::ListResizePressed => {
-                self.list_dragging = true;
+                pc.drag.list = true;
                 Task::none()
             }
             Message::DragMoved(p) => {
-                if self.dragging {
+                if pc.drag.split {
                     let avail = self.split_avail(pc);
                     pc.prefs.split_ratio =
                         ((p.x - self.left_w(pc)) / avail).clamp(SPLIT_RANGE.0, SPLIT_RANGE.1);
-                } else if self.side_dragging {
+                } else if pc.drag.side {
                     // The panel reaches the window's right edge; the pointer is on its handle.
-                    pc.prefs.side_width = self.window_size.width - p.x - DIVIDER_W / 2.0;
+                    pc.prefs.side_width = pc.win.size.width - p.x - DIVIDER_W / 2.0;
                     pc.prefs.side_width = self.side_w(pc);
-                } else if self.scripts_drag.is_some() {
+                } else if pc.drag.scripts.is_some() {
                     self.scripts_drag_to(pc, p.y);
-                } else if self.list_dragging {
+                } else if pc.drag.list {
                     // The list starts at the rail's right edge; the pointer is on its handle.
                     pc.prefs.list_width = p.x - RAIL_W - DIVIDER_W / 2.0;
                     pc.prefs.list_width = self.list_w(pc);
@@ -4022,7 +3977,7 @@ impl App {
                     self.devtools_drag_to(pc, id, p);
                     return Task::none();
                 }
-                if Some(id) == self.window {
+                if Some(id) == pc.win.id {
                     return self.update_inner(pc, Message::DragMoved(p));
                 }
                 Task::none()
@@ -4031,22 +3986,22 @@ impl App {
                 if self.devtools_drag.take().is_some() {
                     self.save_ui();
                 }
-                if self.dragging
-                    || self.side_dragging
-                    || self.list_dragging
-                    || self.scripts_drag.is_some()
+                if pc.drag.split
+                    || pc.drag.side
+                    || pc.drag.list
+                    || pc.drag.scripts.is_some()
                 {
-                    self.dragging = false;
-                    self.side_dragging = false;
-                    self.list_dragging = false;
-                    self.scripts_drag = None;
+                    pc.drag.split = false;
+                    pc.drag.side = false;
+                    pc.drag.list = false;
+                    pc.drag.scripts = None;
                     self.save_ui();
                 }
                 Task::none()
             }
 
             Message::WindowOpened(id) => {
-                self.window = id;
+                pc.win.id = id;
                 match id {
                     Some(id) => Task::batch([
                         window::size(id).map(move |s| Message::WindowResized(id, s)),
@@ -4056,10 +4011,10 @@ impl App {
                 }
             }
             Message::WindowResized(id, size) => {
-                if Some(id) == self.detail_window {
+                if Some(id) == pc.detail_win.id {
                     return self.on_detail_window_resized(pc, id, size);
-                } else if Some(id) == self.window {
-                    self.window_size = size;
+                } else if Some(id) == pc.win.id {
+                    pc.win.size = size;
                     return Task::batch([
                         crate::frame::query_maximized(id),
                         App::query_minimized(id),
@@ -4068,13 +4023,13 @@ impl App {
                 Task::none()
             }
             Message::WindowFocus(id, on) => {
-                if Some(id) == self.detail_window && !on {
+                if Some(id) == pc.detail_win.id && !on {
                     // A moved / resized detail window is read here on Windows (it sends the
                     // app no `Moved` messages).
                     return crate::detail_window::save_placement(id);
                 }
-                if Some(id) == self.window {
-                    self.focused = on;
+                if Some(id) == pc.win.id {
+                    pc.win.focused = on;
                     // Back in this window: the session shown here takes this client's size
                     // (the active client's, if another one resized it meanwhile).
                     if on
@@ -4094,7 +4049,7 @@ impl App {
                 Task::none()
             }
             Message::WindowMoved(id, p) => {
-                if Some(id) == self.detail_window {
+                if Some(id) == pc.detail_win.id {
                     self.on_detail_window_moved(pc, p);
                 }
                 Task::none()
@@ -4103,9 +4058,9 @@ impl App {
                 if let Some(tab) = self.devtools_window_tab(id) {
                     self.close_devtools(tab);
                     Task::none()
-                } else if Some(id) == self.detail_window {
+                } else if Some(id) == pc.detail_win.id {
                     self.on_detail_window_close(pc)
-                } else if Some(id) == self.window {
+                } else if Some(id) == pc.win.id {
                     self.on_close_requested(pc)
                 } else {
                     Task::none()
@@ -4168,7 +4123,7 @@ impl App {
                 Task::none()
             }
             Message::Modifiers(m) => {
-                self.modifiers = m;
+                pc.win.modifiers = m;
                 Task::none()
             }
             Message::PickTermFolder => {
@@ -4204,7 +4159,7 @@ impl App {
                 {
                     pc.prefs.on_close = CloseAction::Keep;
                 }
-                self.exit_app()
+                self.exit_app(pc)
             }
             Message::CloseStop => {
                 let remember = matches!(&self.modal, Some(Modal::Close(f)) if f.remember);
@@ -4213,7 +4168,7 @@ impl App {
                     self.save_ui();
                 }
                 let Some(c) = self.online() else {
-                    return self.exit_app();
+                    return self.exit_app(pc);
                 };
                 if let Some(Modal::Close(f)) = &mut self.modal {
                     f.busy = true;
@@ -4227,9 +4182,9 @@ impl App {
             Message::CloseStopped(r) => match r {
                 Ok(()) => {
                     crate::script::log("closing: server stopped");
-                    self.exit_app()
+                    self.exit_app(pc)
                 }
-                Err(e) if e.id == "disconnected" => self.exit_app(),
+                Err(e) if e.id == "disconnected" => self.exit_app(pc),
                 Err(e) => {
                     if let Some(Modal::Close(f)) = &mut self.modal {
                         f.busy = false;
@@ -4395,15 +4350,15 @@ impl App {
             }
             // Keep (or nothing running): the daemon keeps running and exits by itself when
             // idle (no clients, no sessions) for its `--idle-exit` time.
-            _ => self.exit_app(),
+            _ => self.exit_app(pc),
         }
     }
 
-    fn exit_app(&mut self) -> Task<Message> {
+    fn exit_app(&mut self, pc: &mut Pc) -> Task<Message> {
         self.save_ui();
         crate::script::finish(self);
         self.link = None;
-        self.exit_after_saving_detail()
+        self.exit_after_saving_detail(pc)
     }
 
     /// List `dir` in the repos page's folder picker (`None` = the start list).
@@ -4713,16 +4668,16 @@ impl App {
         }));
         // Not on Windows: there the placement is read from the OS (`detail_window.rs`), and a
         // message for each step of a drag rebuilt every window's view while it moved.
-        if self.detail_window.is_some() && !cfg!(windows) {
+        if pc.detail_win.id.is_some() && !cfg!(windows) {
             subs.push(event::listen_with(|e, _, id| match e {
                 Event::Window(window::Event::Moved(p)) => Some(Message::WindowMoved(id, p)),
                 _ => None,
             }));
         }
-        if self.dragging
-            || self.side_dragging
-            || self.list_dragging
-            || self.scripts_drag.is_some()
+        if pc.drag.split
+            || pc.drag.side
+            || pc.drag.list
+            || pc.drag.scripts.is_some()
             || self.devtools_drag.is_some()
         {
             // The dividers are in the app window: the detail window's pointer does not drive them
@@ -4887,18 +4842,16 @@ impl App {
         pc.save_if_changed();
         pc.prefs = crate::ui_state::PcPrefs::load(&pc.data_dir);
         // The detail window closes with the app (it stays detached in `ui.json`).
-        let detail_window = self
-            .detail_window
+        let detail_window = pc
+            .detail_win
+            .id
             .take()
             .map(|id| crate::detail_window::save_placement(id).chain(window::close(id)));
+        pc.detail_win = Default::default();
         self.link = None;
-        let window = self.window;
-        let size = self.window_size;
         let script = self.script.take();
         let shown = self.shown;
         *self = App::load(pc, (self.server_id.clone(), self.server_name.clone()), self.target.clone());
-        self.window = window;
-        self.window_size = size;
         self.shown = shown;
         self.script = script;
         self.conn = Conn::Disconnected(tr::conn_closed());

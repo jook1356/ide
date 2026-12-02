@@ -151,25 +151,25 @@ impl App {
             FrameMsg::Minimize => window::minimize(id, true),
             FrameMsg::ToggleMaximize => window::toggle_maximize(id),
             FrameMsg::Maximized(m) => {
-                if Some(id) == self.detail_window {
-                    self.detail_window_maximized = m;
-                } else if Some(id) == self.window {
-                    self.window_maximized = m;
+                if Some(id) == pc.detail_win.id {
+                    pc.detail_win.maximized = m;
+                } else if Some(id) == pc.win.id {
+                    pc.win.maximized = m;
                 }
                 Task::none()
             }
             FrameMsg::Minimized(m) => {
                 let now = m.unwrap_or(false);
-                if Some(id) != self.window || now == self.window_minimized {
+                if Some(id) != pc.win.id || now == pc.win.minimized {
                     return Task::none();
                 }
-                self.window_minimized = now;
+                pc.win.minimized = now;
                 if now {
                     // Remembered as the app goes away (the owned window's own state changes next).
-                    self.remaximize_detail = pc.prefs.detail_pinned && self.detail_window_maximized;
+                    pc.detail_win.remaximize = pc.prefs.detail_pinned && pc.detail_win.maximized;
                     return Task::none();
                 }
-                match (std::mem::take(&mut self.remaximize_detail), self.detail_window) {
+                match (std::mem::take(&mut pc.detail_win.remaximize), pc.detail_win.id) {
                     (true, Some(detail)) => {
                         Task::perform(tokio::time::sleep(REMAXIMIZE_AFTER), |()| ())
                             .then(move |()| window::maximize(detail, true))

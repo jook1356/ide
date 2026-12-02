@@ -1616,7 +1616,7 @@ impl App {
                 }
             }
             DetailMsg::Tree(tm) => {
-                let mods = self.modifiers;
+                let mods = pc.win.modifiers;
                 let d = self.detail_mut(sid).expect("session");
                 // Ctrl / Shift+click select several (the tree sees only key presses).
                 d.tree.set_modifiers(mods);

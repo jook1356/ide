@@ -30,7 +30,7 @@ impl App {
         if !pc.prefs.sessions_open {
             return page;
         }
-        row![self.profile_list(pc), self.list_handle(), page,]
+        row![self.profile_list(pc), self.list_handle(pc), page,]
         .height(Fill)
         .boxed()
     }
@@ -127,7 +127,7 @@ impl App {
     fn profile_view<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let f = &self.settings;
         let online = self.connected();
-        let avail = self.window_size.width - self.left_w(pc);
+        let avail = pc.win.size.width - self.left_w(pc);
         let width = (avail - 64.0).clamp(320.0, 896.0);
         let mut c = Column::<El<'_>>::new().spacing(16);
         match (self.profile_shown(), &f.cfg_edit) {
