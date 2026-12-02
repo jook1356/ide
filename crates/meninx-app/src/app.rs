@@ -4646,31 +4646,9 @@ impl ServerApp {
                 _ => None,
             }));
         }
-        // Window-wide shortcuts: Ctrl+P (quick open), Ctrl+Shift+F (find in files), F12. The
-        // physical key is used so they also work with the Korean input mode on.
-        subs.push(event::listen_with(|e, _, _| match e {
-            Event::Keyboard(keyboard::Event::KeyPressed {
-                key,
-                physical_key,
-                modifiers,
-                ..
-            }) if modifiers.command() && !modifiers.alt() => {
-                match (key.to_latin(physical_key), modifiers.shift()) {
-                    (Some('p'), false) => Some(Message::QuickOpen),
-                    (Some('f'), true) => Some(Message::FindInFiles),
-                    _ => None,
-                }
-            }
-            // A page lets F12 through (`meninx_web`'s widget): the shown browser tab's DevTools.
-            Event::Keyboard(keyboard::Event::KeyPressed {
-                key: keyboard::Key::Named(keyboard::key::Named::F12),
-                modifiers,
-                ..
-            }) if modifiers.is_empty() => Some(Message::DevTools(
-                crate::devtools_ui::DevToolsMsg::ToggleShown,
-            )),
-            _ => None,
-        }));
+        // Window-wide shortcuts (Ctrl+P, Ctrl+Shift+F, F12): one table, also forwarded from a
+        // windowed page with the keyboard focus (`shortcuts.rs`).
+        subs.push(crate::shortcuts::subscription());
         if self.devtools_menu.is_some() {
             subs.push(event::listen_with(|e, _, _| match e {
                 Event::Keyboard(keyboard::Event::KeyPressed {

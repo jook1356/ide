@@ -64,6 +64,7 @@ mod connections;
 mod session_menu;
 mod server_menu;
 mod shell;
+mod shortcuts;
 mod session_sort;
 mod side_popover;
 mod profiles_view;
@@ -134,9 +135,8 @@ fn main() -> anyhow::Result<()> {
     };
 
     // Windowed browsers (spike, `MENINX_BROWSER_WINDOWED=1`) get the keys from the OS: the
-    // window-wide shortcuts of `ServerApp::subscription` go to the app window from a page too.
-    let key = |vk: u16, ctrl: bool, shift: bool| meninx_web::AppShortcut { vk, ctrl, shift, alt: false };
-    meninx_web::set_app_shortcuts(vec![key(b'P'.into(), true, false), key(b'F'.into(), true, true), key(0x7B, false, false)]);
+    // window-wide shortcuts (`shortcuts.rs`, one table) go to the app window from a page too.
+    shortcuts::register();
     // Their holes for menus, pop-overs and tooltips include the floating cards' shadow.
     meninx_web::set_overlay_shadow(style::modal_card(&iced::Theme::Dark).shadow);
 
