@@ -245,6 +245,74 @@ pub fn post_key_to_windowed_page(view: &crate::WebView, vk: u16) -> bool {
     false
 }
 
+/// The browser window of a windowed view (0: none, not windowed or not created).
+#[cfg(windows)]
+fn windowed_hwnd(view: &crate::WebView) -> isize {
+    view.shared().windowed.as_ref().map_or(0, |w| w.hwnd.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// Windowed browsers (Windows): the keyboard focus is in the view's browser window (its page
+/// has the keys). `false` elsewhere. Sends nothing.
+pub fn windowed_page_has_focus(view: &crate::WebView) -> bool {
+    #[cfg(windows)]
+    return crate::windowed_win::focus_in(windowed_hwnd(view));
+    #[cfg(not(windows))]
+    {
+        let _ = view;
+        false
+    }
+}
+
+/// Windowed browsers (Windows): posts a press of the mouse's back (`true`) or forward button
+/// to the page's own input window, as if the OS delivered it there (a message to the app's own
+/// window, never OS input). `false` when there is no such window.
+pub fn post_xbutton_to_windowed_page(view: &crate::WebView, back: bool) -> bool {
+    #[cfg(windows)]
+    return crate::windowed_win::post_xbutton_to_page(windowed_hwnd(view), back);
+    #[cfg(not(windows))]
+    {
+        let _ = (view, back);
+        false
+    }
+}
+
+/// Windowed browsers (Windows): posts Ctrl + one wheel notch (`delta` 120: zoom in, -120: out) at
+/// the middle of the page to its own input window, as if the OS delivered it there (a message to
+/// the app's own window, never OS input). `Err` when another window is over that point (the
+/// message would not reach the page) or there is no page window.
+pub fn post_ctrl_wheel_to_windowed_page(view: &crate::WebView, delta: i16) -> Result<(), String> {
+    #[cfg(windows)]
+    return crate::windowed_win::post_ctrl_wheel_to_page(windowed_hwnd(view), delta);
+    #[cfg(not(windows))]
+    {
+        let _ = (view, delta);
+        Err("windowed browsers are Windows only".into())
+    }
+}
+
+/// Windowed browsers (Windows): the page's window is an OLE drop target (files and text dragged
+/// from other programs can be dropped on it). Reads window properties only.
+pub fn windowed_page_is_drop_target(view: &crate::WebView) -> bool {
+    #[cfg(windows)]
+    return crate::windowed_win::is_drop_target(windowed_hwnd(view));
+    #[cfg(not(windows))]
+    {
+        let _ = view;
+        false
+    }
+}
+
+/// Windows: sends the app's own window `parent` the `WM_ACTIVATE` the OS sends when its
+/// activation changes (`state`: 0 inactive, 1 active from the keyboard, 2 active by a click),
+/// for the activation hook (`watch_activation`). The real activation does not change. Call on
+/// the window's thread (iced's).
+pub fn send_activate(parent: isize, state: u32) {
+    #[cfg(windows)]
+    crate::windowed_win::send_activate(parent, state);
+    #[cfg(not(windows))]
+    let _ = (parent, state);
+}
+
 // ------------------------------------------------------------------ composite captures
 
 /// A rectangle in physical pixels of a window's client area: `(x, y, width, height)`.

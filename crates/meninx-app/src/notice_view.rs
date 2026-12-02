@@ -267,13 +267,13 @@ impl ServerApp {
 
     /// The user looks at session `sid` (selected on the work page of the focused window).
     fn seeing(&self, pc: &Pc, sid: &str) -> bool {
-        pc.win.focused && self.on_work_page(pc) && self.selected.as_deref() == Some(sid)
+        pc.win.active && self.on_work_page(pc) && self.selected.as_deref() == Some(sid)
     }
 
     /// Flashes the app's taskbar button while the window is not focused (an agent notice).
     fn attention(&self, pc: &Pc) -> iced::Task<Message> {
         match pc.win.id {
-            Some(id) if !pc.win.focused => iced::window::request_user_attention(
+            Some(id) if !pc.win.active => iced::window::request_user_attention(
                 id,
                 Some(iced::window::UserAttention::Informational),
             ),

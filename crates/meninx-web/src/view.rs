@@ -248,6 +248,7 @@ impl ViewShared {
             DisplayHandlerBuilder::new(handler.clone()),
             LoadHandlerBuilder::new(handler.clone()),
             KeyboardHandlerBuilder::new(handler.clone()),
+            FocusHandlerBuilder::new(handler.clone()),
             LifeSpanHandlerBuilder::new(handler),
         );
         let created = browser_host_create_browser(
@@ -800,12 +801,48 @@ wrap_keyboard_handler! {
     }
 }
 
+wrap_focus_handler! {
+    struct FocusHandlerBuilder {
+        h: Handler,
+    }
+
+    impl FocusHandler {
+        fn on_set_focus(&self, _browser: Option<&mut Browser>, source: FocusSource) -> ::std::os::raw::c_int {
+            // A windowed browser asks for the OS focus when it is created and when it navigates:
+            // it would take the keys from whatever the person types in (the terminal, an agent
+            // opening a tab). An off-screen page never took them that way: refused unless the app
+            // gave the view the focus (`WebView::set_focus`). A click into the page still focuses
+            // it (Chromium sets that focus itself, not through this request).
+            let sh = &self.h.shared;
+            if sh.windowed.is_none() {
+                return 0;
+            }
+            // Read before deciding: no lock is held across anything here.
+            let wanted = sh.input.lock().unwrap().focused;
+            let navigation = source.get_raw() == FocusSource::NAVIGATION.get_raw();
+            tracing::info!(view = sh.id.0, navigation, wanted, "windowed browser asks for the focus");
+            (navigation && !wanted) as ::std::os::raw::c_int
+        }
+
+        fn on_got_focus(&self, _browser: Option<&mut Browser>) {
+            // A windowed page took the keyboard focus from the OS (a click into it, `set_focus`):
+            // the app's widgets give theirs up, as a click on an off-screen page's widget makes
+            // them (`docs/windowed-browser.md`, Focus). Off-screen pages get the focus from that
+            // click, the app knows it already.
+            if self.h.current() && self.h.shared.windowed.is_some() {
+                emit(self.h.shared.id, WebEvent::PageFocused);
+            }
+        }
+    }
+}
+
 wrap_client! {
     struct ClientBuilder {
         render: RenderHandler,
         display: DisplayHandler,
         load: LoadHandler,
         keyboard: KeyboardHandler,
+        focus: FocusHandler,
         life_span: LifeSpanHandler,
     }
 
@@ -821,6 +858,9 @@ wrap_client! {
         }
         fn keyboard_handler(&self) -> Option<cef::KeyboardHandler> {
             Some(self.keyboard.clone())
+        }
+        fn focus_handler(&self) -> Option<cef::FocusHandler> {
+            Some(self.focus.clone())
         }
         fn life_span_handler(&self) -> Option<cef::LifeSpanHandler> {
             Some(self.life_span.clone())

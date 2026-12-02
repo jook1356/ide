@@ -145,8 +145,10 @@ pub struct AppWindow {
     /// Minimised; while it is, the pinned detail window's maximised flag is in
     /// [`DetailWindow::remaximize`].
     pub minimized: bool,
-    /// It has the keyboard focus (agent notices also flash the taskbar without).
-    pub focused: bool,
+    /// It is the active window, also while one of its windowed pages has the keyboard focus
+    /// (`ServerApp::window_focus`): the person looks at it (agent notices of the selected session
+    /// count as seen, without it they also flash the taskbar).
+    pub active: bool,
     /// The keyboard's modifiers (Alt+클릭 = 공용).
     pub modifiers: keyboard::Modifiers,
     /// Its HWND (Windows): the parent of windowed browsers (`MENINX_BROWSER_WINDOWED`).
@@ -161,7 +163,7 @@ impl Default for AppWindow {
             maximized: false,
             minimized: false,
             hwnd: None,
-            focused: true,
+            active: true,
             modifiers: keyboard::Modifiers::default(),
         }
     }
