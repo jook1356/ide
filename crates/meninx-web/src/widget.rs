@@ -729,6 +729,19 @@ where
         Widget::<Message, Theme, Renderer>::draw(
             &shader, tree, renderer, theme, style, layout, cursor, viewport,
         );
+        // Tests: a live windowed page shows the probe colour in iced's pixels (under its
+        // window), so anything else there in iced's screenshot is UI drawn over the page.
+        if self.view.windowed.is_some()
+            && !self.view.frozen.load(SeqCst)
+            && let Some(c) = crate::windowed::probe_color()
+        {
+            // A layer of its own: in one layer iced draws the shader (a stale snapshot) over
+            // quads. The UI over the page comes in later layers, above it.
+            let bounds = layout.bounds();
+            renderer.with_layer(bounds, |r| {
+                r.fill_quad(renderer::Quad { bounds, ..renderer::Quad::default() }, c);
+            });
+        }
     }
 }
 

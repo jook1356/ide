@@ -639,16 +639,26 @@ pub(crate) fn windowed_parent(pc: &Pc) -> Option<isize> {
     meninx_web::windowed_requested().then_some(pc.win.hwnd).flatten()
 }
 
-/// UI drawn over browser tabs (menus, pop-overs, toasts): windowed browsers leave its rectangle
-/// to the app (`meninx_web::over_web`).
-pub(crate) fn over_web<'a>(e: impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> + 'a) -> meninx_web::WindowedHost<'a, Message, iced::Theme, iced::Renderer> {
-    meninx_web::over_web(e)
-}
-
-/// A dialog's backdrop: windowed browsers freeze into a snapshot under it
-/// (`meninx_web::covering_web`).
-pub(crate) fn covering_web<'a>(e: impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> + 'a) -> meninx_web::WindowedHost<'a, Message, iced::Theme, iced::Renderer> {
-    meninx_web::covering_web(e)
+/// Every dialog of the app: `card` centred on the window's dimmed backdrop; a click beside it
+/// sends `on_close` (`None`: only the card's buttons answer). Windowed browsers freeze into a
+/// snapshot under it (`meninx_web::covering_web`), so no dialog has to ask for that itself.
+pub(crate) fn dialog<'a, M: Clone + 'a>(
+    card: impl iced::advanced::Widget<M, iced::Theme, iced::Renderer> + 'a,
+    on_close: Option<M>,
+) -> iced::Element<'a, M> {
+    use iced::widget::{center, container, mouse_area, opaque};
+    // The margin keeps a dialog clear of the window's edges when it is as tall as the window
+    // allows (the new-session dialog then scrolls its fields).
+    let backdrop = mouse_area(
+        center(opaque(container(card).padding(20).style(style::modal_card)))
+            .padding(24)
+            .style(style::backdrop),
+    );
+    let backdrop = match on_close {
+        Some(m) => backdrop.on_press(m),
+        None => backdrop,
+    };
+    meninx_web::covering_web(opaque(backdrop)).into()
 }
 
 /// A page's icon while it has no favicon: Tabler's globe, drawn centred in its box (a "◍"

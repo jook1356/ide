@@ -177,13 +177,11 @@ fn menu_item_maybe<'a>(i: Option<Icon>, label: String, color: Color, msg: Option
 }
 
 fn menu_card<'a>(items: Column<El<'a>>, width: f32) -> El<'a> {
-    crate::browser::over_web(
-        container(items.spacing(1))
-            .padding(4)
-            .width(width)
-            .style(style::modal_card),
-    )
-    .into()
+    container(items.spacing(1))
+        .padding(4)
+        .width(width)
+        .style(style::modal_card)
+        .boxed()
 }
 
 fn menu_divider<'a>() -> El<'a> {
@@ -368,7 +366,7 @@ impl ServerApp {
             .style(style::modal_card)
         });
         r = r.add(
-            popover(trigger, popup.map(crate::browser::over_web))
+            popover(trigger, popup)
                 .position(iced::widget::popover::Position::Bottom)
                 .gap(4)
                 .on_close(act(sid, ActMsg::StashClose)),
@@ -742,7 +740,7 @@ impl ServerApp {
             title,
         );
         let popup = a.branch.open.then(|| self.branch_popup(pc, live));
-        popover(btn, popup.map(crate::browser::over_web))
+        popover(btn, popup)
             .position(iced::widget::popover::Position::Bottom)
             .gap(4)
             .on_close(act(sid, ActMsg::BranchClose))

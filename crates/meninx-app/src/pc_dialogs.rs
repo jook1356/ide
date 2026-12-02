@@ -10,7 +10,7 @@
 //!
 //! and the rest of settings -> 이 PC (language, fonts, what closing the window does).
 
-use iced::widget::{button, center, checkbox, column, container, mouse_area, opaque, row, space, text};
+use iced::widget::{button, checkbox, column, row, space, text};
 use iced::{Element, Fill, Task, Widget as _};
 
 use crate::app::{CloseForm, Message, StopServerForm};
@@ -325,13 +325,7 @@ impl Shell {
             PcModal::StopServer(f) => stop_server_card(f),
             PcModal::Close(f) => close_card(f, self.local_running()),
         };
-        let backdrop = mouse_area(
-            center(opaque(container(card).padding(20).style(style::modal_card)))
-                .padding(24)
-                .style(style::backdrop),
-        )
-        .on_press(Message::CloseModal);
-        crate::browser::covering_web(opaque(backdrop)).into()
+        crate::browser::dialog(card, Some(Message::CloseModal))
     }
 }
 

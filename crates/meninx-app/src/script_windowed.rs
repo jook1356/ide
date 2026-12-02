@@ -132,6 +132,8 @@ fn shutdown() -> Vec<Step> {
 pub(super) fn steps_only() -> Vec<Step> {
     let mut s = startup();
     s.extend(steps());
+    // Every overlay over the windowed page is cut out of it (`script_overlays.rs`).
+    s.extend(super::overlay_steps::steps());
     s.extend(shutdown());
     s
 }
