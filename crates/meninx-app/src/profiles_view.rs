@@ -12,7 +12,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Fill, Widget as _};
 
-use meninx_client::Support;
+use meninx_client::{ConfigurationInfo, Support};
 
 use crate::app::{ServerApp, CONFIG_NAME_ID, ConfigEdit, McpField, Message};
 use crate::i18n::{self, tr};
@@ -67,18 +67,43 @@ impl ServerApp {
         .on_press_maybe(online.then_some(Message::ProfileAdding(true)));
         let editing = self.list_editing(ListKind::Profiles);
         let mut list: Column<El<'_>> = Column::new().spacing(2);
-        for c in &self.configs {
+        // Ordinary profiles, then the bot profiles under 봇 (`docs/bots.md`).
+        let has_bots = self.configs.iter().any(|c| c.bot.is_some());
+        let ordered = self
+            .configs
+            .iter()
+            .filter(|c| c.bot.is_none())
+            .chain(self.configs.iter().filter(|c| c.bot.is_some()));
+        let mut group: Option<bool> = None;
+        for c in ordered {
+            let in_bots = c.bot.is_some();
+            if has_bots && group != Some(in_bots) {
+                group = Some(in_bots);
+                list = list.push(
+                    container(
+                        text(if in_bots { tr::bots_label() } else { tr::profiles_group_plain() })
+                            .size(11)
+                            .color(style::FAINT),
+                    )
+                    .padding([6, 8])
+                    .boxed(),
+                );
+            }
             let (total, _) = self.sessions_in_configuration(&c.slug);
             let selected = shown == Some(c.slug.as_str());
+            let face: El<'_> = match &c.bot {
+                Some(b) => text(b.avatar.as_str()).size(15).boxed(),
+                None => icons::icon(
+                    Icon::Stack2,
+                    16.0,
+                    if selected { style::ACCENT_TEXT } else { style::DIM },
+                ),
+            };
             list = list.push(
                 button(
                     row![
                         editing.then(|| self.list_row_box(&c.slug)),
-                        icons::icon(
-                            Icon::Stack2,
-                            16.0,
-                            if selected { style::ACCENT_TEXT } else { style::DIM },
-                        ),
+                        face,
                         column![
                             text(c.name.as_str())
                                 .size(13)
@@ -132,8 +157,12 @@ impl ServerApp {
         let mut c = Column::<El<'_>>::new().spacing(16);
         match (self.profile_shown(), &f.cfg_edit) {
             (Some(p), Some(e)) => {
-                c = c.push(self.profile_title(p.slug.as_str(), e, online));
+                c = c.push(self.profile_title(p, e, online));
+                if let Some(b) = self.bot_banner(p) {
+                    c = c.push(b);
+                }
                 let (total, running) = self.sessions_in_configuration(&p.slug);
+                if p.bot.is_none() {
                 c = c.push(
                     column![
                         text(tr::configuration_sessions(
@@ -147,6 +176,7 @@ impl ServerApp {
                     .spacing(4)
                     .boxed(),
                 );
+                }
                 if let Some(err) = &f.error {
                     c = c.push(error_box(err));
                 }
@@ -175,11 +205,14 @@ impl ServerApp {
         .boxed()
     }
 
-    fn profile_title<'a>(&'a self, slug: &'a str, e: &'a ConfigEdit, online: bool) -> El<'a> {
+    fn profile_title<'a>(&'a self, p: &'a ConfigurationInfo, e: &'a ConfigEdit, online: bool) -> El<'a> {
+        let slug = p.slug.as_str();
         let f = &self.settings;
+        let bot = self.bot_title_parts(p, online);
         let dirty = e.dirty();
         let can = online && !f.busy;
         let mut title = row![
+            p.bot.as_ref().map(|b| text(b.avatar.as_str()).size(22)),
             text(e.base.name.as_str())
                 .size(22)
                 .font(style::bold())
@@ -188,6 +221,10 @@ impl ServerApp {
         ]
         .spacing(10)
         .align_y(Alignment::Center);
+        let (bot_badges, bot_start) = bot.unzip();
+        if let Some(b) = bot_badges {
+            title = title.push(b);
+        }
         if dirty {
             title = title.push(
                 container(text(tr::profile_unsaved()).size(11).color(style::AMBER))
@@ -222,6 +259,7 @@ impl ServerApp {
             .boxed()
         } else {
             row![
+                bot_start,
                 tip(
                     button(icons::icon(Icon::Trash, 15.0, style::DIM))
                         .padding([6, 8])
@@ -372,6 +410,12 @@ impl ServerApp {
             self.profile_history_view(&e.base.slug, online),
         );
 
+        // A bot profile: its own sections, then the ordinary ones but 기본 and 기본 레포.
+        if let Some(b) = &e.bot {
+            let mut v = self.bot_sections(e, b);
+            v.extend([instructions, skills, mcp, secrets, history]);
+            return v;
+        }
         vec![basic, instructions, skills, mcp, secrets, repos, history]
     }
 
@@ -406,13 +450,14 @@ impl ServerApp {
             .join("   ")
     }
 
-    /// Desk's "에이전트 추가" dialog: the new profile's name.
+    /// Desk's "에이전트 추가" dialog: the new profile's kind (일반 / 봇) and name; the rest is set
+    /// on the profile page.
     pub(crate) fn add_profile_card(&self) -> El<'_> {
         let f = &self.settings;
         let can = self.connected() && !f.busy && !f.cfg_name.trim().is_empty();
         let mut c = column![
             text(tr::profile_add()).size(18).font(style::bold()),
-            text(tr::configurations_note()).size(12).color(style::DIM),
+            crate::bot_profile_ui::kind_picker(f.cfg_bot),
             text_input(tr::configuration_name_placeholder(), &f.cfg_name)
                 .id(CONFIG_NAME_ID)
                 .on_input(Message::CfgName)

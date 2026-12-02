@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 26;
+pub const PROTO_VERSION: u32 = 27;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -357,6 +357,9 @@ pub struct SessionInfo {
     /// Its parent session (`docs/session-family.md`).
     #[serde(default)]
     pub parent: Option<String>,
+    /// The bot that started this session as its worker (`docs/bots.md`).
+    #[serde(default)]
+    pub bot: Option<String>,
     /// A child working in its parent's folder and worktrees.
     #[serde(default)]
     pub shared: bool,
@@ -629,6 +632,9 @@ pub enum Request {
     /// Create an empty configuration (slug derived from `name`).
     ConfigurationCreate {
         name: String,
+        /// A bot profile (`docs/bots.md`), with default bot settings.
+        #[serde(default)]
+        bot: bool,
     },
     /// Replace name, MCP servers, instructions and default repos of the configuration `slug`
     /// (its `skills` are ignored: they change with the `skill.*` requests).
@@ -749,6 +755,15 @@ pub enum Request {
     },
     SessionList,
     SessionCreate(NewSession),
+    /// Start the bot of the bot profile `configuration` (`docs/bots.md`): its session (an agent
+    /// session in the folder of every session's workspace, no worktree) is created the first
+    /// time, else started again; answered with `SessionCreated` (no failures).
+    BotStart {
+        configuration: String,
+        /// Initial terminal size (0 = default).
+        cols: u16,
+        rows: u16,
+    },
     /// Give a workspace session a worktree of a registered repo (no-op if attached).
     SessionAttachRepo {
         id: String,
@@ -847,6 +862,20 @@ pub enum Request {
         parent: String,
         shared: bool,
         repos: Vec<String>,
+        title: String,
+        #[serde(default)]
+        agent: Option<ChildAgent>,
+        start: bool,
+        cols: u16,
+        rows: u16,
+    },
+    /// Put `sessions` under a new parent session (`SessionCreated`: the new parent;
+    /// `docs/session-family.md`). They must have the same parent: none (the new parent is a
+    /// root with worktrees of all their repos from their common base), or one session (the new
+    /// parent goes in between, as a separate child of it). `agent`: the new parent's provider,
+    /// account and configuration (`None` = the first session's).
+    SessionGroup {
+        sessions: Vec<String>,
         title: String,
         #[serde(default)]
         agent: Option<ChildAgent>,
@@ -1488,6 +1517,7 @@ impl Request {
             Request::SessionSetBase { .. } => "session.set_base",
             Request::SessionList => "session.list",
             Request::SessionCreate(_) => "session.create",
+            Request::BotStart { .. } => "bot.start",
             Request::SessionAttachRepo { .. } => "session.attach_repo",
             Request::SessionDetachRepo { .. } => "session.detach_repo",
             Request::SessionStart { .. } => "session.start",
@@ -1505,6 +1535,7 @@ impl Request {
             Request::SessionRename { .. } => "session.rename",
             Request::SessionSetFlags { .. } => "session.set_flags",
             Request::SessionCreateChild { .. } => "session.create_child",
+            Request::SessionGroup { .. } => "session.group",
             Request::SessionMergeChild { .. } => "session.merge_child",
             Request::SessionSyncParent { .. } => "session.sync_parent",
             Request::SessionHandoff { .. } => "session.handoff",
@@ -1972,6 +2003,14 @@ mod tests {
                     instructions: "Use pnpm.".into(),
                     default_repos: Some(vec!["0a1b2c3d".into()]),
                     created_at: 1,
+                    bot: Some(crate::BotInfo {
+                        avatar: "🦉".into(),
+                        purpose: "Watch.".into(),
+                        provider: "claude".into(),
+                        worker_repos: vec!["0a1b2c3d".into()],
+                        session: Some("0mx5abc".into()),
+                        ..Default::default()
+                    }),
                 }),
             },
             RpcMessage::Response {

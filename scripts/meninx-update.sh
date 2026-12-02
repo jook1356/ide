@@ -24,7 +24,7 @@ while [ $# -gt 0 ]; do
     case $1 in
         -RepoRoot) RepoRoot=$2; shift ;;
         -AppDir) AppDir=$2; shift ;;              # <target>/release
-        -TargetDir) TargetDir=$2; shift ;;        # CARGO_TARGET_DIR
+        -TargetDir) TargetDir=$2; shift ;;        # AppDir's parent; the build uses <target>-build and <target>-src
         -StatusFile) StatusFile=$2; shift ;;
         -LogFile) LogFile=$2; shift ;;
         -ApplyFile) ApplyFile=$2; shift ;;
@@ -129,18 +129,11 @@ swap_list="$app
 $server
 $remote"
 
-# The linker's own outputs in cargo's build dir (`<target>/release/build/<package>/<hash>/out/`,
-# rustc's file names: `-` -> `_`). On Windows cargo's hard link to them kept them in use (LNK1104,
-# docs/self-update.md); a running file can be replaced here, but they are moved aside the same way
-# so both scripts leave the same files behind. Cargo links them again.
-LinkerOutputs() {
-    srv=$(printf '%s' "$ServerExe" | tr '-' '_')
-    for f in "$AppDir"/build/*/*/out/"$AppExe" "$AppDir"/build/*/*/out/"$srv"; do
-        [ -f "$f" ] && printf '%s\n' "$f"
-    done
-}
+# The build's own cargo dir and checkout, beside the app's `<target>`.
+BuildDir="$TargetDir-build"
 
 # Remove leftovers of earlier runs (a daemon running from an old server copy keeps its inode).
+# Older runs built in `<target>` itself and also renamed the linker's outputs there.
 for f in "$AppDir"/*.old "$AppDir"/*.failed "$AppDir"/build/*/*/out/*.old "$AppDir"/build/*/*/out/*.failed; do
     [ -e "$f" ] || continue
     rm -rf "$f" || Log "kept $(basename "$f")"
@@ -163,7 +156,7 @@ for k in CEF_PATH WGPU_BACKEND; do
     v=$(login_env "$k")
     [ -n "$v" ] && export "$k=$v"
 done
-export CARGO_TARGET_DIR="$TargetDir"
+export CARGO_TARGET_DIR="$BuildDir"
 
 # Always the original repository: a binary built in a worktree (this script's own build checkout,
 # or a Meninx session's) names that worktree; its common git dir is the original's.
@@ -214,34 +207,32 @@ else
 fi
 
 Status building
-# The running app and daemon keep their (renamed) files, the build writes new ones.
-printf '%s\n' "$swap_list" | while IFS= read -r p; do
-    [ -e "$p" ] && mv -f "$p" "$p.$RunId.old"
-done
-# Not moved back on a failure: a missing output only makes cargo link it again.
-LinkerOutputs | while IFS= read -r f; do
-    mv -f "$f" "$f.$RunId.old"
-done
-# `cargo app` runs xtask, which builds the workspace it names. Cargo judges xtask by the files it
-# was first compiled from: compiled once in another checkout (the original one, by hand), it stays
-# fresh and an old xtask built that checkout's files instead of this commit (seen 2026-12-02 on
-# Windows). It has no dependencies: drop its cached build (both cargo layouts) so it is compiled here.
-rm -rf "$TargetDir/debug/build/xtask" "$TargetDir/debug/xtask"
-for f in "$TargetDir"/debug/.fingerprint/xtask-*; do
-    [ -e "$f" ] && rm -rf "$f"
-done
+# The build's own cargo dir (`<target>-build`), never the app's: `<target>` may be the
+# CARGO_TARGET_DIR every checkout on this machine builds in, and cargo, which judges freshness by
+# file times and not by checkout, then took other checkouts' packages (seen 2026-12-02 on Windows:
+# an old xtask built the original checkout; then old builds of a session's branch broke the
+# build). The app folder only gets the finished files.
 built=0
 Run sh -c "$BuildCommand" && built=1
 # Every local package compiled must come from the build checkout.
 foreign=$(ForeignSource "$out" "$src" "$(pwd -P)")
-if [ "$built" != 1 ] || [ -n "$foreign" ] || [ ! -f "$app" ] || [ ! -f "$server" ]; then
+[ -n "$foreign" ] && Fail "build used $foreign, not the build checkout $src (the running Meninx is unchanged)"
+bout="$BuildDir/release"
+if [ "$built" != 1 ] || [ ! -f "$bout/$AppExe" ] || [ ! -f "$bout/$ServerExe" ]; then
+    Fail 'build failed (the running Meninx is unchanged)'
+fi
+# Into the app folder; the running app and daemon keep their (renamed) files.
+printf '%s\n' "$swap_list" | while IFS= read -r p; do
+    [ -e "$p" ] && mv -f "$p" "$p.$RunId.old"
+done
+# `remote` is left out of the build without zig (a warning): none then.
+if ! { cp -p "$bout/$AppExe" "$app" && cp -p "$bout/$ServerExe" "$server" &&
+    { [ ! -d "$bout/remote" ] || cp -Rp "$bout/remote" "$remote"; }; }; then
     printf '%s\n' "$swap_list" | while IFS= read -r p; do
-        # What the failed build left (e.g. a first `remote` folder) goes; the old one comes back.
         [ -e "$p" ] && rm -rf "$p"
         [ -e "$p.$RunId.old" ] && mv -f "$p.$RunId.old" "$p"
     done
-    [ -n "$foreign" ] && Fail "build used $foreign, not the build checkout $src (the running Meninx is unchanged)"
-    Fail 'build failed (the running Meninx is unchanged)'
+    Fail "copying the build into $AppDir failed (the running Meninx is unchanged)"
 fi
 printf '%s' "$to" >"$builtFile"
 

@@ -136,7 +136,8 @@ impl Caps {
                 mcp: self.mcp,
                 instructions: self.instructions,
             },
-            SessionMode::OriginalRepo => self.original_repo,
+            // A bot's cwd is shared with every session: nothing is written into it either.
+            SessionMode::OriginalRepo | SessionMode::Bot => self.original_repo,
         }
     }
 

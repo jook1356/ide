@@ -70,6 +70,10 @@ pub struct Configuration {
     /// `None` = every registered repository (Desk's default when nothing was saved).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_repos: Option<Vec<crate::registry::RepoId>>,
+    /// A bot profile (`docs/bots.md`): its bot settings; `None` = an ordinary profile. Fixed
+    /// at creation ([`ConfigurationStore::create_kind`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<crate::bot::BotSettings>,
     /// Creation time, Unix seconds.
     #[serde(default)]
     pub created_at: u64,
@@ -103,6 +107,7 @@ impl Configuration {
             instructions: String::new(),
             memory: Vec::new(),
             default_repos: None,
+            bot: None,
             created_at: now_unix(),
         }
     }
@@ -174,6 +179,8 @@ struct ProfileMeta {
     default_repos: Option<Vec<crate::registry::RepoId>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     disabled_skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bot: Option<crate::bot::BotSettings>,
 }
 
 /// MCP server names: 1..=64 chars of `[A-Za-z0-9_-]` (a TOML bare key and a JSON key).
@@ -255,6 +262,7 @@ fn load_profile(paths: &Paths, slug: &str) -> Result<Option<Configuration>> {
         instructions,
         memory: Vec::new(),
         default_repos: meta.default_repos,
+        bot: meta.bot,
         created_at: meta.created_at,
     }))
 }
@@ -278,6 +286,7 @@ fn store_profile(paths: &Paths, c: &Configuration) -> Result<()> {
         created_at: c.created_at,
         default_repos: c.default_repos.clone(),
         disabled_skills: c.disabled_skills.clone(),
+        bot: c.bot.clone(),
     };
     let mut json = serde_json::to_vec_pretty(&meta).expect("json");
     json.push(b'\n');
@@ -615,6 +624,16 @@ impl ConfigurationStore {
 
     /// Create an empty configuration; the slug is derived from `name` (made unique).
     pub fn create(&mut self, name: &str) -> Result<&Configuration> {
+        self.create_kind(name, None)
+    }
+
+    /// [`Self::create`] of a kind: `bot` = a bot profile with these settings (`docs/bots.md`;
+    /// an empty avatar gets [`crate::bot::default_avatar`]), `None` = an ordinary one.
+    pub fn create_kind(
+        &mut self,
+        name: &str,
+        bot: Option<crate::bot::BotSettings>,
+    ) -> Result<&Configuration> {
         let name = clean_name(name)?;
         let base = slugify(&name, "config");
         let mut slug = base.clone();
@@ -623,7 +642,14 @@ impl ConfigurationStore {
             slug = format!("{base}-{n}");
             n += 1;
         }
-        self.configs.push(Configuration::empty(&slug, &name));
+        let mut c = Configuration::empty(&slug, &name);
+        c.bot = bot.map(|mut b| {
+            if b.avatar.trim().is_empty() {
+                b.avatar = crate::bot::default_avatar(&name).to_owned();
+            }
+            b
+        });
+        self.configs.push(c);
         self.save_change(&slug, &ChangeNote::new(ChangeSource::Ui, "Create profile"))?;
         Ok(self.configs.last().expect("just pushed"))
     }
@@ -652,6 +678,18 @@ impl ConfigurationStore {
         config.created_at = self.configs[idx].created_at;
         // Skills are managed with the `skill_*` calls (their folder is the source).
         config.disabled_skills = std::mem::take(&mut self.configs[idx].disabled_skills);
+        // The kind is fixed at creation: an ordinary profile never becomes a bot, a bot keeps
+        // its settings when an update carries none.
+        config.bot = match (&self.configs[idx].bot, config.bot.take()) {
+            (None, _) => None,
+            (Some(old), None) => Some(old.clone()),
+            (Some(_), Some(mut new)) => {
+                if new.avatar.trim().is_empty() {
+                    new.avatar = crate::bot::default_avatar(&config.name).to_owned();
+                }
+                Some(new)
+            }
+        };
         // One file per server: listed by name, as they are read back.
         config.mcp_servers.sort_by(|a, b| a.name.cmp(&b.name));
         let slug = config.slug.clone();
@@ -668,7 +706,10 @@ impl ConfigurationStore {
             .iter()
             .position(|c| c.slug == slug)
             .ok_or_else(|| Error::ConfigurationNotFound(slug.to_owned()))?;
-        if self.configs.len() == 1 {
+        // New sessions need an ordinary profile: the last one stays (bots do not count).
+        if self.configs[idx].bot.is_none()
+            && self.configs.iter().filter(|c| c.bot.is_none()).count() == 1
+        {
             return Err(Error::LastConfiguration(self.configs[idx].name.clone()));
         }
         let c = self.configs.remove(idx);
@@ -864,6 +905,39 @@ mod tests {
         assert_eq!((c.name.as_str(), c.instructions.as_str()), ("Web", "Use pnpm."));
         assert_eq!((c.mcp_servers.len(), c.skills.len()), (1, 0));
         assert!(!dir.join("skills/pdf").exists());
+    }
+
+    #[test]
+    fn bot_profiles() {
+        use crate::bot::{BotSettings, BotWritePolicy};
+        let t = TempDir::new("cfg-bots");
+        let paths = Paths::new(&t.0);
+        let mut store = ConfigurationStore::open(&paths).unwrap();
+        let bot = store
+            .create_kind("Watcher", Some(BotSettings { provider: "claude".into(), ..Default::default() }))
+            .unwrap()
+            .clone();
+        let b = bot.bot.clone().unwrap();
+        assert_eq!(b.avatar, crate::bot::default_avatar("Watcher"), "a face from the name");
+        // Saved in profile.json and read back.
+        let again = ConfigurationStore::open(&paths).unwrap();
+        assert_eq!(again.require(&bot.slug).unwrap().bot, Some(b.clone()));
+        // The kind is fixed: an update without settings keeps them, an ordinary profile stays
+        // ordinary.
+        let edited = store.update(Configuration { bot: None, ..bot.clone() }).unwrap().clone();
+        assert_eq!(edited.bot, Some(b.clone()));
+        let new = BotSettings { purpose: "Watch".into(), write_policy: BotWritePolicy::ReadOnly, ..b.clone() };
+        let edited = store.update(Configuration { bot: Some(new.clone()), ..bot.clone() }).unwrap().clone();
+        assert_eq!(edited.bot, Some(new));
+        let plain = store.require(DEFAULT_CONFIGURATION).unwrap().clone();
+        let edited = store
+            .update(Configuration { bot: Some(BotSettings::default()), ..plain })
+            .unwrap()
+            .clone();
+        assert_eq!(edited.bot, None);
+        // The last ordinary profile stays; a bot profile can go.
+        assert!(matches!(store.delete(DEFAULT_CONFIGURATION), Err(Error::LastConfiguration(_))));
+        store.delete(&bot.slug).unwrap();
     }
 
     #[test]

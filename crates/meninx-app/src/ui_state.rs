@@ -439,6 +439,9 @@ pub struct WindowGeom {
 /// Key of the login-terminal group in [`ServerUi::folded_groups`] (not a valid slug).
 pub const LOGIN_GROUP: &str = ":login";
 
+/// Key of the bots section in [`ServerUi::folded_groups`] (not a valid slug; `docs/bots.md`).
+pub const BOT_GROUP: &str = ":bots";
+
 impl Default for PcPrefs {
     fn default() -> Self {
         Self {

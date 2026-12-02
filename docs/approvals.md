@@ -29,7 +29,7 @@ asking for its own tools (shell, edits) as before.
 |---|---|---|
 | Read, own session or its family | `meninx_session`, `meninx_list_related_sessions`, `meninx_read_session`, `meninx_sent_messages`, `meninx_terminal_list`, `meninx_terminal_read` | none |
 | Act within the family, as before | `meninx_send_to_session` (queued), create / merge / sync children, write access | none |
-| Act on another session's running turn, or outside Meninx | `meninx_send_to_session` `steer` / `interrupt`; `meninx_terminal_input` (`terminal.input`, `docs/terminals.md`) | **asked** |
+| Act on another session's running turn, or outside Meninx | `meninx_send_to_session` `steer` / `interrupt`; `meninx_group_sessions` for sessions other than the caller (`session.group`, target = each such session); `meninx_terminal_input` (`terminal.input`, `docs/terminals.md`) | **asked** |
 | Use a site in Meninx's browser | `meninx_browser_open` / `read` / `act` / `screenshot` (`browser.act` / `browser.read`, target = the site's origin; an act grant also allows reading): `docs/browser-control.md` | **asked** |
 | Write outside the session (another checkout, another branch, another folder) | file edits and shell commands caught by the CLI's tool hook (`docs/write-guard.md`) | **asked**, per folder and kind of write (`folder.write`, action `file` / `git <subcommand>`) |
 

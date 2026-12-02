@@ -274,6 +274,109 @@ async fn families() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Grouping sessions under a new parent (`session.group`, `meninx_group_sessions`): top-level
+/// sessions under a new root, the rules, the approval for other sessions, and a parent
+/// inserted between a parent and one of its children.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn grouping() {
+    use meninx_client::{ClientEvent, Notify};
+
+    let dir = tmp_dir("family-group");
+    let (r1, r2) = (dir.join("r1"), dir.join("r2"));
+    init_repo(&r1);
+    init_repo(&r2);
+    let server = bridged(&dir.join("data"));
+    let c = Client::connect(memory(&server), opts()).await.unwrap();
+    let id1 = c.register_repo(&r1.display().to_string()).await.unwrap().id;
+    let id2 = c.register_repo(&r2.display().to_string()).await.unwrap().id;
+    let top = async |title: &str, repos: Vec<String>| {
+        let mut n = shell_session(repos, false);
+        n.title = title.into();
+        c.create_session(n).await.unwrap().0
+    };
+    let a = top("A", vec![id1.clone()]).await;
+    let b = top("B", vec![id1.clone(), id2.clone()]).await;
+    let aw = PathBuf::from(&a.repos[0].path);
+    commit(&aw, "a.txt", "a\n");
+    let find = async |id: &str| c.sessions().await.unwrap().into_iter().find(|x| x.id == id).unwrap();
+
+    // Top level: a new root with worktrees of every repo, from their common base.
+    assert_eq!(c.group_sessions(Vec::new(), "", None, false).await.unwrap_err().id, "group-no-sessions");
+    let g = c.group_sessions(vec![a.id.clone(), b.id.clone()], "G", None, false).await.unwrap();
+    assert_eq!((g.title.as_str(), g.parent.as_deref(), g.shared), ("G", None, false));
+    assert_eq!(g.repos.len(), 2);
+    assert!(g.repos.iter().all(|r| r.base == "main"), "{:?}", g.repos);
+    assert!(g.root != a.root && g.root != b.root);
+    let g1 = g.repos.iter().find(|r| r.repo == id1).unwrap().clone();
+    let a_now = find(&a.id).await;
+    assert_eq!(a_now.parent.as_deref(), Some(g.id.as_str()));
+    assert_eq!((a_now.repos[0].base.as_str(), a_now.repos[0].path.as_str()), (g1.branch.as_str(), a.repos[0].path.as_str()));
+    let b_now = find(&b.id).await;
+    assert!(b_now.repos.iter().all(|r| r.base == g.repos.iter().find(|x| x.repo == r.repo).unwrap().branch));
+    // It merges an adopted child like any other.
+    let m = c.merge_child(&a.id, false).await.unwrap();
+    assert_eq!(m[0].result, MergeResult::Merged);
+    assert!(PathBuf::from(&g1.path).join("a.txt").is_file());
+    // Mixed parents are refused; a shared child cannot move.
+    let solo = top("C", vec![id1.clone()]).await;
+    assert_eq!(
+        c.group_sessions(vec![solo.id.clone(), a.id.clone()], "", None, false).await.unwrap_err().id,
+        "group-parents-differ"
+    );
+    let (s, _) = c.create_child_session(&a.id, true, Vec::new(), "S", None, false, 80, 24).await.unwrap();
+    assert_eq!(c.group_sessions(vec![s.id.clone()], "", None, false).await.unwrap_err().id, "group-shared-child");
+    // A below G already has a child: one more level would be too deep.
+    assert_eq!(c.group_sessions(vec![a.id.clone()], "", None, false).await.unwrap_err().id, "family-too-deep");
+
+    // Between G and B: a separate child of G, B below it.
+    let mid = c.group_sessions(vec![b.id.clone()], "M", None, false).await.unwrap();
+    assert_eq!(mid.parent.as_deref(), Some(g.id.as_str()));
+    assert!(mid.repos.iter().all(|r| r.base == g.repos.iter().find(|x| x.repo == r.repo).unwrap().branch));
+    let b_now = find(&b.id).await;
+    assert_eq!(b_now.parent.as_deref(), Some(mid.id.as_str()));
+    assert!(b_now.repos.iter().all(|r| r.base == mid.repos.iter().find(|x| x.repo == r.repo).unwrap().branch));
+
+    // The bridge tool: the caller groups itself at once; other sessions need the user's yes.
+    let answers = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::<Result<String, String>>::new()));
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let mut events = c.events().unwrap();
+    let (c2, answers2, asked2) = (c.clone(), answers.clone(), asked.clone());
+    tokio::spawn(async move {
+        while let Some(e) = events.next().await {
+            if let ClientEvent::Notify(Notify::AgentRequest { request, tool, args, .. }) = e
+                && tool == meninx_proto::APPROVAL_REQUEST
+            {
+                asked2.lock().unwrap().push(serde_json::from_str(&args).unwrap());
+                let a = answers2.lock().unwrap().pop_front().unwrap_or(Err("no answer".into()));
+                let _ = c2.agent_reply(request, a).await;
+            }
+        }
+    });
+    let d = top("D", vec![id1.clone()]).await;
+    let (mux, mut rx) = agent(&server, &solo.id).await;
+    let (bad, v) = tool(&mux, &mut rx, 10, "meninx_group_sessions", serde_json::json!({"sessions": ["nope"]})).await;
+    assert!(bad && v.as_str().unwrap().contains("no session `nope`"), "{v}");
+    answers.lock().unwrap().push_back(Err("refused".into()));
+    let (bad, v) = tool(&mux, &mut rx, 11, "meninx_group_sessions", serde_json::json!({"sessions": [solo.id, "d"]})).await;
+    assert!(bad && v.as_str().unwrap().contains("did not allow"), "{v}");
+    assert_eq!(find(&d.id).await.parent, None, "nothing changed");
+    {
+        let a = asked.lock().unwrap();
+        assert_eq!(a.len(), 1, "only the other session is asked");
+        assert_eq!((a[0]["capability"].as_str(), a[0]["target"].as_str()), (Some("session.group"), Some(d.id.as_str())));
+    }
+    answers.lock().unwrap().push_back(Ok("once".into()));
+    let (bad, v) = tool(&mux, &mut rx, 12, "meninx_group_sessions", serde_json::json!({"sessions": [solo.id, "D"], "title": "H"})).await;
+    assert!(!bad, "{v}");
+    assert_eq!((v["title"].as_str(), v["agent"].as_str()), (Some("H"), Some("shell")));
+    let h = v["id"].as_str().unwrap().to_owned();
+    assert_eq!(find(&solo.id).await.parent.as_deref(), Some(h.as_str()));
+    assert_eq!(find(&d.id).await.parent.as_deref(), Some(h.as_str()));
+
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `meninx_send_to_session` modes, `meninx_sent_messages`, `meninx_read_session` and the approvals
 /// (`docs/approvals.md`) of `steer` / `interrupt`, answered by an app.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -25,7 +25,7 @@ use crate::icons::{self, Icon};
 use crate::new_session_repos;
 use crate::session_sort::{SortDir, SortItem, SortKey};
 use crate::style;
-use crate::ui_state::{LOGIN_GROUP, Page, SettingsTab};
+use crate::ui_state::{BOT_GROUP, LOGIN_GROUP, Page, SettingsTab};
 
 type El<'a> = Element<'a, Message>;
 
@@ -418,6 +418,7 @@ impl ServerApp {
         .align_y(Alignment::Center);
 
         let mut list: Column<El<'_>> = Column::new().spacing(2);
+        list = list.push(self.bots_section(pc));
         let groups = self.sidebar_groups(pc);
         let empty = groups.is_empty();
         for (key, name, members) in groups {
@@ -492,15 +493,104 @@ impl ServerApp {
         .boxed()
     }
 
+    /// Orca's sidebar Bots (`docs/bots.md`): a foldable 봇 block above the sessions with a +
+    /// for a new bot; each bot followed by its workers (and their children), indented.
+    fn bots_section<'a>(&'a self, pc: &'a Pc) -> El<'a> {
+        let mut bots: Vec<&Live> = self
+            .sessions
+            .iter()
+            .filter(|l| {
+                l.info.mode == meninx_client::SessionMode::Bot && !self.deleting.contains(&l.info.id)
+            })
+            .collect();
+        crate::session_sort::sort_by(&mut bots, &pc.prefs.session_sort, |l| sort_item(l));
+        bots.sort_by_key(|l| !l.info.pinned);
+        let folded = self.ui.folded_groups.contains(BOT_GROUP);
+        let add = tip(
+            button(icons::icon(
+                Icon::Plus,
+                14.0,
+                if self.connected() { style::DIM } else { style::FAINT },
+            ))
+            .padding([6, 3])
+            .style(style::icon)
+            .on_press_maybe(self.when_connected(Message::Bot(crate::bot_profile_ui::BotMsg::New)))
+            .boxed(),
+            tr::new_bot(),
+        );
+        let mut col: Column<El<'_>> = Column::new().spacing(2).push(
+            row![
+                container(group_divider(
+                    BOT_GROUP.to_owned(),
+                    tr::bots_label(),
+                    bots.len(),
+                    folded,
+                    None,
+                ))
+                .width(Fill),
+                add,
+            ]
+            .align_y(Alignment::End)
+            .boxed(),
+        );
+        if folded {
+            return col.boxed();
+        }
+        if bots.is_empty() {
+            col = col.push(
+                container(text(tr::no_bots()).size(12).color(style::DIM))
+                    .padding([4, 4])
+                    .boxed(),
+            );
+        }
+        for b in bots {
+            // The bot's face, its row, and ⚙ for its profile (`bot_profile_ui.rs`).
+            let slug = b.info.configuration.clone();
+            col = col.push(
+                row![
+                    text(self.bot_avatar(&slug).unwrap_or("🤖").to_owned()).size(14),
+                    container(self.session_row(b, 0)).width(Fill),
+                    tip(
+                        button(icons::icon(Icon::Settings, 13.0, style::DIM))
+                            .padding([6, 3])
+                            .style(style::icon)
+                            .on_press(Message::Bot(crate::bot_profile_ui::BotMsg::OpenProfile(slug)))
+                            .boxed(),
+                        tr::bot_settings_tooltip(),
+                    ),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .boxed(),
+            );
+            let mut workers: Vec<&Live> = self
+                .sessions
+                .iter()
+                .filter(|l| {
+                    l.info.id != b.info.id
+                        && !self.deleting.contains(&l.info.id)
+                        && self.bot_owner(&l.info).as_deref() == Some(b.info.id.as_str())
+                })
+                .collect();
+            crate::session_sort::sort_by(&mut workers, &pc.prefs.session_sort, |l| sort_item(l));
+            for (l, depth) in self.family_order(workers) {
+                col = col.push(self.session_row(l, depth + 1));
+            }
+        }
+        col.boxed()
+    }
+
     /// The session list's groups in display order: (key, divider label, sessions sorted by
     /// the sort criteria). As Hermes Desk: under 전체 one block per configuration (in the
     /// configurations page's order, empty ones left out); one configuration is a single block
-    /// with key "" (no divider). Login terminals always form their own last block.
+    /// with key "" (no divider). Login terminals always form their own last block. Bots and
+    /// their workers are left out (`bots_section`).
     pub(crate) fn sidebar_groups(&self, pc: &Pc) -> Vec<(String, String, Vec<&Live>)> {
         let mut mine: Vec<&Live> = self
             .sessions
             .iter()
-            .filter(|l| self.in_filter(pc, &l.info))
+            // Bots and their workers have their own section (`bots_section`).
+            .filter(|l| self.in_filter(pc, &l.info) && self.bot_owner(&l.info).is_none())
             .collect();
         crate::session_sort::sort_by(&mut mine, &pc.prefs.session_sort, |l| sort_item(l));
         // Desk: pinned sessions first in their block (a stable sort keeps the order otherwise).
@@ -791,7 +881,8 @@ impl ServerApp {
         // Desk's order: the branch badge (변경 없음, 커밋 있음, ...) first, never wrapped; the
         // phase and the text take what is left (cut with …).
         let mut sub = Row::<El<'a>>::new().spacing(4).align_y(Alignment::Center);
-        if let Some(b) = self.branch_badge(s.branch.as_ref(), !s.repos.is_empty()) {
+        // A shared child works in its parent's worktrees: its badge would repeat the parent's.
+        if let Some(b) = self.branch_badge(s.branch.as_ref(), !s.repos.is_empty() && !s.shared) {
             sub = sub.push(b);
         }
         if let Some((label, color)) = phase {
@@ -2356,10 +2447,11 @@ impl ServerApp {
 
     // ------------------------------------------------------------------ modals
 
-    /// Configurations as pick-list entries.
+    /// Configurations as pick-list entries (bot profiles are not for sessions: `docs/bots.md`).
     pub(crate) fn config_choices(&self) -> Vec<Choice> {
         self.configs
             .iter()
+            .filter(|c| c.bot.is_none())
             .map(|c| Choice {
                 key: c.slug.clone(),
                 label: c.name.clone(),
@@ -2446,7 +2538,9 @@ impl ServerApp {
                 // dialog would be taller than the window (`fit_up_to_room`: as tall as the
                 // fields, at most the room the title and buttons leave).
                 let mut c = column![
-                    text(tr::new_session()).size(18).font(style::bold()),
+                    text(tr::new_session())
+                        .size(18)
+                        .font(style::bold()),
                     scrollable(body).height(fit_up_to_room()).spacing(6),
                 ]
                 .spacing(8);
@@ -2527,6 +2621,7 @@ impl ServerApp {
             Modal::SkillEdit(f) => self.skill_modal_card(f),
             Modal::AddProfile => self.add_profile_card(),
             Modal::NewChild(f) => self.child_card(f),
+            Modal::Group(f) => self.group_card(f),
             Modal::Handoff(f) => self.handoff_card(f),
             Modal::BulkDelete(f) => self.bulk_delete_card(f),
             Modal::ListDelete(f) => self.list_delete_card(f),

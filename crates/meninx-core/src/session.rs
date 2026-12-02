@@ -120,6 +120,11 @@ pub enum SessionMode {
     /// The registered repository's own checkout (no workspace, no worktree; nothing may be
     /// written into it).
     OriginalRepo,
+    /// A bot (Orca's Bots, `docs/bots.md`): no workspace or worktree of its own; its cwd is the
+    /// parent folder of every session workspace (`workspaces/`), so it reads all of them.
+    /// Writes there are not its own area (the write guard asks); its own files go in
+    /// [`crate::bot::bot_home`].
+    Bot,
 }
 
 /// One repository attached to a session (Desk's `Worktree`).
@@ -202,6 +207,9 @@ pub struct Session {
     /// The parent session (`docs/session-family.md`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<SessionId>,
+    /// The bot that started this session as its worker (`docs/bots.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot: Option<SessionId>,
     /// A child that works in its parent's folder and worktrees (else its own worktrees).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
@@ -320,6 +328,7 @@ impl Session {
             pinned: false,
             archived: false,
             parent: None,
+            bot: None,
             shared: false,
             conversation: None,
             previous_conversations: Vec::new(),
@@ -355,6 +364,11 @@ impl Session {
     /// Whether worktrees of this session are still being created in the background.
     pub fn preparing(&self) -> bool {
         !self.pending.is_empty()
+    }
+
+    /// Whether this session is a bot ([`SessionMode::Bot`]).
+    pub fn is_bot(&self) -> bool {
+        self.kind == SessionKind::Agent && self.mode == SessionMode::Bot
     }
 
     /// Whether this session has its own workspace folder (attach/detach are possible).

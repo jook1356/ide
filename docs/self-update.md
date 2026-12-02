@@ -38,14 +38,18 @@ worktrees (Meninx sessions) share the original checkout's branch, so its files c
   repository set to that commit (`checkout --force --detach` + `clean -fd`); the original checkout
   is never touched. The last built commit is kept in `<data>\self-update\built-commit` (`from` of
   the next run).
+- Everything hangs off the running app's folder `<target>\release` (`AppDir`): the build checkout
+  `<target>-src`, the build's own cargo dir `<target>-build`, and the finished files go back into
+  `AppDir`, where the app restarts.
+- Cargo dir: `CARGO_TARGET_DIR=<target>-build`, used by nothing else. `<target>` itself may be the
+  `CARGO_TARGET_DIR` every checkout on the PC builds in, and cargo judges freshness by file times,
+  not by checkout: 2026-12-02 a PC first got a day-old app (an xtask compiled in the original
+  checkout built that checkout's files), then a failed build (packages last built from a
+  session's older branch were taken as fresh). The first build in `<target>-build` is a full one.
 - xtask (`cargo app`) builds the workspace `cargo run` gives it (`CARGO_MANIFEST_DIR` at run time,
-  `crates/xtask`). Cargo judges xtask by the files it was first compiled from, so an xtask
-  compiled once in the original checkout (a build by hand) stayed fresh and, while it read the
-  compile-time path, built the original checkout's files: 2026-12-02 a PC got a day-old app from
-  빌드 후 재시작. The scripts drop xtask's cached build (`debug\build\xtask`,
-  `debug\.fingerprint\xtask-*`, `debug\xtask.exe`) before `cargo app`, and fail the build
-  (`failed`, the running app unchanged) when a `Compiling <name> v<version> (<folder>)` line names
-  a folder outside the build checkout.
+  `crates/xtask`), not the one it was compiled in.
+- The build fails (`failed`, the running app unchanged) when a `Compiling <name> v<version>
+  (<folder>)` line names a folder outside the build checkout.
 - A PC whose app was built in the original checkout copies the update script from there
   (`self_update::repo_root`): until that checkout has these fixes, update it once (`git pull`)
   before 빌드 후 재시작.
@@ -60,14 +64,14 @@ worktrees (Meninx sessions) share the original checkout's branch, so its files c
 | Phase | Meaning |
 |---|---|
 | `pulling` | `git fetch origin`, pick the commit, set the build checkout to it (see above). A failed fetch builds the local branch. |
-| `building` | `meninx.exe` / `meninx-server.exe` and the `remote` folder (the Linux servers, so they always match the app) are renamed to `*.<run>.old` (a running exe can be renamed, not overwritten), and so are the linker's own outputs in cargo's build dir (`release\build\<package>\<hash>\out\meninx.exe`, `meninx_server.exe`): cargo makes `release\meninx.exe` a hard link of that file, so a running app built by the previous update runs it too and the next link failed with LNK1104 (seen 2026-11-30; cargo links a missing output again, so they are not moved back on a failure), then `cargo app` (`crates/xtask`: the app, its server and the Linux servers for SSH installs, `docs/remote-install.md`; those are left out with a warning when zig is missing) in the build checkout with the user's `PATH`, `CEF_PATH`, `WGPU_BACKEND` and `CARGO_TARGET_DIR=<target>`. A failed build removes what it left and moves the old files back (`failed`). |
+| `building` | `cargo app` (`crates/xtask`: the app, its server and the Linux servers for SSH installs, `docs/remote-install.md`; those are left out with a warning when zig is missing) in the build checkout with the user's `PATH`, `CEF_PATH`, `WGPU_BACKEND` and `CARGO_TARGET_DIR=<target>-build`; the app folder is not touched while it builds. Then `meninx.exe` / `meninx-server.exe` and the `remote` folder in `AppDir` (the Linux servers, so they always match the app) are renamed to `*.<run>.old` (a running exe can be renamed, not overwritten) and the new ones are copied in from `<target>-build\release`. A failed build, or a failed copy (the old files move back), ends in `failed`. Copies, not cargo's hard links: before 2026-12-02 the build ran in `<target>` and the running app was a hard link of the linker's output, so the next link failed with LNK1104 unless that was renamed too. |
 | `ready` | Built; the footer shows a purple restart icon. Clicking writes the run id to `apply-request`. If the app closes first: `done` with message `closed-before-restart` (the next start uses the new build). |
 | `swapping` | The app that applied quits; the script waits for its pid (killed after 60 s) and starts the new `meninx.exe`. |
 | `done` | Written by the new app at startup (`confirm_started`). |
 | `rolledBack` | No `done` within 120 s or the new app exited: the new files (and `remote`) become `*.<run>.failed`, the old ones come back, the old app starts. |
 | `failed` | A step before `ready` failed; the running app is unchanged. |
 
-`*.old` / `*.failed` files (also those in `release\build\*\*\out\`) are removed at the next run (a file still in use, such as the old
+`*.old` / `*.failed` files (also those older runs left in `release\build\*\*\out\`) are removed at the next run (a file still in use, such as the old
 server copy a running daemon runs from, is kept).
 
 The script is started with `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB`

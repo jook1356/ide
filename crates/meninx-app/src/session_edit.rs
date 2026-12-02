@@ -46,6 +46,8 @@ pub enum EditMsg {
     Pin(bool),
     /// Into / out of the archive.
     Archive(bool),
+    /// 부모 세션으로 묶기 with these (top-level) sessions checked.
+    Group(Vec<String>),
     AskDelete,
     DeleteWorktrees(bool),
     DeleteConfirm,
@@ -226,6 +228,10 @@ impl ServerApp {
                 self.session_edit.checked.clear();
                 return self.set_flags_all(ids, None, Some(archived));
             }
+            EditMsg::Group(ids) => {
+                self.session_edit.menu = false;
+                return self.on_family(pc, crate::family_ui::FamilyMsg::GroupOpen(ids));
+            }
             EditMsg::AskDelete => {
                 if !self.connected() {
                     return Task::none();
@@ -291,6 +297,13 @@ impl ServerApp {
         // Archived sessions aren't pinned (archiving unpins), so pin / archive act on the rest.
         let pinnable = picked.iter().any(|l| !l.info.archived);
         let restorable = picked.iter().any(|l| l.info.archived);
+        // 부모 세션으로 묶기: the checked top-level sessions (a checked row checks its children
+        // too; they move with it).
+        let groupable: Vec<String> = picked
+            .iter()
+            .filter(|l| self.can_group(&l.info.id))
+            .map(|l| l.info.id.clone())
+            .collect();
         let more_btn = tip(
             button(icons::icon(
                 Icon::Dots,
@@ -341,6 +354,12 @@ impl ServerApp {
                         Icon::ArrowBackUp,
                         tr::session_unarchive(),
                         restorable.then(|| em(EditMsg::Archive(false)))
+                    ),
+                    container(space()).height(1).width(Fill).style(style::bg(style::BORDER)),
+                    entry(
+                        Icon::Stack2,
+                        tr::group_menu(),
+                        (!groupable.is_empty()).then(|| em(EditMsg::Group(groupable.clone())))
                     ),
                 ]
                 .spacing(2),

@@ -294,6 +294,30 @@ pub enum Error {
     #[error("a shared child session uses its parent's repositories")]
     SharedChildRepos,
 
+    /// Grouping under a new parent named no session.
+    #[error("no sessions to group")]
+    GroupNoSessions,
+
+    /// Sessions grouped under a new parent must have the same parent (or none).
+    #[error("the sessions to group do not have the same parent")]
+    GroupParentsDiffer,
+
+    /// A shared child works in its parent's folder: it cannot move to a new parent.
+    #[error("session {title:?} shares its parent's folder: it cannot move to another parent")]
+    GroupSharedChild {
+        /// Its title.
+        title: String,
+    },
+
+    /// Top-level sessions grouped under a new parent must have one base per repository.
+    #[error("the sessions to group have different bases in repository {name:?}: {bases}")]
+    GroupBasesDiffer {
+        /// Repository name.
+        name: String,
+        /// The bases, comma separated.
+        bases: String,
+    },
+
     /// A plain folder (no git repository): registering needs `init` (Desk `NotGitRepoError`).
     #[error("{0} is not a git repository (register with init to git-initialise it)")]
     NotAGitFolder(PathBuf),
@@ -472,6 +496,15 @@ pub enum ErrorMessage<'a> {
         count: usize,
     },
     SharedChildRepos,
+    GroupNoSessions,
+    GroupParentsDiffer,
+    GroupSharedChild {
+        title: &'a str,
+    },
+    GroupBasesDiffer {
+        name: &'a str,
+        bases: &'a str,
+    },
     NotAGitFolder {
         path: &'a Path,
     },
@@ -551,6 +584,10 @@ impl ErrorMessage<'_> {
             ErrorMessage::SessionHasChildren { .. } => "session-has-children",
             ErrorMessage::RepoUsedByChildren { .. } => "repo-used-by-children",
             ErrorMessage::SharedChildRepos => "shared-child-repos",
+            ErrorMessage::GroupNoSessions => "group-no-sessions",
+            ErrorMessage::GroupParentsDiffer => "group-parents-differ",
+            ErrorMessage::GroupSharedChild { .. } => "group-shared-child",
+            ErrorMessage::GroupBasesDiffer { .. } => "group-bases-differ",
             ErrorMessage::NotAGitFolder { .. } => "not-a-git-folder",
             ErrorMessage::FolderNotFound { .. } => "folder-not-found",
             ErrorMessage::CorruptGitDir { .. } => "corrupt-git-dir",
@@ -659,6 +696,10 @@ impl Error {
                 count: *count,
             },
             Error::SharedChildRepos => ErrorMessage::SharedChildRepos,
+            Error::GroupNoSessions => ErrorMessage::GroupNoSessions,
+            Error::GroupParentsDiffer => ErrorMessage::GroupParentsDiffer,
+            Error::GroupSharedChild { title } => ErrorMessage::GroupSharedChild { title },
+            Error::GroupBasesDiffer { name, bases } => ErrorMessage::GroupBasesDiffer { name, bases },
             Error::NotAGitFolder(path) => ErrorMessage::NotAGitFolder { path },
             Error::FolderNotFound(path) => ErrorMessage::FolderNotFound { path },
             Error::CorruptGitDir(path) => ErrorMessage::CorruptGitDir { path },
