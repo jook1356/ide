@@ -857,6 +857,8 @@ pub enum Message {
     SetOnClose(CloseAction),
     /// Settings page: a font picked (blank = the default).
     SetFont(FontSlot, String),
+    /// Settings page: 브라우저 방식 picked (applies after a restart).
+    SetBrowserMode(crate::ui_state::BrowserMode),
     CloseRemember(bool),
     /// Close dialog: exit, sessions keep running in the daemon.
     CloseKeep,
@@ -4156,7 +4158,8 @@ impl ServerApp {
             | Message::CloseStop
             | Message::SetLanguage(_)
             | Message::SetOnClose(_)
-            | Message::SetFont(..) => Task::done(message),
+            | Message::SetFont(..)
+            | Message::SetBrowserMode(_) => Task::done(message),
 
             Message::Tick => crate::script::tick(pc, self),
             Message::Shot(name, shot) => {

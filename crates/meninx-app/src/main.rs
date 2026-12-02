@@ -117,6 +117,12 @@ fn main() -> anyhow::Result<()> {
     tracing::info!(data = %data.display(), "starting");
     // The server setting lives in ui.json (Settings -> Server); `MENINX_REMOTE` overrides it.
     let remote = std::env::var(REMOTE_ENV).ok().filter(|v| !v.is_empty());
+    let prefs = ui_state::PcPrefs::load(&data);
+    // 브라우저 방식 (Settings -> 이 PC; `MENINX_BROWSER_WINDOWED` overrides it): fixed for the
+    // run, before CEF starts (its command line below depends on it). Windowed and off-screen
+    // browsers are never mixed in one run (`docs/windowed-browser.md`, "Browser mode setting").
+    let windowed = meninx_web::set_windowed(prefs.browser_windowed());
+    tracing::info!(windowed, setting = ?prefs.browser_mode, env = ?meninx_web::windowed_env(), "browser mode");
     let mut web = meninx_web::RuntimeSettings::new(data.join("web"));
     // Windowed pages keep painting while other windows cover the app, as off-screen pages always
     // did: agents read, drive and capture tabs while the person works in another program, and
@@ -124,7 +130,7 @@ fn main() -> anyhow::Result<()> {
     // Testing, "Covered windows paint"). `MENINX_BROWSER_OCCLUSION=1` keeps Chromium's occlusion tracking (a
     // covered page stops painting, like a covered Chrome window), to compare.
     let flag = |name: &str| std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0");
-    web.paint_when_covered = (meninx_web::windowed_requested() || flag("MENINX_APP_SCRIPT")) && !flag("MENINX_BROWSER_OCCLUSION");
+    web.paint_when_covered = (windowed || flag("MENINX_APP_SCRIPT")) && !flag("MENINX_BROWSER_OCCLUSION");
     let runtime = match meninx_web::initialize(web) {
         Ok(runtime) => runtime,
         // macOS: run without web views (browser tabs, widgets, previews fail to open with this
@@ -138,14 +144,14 @@ fn main() -> anyhow::Result<()> {
         Err(e) => return Err(e),
     };
 
-    // Windowed browsers (spike, `MENINX_BROWSER_WINDOWED=1`) get the keys from the OS: the
+    // Windowed browsers (spike, 브라우저 방식 / `MENINX_BROWSER_WINDOWED=1`) get the keys from the OS: the
     // window-wide shortcuts (`shortcuts.rs`, one table) go to the app window from a page too.
     shortcuts::register();
     // Their holes for menus, pop-overs and tooltips include the floating cards' shadow.
     meninx_web::set_overlay_shadow(style::modal_card(&iced::Theme::Dark).shadow);
 
     // The UI font (Settings) is iced's default font, fixed for the run.
-    meninx_views::theme::init_ui_font(&ui_state::PcPrefs::load(&data).fonts.ui);
+    meninx_views::theme::init_ui_font(&prefs.fonts.ui);
     let rt = runtime.clone();
     let boot_data = data.clone();
     // A daemon (several windows): the app window is opened by `ServerApp::boot`, the detail area's

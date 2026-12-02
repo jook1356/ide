@@ -45,6 +45,29 @@ button{font-size:14px}
 <h2>6. App shortcuts with the page focused</h2>
 <p>Click into the Korean box above, then press Ctrl+P (the app's quick open should appear; Esc closes it) and F12 (the app's developer tools).</p>
 
+<h2>7. Developer tools (F12)</h2>
+<p>a. In the DevTools' own ⋮ menu, try each <i>Dock side</i> item (undock, bottom, right): does the app follow or ignore it without breaking?<br>
+b. In their Console, type <code>log('console typed 한글')</code> and press Enter: the line must appear in the log below.<br>
+c. Use the element picker (top-left arrow) on this page.</p>
+<div class="row" data-check="devtools"></div>
+
+<h2>8. App UI over the page</h2>
+<p>Open the app's menus and pop-overs that reach over this page (the tab's ⋯ / open items, the DevTools ▾, the session menu, a toast, tooltips of the buttons above the page) and a dialog (Ctrl+P): each must be fully visible over the page, nothing cut off or hidden behind it; the page must come back after the dialog closes.</p>
+<div class="row" data-check="overlays"></div>
+
+<h2>9. Selection, clipboard, scrolling</h2>
+<p>Select this sentence with the mouse, Ctrl+C, then paste it into the box below with Ctrl+V; also paste text copied from another program. Scroll the page with the wheel, then Ctrl+wheel (zoom) and back.</p>
+<input id="paste" style="width:300px" placeholder="paste here">
+<div style="height:500px;background:linear-gradient(#fff,#cde)">(scroll space)</div>
+
+<h2>10. Mouse back / forward, links, new windows</h2>
+<p><a href="#step-a">go to #step-a</a> · <a href="#step-b">go to #step-b</a>, then use the mouse's back / forward buttons.
+<a href="about:blank" target="_blank">target=_blank link</a> (opens a new tab) · <button id="popup">window.open</button></p>
+
+<h2>11. Focus and other windows</h2>
+<p>Click into the Korean box, click the app's terminal, then Alt+Tab to another program and back: the keys go where you clicked last (Alt+Tab back returns them to the page). Drag the text <span draggable="true" id="out" style="background:#ffd">drag me out</span> to Notepad. Then move this tab to the detail window (새 창으로 분리) and repeat steps 1, 4 and 5 there.</p>
+<div class="row" data-check="focus"></div>
+
 <p><button id="done" style="font-size:16px;padding:6px 18px">Done</button></p>
 <div id="log"></div>
 <script>
@@ -90,6 +113,29 @@ ime.addEventListener('change', () => log('ime value: ' + ime.value));
 window.addEventListener('keydown', e => { if (e.ctrlKey || e.key === 'F12') log('page got key ' + (e.ctrlKey ? 'Ctrl+' : '') + e.key + ' (should have gone to the app)'); });
 window.addEventListener('focus', () => log('page focused'));
 window.addEventListener('blur', () => log('page blurred'));
+// 7, 8, 11: what only the person can see is reported with these buttons.
+for (const row of document.querySelectorAll('[data-check]')) {
+  for (const [label, verdict] of [['worked', 'ok'], ['problem', 'PROBLEM']]) {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.onclick = () => log('check ' + row.dataset.check + ': ' + verdict);
+    row.appendChild(b);
+  }
+}
+// 9
+const paste = document.getElementById('paste');
+paste.addEventListener('paste', e => log('paste: ' + e.clipboardData.getData('text/plain').slice(0, 60)));
+document.addEventListener('copy', () => log('copy: ' + String(getSelection()).slice(0, 60)));
+let lastScroll = 0;
+window.addEventListener('scroll', () => { if (Math.abs(scrollY - lastScroll) > 200) { lastScroll = scrollY; log('scrolled to ' + Math.round(scrollY)); } });
+window.addEventListener('resize', () => log('zoom / resize: devicePixelRatio=' + devicePixelRatio));
+// 10
+window.addEventListener('hashchange', () => log('hash: ' + location.hash));
+document.getElementById('popup').onclick = () => log('window.open returned ' + (window.open('about:blank', '_blank') ? 'a window' : 'null'));
+// 11
+const out = document.getElementById('out');
+out.addEventListener('dragstart', e => { e.dataTransfer.setData('text/plain', 'dragged out of the page'); log('dragstart out'); });
+out.addEventListener('dragend', e => log('dragend out dropEffect=' + e.dataTransfer.dropEffect));
 document.getElementById('done').onclick = () => { log('done; ime value: ' + ime.value); document.title = 'MANUAL DONE'; };
 log('ready');
 </script>

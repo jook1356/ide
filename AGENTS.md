@@ -46,6 +46,7 @@ Rules for humans and coding agents working in this repo. Read docs/architecture.
   its windowed DevTools (docked, their own window, the detail window, quitting),
   `overlays` (also run by `windowed`) checks that every menu, pop-over and tooltip over a windowed page is cut out of it,
   `windowed-input` (also run by `windowed`) checks focus, activation, mouse buttons, Ctrl+wheel and drag and drop in a windowed page without OS input,
+  `browser-mode` checks the Settings 브라우저 방식 choice (saved to `app.json`, applied at the next start, `MENINX_BROWSER_WINDOWED` wins),
   `docs/windowed-browser.md` "Testing"). With `MENINX_BROWSER_WINDOWED=1` every script `Shot` composites the windowed
   pages in, so the whole script and its `ko_*` pass run windowed too (the app starts CEF with
   `paint_when_covered` there: covered pages keep painting). The phase 2 part creates its fixtures in the test repo on first use (TS import, Korean
