@@ -19,6 +19,7 @@
 //! - Shown under agent sessions while `ui.composer_open` (the header's 입력창 toggle); typing in
 //!   the terminal itself still works.
 
+use crate::pc::Pc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,7 +29,7 @@ use iced::widget::{button, container, operation, row, text};
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 use meninx_views::editor::{CodeEditor, Content, Match};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::style;
@@ -468,8 +469,8 @@ impl Composer {
     }
 }
 
-impl App {
-    pub(crate) fn on_composer(&mut self, m: ComposerMsg) -> Task<Message> {
+impl ServerApp {
+    pub(crate) fn on_composer(&mut self, pc: &mut Pc, m: ComposerMsg) -> Task<Message> {
         match m {
             ComposerMsg::Edit(sid, a) => {
                 if let Some(l) = self.live_mut(&sid) {
@@ -521,15 +522,15 @@ impl App {
                 let bytes = l.term.paste_bytes(&text);
                 l.term.scroll_to_bottom();
                 crate::script::log(&format!("composer: send {} chars to {sid}", text.chars().count()));
-                let paste = self.update(Message::TermInput(sid.clone(), bytes));
+                let paste = self.update(pc, Message::TermInput(sid.clone(), bytes));
                 let enter = Task::perform(tokio::time::sleep(ENTER_AFTER), |()| ())
                     .map(move |()| Message::TermInput(sid.clone(), b"\r".to_vec()));
                 Task::batch([paste, enter])
             }
             ComposerMsg::Toggle => {
-                self.ui.composer_open = !self.ui.composer_open;
+                pc.prefs.composer_open = !pc.prefs.composer_open;
                 self.save_ui();
-                if self.ui.composer_open {
+                if pc.prefs.composer_open {
                     operation::focus(COMPOSER_ID)
                 } else {
                     Task::none()
@@ -537,7 +538,7 @@ impl App {
             }
             ComposerMsg::PasteKey(sid) => paste_from_clipboard(sid, Dest::Composer),
             ComposerMsg::PasteFiles(sid, dest, files) => {
-                Task::batch(files.into_iter().map(|p| self.attach_path(&sid, p, dest)))
+                Task::batch(files.into_iter().map(|p| self.attach_path(pc, &sid, p, dest)))
             }
             ComposerMsg::PasteImage(sid, dest, image) => self.attach_screenshot(&sid, image, dest),
             ComposerMsg::PasteText(sid, text) => {
@@ -550,7 +551,7 @@ impl App {
                 Task::none()
             }
             ComposerMsg::Uploaded(sid, dest, r) => match r {
-                Ok(path) => self.deliver(&sid, &path, dest),
+                Ok(path) => self.deliver(pc, &sid, &path, dest),
                 Err(e) => {
                     crate::script::log(&format!("attachment upload failed: {e:?}"));
                     let msg = crate::i18n::proto_error(&e);
@@ -565,9 +566,9 @@ impl App {
 
     /// A file of this machine for session `sid`: its own path when the server runs here, else
     /// a copy sent to the server (a folder cannot be sent).
-    fn attach_path(&mut self, sid: &str, path: std::path::PathBuf, dest: Dest) -> Task<Message> {
+    fn attach_path(&mut self, pc: &mut Pc, sid: &str, path: std::path::PathBuf, dest: Dest) -> Task<Message> {
         if self.target.local {
-            return self.deliver(sid, &path.display().to_string(), dest);
+            return self.deliver(pc, sid, &path.display().to_string(), dest);
         }
         let Some(c) = self.online() else {
             return Task::none();
@@ -634,7 +635,7 @@ impl App {
 
     /// Put an attachment's path where it goes: a chip in the box, or typed into the agent's
     /// own input as a terminal pastes a dropped file.
-    pub(crate) fn deliver(&mut self, sid: &str, path: &str, dest: Dest) -> Task<Message> {
+    pub(crate) fn deliver(&mut self, pc: &mut Pc, sid: &str, path: &str, dest: Dest) -> Task<Message> {
         crate::script::log(&format!("attachment for {sid} ({dest:?}): {path}"));
         match dest {
             Dest::Composer => {
@@ -648,16 +649,16 @@ impl App {
                     return Task::none();
                 };
                 let bytes = l.term.paste_bytes(&format!("{} ", quote_path(path)));
-                self.update(Message::TermInput(sid.to_owned(), bytes))
+                self.update(pc, Message::TermInput(sid.to_owned(), bytes))
             }
         }
     }
 
     /// Put a reference (a session, a commit) where attachments of session `sid` go now: a chip
     /// labelled `label` in the box, or `text` typed into the agent's own input.
-    pub(crate) fn deliver_ref(&mut self, sid: &str, label: &str, text: &str) -> Task<Message> {
+    pub(crate) fn deliver_ref(&mut self, pc: &mut Pc, sid: &str, label: &str, text: &str) -> Task<Message> {
         crate::script::log(&format!("reference for {sid}: {text}"));
-        match self.attach_dest(sid) {
+        match self.attach_dest(pc, sid) {
             Dest::Composer => {
                 if let Some(l) = self.live_mut(sid) {
                     l.composer.insert_ref(label, text);
@@ -669,7 +670,7 @@ impl App {
                     return Task::none();
                 };
                 let bytes = l.term.paste_bytes(&format!("{text} "));
-                self.update(Message::TermInput(sid.to_owned(), bytes))
+                self.update(pc, Message::TermInput(sid.to_owned(), bytes))
             }
         }
     }
@@ -681,30 +682,30 @@ impl App {
 
     /// A file dropped on the window (from the OS): a chip in the input box when it is shown,
     /// else its path typed into the agent's own input (where its cursor is).
-    pub(crate) fn on_file_dropped(&mut self, path: std::path::PathBuf) -> Task<Message> {
+    pub(crate) fn on_file_dropped(&mut self, pc: &mut Pc, path: std::path::PathBuf) -> Task<Message> {
         let Some(sid) = self.selected.clone() else {
             return Task::none();
         };
         crate::script::log(&format!("file dropped: {}", path.display()));
-        let dest = self.attach_dest(&sid);
-        self.attach_path(&sid, path, dest)
+        let dest = self.attach_dest(pc, &sid);
+        self.attach_path(pc, &sid, path, dest)
     }
 
     /// A file dropped from another app (Explorer): Windows leaves that app in the foreground,
     /// so the keys would still go there although the input box shows its cursor. The main
     /// window takes the foreground (winit's `focus_window`) so typing goes on right after the
     /// chip. Not for in-app scripts, which send `FileDropped` (the call fakes an Alt press).
-    pub(crate) fn on_os_file_dropped(&mut self, path: std::path::PathBuf) -> Task<Message> {
-        let front = match (self.selected.is_some(), self.window) {
+    pub(crate) fn on_os_file_dropped(&mut self, pc: &mut Pc, path: std::path::PathBuf) -> Task<Message> {
+        let front = match (self.selected.is_some(), pc.win.id) {
             (true, Some(id)) => iced::window::gain_focus(id),
             _ => Task::none(),
         };
-        Task::batch([self.on_file_dropped(path), front])
+        Task::batch([self.on_file_dropped(pc, path), front])
     }
 
     /// An in-app file drag ended: over the input box it becomes a chip; over the terminal it
     /// goes where attachments of the session go now (the box, or the agent's own input).
-    pub(crate) fn end_file_drag(&mut self) -> Task<Message> {
+    pub(crate) fn end_file_drag(&mut self, pc: &mut Pc) -> Task<Message> {
         let drag = self.file_drag.take();
         let target = self.drop_target.take();
         self.drag_pointer = None;
@@ -713,13 +714,13 @@ impl App {
         };
         let dest = match target {
             Dest::Composer => Dest::Composer,
-            Dest::Terminal => self.attach_dest(&sid),
+            Dest::Terminal => self.attach_dest(pc, &sid),
         };
         crate::script::log(&format!("drop {paths:?} on {target:?} -> {dest:?}"));
         Task::batch(
             paths
                 .iter()
-                .map(|p| self.deliver(&sid, p, dest))
+                .map(|p| self.deliver(pc, &sid, p, dest))
                 .collect::<Vec<_>>(),
         )
     }
@@ -758,10 +759,10 @@ impl App {
     }
 
     /// Where an attachment for session `sid` goes now.
-    pub(crate) fn attach_dest(&self, sid: &str) -> Dest {
+    pub(crate) fn attach_dest(&self, pc: &Pc, sid: &str) -> Dest {
         let shown = self
             .live(sid)
-            .is_some_and(|l| self.composer_shown(l) && l.state.is_alive());
+            .is_some_and(|l| self.composer_shown(pc, l) && l.state.is_alive());
         if shown { Dest::Composer } else { Dest::Terminal }
     }
 
@@ -777,8 +778,8 @@ impl App {
     }
 
     /// Whether session `live` shows the input box (agent sessions, while the toggle is on).
-    pub(crate) fn composer_shown(&self, live: &crate::app::Live) -> bool {
-        self.ui.composer_open && self.composer_shown_kind(live)
+    pub(crate) fn composer_shown(&self, pc: &Pc, live: &crate::app::Live) -> bool {
+        pc.prefs.composer_open && self.composer_shown_kind(live)
     }
 
     /// The input box of session `live`, under its terminal.
@@ -927,8 +928,8 @@ impl App {
     }
 
     /// The header's 입력창 toggle.
-    pub(crate) fn composer_toggle(&self) -> El<'_> {
-        let on = self.ui.composer_open;
+    pub(crate) fn composer_toggle<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+        let on = pc.prefs.composer_open;
         let b = button(text(tr::composer_toggle()).size(12).wrapping(text::Wrapping::None))
             .padding([2, 8])
             .style(style::choice(on))

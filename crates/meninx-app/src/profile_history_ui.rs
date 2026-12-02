@@ -4,12 +4,13 @@
 //! itself recorded as a new change). Also the notice when a session changed a profile
 //! (`Notify::ConfigurationEdited`).
 
+use crate::pc::Pc;
 use iced::widget::{Column, button, column, container, row, space, text};
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 
 use meninx_client::{ConfigurationChange, ConfigurationInfo, ProtoError};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::i18n::{self, tr};
 use crate::notices::{Notice, Text};
 use crate::style;
@@ -40,15 +41,15 @@ pub struct HistoryState {
     pub busy: bool,
 }
 
-impl App {
+impl ServerApp {
     /// Read the shown profile's history again, and its secret names (only while the profiles
     /// page is open).
-    pub(crate) fn load_profile_history(&self) -> Task<Message> {
-        Task::batch([self.load_history_only(), self.load_profile_secrets()])
+    pub(crate) fn load_profile_history(&self, pc: &Pc) -> Task<Message> {
+        Task::batch([self.load_history_only(pc), self.load_profile_secrets(pc)])
     }
 
-    fn load_history_only(&self) -> Task<Message> {
-        if self.ui.page != crate::ui_state::Page::Configurations {
+    fn load_history_only(&self, pc: &Pc) -> Task<Message> {
+        if pc.prefs.page != crate::ui_state::Page::Configurations {
             return Task::none();
         }
         let (Some(c), Some(slug)) = (self.online(), self.profile_shown().map(|p| p.slug.clone()))
@@ -64,7 +65,7 @@ impl App {
         )
     }
 
-    pub(crate) fn on_profile_history(&mut self, m: HistoryMsg) -> Task<Message> {
+    pub(crate) fn on_profile_history(&mut self, pc: &mut Pc, m: HistoryMsg) -> Task<Message> {
         let h = &mut self.settings.history;
         match m {
             HistoryMsg::Loaded(slug, r) => {
@@ -97,17 +98,17 @@ impl App {
                     Ok(_) => {
                         // The editor starts again from the restored profile.
                         self.settings.cfg_edit = None;
-                        self.notify(Notice::success(Text::tr(tr::profile_restored)).toast());
+                        self.notify(pc, Notice::success(Text::tr(tr::profile_restored)).toast());
                     }
                     Err(e) => {
-                        self.notify(
+                        self.notify(pc, 
                             Notice::error(Text::tr(tr::profile_restored))
                                 .body(i18n::proto_error(&e))
                                 .toast(),
                         );
                     }
                 }
-                Task::batch([self.refresh(), self.load_profile_history()])
+                Task::batch([self.refresh(), self.load_profile_history(pc)])
             }
         }
     }
@@ -116,6 +117,7 @@ impl App {
     /// `ConfigurationsChanged` that comes with it).
     pub(crate) fn profile_edited_notice(
         &mut self,
+        pc: &mut Pc,
         name: String,
         session_title: String,
         summary: String,
@@ -133,8 +135,8 @@ impl App {
                 .body(body)
                 .toast()
         };
-        self.notify(notice);
-        self.load_profile_history()
+        self.notify(pc, notice);
+        self.load_profile_history(pc)
     }
 
     /// The "변경 이력" section's body for profile `slug`.

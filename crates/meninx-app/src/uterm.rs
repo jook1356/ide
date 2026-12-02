@@ -4,12 +4,13 @@
 //! the agent's terminal, keyed by the terminal's id (`<session>:t<n>`). They show in 열린
 //! 항목's Terminal group and in the detail pane; the server keeps them while it runs.
 
+use crate::pc::Pc;
 use iced::widget::{Column, button, column, container, hover, row, space, text, text_input};
 use iced::{Alignment, Color, Element, Fill, Task, Widget as _};
 use meninx_client::{Elevation, PortInfo, ProtoError, SessionState, ShellInfo, TermChunk, UserTerm};
 use meninx_term::{TermModel, TerminalView};
 
-use crate::app::{App, Live, Message};
+use crate::app::{ServerApp, Live, Message};
 use crate::detail::ItemKey;
 use crate::i18n::{self, tr};
 use crate::icons::Icon;
@@ -85,7 +86,7 @@ impl Live {
     }
 }
 
-impl App {
+impl ServerApp {
     /// A terminal by id: `live`'s, the session its id names (`<session>:t<n>`, the detail
     /// area of a folder shows its sessions' terminals) or a 공용 one.
     pub fn find_uterm<'a>(&'a self, live: &'a Live, id: &str) -> Option<&'a UTermView> {
@@ -166,8 +167,8 @@ impl App {
 
     /// The server's list replaces the one of `sid` (output kept per id); a pane showing a
     /// terminal that is gone shows nothing.
-    fn set_uterms(&mut self, sid: &str, list: Vec<UserTerm>) {
-        let config = self.term_config.clone();
+    fn set_uterms(&mut self, pc: &mut Pc, sid: &str, list: Vec<UserTerm>) {
+        let config = pc.term_config.clone();
         let Some(cur) = self.uterm_list_mut(sid) else {
             return;
         };
@@ -203,11 +204,11 @@ impl App {
             .unwrap_or_default()
     }
 
-    pub(crate) fn on_uterm(&mut self, m: UTermMsg) -> Task<Message> {
+    pub(crate) fn on_uterm(&mut self, pc: &mut Pc, m: UTermMsg) -> Task<Message> {
         match m {
             UTermMsg::Loaded(sid, Ok(list)) => {
-                self.set_uterms(&sid, list);
-                self.sync_web();
+                self.set_uterms(pc, &sid, list);
+                self.sync_web(pc);
                 self.attach_uterms(&sid)
             }
             UTermMsg::Loaded(_, Err(e)) => {
@@ -222,7 +223,7 @@ impl App {
                 let Some(c) = self.online() else {
                     return Task::none();
                 };
-                let global = self.new_global || self.modifiers.alt();
+                let global = self.new_global || pc.win.modifiers.alt();
                 let shell = shell.or_else(|| self.ui.default_shell.clone());
                 let mut o = meninx_client::UTermOpen {
                     shell,
@@ -273,7 +274,7 @@ impl App {
                     DirChoice::Path(p) => self.new_dir_global = Some(p),
                     DirChoice::Pick => {
                         self.new_menu = false;
-                        return self.update(Message::PickTermFolder);
+                        return self.update(pc, Message::PickTermFolder);
                     }
                 }
                 Task::none()
@@ -297,7 +298,7 @@ impl App {
                 if !list.iter().any(|x| x.id == id) {
                     list.push(t);
                 }
-                self.set_uterms(&sid, list);
+                self.set_uterms(pc, &sid, list);
                 // Shown in the selected session's detail area, opened if hidden.
                 let Some(show_in) = (if sid.is_empty() {
                     self.selected.clone()
@@ -306,9 +307,9 @@ impl App {
                 }) else {
                     return self.attach_uterms(&sid);
                 };
-                self.ui.detail_collapsed = false;
-                let show = self.activate(&show_in, ItemKey::Terminal(id));
-                Task::batch([show, self.attach_uterms(&sid), self.sync_detail()])
+                pc.prefs.detail_collapsed = false;
+                let show = self.activate(pc, &show_in, ItemKey::Terminal(id));
+                Task::batch([show, self.attach_uterms(&sid), self.sync_detail(pc)])
             }
             UTermMsg::Opened(sid, Err(e)) | UTermMsg::Done(sid, Err(e)) => {
                 let target = if sid.is_empty() {
@@ -322,9 +323,9 @@ impl App {
                 Task::none()
             }
             UTermMsg::Done(_, Ok(())) => Task::none(),
-            UTermMsg::Stop(id) => self.uterm_act(0, id),
-            UTermMsg::Rerun(id) => self.uterm_act(1, id),
-            UTermMsg::Remove(id) => self.uterm_act(2, id),
+            UTermMsg::Stop(id) => self.uterm_act(pc, 0, id),
+            UTermMsg::Rerun(id) => self.uterm_act(pc, 1, id),
+            UTermMsg::Remove(id) => self.uterm_act(pc, 2, id),
             UTermMsg::Attached(id, r) => {
                 if r.is_err()
                     && let Some(t) = self.uterm_mut(&id)
@@ -351,7 +352,7 @@ impl App {
     }
 
     /// 중지 (0), 다시 실행 (1) or 목록에서 지우기 (2) of a user terminal.
-    fn uterm_act(&mut self, what: u8, id: String) -> Task<Message> {
+    fn uterm_act(&mut self, pc: &mut Pc, what: u8, id: String) -> Task<Message> {
         let Some(sid) = session_of(&id).map(str::to_owned) else {
             return Task::none();
         };
@@ -362,8 +363,8 @@ impl App {
             // Gone at once; the server's list follows.
             let mut list = self.uterm_infos(&sid);
             list.retain(|t| t.id != id);
-            self.set_uterms(&sid, list);
-            self.sync_web();
+            self.set_uterms(pc, &sid, list);
+            self.sync_web(pc);
         }
         Task::perform(
             async move {
@@ -466,12 +467,12 @@ impl App {
     }
 
     /// The pane's body for a terminal.
-    pub(crate) fn uterm_body<'a>(&'a self, live: &'a Live, id: &str) -> El<'a> {
+    pub(crate) fn uterm_body<'a>(&'a self, pc: &'a Pc, live: &'a Live, id: &str) -> El<'a> {
         let Some(t) = self.find_uterm(live, id) else {
             return space().boxed();
         };
         let (a, b) = (t.info.id.clone(), t.info.id.clone());
-        let mut view = TerminalView::new(&t.term, &self.term_config).on_event(Message::TermView);
+        let mut view = TerminalView::new(&t.term, &pc.term_config).on_event(Message::TermView);
         if self.connected() {
             view = view
                 .on_input(move |bytes| Message::TermInput(a.clone(), bytes))
@@ -488,7 +489,7 @@ impl App {
     /// the session's repos or its folder; 공용: the home folder), then the web: 즐겨찾기 (open,
     /// rename, delete) and an address field. `wide`: with its label. `menu`: this copy shows
     /// the menu (the unpinned rail draws its list twice while it is opened: only one may).
-    pub(crate) fn new_item_button<'a>(&'a self, live: &'a Live, wide: bool, menu: bool) -> El<'a> {
+    pub(crate) fn new_item_button<'a>(&'a self, pc: &'a Pc, live: &'a Live, wide: bool, menu: bool) -> El<'a> {
         use crate::browser::{BOOKMARK_EDIT_ID, BrowserMsg};
         let sid = live.info.id.as_str();
         let global = self.new_global;
@@ -712,7 +713,7 @@ impl App {
             }
             // Web: 즐겨찾기, then the address.
             col = col.push(label(tr::new_web()));
-            for b in &self.ui.bookmarks {
+            for b in &pc.prefs.bookmarks {
                 let editing = self
                     .bookmark_edit
                     .as_ref()
@@ -857,7 +858,7 @@ impl std::fmt::Display for DirChoice {
     }
 }
 
-impl App {
+impl ServerApp {
     fn load_shells(&self) -> Task<Message> {
         if self.shells.is_some() {
             return Task::none();

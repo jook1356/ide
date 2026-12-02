@@ -6,6 +6,7 @@
 //! top has its settings (세로 탭 / 팝오버, left / right, closing idle items) and the pin; in
 //! popover mode the header's 열린 항목 popover has a button back to the tab list.
 
+use crate::pc::Pc;
 use std::time::Duration;
 
 use iced::widget::{
@@ -13,7 +14,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Color, Element, Fill, Shadow, Task, Vector, Widget as _};
 
-use crate::app::{App, Live, Message};
+use crate::app::{ServerApp, Live, Message};
 use crate::detail::{CloseSet, DetailMsg, Item, ItemKey, file_name};
 use crate::detail_view::{item_icon, item_names};
 use crate::i18n::tr;
@@ -85,33 +86,33 @@ fn groups() -> [Group; 4] {
     ]
 }
 
-impl App {
+impl ServerApp {
     /// 열린 항목 shows as the tab list in this pane (the detail window in tabs mode).
-    pub(crate) fn rail_shown(&self, in_window: bool) -> bool {
-        in_window && self.ui.detail_rail.mode == RailMode::Tabs
+    pub(crate) fn rail_shown(&self, pc: &Pc, in_window: bool) -> bool {
+        in_window && pc.prefs.detail_rail.mode == RailMode::Tabs
     }
 
-    pub(crate) fn on_rail(&mut self, m: RailMsg) -> Task<Message> {
+    pub(crate) fn on_rail(&mut self, pc: &mut Pc, m: RailMsg) -> Task<Message> {
         match m {
             RailMsg::SetMode(mode) => {
-                self.ui.detail_rail.mode = mode;
+                pc.prefs.detail_rail.mode = mode;
                 self.rail_menu = false;
                 self.rail_open = false;
                 self.open_items = false;
                 self.save_ui();
             }
             RailMsg::SetSide(side) => {
-                self.ui.detail_rail.side = side;
+                pc.prefs.detail_rail.side = side;
                 self.rail_menu = false;
                 self.save_ui();
             }
             RailMsg::TogglePinned => {
-                self.ui.detail_rail.pinned = !self.ui.detail_rail.pinned;
+                pc.prefs.detail_rail.pinned = !pc.prefs.detail_rail.pinned;
                 self.rail_open = false;
                 self.save_ui();
             }
             RailMsg::Enter => {
-                if self.ui.detail_rail.pinned || self.rail_open {
+                if pc.prefs.detail_rail.pinned || self.rail_open {
                     return Task::none();
                 }
                 self.rail_arm += 1;
@@ -126,7 +127,7 @@ impl App {
                 }
             }
             RailMsg::Arm(n) => {
-                if n == self.rail_arm && !self.ui.detail_rail.pinned {
+                if n == self.rail_arm && !pc.prefs.detail_rail.pinned {
                     self.rail_open = true;
                 }
             }
@@ -143,11 +144,11 @@ impl App {
     }
 
     /// `body` (the pane under its header) with the tab list on its side.
-    pub(crate) fn with_rail<'a>(&'a self, live: &'a Live, body: El<'a>) -> El<'a> {
-        let prefs = self.ui.detail_rail;
+    pub(crate) fn with_rail<'a>(&'a self, pc: &'a Pc, live: &'a Live, body: El<'a>) -> El<'a> {
+        let prefs = pc.prefs.detail_rail;
         let open = !prefs.pinned && self.rail_open;
         // The settings menu belongs to the list on show: the opened one while it is up.
-        let beside = self.rail_list(live, prefs.pinned, !open);
+        let beside = self.rail_list(pc, live, prefs.pinned, !open);
         let mut slot = mouse_area(
             container(beside)
                 .width(if prefs.pinned { WIDE } else { NARROW })
@@ -171,7 +172,7 @@ impl App {
         };
         let overlay: El<'a> = if open {
             let list = mouse_area(
-                container(self.rail_list(live, true, true))
+                container(self.rail_list(pc, live, true, true))
                     .width(WIDE)
                     .height(Fill)
                     .style(|_| container::Style {
@@ -198,10 +199,10 @@ impl App {
 
     /// The list: settings and pin on top, then the groups. `wide`: names, labels and close
     /// buttons (else icons and coloured group lines). `menu`: this one shows the settings menu.
-    fn rail_list<'a>(&'a self, live: &'a Live, wide: bool, menu: bool) -> El<'a> {
+    fn rail_list<'a>(&'a self, pc: &'a Pc, live: &'a Live, wide: bool, menu: bool) -> El<'a> {
         let d = &live.detail;
         let sid = live.info.id.as_str();
-        let prefs = self.ui.detail_rail;
+        let prefs = pc.prefs.detail_rail;
         let settings = button(
             container(icons::icon(Icon::ChevronDown, 16.0, style::DIM)).center(28),
         )
@@ -210,7 +211,7 @@ impl App {
         .padding(0)
         .style(style::icon_toggle(self.rail_menu && menu))
         .on_press(Message::Rail(RailMsg::Menu(!self.rail_menu)));
-        let popup = (self.rail_menu && menu).then(|| self.rail_menu_view(sid));
+        let popup = (self.rail_menu && menu).then(|| self.rail_menu_view(pc, sid));
         let settings = popover(tip(settings.boxed(), tr::rail_settings()), popup)
             .position(iced::widget::popover::Position::Bottom)
             .gap(4)
@@ -300,7 +301,7 @@ impl App {
                     .boxed(),
             );
         }
-        list = list.push(self.new_item_button(live, wide, menu));
+        list = list.push(self.new_item_button(pc, live, wide, menu));
         column![
             container(top).padding([0, 2]),
             // Folded to icons the bar would crowd the rail: the wheel still scrolls it.
@@ -320,8 +321,8 @@ impl App {
     }
 
     /// The list's settings menu (Desk's 열린 항목 설정).
-    fn rail_menu_view<'a>(&'a self, sid: &str) -> El<'a> {
-        let prefs = self.ui.detail_rail;
+    fn rail_menu_view<'a>(&'a self, pc: &'a Pc, sid: &str) -> El<'a> {
+        let prefs = pc.prefs.detail_rail;
         let label = |s: String| {
             container(text(s).size(11).color(style::DIM))
                 .padding([4, 8])
@@ -400,7 +401,7 @@ impl App {
 
 /// An item's icon in a fixed box at the same place on the icon rail and in the open list (the
 /// popover's badges for diffs and commit files are left out: the group says what it is).
-fn rail_icon<'a>(app: &App, live: &Live, k: &ItemKey) -> El<'a> {
+fn rail_icon<'a>(app: &ServerApp, live: &Live, k: &ItemKey) -> El<'a> {
     let icon = match k {
         ItemKey::Terminal(id) => match app.find_uterm(live, id) {
             Some(t) => crate::uterm::dot(t.info.state),
@@ -421,7 +422,7 @@ fn rail_icon<'a>(app: &App, live: &Live, k: &ItemKey) -> El<'a> {
 const CLOSE_W: f32 = 24.0;
 
 fn rail_row<'a>(
-    app: &'a App,
+    app: &'a ServerApp,
     sid: &str,
     live: &'a Live,
     k: &ItemKey,
@@ -547,7 +548,7 @@ fn group_heading<'a>(label: String, count: usize, color: Color, wide: bool) -> E
         .boxed()
 }
 
-impl App {
+impl ServerApp {
     /// The item is a 공통 tab of its session.
     pub(crate) fn is_common(&self, sid: &str, k: &ItemKey) -> bool {
         self.common.iter().any(|(s, x)| s == sid && x == k)

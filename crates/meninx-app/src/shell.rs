@@ -1,23 +1,24 @@
-//! Several servers in one window (`docs/multi-server.md`): one [`App`] per server (Local
-//! first, then the list of `ui.json`), all connected (unless auto-connect is off), one shown.
+//! Several servers in one window (`docs/multi-server.md`): the app's own state ([`Pc`], one)
+//! and one [`ServerApp`] per server (Local first, then the list of `app.json`), all connected (unless
+//! auto-connect is off), one shown.
 //!
-//! Every `App` message is tagged with its `App`'s serial, so replies reach the `App` that asked
-//! also after a switch, and a rebuilt `App` (new serial) ignores the old one's. Web view events
-//! and widget / preview requests are subscribed to once here and go to the `App` that owns the
-//! view. Window and keyboard events reach only the shown `App` (its foreground
-//! subscriptions). The PC-wide UI fields (`UiState::copy_globals`) are copied from the `App`
-//! that changed them to the others; Local's `ui.json` is their record.
+//! Every `ServerApp` message is tagged with its `ServerApp`'s serial, so replies reach the `ServerApp` that asked
+//! also after a switch, and a rebuilt `ServerApp` (new serial) ignores the old one's. Each `ServerApp` gets the
+//! [`Pc`] as context in `update` / `view`: what the app has once (its prefs, self-update, ssh's
+//! questions, the servers' summaries) is never copied into a server. Web view events and
+//! widget / preview requests are subscribed to once here and go to the `ServerApp` that owns the
+//! view. Window and keyboard events reach only the shown `ServerApp` (its foreground subscriptions).
 
-use std::path::PathBuf;
-
-use iced::{Size, Subscription, Task, Widget as _, window};
+use iced::{Size, Subscription, Task, window};
 use meninx_web::{ViewId, WebRuntime, WebViewEvent};
 
-use crate::app::{App, Message, build_target};
+use crate::app::{ServerApp, Message, build_target};
 use crate::i18n::tr;
 use crate::notices::{ActionStyle, Notice, NoticeKey, Text};
 use crate::old_server::OldServerMsg;
-use crate::ui_state::{CloseAction, LOCAL_SERVER, ServerEntry, ServerPref, UiState};
+use crate::pc::Pc;
+use crate::ui_state::{LOCAL_SERVER, ServerEntry, ServerPref};
+
 
 /// A server's connection, for the server menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +44,7 @@ pub struct ServerBrief {
     pub working: usize,
     pub waiting: usize,
     pub fresh: usize,
-    /// Agent questions of this server not answered yet (`App::approvals_asking`): their dialog
+    /// Agent questions of this server not answered yet (`ServerApp::approvals_asking`): their dialog
     /// shows only while this server is shown, so the other tabs and a toast tell the user.
     pub asking: usize,
     /// The running server is from another Meninx build: its row offers 서버 재시작.
@@ -52,50 +53,53 @@ pub struct ServerBrief {
 
 #[derive(Debug, Clone)]
 pub enum ShellMsg {
-    /// A message of the `App` with this serial.
-    App(u64, Message),
+    /// A message of the `ServerApp` with this serial.
+    Server(u64, Message),
     Web(WebViewEvent),
     /// A widget or preview page's request (`Message::Widget` / `Message::Preview`).
     Routed(Message),
     WindowOpened(window::Id),
     /// ssh's questions (`askpass_ui.rs`), from the broker.
     Ask(crate::askpass_ui::AskMsg),
+    /// Read the self-update's status file (`self_update.rs`; while a run is going).
+    UpdateTick,
+    /// Drop toasts whose time is over; turn the notice loaders.
+    Expire,
+    /// A message of the app's own (`pc_dialogs.rs`), from a task the shell started.
+    Pc(Message),
 }
 
-struct Slot {
-    serial: u64,
+pub(crate) struct Slot {
+    pub(crate) serial: u64,
     /// The list entry (`None` for Local, or the one server of `MENINX_REMOTE`).
     entry: Option<ServerEntry>,
-    app: App,
+    pub(crate) app: ServerApp,
     /// Its agent questions as last seen (`asking_toasts`).
     asking: usize,
 }
 
 pub struct Shell {
-    data_dir: PathBuf,
-    runtime: WebRuntime,
+    /// The app's own state: one, whichever server is shown.
+    pub(crate) pc: Pc,
     /// Local first, then the list's order.
-    slots: Vec<Slot>,
+    pub(crate) slots: Vec<Slot>,
     /// The shown one.
-    cur: usize,
+    pub(crate) cur: usize,
     next_serial: u64,
     /// `MENINX_REMOTE`: that server alone; the list is not used.
-    single: bool,
-    /// The PC-wide UI fields as last shared.
-    globals: UiState,
-    /// ssh's questions of every server; the first is shown over the window.
-    ask: crate::askpass_ui::AskpassUi,
+    pub(crate) single: bool,
+    /// The server list the slots were last built from (`reconcile` follows `pc.prefs.servers`).
+    built: Vec<ServerEntry>,
 }
 
 impl Shell {
-    pub fn boot(data_dir: PathBuf, runtime: WebRuntime, remote: Option<String>) -> (Self, Task<ShellMsg>) {
+    pub fn boot(data_dir: std::path::PathBuf, runtime: WebRuntime, remote: Option<String>) -> (Self, Task<ShellMsg>) {
         crate::widgets_ui::install();
         crate::previews_ui::install();
         // Self-update: a run that started this app learns it came up.
         crate::self_update::confirm_started(&data_dir);
-        let ui = UiState::load(&data_dir);
-        meninx_i18n::apply(ui.language);
         crate::connections::init(&data_dir);
+        let pc = Pc::load(data_dir, runtime);
         // ssh asks the user through the app (`docs/ssh-askpass.md`); the server binary is the
         // helper. Without it ssh stays in BatchMode.
         match meninx_client::LocalChild::find().map(|l| meninx_client::askpass::start(l.program)) {
@@ -104,36 +108,37 @@ impl Shell {
             Err(e) => tracing::warn!("askpass helper: {e}"),
         }
         let mut shell = Self {
-            data_dir,
-            runtime,
+            pc,
             slots: Vec::new(),
             cur: 0,
             next_serial: 0,
             single: remote.is_some(),
-            globals: ui.clone(),
-            ask: Default::default(),
+            built: Vec::new(),
         };
         if let Some(r) = &remote {
             let target = build_target(&ServerPref::Local, Some(r));
             let name = target.remote.clone();
+            shell.pc.env_remote = Some(name.clone());
             let slot = shell.new_slot(None, (LOCAL_SERVER.into(), name), target, true);
             shell.slots.push(slot);
         } else {
             let local = build_target(&ServerPref::Local, None);
             let slot = shell.new_slot(None, (LOCAL_SERVER.into(), tr::conn_local()), local, true);
             shell.slots.push(slot);
-            for e in &ui.servers {
-                let connect = e.auto_connect || e.id == ui.current_server;
+            let current = shell.pc.prefs.current_server.clone();
+            shell.built = shell.pc.prefs.servers.clone();
+            for e in shell.built.clone() {
+                let connect = e.auto_connect || e.id == current;
                 let target = build_target(&e.pref, None);
                 let slot = shell.new_slot(Some(e.clone()), (e.id.clone(), e.name.clone()), target, connect);
                 shell.slots.push(slot);
             }
-            shell.cur = shell.index_of(&ui.current_server).unwrap_or(0);
+            shell.cur = shell.index_of(&current).unwrap_or(0);
         }
         shell.mark_shown();
         shell.refresh_briefs();
         // The app window (a daemon opens none by itself, frameless like the detail window);
-        // closing it is handled by the shown `App`.
+        // closing it is handled by the shown `ServerApp`.
         let (_, open) = window::open(crate::frame::frameless(window::Settings {
             size: Size::new(1440.0, 880.0),
             min_size: Some(Size::new(640.0, 400.0)),
@@ -144,12 +149,7 @@ impl Shell {
     }
 
     fn new_slot(&mut self, entry: Option<ServerEntry>, server: (String, String), target: crate::app::Target, connect: bool) -> Slot {
-        let mut app = App::start(self.data_dir.clone(), self.runtime.clone(), server, target, connect);
-        // Local's has the window when another server is shown too (`reconcile`).
-        if let Some(first) = self.slots.first() {
-            take_window(&first.app, &mut app);
-            app.focused = false;
-        }
+        let app = ServerApp::start(&self.pc, server, target, connect);
         self.next_serial += 1;
         Slot {
             serial: self.next_serial,
@@ -158,8 +158,7 @@ impl Shell {
             asking: 0,
         }
     }
-
-    fn index_of(&self, id: &str) -> Option<usize> {
+    pub(crate) fn index_of(&self, id: &str) -> Option<usize> {
         self.slots.iter().position(|s| s.app.server_id == id)
     }
 
@@ -173,12 +172,22 @@ impl Shell {
     pub fn update(&mut self, m: ShellMsg) -> Task<ShellMsg> {
         match m {
             ShellMsg::WindowOpened(id) => {
-                for s in &mut self.slots {
-                    s.app.window = Some(id);
-                }
+                self.pc.win.id = Some(id);
                 self.deliver(self.cur, Message::WindowOpened(Some(id)))
             }
             ShellMsg::Ask(m) => self.on_ask(m),
+            ShellMsg::Pc(m) => self.pc_msg(m),
+            ShellMsg::Expire => {
+                self.pc.notices.expire(std::time::Instant::now());
+                Task::none()
+            }
+            ShellMsg::UpdateTick => {
+                // This app's run swaps: it quits (the servers and their sessions stay).
+                if self.pc.update.tick(&self.pc.data_dir) {
+                    return iced::exit();
+                }
+                self.after_update()
+            }
             ShellMsg::Web(ev) => {
                 let k = self.owner(ev.view);
                 self.deliver(k, Message::Web(ev))
@@ -192,89 +201,109 @@ impl Shell {
                 let k = view.map_or(self.cur, |v| self.owner(v));
                 self.deliver(k, msg)
             }
-            ShellMsg::App(serial, msg) => {
+            ShellMsg::Server(serial, msg) => {
                 // A rebuilt or removed server's late reply.
                 let Some(k) = self.slots.iter().position(|s| s.serial == serial) else {
                     return Task::none();
                 };
                 match &msg {
                     Message::Askpass(m) => return self.on_ask(m.clone()),
-                    // The window's focus is every server's (only the shown `App` hears it): a
-                    // background server's agent notice flashes the taskbar only while unfocused.
-                    Message::WindowFocus(w, on) => {
-                        for (i, s) in self.slots.iter_mut().enumerate() {
-                            if i != k && s.app.window == Some(*w) {
-                                s.app.focused = *on;
-                            }
-                        }
-                    }
-                    Message::PickServer(id) if !self.single => {
-                        let close = self.deliver(k, Message::ServerMenu(false));
-                        let Some(j) = self.index_of(id) else { return close };
-                        return Task::batch([close, self.switch_to(j)]);
-                    }
-                    Message::ServerRetry(id) if *id != self.slots[k].app.server_id => {
-                        let close = self.deliver(k, Message::ServerMenu(false));
-                        let Some(j) = self.index_of(id) else { return close };
-                        return Task::batch([close, self.deliver(j, Message::Retry)]);
-                    }
-                    // Settings -> servers: stop another server (its `App` has the client).
-                    Message::ShutdownServer(id) if *id != self.slots[k].app.server_id => {
-                        let Some(j) = self.index_of(id) else {
-                            let r = Err(meninx_client::ProtoError::new("disconnected"));
-                            return self.deliver(k, Message::ServerStopped(id.clone(), r));
-                        };
-                        return self.deliver(j, msg);
-                    }
-                    // Settings -> servers: another server's browser routes live in its `App`.
-                    Message::SetBrowserRoutes(id, _) if *id != self.slots[k].app.server_id => {
-                        let Some(j) = self.index_of(id) else { return Task::none() };
-                        return self.deliver(j, msg);
-                    }
-                    // Settings -> servers: restart another (outdated) server in its `App`.
+                    Message::Notice(m) => return self.on_notice(m.clone()),
+                    // Settings -> servers: restart another (outdated) server in its `ServerApp`.
                     Message::OldServer(OldServerMsg::Restart(id)) if *id != self.slots[k].app.server_id => {
-                        let Some(j) = self.index_of(id) else {
-                            let r = Err(tr::server_state_off());
-                            return self.deliver(k, Message::OldServer(OldServerMsg::Stopped(id.clone(), r)));
-                        };
-                        return self.deliver(j, msg);
+                        return self.restart_old(k, id.clone());
                     }
-                    // The shown `App`'s stop / restart dialog waits for another server's result.
-                    Message::ServerStopped(..) | Message::OldServer(OldServerMsg::Stopped(..)) if k != self.cur => {
+                    // A server's stop: its `ServerApp` (disconnect) and the app's dialog.
+                    Message::ServerStopped(id, r) => {
+                        let dialog = self.on_server_stopped(id, r);
+                        return Task::batch([self.deliver(k, msg), dialog]);
+                    }
+                    // The shown `ServerApp`'s stop / restart dialog waits for another server's result.
+                    Message::OldServer(OldServerMsg::Stopped(..)) if k != self.cur => {
                         let here = self.deliver(k, msg.clone());
                         return Task::batch([here, self.deliver(self.cur, msg)]);
                     }
-                    Message::WindowCloseRequest(w)
-                        if k == self.cur && k != 0 && self.slots[k].app.window == Some(*w) =>
-                    {
-                        // Local's running sessions: its question (or stop) needs it shown.
-                        let local = &self.slots[0].app;
-                        let running = local.target.local
-                            && local.connected()
-                            && local.sessions.iter().any(|l| l.state.is_alive());
-                        if running && local.ui.on_close != CloseAction::Keep {
-                            let shown = self.switch_to(0);
-                            return Task::batch([shown, self.deliver(0, msg)]);
-                        }
-                    }
                     _ => {}
                 }
-                self.deliver(k, msg)
+                match self.on_pc_msg(msg) {
+                    Ok(t) => Task::batch([t, self.after_update()]),
+                    Err(msg) => self.deliver(k, msg),
+                }
             }
         }
     }
 
+    /// The notification centre (the app's): a notice's click and buttons go to the server it is
+    /// about (the app's own notices to the shown one); opening one shows that server.
+    fn on_notice(&mut self, m: crate::notice_view::NoticeMsg) -> Task<ShellMsg> {
+        use crate::notice_view::NoticeMsg;
+        let notices = &mut self.pc.notices;
+        let (target, msg, show) = match m {
+            NoticeMsg::Toggle => {
+                self.pc.notice_open = !self.pc.notice_open;
+                crate::script::log(&format!("notice list open: {}", self.pc.notice_open));
+                return Task::none();
+            }
+            NoticeMsg::Close => {
+                self.pc.notice_open = false;
+                return Task::none();
+            }
+            NoticeMsg::Open(id) => {
+                let Some(n) = notices.get(id) else { return Task::none() };
+                let (server, open) = (n.server.clone(), n.open.clone());
+                notices.mark_read(id);
+                notices.hide_toast(id);
+                let Some(msg) = open else { return Task::none() };
+                self.pc.notice_open = false;
+                (server, msg, true)
+            }
+            NoticeMsg::Action(id, i) => {
+                let Some(n) = notices.get(id) else { return Task::none() };
+                let Some(a) = n.actions.get(i) else { return Task::none() };
+                let (server, msg) = (n.server.clone(), a.msg.clone());
+                notices.mark_read(id);
+                notices.hide_toast(id);
+                (server, msg, false)
+            }
+            NoticeMsg::GoSession(id) => {
+                let Some(n) = notices.get(id) else { return Task::none() };
+                let Some(sid) = n.session.clone() else { return Task::none() };
+                let server = n.server.clone();
+                self.pc.notice_open = false;
+                (server, Message::GoSession(sid), true)
+            }
+            NoticeMsg::Read(id) => {
+                notices.mark_read(id);
+                return Task::none();
+            }
+            NoticeMsg::ReadAll => {
+                notices.mark_all_read();
+                return Task::none();
+            }
+            NoticeMsg::Dismiss(id) => {
+                notices.remove(id);
+                return Task::none();
+            }
+            NoticeMsg::ClearFinished => {
+                notices.clear_finished();
+                return Task::none();
+            }
+            NoticeMsg::HideToast(id) => {
+                notices.hide_toast(id);
+                return Task::none();
+            }
+        };
+        let k = target.and_then(|id| self.index_of(&id)).unwrap_or(self.cur);
+        let shown = if show { self.switch_to(k) } else { Task::none() };
+        Task::batch([shown, self.deliver(k, msg)])
+    }
+
     fn on_ask(&mut self, m: crate::askpass_ui::AskMsg) -> Task<ShellMsg> {
-        let task = self.ask.update(m).map(ShellMsg::Ask);
-        let brief = self.ask.brief();
-        for s in &mut self.slots {
-            s.app.askpass = brief.clone();
-        }
-        task
+        self.pc.ask.update(m).map(ShellMsg::Ask)
     }
 
     /// The server names of connection `who` (`ssh <host>`), else `who` (a server being added).
-    fn server_of(&self, who: &str) -> String {
+    pub(crate) fn server_of(&self, who: &str) -> String {
         let names: Vec<String> = self
             .slots
             .iter()
@@ -288,24 +317,36 @@ impl Shell {
         }
     }
 
-    /// Run `msg` in `App` `k`, then share what it changed (globals, the list, the shown one).
-    fn deliver(&mut self, k: usize, msg: Message) -> Task<ShellMsg> {
+    /// Run `msg` in `ServerApp` `k`, then share what it changed (globals, the list, the shown one).
+    /// An app message from the shell's own task; another goes to the shown server.
+    fn pc_msg(&mut self, m: Message) -> Task<ShellMsg> {
+        match self.on_pc_msg(m) {
+            Ok(t) => Task::batch([t, self.after_update()]),
+            Err(m) => self.deliver(self.cur, m),
+        }
+    }
+
+    pub(crate) fn deliver(&mut self, k: usize, msg: Message) -> Task<ShellMsg> {
         let serial = self.slots[k].serial;
-        let task = self.slots[k].app.update(msg).map(move |m| ShellMsg::App(serial, m));
-        let after = self.after_update(k);
+        let task = self.slots[k].app.update(&mut self.pc, msg).map(move |m| ShellMsg::Server(serial, m));
+        let after = self.after_update();
         Task::batch([task, after])
     }
 
-    fn after_update(&mut self, k: usize) -> Task<ShellMsg> {
+    /// After a message: save the PC's prefs when they changed, follow the server list and the
+    /// shown server they name, refresh the servers' summaries.
+    fn after_update(&mut self) -> Task<ShellMsg> {
         let mut tasks = Vec::new();
-        if !self.single && !self.slots[k].app.ui.globals_eq(&self.globals) {
-            self.globals.copy_globals(&self.slots[k].app.ui);
-            self.share_globals(k);
-            if self.globals.current_server != self.slots[self.cur].app.server_id {
-                let j = self.index_of(&self.globals.current_server).unwrap_or(0);
+        self.pc.sync_update_notice();
+        self.pc.save_if_changed();
+        if !self.single {
+            if self.pc.prefs.servers != self.built {
+                tasks.push(self.reconcile());
+            }
+            if self.pc.prefs.current_server != self.slots[self.cur].app.server_id {
+                let j = self.index_of(&self.pc.prefs.current_server).unwrap_or(0);
                 tasks.push(self.switch_to(j));
             }
-            tasks.push(self.reconcile());
         }
         self.asking_toasts();
         self.refresh_briefs();
@@ -313,7 +354,7 @@ impl Shell {
     }
 
     /// A server that is not shown asks the user (an approval, a widget's registration): its
-    /// dialog waits until it is shown, so the shown `App` gets a toast with 전환. The toast goes
+    /// dialog waits until it is shown, so the shown `ServerApp` gets a toast with 전환. The toast goes
     /// when the questions are answered or that server is shown.
     fn asking_toasts(&mut self) {
         for i in 0..self.slots.len() {
@@ -322,9 +363,7 @@ impl Shell {
             let key = asking_key(&self.slots[i].app.server_id);
             if i == self.cur || now == 0 {
                 if before > 0 {
-                    for s in &mut self.slots {
-                        s.app.notices.remove_key(&key);
-                    }
+                    self.pc.notices.remove_key(None, &key);
                 }
                 continue;
             }
@@ -336,24 +375,13 @@ impl Shell {
                     .action(Text::tr(tr::server_asking_switch), Message::GoServer(id), ActionStyle::Primary)
                     .toast();
                 crate::script::log(&format!("server {} asks ({now}): toast", self.slots[i].app.server_id));
-                self.slots[self.cur].app.notify(notice);
+                self.pc.notices.push(notice);
             }
         }
-    }
-
-    /// Copy the globals to every `App` but `from` and record them in Local's `ui.json`.
-    fn share_globals(&mut self, from: usize) {
-        for (i, s) in self.slots.iter_mut().enumerate() {
-            if i != from {
-                s.app.ui.copy_globals(&self.globals);
-                // The terminal font is also kept in each `App`'s `term_config`.
-                s.app.apply_terminal_font();
-            }
-        }
-        self.slots[0].app.save_ui();
     }
 
     fn mark_shown(&mut self) {
+        self.pc.shown = self.slots[self.cur].app.server_id.clone();
         for (i, s) in self.slots.iter_mut().enumerate() {
             s.app.shown = i == self.cur;
         }
@@ -361,72 +389,54 @@ impl Shell {
 
     fn refresh_briefs(&mut self) {
         let briefs: Vec<ServerBrief> = self.slots.iter().map(|s| s.app.brief()).collect();
-        for s in &mut self.slots {
-            if s.app.servers_brief != briefs {
-                s.app.servers_brief = briefs.clone();
-                // No question any more: the next one starts bright.
-                if !s.app.others_asking() {
-                    s.app.blink_dim = false;
-                }
+        if self.pc.servers != briefs {
+            self.pc.servers = briefs;
+            // No question any more: the next one starts bright.
+            if !self.pc.others_asking() {
+                self.pc.blink_dim = false;
             }
         }
     }
 
-    /// Show `App` `k`: the old one hides its views and hands over the app window and the detail
-    /// window (kept open: it now shows the new one's items), the new one is connected if it was
-    /// not.
-    fn switch_to(&mut self, k: usize) -> Task<ShellMsg> {
+    /// Show `ServerApp` `k`: the old one hides its views; the windows stay (they are the PC's) and now
+    /// show the new one, which is connected if it was not.
+    pub(crate) fn switch_to(&mut self, k: usize) -> Task<ShellMsg> {
         if k == self.cur || k >= self.slots.len() {
             return Task::none();
         }
-        let old = self.cur;
-        let focused = self.slots[old].app.focused;
-        let (so, sk) = (self.slots[old].serial, self.slots[k].serial);
-        let (from, to) = if old < k {
-            let (a, b) = self.slots.split_at_mut(k);
-            (&mut a[old].app, &mut b[0].app)
-        } else {
-            let (a, b) = self.slots.split_at_mut(old);
-            (&mut b[0].app, &mut a[k].app)
-        };
-        from.hand_detail_window(to);
-        let hidden = from.suspend().map(move |m| ShellMsg::App(so, m));
-        take_window(from, to);
-        to.focused = focused;
+        self.slots[self.cur].app.suspend(&mut self.pc);
+        let sk = self.slots[k].serial;
+        let to = &mut self.slots[k].app;
         crate::script::log(&format!("show server {}", to.server_id));
         if to.link.is_none() && to.target.transport.is_ok() {
             to.connect();
         }
-        let shown = to.resume().map(move |m| ShellMsg::App(sk, m));
+        let shown = to.resume(&mut self.pc).map(move |m| ShellMsg::Server(sk, m));
         self.cur = k;
+        self.mark_shown();
         if !self.single {
-            self.globals.current_server = self.slots[k].app.server_id.clone();
-            self.slots[k].app.ui.current_server = self.globals.current_server.clone();
-            self.share_globals(k);
-            self.slots[k].app.save_ui();
+            self.pc.prefs.current_server = self.slots[k].app.server_id.clone();
+            self.pc.save_if_changed();
         }
         // Its questions are on screen now: its toast goes.
         self.asking_toasts();
         self.refresh_briefs();
-        Task::batch([hidden, shown])
+        shown
     }
 
-    /// Follow the server list: start `App`s for new entries, rebuild changed ones, drop
+    /// Follow the server list: start `ServerApp`s for new entries, rebuild changed ones, drop
     /// removed ones (their sessions keep running on their servers), keep the list's order.
     fn reconcile(&mut self) -> Task<ShellMsg> {
         if self.single {
             return Task::none();
         }
-        let want = self.globals.servers.clone();
+        let want = self.pc.prefs.servers.clone();
+        self.built = want.clone();
         let mut tasks = Vec::new();
         // A removed shown server: Local is shown first.
         let cur_id = self.slots[self.cur].app.server_id.clone();
         if cur_id != LOCAL_SERVER && !want.iter().any(|e| e.id == cur_id) {
             tasks.push(self.switch_to(0));
-        }
-        if self.cur != 0 {
-            let (a, b) = self.slots.split_at_mut(self.cur);
-            take_window(&b[0].app, &mut a[0].app);
         }
         let cur_id = self.slots[self.cur].app.server_id.clone();
         let mut old: Vec<Slot> = self.slots.drain(1..).collect();
@@ -443,27 +453,21 @@ impl Shell {
                     self.slots.push(s);
                 }
                 found => {
-                    // New, or another host / command: a new `App` (the old one is dropped,
+                    // New, or another host / command: a new `ServerApp` (the old one is dropped,
                     // which disconnects it).
-                    let mut was = found.map(|p| old.remove(p));
+                    let was = found.map(|p| old.remove(p));
                     let shown = e.id == cur_id;
                     let connect = e.auto_connect || shown;
                     let target = build_target(&e.pref, None);
-                    let mut s = self.new_slot(Some(e.clone()), (e.id.clone(), e.name.clone()), target, connect);
-                    if shown && let Some(w) = &mut was {
-                        w.app.hand_detail_window(&mut s.app);
-                        let serial = w.serial;
-                        tasks.push(w.app.suspend().map(move |m| ShellMsg::App(serial, m)));
-                    }
-                    if let Some(w) = &was {
-                        take_window(&w.app, &mut s.app);
-                        s.app.focused = w.app.focused;
+                    let s = self.new_slot(Some(e.clone()), (e.id.clone(), e.name.clone()), target, connect);
+                    if shown && let Some(mut w) = was {
+                        w.app.suspend(&mut self.pc);
                     }
                     let serial = s.serial;
                     self.slots.push(s);
                     if shown {
                         let app = &mut self.slots.last_mut().expect("pushed").app;
-                        tasks.push(app.resume().map(move |m| ShellMsg::App(serial, m)));
+                        tasks.push(app.resume(&mut self.pc).map(move |m| ShellMsg::Server(serial, m)));
                     }
                 }
             }
@@ -476,21 +480,8 @@ impl Shell {
         Task::batch(tasks)
     }
 
-    pub fn view(&self, window: window::Id) -> iced::Element<'_, ShellMsg> {
-        let s = &self.slots[self.cur];
-        let serial = s.serial;
-        let view = s.app.view_window(window).map(move |m| ShellMsg::App(serial, m));
-        // ssh's question over the app window (not the detail window).
-        if s.app.window == Some(window)
-            && let Some(ask) = self.ask.view(|who| self.server_of(who))
-        {
-            return iced::widget::stack![view, ask.map(ShellMsg::Ask)].boxed();
-        }
-        view.boxed()
-    }
-
     pub fn title(&self, window: window::Id) -> String {
-        self.slots[self.cur].app.title(window)
+        self.slots[self.cur].app.title(&self.pc, window)
     }
 
     pub fn theme(&self, window: window::Id) -> iced::Theme {
@@ -504,12 +495,34 @@ impl Shell {
             crate::previews_ui::subscription().map(ShellMsg::Routed),
             crate::askpass_ui::subscription().map(ShellMsg::Ask),
         ];
+        if self.pc.update.polling() {
+            subs.push(iced::time::every(crate::self_update::POLL).map(|_| ShellMsg::UpdateTick));
+        }
+        // Escape closes the app's dialog (with a server's dialog open too, its `CloseModal`
+        // reaches the shell first: `on_pc_msg`).
+        if self.pc.modal.is_some() && self.slots[self.cur].app.modal.is_none() {
+            use iced::{Event, event, keyboard};
+            subs.push(event::listen_with(|e, _, _| match e {
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                }) => Some(ShellMsg::Pc(Message::CloseModal)),
+                _ => None,
+            }));
+        }
+        if self.pc.notices.has_toast() {
+            subs.push(iced::time::every(std::time::Duration::from_millis(500)).map(|_| ShellMsg::Expire));
+        }
+        if self.pc.notices.running() > 0 {
+            // Turns the bell's and the list's loaders (`icons::spinner`).
+            subs.push(iced::time::every(crate::icons::SPIN_FRAME).map(|_| ShellMsg::Expire));
+        }
         for (i, s) in self.slots.iter().enumerate() {
             subs.push(
                 s.app
-                    .subscription(i == self.cur)
+                    .subscription(&self.pc, i == self.cur)
                     .with(s.serial)
-                    .map(|(serial, m)| ShellMsg::App(serial, m)),
+                    .map(|(serial, m)| ShellMsg::Server(serial, m)),
             );
         }
         Subscription::batch(subs)
@@ -519,13 +532,4 @@ impl Shell {
 /// The key of server `id`'s "asks the user" toast.
 fn asking_key(id: &str) -> NoticeKey {
     NoticeKey::Other(format!("server-asking:{id}"))
-}
-
-/// The window as `from` has it (id, size, maximised / minimised, modifiers).
-fn take_window(from: &App, to: &mut App) {
-    to.window = from.window;
-    to.window_size = from.window_size;
-    to.window_maximized = from.window_maximized;
-    to.window_minimized = from.window_minimized;
-    to.modifiers = from.modifiers;
 }

@@ -83,7 +83,7 @@ it has. `~/.meninx/server-path` (`%USERPROFILE%\.meninx\server-path`) names that
   host's newest server"); it is for a command of the user's own (a host whose login shell is
   PowerShell, a test daemon with its own `MENINX_DATA_DIR`). Entries that saved
   `WINDOWS_SERVER_COMMAND` or the older `WINDOWS_SERVER_COMMAND_V1` become `windows` with an
-  empty command when the app starts (`UiState::migrate_servers`).
+  empty command when the app starts (`PcPrefs::migrate_servers`).
 - Restart: `Stop-Process` of the pid in `%APPDATA%\meninx\meninx\data\meninx-server.pid`.
 - The server shares the host's data dir with a Meninx app there: one daemon per data dir, so a
   daemon the host's own app started serves the connection (same protocol required; 업데이트 of

@@ -1,10 +1,12 @@
-//! App state, messages and update logic.
+//! One server's state ([`ServerApp`]: its connection, sessions, pages and dialogs), the
+//! messages and their update logic. The app's own state is [`crate::pc::Pc`]; the shell
+//! (`shell.rs`) owns one `Pc` and one `ServerApp` per server.
 //!
 //! The app is a client of `meninx-server`: providers, accounts, configurations, sessions,
 //! worktrees and terminals live on the
 //! server and are reached through [`meninx_client::Client`] (RPC + notifications + terminal
-//! streams). Only UI state (`ui.json`: selection, split, language, web URLs, ...) and the CEF web
-//! views are local.
+//! streams). Only UI state (`servers/<id>/ui.json`: this server's selection, folds, browser
+//! routes, ...; the app's own is `app.json`, `pc.rs`) and the CEF web views are local.
 
 use crate::notices::{Notice, NoticeKey, TaskState, Text};
 use std::path::PathBuf;
@@ -21,14 +23,15 @@ use meninx_client::{
 };
 use meninx_i18n::LanguagePref;
 use meninx_term::{TermConfig, TermModel, ViewEvent};
-use meninx_web::{WebRuntime, WebView, WebViewEvent};
+use meninx_web::{WebView, WebViewEvent};
 use tokio::sync::mpsc;
 
 use crate::detail::{Detail, DetailMsg, ItemKey};
 use crate::i18n::{self, tr};
 use crate::script::Script;
 use crate::session_sort::{SortCriterion, SortDir, SortKey};
-use crate::ui_state::{CloseAction, DetailUi, FontSlot, Page, SPLIT_RANGE, ServerPref, SettingsTab, UiState};
+use crate::ui_state::{CloseAction, DetailUi, FontSlot, Page, SPLIT_RANGE, ServerPref, SettingsTab, ServerUi};
+use crate::pc::Pc;
 
 /// Width of the navigation rail in logical pixels, its right border included.
 pub const RAIL_W: f32 = 64.0;
@@ -497,12 +500,8 @@ pub struct StopServerForm {
 pub enum Modal {
     NewSession(NewForm),
     Delete(DeleteForm),
-    StopServer(StopServerForm),
     /// End an incompatible local server and start this app's (`old_server.rs`).
     RestartOldServer(StopServerForm),
-    /// Settings -> servers: add or edit a server (`server_menu.rs`).
-    Server(crate::server_menu::ServerForm),
-    Close(CloseForm),
     QuickOpen(QuickForm),
     DefPicker(DefPickerForm),
     DeleteEntry(DeleteEntryForm),
@@ -533,8 +532,6 @@ pub enum Modal {
     BulkDelete(crate::session_edit::BulkDeleteForm),
     /// The profiles / repos / widgets list's edit mode: delete the checked items (`list_edit.rs`).
     ListDelete(crate::list_edit::ListDeleteForm),
-    /// Meninx 빌드 후 재시작: confirm (`self_update.rs`).
-    SelfUpdate,
     /// An agent asks to register a widget (`widgets_ui.rs`).
     WidgetRegister(crate::widgets_ui::RegisterForm),
     /// The daemon asks the user to approve something (`approvals_ui.rs`).
@@ -702,7 +699,7 @@ type Lists = (
 pub enum Message {
     /// Client event of link generation `.0`.
     Client(u64, ClientEvent),
-    /// Lists of link generation `.0`, request `.1` of [`App::refresh`].
+    /// Lists of link generation `.0`, request `.1` of [`ServerApp::refresh`].
     Lists(u64, u64, Result<Lists, ProtoError>),
     Attached(u64, String, Result<(), ProtoError>),
     TermInput(String, Vec<u8>),
@@ -724,7 +721,7 @@ pub enum Message {
     AskDelete(String),
     DeleteWorktree(bool),
     DeleteConfirm,
-    /// Background deletion over (`App::start_delete`): its notice key and per session
+    /// Background deletion over (`ServerApp::start_delete`): its notice key and per session
     /// (id, name, result).
     DeleteDone(String, Vec<(String, String, Result<(), ProtoError>)>),
 
@@ -807,10 +804,10 @@ pub enum Message {
     /// Settings -> servers: the stop dialog for this server id (the shown server's or another's).
     AskStopServer(String),
     StopServerConfirm,
-    /// Stop this server: the shell hands it to that server's `App`, which asks its daemon.
+    /// Stop this server: the shell hands it to that server's `ServerApp`, which asks its daemon.
     ShutdownServer(String),
-    /// Server `id` was stopped (or not): its `App` disconnects; the shell also tells the shown
-    /// `App`, whose dialog waits for it.
+    /// Server `id` was stopped (or not): its `ServerApp` disconnects; the shell also tells the shown
+    /// `ServerApp`, whose dialog waits for it.
     ServerStopped(String, Result<(), ProtoError>),
     /// Reconnect now (or start a new client after the server was stopped).
     Retry,
@@ -818,7 +815,7 @@ pub enum Message {
     ServerMenu(bool),
     /// Show server `id` (the shell switches; `shell.rs`).
     PickServer(String),
-    /// Show server `id` from inside the `App` (a notice's button, which `update` runs in place):
+    /// Show server `id` from inside the `ServerApp` (a notice's button, which `update` runs in place):
     /// sent on as a `PickServer` task so the shell sees it.
     GoServer(String),
     /// A blink step of the other servers' question badge (only while one asks and this
@@ -843,7 +840,7 @@ pub enum Message {
     ServerFormRouteAdd,
     ServerFormRouteRemove(usize),
     ServerFormRouteAll(bool),
-    /// Apply browser routes to server `id`'s `App` (the shell hands it to that `App`).
+    /// Apply browser routes to server `id`'s `ServerApp` (the shell hands it to that `ServerApp`).
     SetBrowserRoutes(String, crate::ui_state::BrowserRoutes),
     /// The server dialog's 연결 테스트, 설치 / 업데이트, and the result of check `n`.
     ServerTest,
@@ -865,7 +862,6 @@ pub enum Message {
     CloseKeep,
     /// Close dialog: stop every session and the daemon, then exit.
     CloseStop,
-    CloseStopped(Result<(), ProtoError>),
 
     UrlInput(String),
     UrlSubmit,
@@ -911,9 +907,10 @@ pub enum Message {
     DeleteEntryConfirm,
     CloseDirtySave,
     CloseDirtyDiscard,
-    /// Drop expired transient messages.
-    Expire,
+    /// The notification centre (`notice_view.rs`): the shell handles it (the centre is the app's).
     Notice(crate::notice_view::NoticeMsg),
+    /// Show the work page with this session selected (a notice was opened).
+    GoSession(String),
     ReposLoaded(Result<Vec<RepoInfo>, ProtoError>),
     RepoInput(String),
     /// Register the typed path.
@@ -985,8 +982,10 @@ pub enum Message {
     /// A window's close button (routed: the app window asks / exits, the detail window hides).
     WindowCloseRequest(window::Id),
     WindowClosed(window::Id),
-    /// The app window's close button.
+    /// The app window's close button (the shell asks about Local's sessions: `pc_dialogs.rs`).
     CloseRequested,
+    /// Quit: save and close the windows (the shell decided, `pc_dialogs.rs`).
+    ExitApp,
     /// The detail area's own window (`detail_window.rs`).
     DetailWindow(crate::detail_window::WinMsg),
     /// A title bar or resize grip action on a window (`frame.rs`).
@@ -1166,33 +1165,25 @@ pub fn build_target(pref: &ServerPref, remote_override: Option<&str>) -> Target 
     }
 }
 
-pub struct App {
-    pub data_dir: PathBuf,
-    pub runtime: WebRuntime,
+/// One server as the app shows it: its connection, sessions, pages, menus and dialogs, and its UI
+/// state (`ServerUi`). Everything it shows or does gets the app's state ([`Pc`]) as a parameter.
+pub struct ServerApp {
     /// This server's id in the list (`ui_state::LOCAL_SERVER` for Local) and its name.
     pub server_id: String,
     pub server_name: String,
-    /// This server's UI state file (`UiState::server_file`).
+    /// This server's UI state file (`ServerUi::file`).
     pub ui_file: PathBuf,
-    /// Every server for the title bar's menu (the shell sets it; `shell.rs`).
-    pub servers_brief: Vec<crate::shell::ServerBrief>,
     /// The browser network of a remote server (`remote_browser.rs`).
     pub(crate) remote_net: crate::remote_browser::RemoteNet,
     /// The route badge's popover is open for this browser tab.
     pub(crate) route_menu: Option<u32>,
-    /// The shown ssh question, if any (the shell sets it; for the script).
-    pub askpass: Option<crate::askpass_ui::AskBrief>,
-    /// The title bar's server menu is open.
-    pub server_menu: bool,
-    /// The other servers' question badge is in its faded blink step (`server_menu.rs`).
-    pub blink_dim: bool,
-    /// This server is the shown one (another server's `App` keeps no detail window).
+    /// This server is the shown one (another server's `ServerApp` keeps no detail window).
     pub shown: bool,
     pub target: Target,
     pub link: Option<Link>,
     /// Incremented per new [`Link`]; results of older links are ignored.
     pub link_gen: u64,
-    /// The last list request sent ([`App::refresh`]) and the newest one applied: refreshes
+    /// The last list request sent ([`ServerApp::refresh`]) and the newest one applied: refreshes
     /// overlap (each `SessionsChanged` starts one) and their answers may arrive out of order,
     /// so an older answer must not replace a newer list (a just-created session would vanish
     /// from the list until the next change).
@@ -1210,33 +1201,7 @@ pub struct App {
     pub origin_branches: std::collections::HashMap<String, Vec<String>>,
     pub sessions: Vec<Live>,
     pub selected: Option<String>,
-    pub ui: UiState,
-    pub term_config: TermConfig,
-    pub window: Option<window::Id>,
-    pub window_size: Size,
-    /// The app window is maximised (its title bar shows the restore glyph, no resize grips).
-    pub window_maximized: bool,
-    /// The app window is minimised; while it is, whether the pinned detail window was maximised.
-    pub window_minimized: bool,
-    pub remaximize_detail: bool,
-    /// The detail area's own window while it is open (`detail_window.rs`).
-    pub detail_window: Option<window::Id>,
-    pub detail_window_size: Size,
-    /// The detail window's owner as last set by the pin: (app window, owner) handles.
-    pub detail_owner: Option<(Option<isize>, Option<isize>)>,
-    /// The detail window was created (its `window::open` finished).
-    pub detail_window_ready: bool,
-    /// The detail window's position (logical px) once known.
-    pub detail_window_pos: Option<Point>,
-    /// The detail window is maximised (its title bar shows the restore glyph, no resize grips).
-    pub detail_window_maximized: bool,
-    pub dragging: bool,
-    /// The side panel's left edge is dragged.
-    pub side_dragging: bool,
-    /// The session / profile list's right edge is dragged.
-    pub list_dragging: bool,
-    /// The 스크립트 section's top edge is dragged: (pointer y at the first move, height then).
-    pub scripts_drag: Option<(Option<f32>, f32)>,
+    pub ui: ServerUi,
     /// The split between this browser tab's page and its docked DevTools is dragged.
     pub devtools_drag: Option<u32>,
     /// The browser tab whose DevTools place menu (`▾`) is open.
@@ -1246,33 +1211,18 @@ pub struct App {
     pub modal: Option<Modal>,
     /// Accounts, configurations, repos and settings pages.
     pub settings: SettingsForm,
-    /// Settings page: the font pickers (UI, code, terminal), listing the installed families.
-    pub font_pickers: [iced::widget::combo_box::State<String>; 3],
-    /// The UI font in effect (read at start; a change applies after a restart).
-    pub boot_ui_font: String,
-    /// The rail page button under the pointer (on its own page it shows the list toggle icon).
-    pub rail_hover: Option<Page>,
     /// The session row under the pointer (shows its pin / delete buttons).
     pub session_hover: Option<String>,
-    /// Self-update (`self_update.rs`): possible here, the last run's status, the run this app
-    /// started or applied (it quits when that run swaps), a start error.
-    pub update_available: bool,
     /// The local server speaks another protocol (`old_server.rs`).
     pub server_outdated: bool,
-    pub update_status: Option<crate::self_update::Status>,
     /// Account usage shown in the status bar (`usage_ui.rs`).
     pub usage: crate::usage_ui::UsageState,
-    pub update_run: Option<String>,
     /// Sessions whose agent finished a turn while another session was shown (Desk's 새 답변);
     /// cleared when the session is selected.
     pub new_answers: std::collections::HashSet<String>,
     /// Sessions this app asked the server to resume on open (`SessionInfo::resume_on_open`)
     /// and that have not run since: asked once, so a failing start is not repeated.
     pub resumed: std::collections::HashSet<String>,
-    /// Notification centre (`notices.rs`, `notice_view.rs`).
-    pub notices: crate::notice_view::AppNotices,
-    /// The bell's list is open.
-    pub notice_open: bool,
     /// What notices that mirror other state (PR jobs, self-update) last showed, by key: they
     /// change only when this does (`notice_view.rs` `sync_state_notices`).
     pub notice_sigs: std::collections::HashMap<NoticeKey, String>,
@@ -1281,8 +1231,6 @@ pub struct App {
     pub deleting: std::collections::HashSet<String>,
     /// Numbers the deletion notices.
     pub delete_seq: u64,
-    /// The app window has the keyboard focus (agent notices also flash the taskbar without).
-    pub focused: bool,
     pub script: Option<Script>,
     /// Texts terminals put on the clipboard with OSC 52 (script mode records them instead of
     /// writing the OS clipboard, which is the user's).
@@ -1343,7 +1291,6 @@ pub struct App {
     pub new_dir_repo: Option<Option<String>>,
     pub new_dir_global: Option<String>,
     pub ports: Vec<meninx_client::PortInfo>,
-    pub modifiers: keyboard::Modifiers,
     pub next_browser: u32,
     /// Where the side panel's open menu was asked for.
     pub side_menu_at: Option<Point>,
@@ -1356,22 +1303,14 @@ pub struct App {
     pub list_edit: crate::list_edit::ListEdit,
 }
 
-impl App {
-    /// The `App` of one server (`shell.rs` keeps one per server): Local's runs the test script
+impl ServerApp {
+    /// The `ServerApp` of one server (`shell.rs` keeps one per server): Local's runs the test script
     /// (`MENINX_APP_SCRIPT`); connected now unless `connect` is false.
-    pub fn start(
-        data_dir: PathBuf,
-        runtime: WebRuntime,
-        server: (String, String),
-        target: Target,
-        connect: bool,
-    ) -> Self {
-        let mut app = Self::load(data_dir, runtime, server, target);
+    pub fn start(pc: &Pc, server: (String, String), target: Target, connect: bool) -> Self {
+        let mut app = Self::load(pc, server, target);
         if app.server_id == crate::ui_state::LOCAL_SERVER {
-            app.script = Script::from_env(&app.data_dir);
+            app.script = Script::from_env(&pc.data_dir);
         }
-        app.update_available = crate::self_update::available();
-        app.update_status = crate::self_update::read_status(&app.data_dir);
         if connect {
             app.connect();
         } else if app.target.transport.is_ok() {
@@ -1380,46 +1319,22 @@ impl App {
         app
     }
 
-    /// App state of server `(id, name)` from its UI state file, with the PC-wide fields from
-    /// `ui.json` (no connection yet).
-    pub fn load(data_dir: PathBuf, runtime: WebRuntime, server: (String, String), target: Target) -> Self {
+    /// The state of server `(id, name)` from its UI state file (no connection yet).
+    pub fn load(pc: &Pc, server: (String, String), target: Target) -> Self {
         let (server_id, server_name) = server;
-        let ui_file = UiState::server_file(&data_dir, &server_id);
-        let mut ui = UiState::load_from(&ui_file);
-        if server_id != crate::ui_state::LOCAL_SERVER {
-            ui.copy_globals(&UiState::load(&data_dir));
-        }
-        meninx_i18n::apply(ui.language);
-        meninx_views::theme::set_code_font(&ui.fonts.code);
-        let (fonts, mono_fonts) = installed_font_families();
-        // A proportional terminal font saved before the picker offered only monospaced ones
-        // falls back to the default.
-        if !mono_fonts.contains(&ui.fonts.terminal) {
-            ui.fonts.terminal.clear();
-        }
-        let mut term_config = TermConfig::default();
-        if !ui.fonts.terminal.is_empty() {
-            term_config.font_family = ui.fonts.terminal.clone();
-        }
-        let font_pickers = [fonts.clone(), fonts, mono_fonts].map(iced::widget::combo_box::State::new);
-        let boot_ui_font = ui.fonts.ui.clone();
+        let ui_file = ServerUi::file(&pc.data_dir, &server_id);
+        let ui = ServerUi::load(&pc.data_dir, &server_id);
         let settings = SettingsForm::default();
         let conn = match &target.transport {
             Ok(_) => Conn::Connecting,
             Err(e) => Conn::Disconnected(tr::err_server_missing(e)),
         };
         Self {
-            data_dir,
-            runtime,
             server_id,
             server_name,
             ui_file,
-            servers_brief: Vec::new(),
             remote_net: crate::remote_browser::RemoteNet::Off,
             route_menu: None,
-            askpass: None,
-            server_menu: false,
-            blink_dim: false,
             shown: true,
             target,
             link: None,
@@ -1436,44 +1351,19 @@ impl App {
             sessions: Vec::new(),
             selected: None,
             ui,
-            term_config,
-            window: None,
-            window_size: Size::new(1400.0, 860.0),
-            window_maximized: false,
-            window_minimized: false,
-            remaximize_detail: false,
-            detail_window: None,
-            detail_window_size: Size::new(960.0, 640.0),
-            detail_owner: None,
-            detail_window_ready: false,
-            detail_window_pos: None,
-            detail_window_maximized: false,
-            dragging: false,
-            side_dragging: false,
-            list_dragging: false,
-            scripts_drag: None,
             devtools_drag: None,
             devtools_menu: None,
             devtools_windows: Vec::new(),
             modal: None,
             settings,
-            font_pickers,
-            boot_ui_font,
-            rail_hover: None,
             session_hover: None,
             new_answers: Default::default(),
             resumed: Default::default(),
-            update_available: false,
             server_outdated: false,
-            update_status: None,
             usage: Default::default(),
-            update_run: None,
-            notices: Default::default(),
-            notice_open: false,
             notice_sigs: Default::default(),
             deleting: Default::default(),
             delete_seq: 0,
-            focused: true,
             script: None,
             osc52_copies: Vec::new(),
             term_sizes: Default::default(),
@@ -1504,7 +1394,6 @@ impl App {
             new_dir_repo: None,
             new_dir_global: None,
             ports: Vec::new(),
-            modifiers: keyboard::Modifiers::empty(),
             next_browser: 0,
             side_menu_at: None,
             explore_settings: false,
@@ -1580,8 +1469,8 @@ impl App {
         crate::style::theme()
     }
 
-    pub fn title(&self, window: window::Id) -> String {
-        if Some(window) == self.detail_window {
+    pub fn title(&self, pc: &Pc, window: window::Id) -> String {
+        if Some(window) == pc.detail_win.id {
             return self.detail_window_title();
         }
         if self.devtools_window_tab(window).is_some() {
@@ -1602,45 +1491,45 @@ impl App {
     }
 
     /// Width left of the terminal: the rail and, when open, the session list and its handle.
-    pub fn left_w(&self) -> f32 {
-        if self.ui.sessions_open {
-            RAIL_W + self.list_w() + DIVIDER_W
+    pub fn left_w(&self, pc: &Pc) -> f32 {
+        if pc.prefs.sessions_open {
+            RAIL_W + self.list_w(pc) + DIVIDER_W
         } else {
             RAIL_W
         }
     }
 
     /// The session / profile list's width: the dragged one, leaving the terminal its minimum.
-    pub fn list_w(&self) -> f32 {
-        let max = (self.window_size.width - RAIL_W - DIVIDER_W - CENTRE_MIN).min(LIST_MAX);
-        self.ui.list_width.clamp(LIST_MIN, max.max(LIST_MIN))
+    pub fn list_w(&self, pc: &Pc) -> f32 {
+        let max = (pc.win.size.width - RAIL_W - DIVIDER_W - CENTRE_MIN).min(LIST_MAX);
+        pc.prefs.list_width.clamp(LIST_MIN, max.max(LIST_MIN))
     }
 
     /// Width shared by the terminal and the detail pane (the divider's range): the window
     /// minus the rail, the session list, the divider and the side panel.
-    pub fn split_avail(&self) -> f32 {
-        let side = if self.ui.detail_collapsed || self.selected.is_none() {
+    pub fn split_avail(&self, pc: &Pc) -> f32 {
+        let side = if pc.prefs.detail_collapsed || self.selected.is_none() {
             0.0
         } else {
-            self.side_w() + DIVIDER_W
+            self.side_w(pc) + DIVIDER_W
         };
-        (self.window_size.width - self.left_w() - DIVIDER_W - side).max(1.0)
+        (pc.win.size.width - self.left_w(pc) - DIVIDER_W - side).max(1.0)
     }
 
     /// The side panel's width: the dragged one, kept within what the window leaves it.
-    pub fn side_w(&self) -> f32 {
-        let detail = if self.detail_in_app() {
+    pub fn side_w(&self, pc: &Pc) -> f32 {
+        let detail = if self.detail_in_app(pc) {
             DIVIDER_W + DETAIL_MIN
         } else {
             0.0
         };
-        let max = self.window_size.width - self.left_w() - DIVIDER_W - CENTRE_MIN - detail;
-        self.ui.side_width.clamp(SIDE_MIN, max.max(SIDE_MIN))
+        let max = pc.win.size.width - self.left_w(pc) - DIVIDER_W - CENTRE_MIN - detail;
+        pc.prefs.side_width.clamp(SIDE_MIN, max.max(SIDE_MIN))
     }
 
     /// The work page (sessions, terminal, detail) is shown.
-    pub fn on_work_page(&self) -> bool {
-        self.ui.page == Page::Work
+    pub fn on_work_page(&self, pc: &Pc) -> bool {
+        pc.prefs.page == Page::Work
     }
 
     pub fn connected(&self) -> bool {
@@ -1654,8 +1543,8 @@ impl App {
 
     /// Drops a deleted session from the app: its row, web view, saved detail state and the
     /// selection (which moves to the first listed session). The caller saves the UI state.
-    pub(crate) fn forget_session(&mut self, id: &str) {
-        self.notices.forget_session(id);
+    pub(crate) fn forget_session(&mut self, pc: &mut Pc, id: &str) {
+        pc.notices.forget_session(Some(&self.server_id), id);
         self.new_answers.remove(id);
         if let Some(idx) = self.sessions.iter().position(|l| l.id() == id) {
             let live = self.sessions.remove(idx);
@@ -1671,7 +1560,7 @@ impl App {
             self.selected = self
                 .sessions
                 .iter()
-                .find(|l| self.in_filter(&l.info))
+                .find(|l| self.in_filter(pc, &l.info))
                 .map(|l| l.info.id.clone());
         }
     }
@@ -1679,7 +1568,7 @@ impl App {
     /// closed, the sessions leave the list now and a running notice follows the work (the
     /// server stops each process, waits for it and removes its worktrees and branches, which
     /// can take a while).
-    pub(crate) fn start_delete(&mut self, ids: Vec<String>, remove: bool) -> Task<Message> {
+    pub(crate) fn start_delete(&mut self, pc: &mut Pc, ids: Vec<String>, remove: bool) -> Task<Message> {
         let Some(c) = self.online() else {
             return Task::none();
         };
@@ -1704,12 +1593,12 @@ impl App {
             self.selected = self
                 .sessions
                 .iter()
-                .find(|l| self.in_filter(&l.info))
+                .find(|l| self.in_filter(pc, &l.info))
                 .map(|l| l.info.id.clone());
         }
         let n = ids.len() as i64;
         let names: Vec<&str> = ids.iter().map(|(_, name)| name.as_str()).collect();
-        self.notify(
+        self.notify(pc, 
             Notice::info(Text::tr(move || tr::notice_session_deleting(n)))
                 .body(names.join(", "))
                 .key(NoticeKey::Other(key.clone()))
@@ -1731,13 +1620,14 @@ impl App {
             },
             move |r| Message::DeleteDone(key.clone(), r),
         );
-        Task::batch([self.after_select(), work])
+        Task::batch([self.after_select(pc), work])
     }
 
     /// A background deletion is over: deleted sessions go, failed ones come back to the list
     /// and the notice says which failed and why.
     fn delete_done(
         &mut self,
+        pc: &mut Pc,
         key: String,
         results: Vec<(String, String, Result<(), ProtoError>)>,
     ) -> Task<Message> {
@@ -1748,7 +1638,7 @@ impl App {
             match r {
                 Ok(()) => {
                     crate::script::log(&format!("deleted session {id}"));
-                    self.forget_session(&id);
+                    self.forget_session(pc, &id);
                     deleted.push(name);
                 }
                 Err(e) => {
@@ -1773,8 +1663,8 @@ impl App {
                 .task(TaskState::Failed)
                 .toast()
         };
-        self.notify(n.key(key));
-        Task::batch([self.after_select(), rehome])
+        self.notify(pc, n.key(key));
+        Task::batch([self.after_select(pc), rehome])
     }
 
     pub(crate) fn live_mut(&mut self, id: &str) -> Option<&mut Live> {
@@ -1874,9 +1764,9 @@ impl App {
 
     /// Whether the sidebar lists a session: every session under 전체, else sessions of the
     /// current configuration, and login terminals and bots (with their workers) always.
-    pub fn in_filter(&self, info: &SessionInfo) -> bool {
+    pub fn in_filter(&self, pc: &Pc, info: &SessionInfo) -> bool {
         !self.deleting.contains(&info.id)
-            && (self.ui.sessions_all
+            && (pc.prefs.sessions_all
                 || self.bot_owner(info).is_some()
                 || info.kind == SessionKind::Login
                 || info.configuration == self.current_configuration())
@@ -1937,16 +1827,6 @@ impl App {
             .map(|a| a.slug.clone())
     }
 
-    /// Set the terminals' font from `ui.fonts.terminal` (empty = the default). Also run after
-    /// the shell copied the globals from another server's `App` (`shell.rs`).
-    pub(crate) fn apply_terminal_font(&mut self) {
-        self.term_config.font_family = if self.ui.fonts.terminal.is_empty() {
-            TermConfig::default().font_family
-        } else {
-            self.ui.fonts.terminal.clone()
-        };
-    }
-
     pub(crate) fn save_ui(&mut self) {
         self.ui.selected = self.selected.clone();
         self.ui.save_to(&self.ui_file);
@@ -1990,30 +1870,30 @@ impl App {
     }
 
     /// Check the integration of logins whose provider has one and that are not known yet.
-    fn integration_checks(&mut self) -> Task<Message> {
+    fn integration_checks(&mut self, pc: &mut Pc) -> Task<Message> {
         let todo: Vec<LoginKey> = self
             .logins(|p| p.caps.integration)
             .into_iter()
             .filter(|k| !self.settings.acct_integration.iter().any(|(x, _)| x == k))
             .collect();
         Task::batch(todo.into_iter().map(|(p, s)| {
-            self.update_inner(Message::AcctIntegration(p, s, meninx_client::IntegrationAction::Status))
+            self.update_inner(pc, Message::AcctIntegration(p, s, meninx_client::IntegrationAction::Status))
         }))
     }
 
     /// Agents page: ask whether the logins of installed agents are logged in (not known yet;
     /// runs each CLI on the server).
-    pub(crate) fn login_checks(&mut self) -> Task<Message> {
+    pub(crate) fn login_checks(&mut self, pc: &mut Pc) -> Task<Message> {
         let todo: Vec<LoginKey> = self
             .logins(|p| p.caps.login && p.detection.usable)
             .into_iter()
             .filter(|k| !self.settings.acct_status.iter().any(|(x, _)| x == k))
             .collect();
-        Task::batch(todo.into_iter().map(|(p, s)| self.update_inner(Message::AcctStatus(p, s))))
+        Task::batch(todo.into_iter().map(|(p, s)| self.update_inner(pc, Message::AcctStatus(p, s))))
     }
 
     /// Merge the server's session list: keep terminal models and web views of known sessions.
-    fn apply_lists(&mut self, lists: Lists) -> Task<Message> {
+    fn apply_lists(&mut self, pc: &mut Pc, lists: Lists) -> Task<Message> {
         let (providers, accounts, configs, list) = lists;
         self.providers = providers;
         self.accounts = accounts;
@@ -2034,7 +1914,7 @@ impl App {
                 }
                 None => {
                     let saved = self.ui.detail.get(&info.id).cloned();
-                    next.push(Live::new(info, &self.term_config, saved.as_ref()));
+                    next.push(Live::new(info, &pc.term_config, saved.as_ref()));
                 }
             }
         }
@@ -2069,22 +1949,22 @@ impl App {
             self.selected = self
                 .sessions
                 .iter()
-                .find(|l| self.in_filter(&l.info))
+                .find(|l| self.in_filter(pc, &l.info))
                 .map(|l| l.info.id.clone());
         }
         // Widgets: their open tabs are restored once the sessions are known.
         // The shown session continues where it was when the server went away.
         let resume = match self.selected.clone() {
-            Some(id) => self.resume_on_open(&id),
+            Some(id) => self.resume_on_open(pc, &id),
             None => Task::none(),
         };
-        Task::batch([self.after_select(), resume, self.load_widgets()])
+        Task::batch([self.after_select(pc), resume, self.load_widgets()])
     }
 
     /// Resume a session that was running when the server last went away, now that it is
     /// opened: the server does not restart every session by itself when it starts (each agent
     /// CLI costs memory and CPU), so only the sessions the user opens run again.
-    fn resume_on_open(&mut self, id: &str) -> Task<Message> {
+    fn resume_on_open(&mut self, pc: &mut Pc, id: &str) -> Task<Message> {
         let due = self
             .live(id)
             .is_some_and(|l| l.info.resume_on_open && l.state == RunState::Stopped);
@@ -2092,7 +1972,7 @@ impl App {
             return Task::none();
         }
         crate::script::log(&format!("session {id} resumed on open"));
-        self.update_inner(Message::Start(id.to_owned()))
+        self.update_inner(pc, Message::Start(id.to_owned()))
     }
 
     /// Attach the terminal of every shown or running session, and of sessions with output
@@ -2160,7 +2040,7 @@ impl App {
         }
     }
 
-    fn on_client(&mut self, ev: ClientEvent) -> Task<Message> {
+    fn on_client(&mut self, pc: &mut Pc, ev: ClientEvent) -> Task<Message> {
         match ev {
             ClientEvent::Connected(w) => {
                 self.server_outdated = false;
@@ -2183,7 +2063,7 @@ impl App {
                     self.global_uterms.clear();
                 }
                 self.conn = Conn::Connected(Box::new(w));
-                self.conn_notice();
+                self.conn_notice(pc);
                 // Watches and listings start over on the new connection (the gap is not
                 // replayed): refresh the shown detail area.
                 for l in &mut self.sessions {
@@ -2199,7 +2079,7 @@ impl App {
                 Task::batch([
                     self.refresh(),
                     self.ensure_attached(),
-                    self.sync_detail(),
+                    self.sync_detail(pc),
                     self.load_repos(),
                     self.start_remote_net(),
                 ])
@@ -2212,10 +2092,10 @@ impl App {
                     None => Conn::Reconnecting,
                     Some(e) => Conn::Disconnected(i18n::proto_error(&e)),
                 };
-                self.conn_notice();
+                self.conn_notice(pc);
                 Task::none()
             }
-            ClientEvent::Notify(n) => self.on_notify(n),
+            ClientEvent::Notify(n) => self.on_notify(pc, n),
             ClientEvent::Term(chunk) => {
                 let copied = if let Some(copied) = self.uterm_chunk(&chunk) {
                     copied
@@ -2251,11 +2131,11 @@ impl App {
                     l.attached = false;
                 }
                 if self.live(&session).is_some() {
-                    self.notify(
+                    self.notify(pc, 
                         Notice::warning(Text::tr(tr::notice_attach_failed))
                             .body(error.to_string())
                             .session(session.clone())
-                            .open(Message::Notice(crate::notice_view::NoticeMsg::GoSession(session)))
+                            .open(Message::GoSession(session))
                             .quiet(),
                     );
                 }
@@ -2264,7 +2144,7 @@ impl App {
         }
     }
 
-    fn on_notify(&mut self, n: Notify) -> Task<Message> {
+    fn on_notify(&mut self, pc: &mut Pc, n: Notify) -> Task<Message> {
         match n {
             Notify::State { session, state } => {
                 if self.uterm_notify(&session, Some(state), None) {
@@ -2286,7 +2166,7 @@ impl App {
                 // The process ended by itself (not stopped from Meninx).
                 let flash = match (was, state) {
                     (Some(RunState::Running), SessionState::Exited(code)) => {
-                        self.exit_notice(&session, code)
+                        self.exit_notice(pc, &session, code)
                     }
                     _ => Task::none(),
                 };
@@ -2303,7 +2183,7 @@ impl App {
                     self.new_answers.insert(session.clone());
                 }
                 match was {
-                    Some(w) => self.activity_notice(&session, w, activity),
+                    Some(w) => self.activity_notice(pc, &session, w, activity),
                     None => Task::none(),
                 }
             }
@@ -2312,8 +2192,8 @@ impl App {
                 session,
                 tool,
                 args,
-            } => self.on_agent_request(request, session, tool, args),
-            Notify::AgentRequestEnded { request, timed_out } => self.agent_request_ended(request, timed_out),
+            } => self.on_agent_request(pc, request, session, tool, args),
+            Notify::AgentRequestEnded { request, timed_out } => self.agent_request_ended(pc, request, timed_out),
             Notify::Title { session, title } => {
                 if self.uterm_notify(&session, None, Some(title.clone())) {
                     return Task::none();
@@ -2323,7 +2203,7 @@ impl App {
                 }
                 Task::none()
             }
-            Notify::Bell { session } => self.bell_notice(&session),
+            Notify::Bell { session } => self.bell_notice(pc, &session),
             Notify::Branch { session, badge } => {
                 if let Some(l) = self.live_mut(&session) {
                     l.info.branch = Some(badge);
@@ -2339,14 +2219,14 @@ impl App {
                 summary,
                 files,
                 ..
-            } => self.profile_edited_notice(name, session_title, summary, &files),
+            } => self.profile_edited_notice(pc, name, session_title, summary, &files),
             Notify::SessionPrepared {
                 session,
                 failures,
                 base_changes,
             } => {
                 crate::script::log(&format!("session {session} worktrees ready"));
-                self.worktree_notices(&session, &failures, &base_changes);
+                self.worktree_notices(pc, &session, &failures, &base_changes);
                 self.refresh()
             }
             Notify::ReposChanged => self.load_repos(),
@@ -2359,7 +2239,7 @@ impl App {
                 rescan,
             } => self.on_fs_notify(&session, &repo, Some((paths, rescan))),
             Notify::GitChanged { session, repo } => self.on_fs_notify(&session, &repo, None),
-            Notify::Handoff { session, result } => self.handoff_ended(session, result),
+            Notify::Handoff { session, result } => self.handoff_ended(pc, session, result),
             // Routed to the `SearchStream`s by the client; late ones are dropped.
             Notify::SearchHits { .. } | Notify::SearchDone { .. } => Task::none(),
         }
@@ -2367,36 +2247,36 @@ impl App {
 
     // ------------------------------------------------------------------ web views
 
-    fn detail_visible(&self) -> bool {
-        !self.ui.detail_collapsed
+    fn detail_visible(&self, pc: &Pc) -> bool {
+        !pc.prefs.detail_collapsed
     }
 
     /// Create the shown browser tab's view if needed and hide every other one.
-    pub(crate) fn sync_web(&mut self) {
-        let shown = self.detail_visible().then(|| self.shown_browser()).flatten();
-        self.sync_browsers(shown);
+    pub(crate) fn sync_web(&mut self, pc: &mut Pc) {
+        let shown = self.detail_visible(pc).then(|| self.shown_browser()).flatten();
+        self.sync_browsers(pc, shown);
     }
 
     /// [`Self::after_select`] for other modules.
-    pub(crate) fn select_shown(&mut self) -> Task<Message> {
-        self.after_select()
+    pub(crate) fn select_shown(&mut self, pc: &mut Pc) -> Task<Message> {
+        self.after_select(pc)
     }
 
-    pub(crate) fn after_select(&mut self) -> Task<Message> {
-        self.sync_web();
+    pub(crate) fn after_select(&mut self, pc: &mut Pc) -> Task<Message> {
+        self.sync_web(pc);
         self.open_items = false;
         let uterms = match self.selected.clone() {
             Some(s) => self.load_uterms(&s),
             None => Task::none(),
         };
         let uterms = Task::batch([uterms, self.load_uterms("")]);
-        let attach = Task::batch([self.ensure_attached(), self.sync_detail(), uterms]);
+        let attach = Task::batch([self.ensure_attached(), self.sync_detail(pc), uterms]);
         if let Some(live) = self.selected_live()
             && self.modal.is_none()
-            && self.on_work_page()
+            && self.on_work_page(pc)
         {
             // The input box, when the session shows one, takes the keys; else the terminal.
-            let target = if self.composer_shown(live) && live.state.is_alive() {
+            let target = if self.composer_shown(pc, live) && live.state.is_alive() {
                 crate::composer::COMPOSER_ID
             } else {
                 TERM_ID
@@ -2409,27 +2289,27 @@ impl App {
 
     // ------------------------------------------------------------------ update
 
-    pub fn update(&mut self, message: Message) -> Task<Message> {
-        let task = self.update_inner(message);
+    pub fn update(&mut self, pc: &mut Pc, message: Message) -> Task<Message> {
+        let task = self.update_inner(pc, message);
         // An approval question waits for the dialog in front of it to close.
         self.next_approval();
         // Toasts the detail panes asked for go to the notification centre.
-        self.take_detail_toasts();
-        self.sync_state_notices();
+        self.take_detail_toasts(pc);
+        self.sync_state_notices(pc);
         // The status bar's usage follows the selected session's account.
         let usage = self.usage_follow();
         // The detail window follows the state (detached, shown, a session to show), and so
         // do the DevTools windows.
-        Task::batch([task, usage, self.sync_detail_window(), self.sync_devtools_windows()])
+        Task::batch([task, usage, self.sync_detail_window(pc), self.sync_devtools_windows()])
     }
 
-    fn update_inner(&mut self, message: Message) -> Task<Message> {
+    fn update_inner(&mut self, pc: &mut Pc, message: Message) -> Task<Message> {
         match message {
             Message::Client(generation, ev) => {
                 if generation != self.link_gen || self.link.is_none() {
                     return Task::none();
                 }
-                self.on_client(ev)
+                self.on_client(pc, ev)
             }
             Message::Lists(generation, seq, r) => {
                 if generation != self.link_gen {
@@ -2440,17 +2320,17 @@ impl App {
                     Ok(_) if seq < self.lists_applied => Task::none(),
                     Ok(lists) => {
                         self.lists_applied = seq;
-                        let t = self.apply_lists(lists);
-                        let logins = if self.ui.page == Page::Agents {
-                            self.login_checks()
+                        let t = self.apply_lists(pc, lists);
+                        let logins = if pc.prefs.page == Page::Agents {
+                            self.login_checks(pc)
                         } else {
                             Task::none()
                         };
-                        Task::batch([t, self.integration_checks(), logins, self.load_profile_history()])
+                        Task::batch([t, self.integration_checks(pc), logins, self.load_profile_history(pc)])
                     }
                     Err(e) => {
                         if e.id != "disconnected" {
-                            self.notify(
+                            self.notify(pc, 
                                 Notice::error(Text::tr(tr::err_lists_failed))
                                     .body(i18n::proto_error(&e))
                                     .key(NoticeKey::Other("lists".into()))
@@ -2515,7 +2395,7 @@ impl App {
                 }
             }
             Message::Web(ev) => {
-                self.on_web(ev);
+                self.on_web(pc, ev);
                 Task::none()
             }
 
@@ -2524,10 +2404,10 @@ impl App {
                     return Task::none();
                 }
                 self.new_answers.remove(&id);
-                self.notices_seen(&id);
+                self.notices_seen(pc, &id);
                 self.select_session(id.clone());
                 self.save_ui();
-                Task::batch([self.after_select(), self.resume_on_open(&id)])
+                Task::batch([self.after_select(pc), self.resume_on_open(pc, &id)])
             }
             Message::Start(id) => {
                 let Some(c) = self.online() else {
@@ -2546,7 +2426,7 @@ impl App {
                     },
                     move |r| Message::SessionOp(id.clone(), r),
                 );
-                Task::batch([task, self.after_select()])
+                Task::batch([task, self.after_select(pc)])
             }
             Message::Stop(id) => {
                 let Some(c) = self.online() else {
@@ -2615,7 +2495,7 @@ impl App {
                         }
                     }
                     Err(e) => {
-                        self.notify(
+                        self.notify(pc, 
                             Notice::error(Text::tr(tr::err_session_flags_failed))
                                 .body(i18n::proto_error(&e))
                                 .toast(),
@@ -2647,9 +2527,9 @@ impl App {
                 };
                 let (ids, remove) = (vec![f.id.clone()], f.remove_worktree);
                 self.modal = None;
-                self.start_delete(ids, remove)
+                self.start_delete(pc, ids, remove)
             }
-            Message::DeleteDone(key, results) => self.delete_done(key, results),
+            Message::DeleteDone(key, results) => self.delete_done(pc, key, results),
 
             Message::OpenNew => {
                 if !self.connected() {
@@ -2762,7 +2642,7 @@ impl App {
                 b.rule_mode = rule;
                 b.saved = false;
                 if rule && b.preview.is_none() && !b.preview_loading {
-                    return self.update(Message::BaseRuleCheck);
+                    return self.update(pc, Message::BaseRuleCheck);
                 }
                 Task::none()
             }
@@ -2775,7 +2655,7 @@ impl App {
             }
             Message::BaseCancel => {
                 self.settings.repos_error = None;
-                self.open_base_edit(true)
+                self.open_base_edit(pc, true)
             }
             Message::BaseRuleRemote(v) => self.with_base(|b| b.remote = v),
             Message::BaseRulePattern(v) => self.with_base(|b| b.pattern = v),
@@ -2905,12 +2785,10 @@ impl App {
             }
             Message::NewTitle(v) => self.with_new(|f| f.title = v),
             Message::NewSubmit => self.submit_new(),
-            Message::NewCreated(result) => self.on_created(result),
+            Message::NewCreated(result) => self.on_created(pc, result),
             Message::CloseModal => {
                 let busy = match &self.modal {
                     Some(Modal::DeleteEntry(f)) => f.busy,
-                    Some(Modal::StopServer(f)) => f.busy,
-                    Some(Modal::Close(f)) => f.busy,
                     Some(Modal::SessionRepos(f)) => f.busy,
                     Some(Modal::NewChild(f)) => f.busy,
                     Some(Modal::Group(f)) => f.busy,
@@ -2928,60 +2806,60 @@ impl App {
                 self.modal = None;
                 // The next waiting question, if any.
                 self.next_approval();
-                Task::batch([refused, self.after_select()])
+                Task::batch([refused, self.after_select(pc)])
             }
 
             Message::ConfigurationPicked(p) => {
                 let all = p == ALL_CONFIGURATIONS;
                 if all || self.configs.iter().any(|x| x.slug == p) {
-                    self.ui.sessions_all = all;
+                    pc.prefs.sessions_all = all;
                     if !all {
                         self.ui.configuration = Some(p.clone());
                     }
                     let shown = self
                         .selected_live()
-                        .is_some_and(|l| self.in_filter(&l.info));
+                        .is_some_and(|l| self.in_filter(pc, &l.info));
                     if !shown {
                         self.selected = self
                             .sessions
                             .iter()
-                            .find(|l| self.in_filter(&l.info))
+                            .find(|l| self.in_filter(pc, &l.info))
                             .map(|l| l.info.id.clone());
                     }
                     self.save_ui();
                 }
-                self.after_select()
+                self.after_select(pc)
             }
             Message::Page(page) => {
-                if page == self.ui.page {
+                if page == pc.prefs.page {
                     // The profiles / repos page's button shows / hides its list (Desk).
                     if matches!(page, Page::Agents | Page::Configurations | Page::Repos | Page::Widgets) {
-                        self.ui.sessions_open = !self.ui.sessions_open;
+                        pc.prefs.sessions_open = !pc.prefs.sessions_open;
                         self.save_ui();
                     }
                     // Like Hermes Desk: the active work button shows / hides the session list.
                     if page == Page::Work {
-                        self.ui.sessions_open = !self.ui.sessions_open;
+                        pc.prefs.sessions_open = !pc.prefs.sessions_open;
                         crate::script::log(&format!(
                             "session list open: {}",
-                            self.ui.sessions_open
+                            pc.prefs.sessions_open
                         ));
                         self.save_ui();
                     }
                     return Task::none();
                 }
                 crate::script::log(&format!("page {page:?}"));
-                self.ui.page = page;
+                pc.prefs.page = page;
                 self.list_edit = Default::default();
                 self.open_items = false;
-                self.rail_hover = None;
+                pc.rail_hover = None;
                 self.settings.error = None;
                 self.save_ui();
                 if page == Page::Configurations {
                     self.sync_profile_edit();
                 }
                 match page {
-                    Page::Work => self.after_select(),
+                    Page::Work => self.after_select(pc),
                     // The work page stays in the widget tree under the page (terminal and
                     // editors keep their state): take the keyboard focus away from it.
                     _ => {
@@ -2991,11 +2869,11 @@ impl App {
                         let load = match page {
                             Page::Repos => self.load_repos(),
                             Page::Widgets => self.load_widgets(),
-                            Page::Configurations => self.load_profile_history(),
+                            Page::Configurations => self.load_profile_history(pc),
                             // Logged in since (a login terminal)? Ask again.
                             Page::Agents => {
                                 self.settings.acct_status.clear();
-                                self.login_checks()
+                                self.login_checks(pc)
                             }
                             Page::Settings => {
                                 self.load_approvals()
@@ -3008,9 +2886,9 @@ impl App {
             }
             Message::RailHover(page, entered) => {
                 if entered {
-                    self.rail_hover = Some(page);
-                } else if self.rail_hover == Some(page) {
-                    self.rail_hover = None;
+                    pc.rail_hover = Some(page);
+                } else if pc.rail_hover == Some(page) {
+                    pc.rail_hover = None;
                 }
                 Task::none()
             }
@@ -3040,7 +2918,7 @@ impl App {
                             f.repo_confirm = false;
                         }
                         self.repos = list;
-                        let mut tasks = vec![self.open_base_edit(false)];
+                        let mut tasks = vec![self.open_base_edit(pc, false)];
                         if matches!(self.modal, Some(Modal::NewSession(_) | Modal::SessionRepos(_))) {
                             tasks.push(self.load_origin_branches());
                         }
@@ -3123,7 +3001,7 @@ impl App {
                 f.repo_selected = Some(id);
                 f.repo_confirm = false;
                 f.repos_error = None;
-                self.open_base_edit(false)
+                self.open_base_edit(pc, false)
             }
             Message::RepoConfirm(v) => self.with_settings(|f| f.repo_confirm = v),
             Message::RepoUnregister(id) => {
@@ -3242,7 +3120,7 @@ impl App {
                     }
                     _ if f.add.is_empty() && changes.is_empty() && rename.is_none() => {
                         self.modal = None;
-                        self.after_select()
+                        self.after_select(pc)
                     }
                     _ => {
                         f.busy = true;
@@ -3300,7 +3178,7 @@ impl App {
                         if let Some(l) = self.live_mut(&id) {
                             l.info = info;
                         }
-                        Task::batch([self.sync_detail(), self.load_repos()])
+                        Task::batch([self.sync_detail(pc), self.load_repos()])
                     }
                     Err(e) => {
                         f.error = Some(i18n::proto_error(&e));
@@ -3413,7 +3291,7 @@ impl App {
                 };
                 if purpose == PickPurpose::Terminal {
                     self.modal = None;
-                    return self.on_uterm(crate::uterm::UTermMsg::PickedDir(path));
+                    return self.on_uterm(pc, crate::uterm::UTermMsg::PickedDir(path));
                 }
                 if let PickPurpose::Skill(_) = purpose {
                     self.modal = None;
@@ -3422,7 +3300,7 @@ impl App {
                 crate::script::log(&format!("pick: register {path:?}"));
                 self.modal = None;
                 self.settings.repo_input = path;
-                self.update(Message::RepoAdd)
+                self.update(pc, Message::RepoAdd)
             }
             Message::AgentSelect(id) => self.with_settings(|f| {
                 if f.agent_sel.as_deref() != Some(id.as_str()) {
@@ -3448,7 +3326,7 @@ impl App {
                         // Logins are asked again: a CLI may have been installed or logged in.
                         self.settings.acct_status.clear();
                         self.settings.acct_integration.clear();
-                        Task::batch([self.login_checks(), self.integration_checks()])
+                        Task::batch([self.login_checks(pc), self.integration_checks(pc)])
                     }
                     Err(e) => self.with_settings(|f| f.error = Some(i18n::proto_error(&e))),
                 }
@@ -3484,7 +3362,7 @@ impl App {
                         if login {
                             Task::batch([
                                 refresh,
-                                self.update(Message::AcctLogin(a.provider, Some(a.slug))),
+                                self.update(pc, Message::AcctLogin(a.provider, Some(a.slug))),
                             ])
                         } else {
                             let _ = self.with_settings(|f| f.busy = false);
@@ -3522,7 +3400,7 @@ impl App {
                     ));
                     // Shown like a new session, on the work page.
                     self.settings.busy = false;
-                    self.on_created(Ok((info, Vec::new(), Vec::new())))
+                    self.on_created(pc, Ok((info, Vec::new(), Vec::new())))
                 }
                 Err(e) => {
                     crate::script::log(&format!("login error: {e}"));
@@ -3680,14 +3558,14 @@ impl App {
                     f.cfg_edit = None;
                 }
                 self.sync_profile_edit();
-                self.load_profile_history()
+                self.load_profile_history(pc)
             }
             Message::CfgEditName(v) => self.with_cfg(|e| e.name = v),
             Message::CfgInstructions(a) => self.with_cfg(|e| e.instructions.perform(a)),
             Message::Skill(m) => self.on_skill(m),
-            Message::Bot(m) => self.on_bot(m),
-            Message::ProfileHistory(m) => self.on_profile_history(m),
-            Message::ProfileSecrets(m) => self.on_profile_secrets(m),
+            Message::Bot(m) => self.on_bot(pc, m),
+            Message::ProfileHistory(m) => self.on_profile_history(pc, m),
+            Message::ProfileSecrets(m) => self.on_profile_secrets(pc, m),
             Message::CfgMcp(i, field, v) => self.with_cfg(|e| {
                 if let Some(m) = e.mcp.get_mut(i) {
                     match field {
@@ -3783,45 +3661,6 @@ impl App {
                 self.refresh()
             }
 
-            Message::SetLanguage(pref) => {
-                // Every `view` reads the current language, so the switch is instant.
-                self.ui.language = pref;
-                let lang = meninx_i18n::apply(pref);
-                crate::script::log(&format!("language {pref:?} -> {}", lang.code()));
-                self.save_ui();
-                Task::none()
-            }
-
-            Message::AskStopServer(id) => {
-                let connected = if id == self.server_id {
-                    self.connected()
-                } else {
-                    self.servers_brief
-                        .iter()
-                        .any(|b| b.id == id && b.state == crate::shell::LinkState::Connected)
-                };
-                if connected {
-                    let name = match self.servers_brief.iter().find(|b| b.id == id) {
-                        Some(b) => b.name.clone(),
-                        None => self.display_name(),
-                    };
-                    self.modal = Some(Modal::StopServer(StopServerForm {
-                        server: id,
-                        name,
-                        ..Default::default()
-                    }));
-                }
-                Task::none()
-            }
-            Message::StopServerConfirm => {
-                let Some(Modal::StopServer(f)) = &mut self.modal else {
-                    return Task::none();
-                };
-                f.busy = true;
-                f.error = None;
-                // Another server's: the shell runs it in that server's `App`.
-                Task::done(Message::ShutdownServer(f.server.clone()))
-            }
             Message::ShutdownServer(id) => {
                 let Some(c) = self.online() else {
                     let r = Err(ProtoError::new("disconnected"));
@@ -3839,17 +3678,6 @@ impl App {
                     for l in &mut self.sessions {
                         if l.state.is_alive() {
                             l.state = RunState::Stopped;
-                        }
-                    }
-                }
-                if let Some(Modal::StopServer(f)) = &mut self.modal
-                    && f.server == id
-                {
-                    match r {
-                        Ok(()) => self.modal = None,
-                        Err(e) => {
-                            f.busy = false;
-                            f.error = Some(i18n::proto_error(&e));
                         }
                     }
                 }
@@ -3874,7 +3702,7 @@ impl App {
                 Task::none()
             }
             Message::UrlSubmit => {
-                self.sync_web();
+                self.sync_web(pc);
                 if let Some(b) = self.shown_browser()
                     && let Some(b) = self.browser_mut(b)
                     && let Some(url) = crate::browser::address_to_url(&b.url_input)
@@ -3889,20 +3717,20 @@ impl App {
             Message::WebReload => self.with_web(|w| w.reload()),
 
             Message::ToggleDetail => {
-                self.ui.detail_collapsed = !self.ui.detail_collapsed;
+                pc.prefs.detail_collapsed = !pc.prefs.detail_collapsed;
                 self.open_items = false;
                 self.save_ui();
-                self.sync_web();
-                self.sync_detail()
+                self.sync_web(pc);
+                self.sync_detail(pc)
             }
 
             Message::Detail(sid, m) => {
                 // The footer follows status / History answers (`footer.rs`).
                 let hook = crate::footer::detail_hook(&m);
-                let t = self.on_detail(sid.clone(), m);
+                let t = self.on_detail(pc, sid.clone(), m);
                 Task::batch([t, self.footer_after_detail(&sid, hook)])
             }
-            Message::Footer(sid, m) => self.on_footer(sid, m),
+            Message::Footer(sid, m) => self.on_footer(pc, sid, m),
             Message::ToggleOpenItems => {
                 self.open_items = !self.open_items;
                 Task::none()
@@ -3920,7 +3748,7 @@ impl App {
                 Task::none()
             }
             Message::Sort(change) => {
-                let list = &mut self.ui.session_sort;
+                let list = &mut pc.prefs.session_sort;
                 match change {
                     SortChange::Add(key) => {
                         if !list.iter().any(|c| c.key == key) {
@@ -3944,7 +3772,7 @@ impl App {
                     }
                     SortChange::Reset => list.clear(),
                 }
-                crate::script::log(&format!("session sort: {:?}", self.ui.session_sort));
+                crate::script::log(&format!("session sort: {:?}", pc.prefs.session_sort));
                 self.save_ui();
                 Task::none()
             }
@@ -3963,7 +3791,7 @@ impl App {
                 Task::none()
             }
             Message::QuickOpen => {
-                if self.modal.is_some() || !self.on_work_page() {
+                if self.modal.is_some() || !self.on_work_page(pc) {
                     return Task::none();
                 }
                 self.open_quick()
@@ -4002,7 +3830,7 @@ impl App {
                     _ => None,
                 };
                 match path {
-                    Some(p) => self.update(Message::QuickPick(p)),
+                    Some(p) => self.update(pc, Message::QuickPick(p)),
                     None => Task::none(),
                 }
             }
@@ -4012,21 +3840,21 @@ impl App {
                     return Task::none();
                 };
                 crate::script::log(&format!("quick open {path}"));
-                if self.ui.detail_collapsed {
-                    self.ui.detail_collapsed = false;
+                if pc.prefs.detail_collapsed {
+                    pc.prefs.detail_collapsed = false;
                     self.save_ui();
                 }
-                let t = self.open_file_at(&sid, &path, 0, 0);
-                Task::batch([t, self.sync_detail()])
+                let t = self.open_file_at(pc, &sid, &path, 0, 0);
+                Task::batch([t, self.sync_detail(pc)])
             }
-            Message::FindInFiles if self.on_work_page() => self.open_search(),
+            Message::FindInFiles if self.on_work_page(pc) => self.open_search(pc),
             Message::FindInFiles => Task::none(),
             Message::DefPick(i) => {
                 let Some(Modal::DefPicker(f)) = self.modal.take() else {
                     return Task::none();
                 };
                 match f.targets.get(i) {
-                    Some(t) => self.open_file_at(
+                    Some(t) => self.open_file_at(pc, 
                         &f.session,
                         &crate::detail::qualify(&f.repo, &t.path),
                         t.line,
@@ -4054,7 +3882,7 @@ impl App {
                         .filter(|k| !matches!(k, ItemKey::File(p) if f.dirty.contains(p)))
                         .cloned()
                         .collect();
-                    tasks.push(self.close_items(sid, &rest));
+                    tasks.push(self.close_items(pc, sid, &rest));
                     self.persist_detail(sid);
                     return Task::batch(tasks);
                 }
@@ -4065,52 +3893,47 @@ impl App {
                         let _ = v.update(meninx_views::CodeMessage::Revert);
                     }
                 }
-                let t = self.close_items(sid, &f.keys);
+                let t = self.close_items(pc, sid, &f.keys);
                 self.persist_detail(sid);
                 t
             }
-            Message::Expire => {
-                let now = std::time::Instant::now();
-                self.notices.expire(now);
-                Task::none()
-            }
             Message::DividerPressed => {
-                self.dragging = true;
+                pc.drag.split = true;
                 Task::none()
             }
             Message::SideResizePressed => {
-                self.side_dragging = true;
+                pc.drag.side = true;
                 Task::none()
             }
             Message::ListResizePressed => {
-                self.list_dragging = true;
+                pc.drag.list = true;
                 Task::none()
             }
             Message::DragMoved(p) => {
-                if self.dragging {
-                    let avail = self.split_avail();
-                    self.ui.split_ratio =
-                        ((p.x - self.left_w()) / avail).clamp(SPLIT_RANGE.0, SPLIT_RANGE.1);
-                } else if self.side_dragging {
+                if pc.drag.split {
+                    let avail = self.split_avail(pc);
+                    pc.prefs.split_ratio =
+                        ((p.x - self.left_w(pc)) / avail).clamp(SPLIT_RANGE.0, SPLIT_RANGE.1);
+                } else if pc.drag.side {
                     // The panel reaches the window's right edge; the pointer is on its handle.
-                    self.ui.side_width = self.window_size.width - p.x - DIVIDER_W / 2.0;
-                    self.ui.side_width = self.side_w();
-                } else if self.scripts_drag.is_some() {
-                    self.scripts_drag_to(p.y);
-                } else if self.list_dragging {
+                    pc.prefs.side_width = pc.win.size.width - p.x - DIVIDER_W / 2.0;
+                    pc.prefs.side_width = self.side_w(pc);
+                } else if pc.drag.scripts.is_some() {
+                    self.scripts_drag_to(pc, p.y);
+                } else if pc.drag.list {
                     // The list starts at the rail's right edge; the pointer is on its handle.
-                    self.ui.list_width = p.x - RAIL_W - DIVIDER_W / 2.0;
-                    self.ui.list_width = self.list_w();
+                    pc.prefs.list_width = p.x - RAIL_W - DIVIDER_W / 2.0;
+                    pc.prefs.list_width = self.list_w(pc);
                 }
                 Task::none()
             }
             Message::WindowDrag(id, p) => {
                 if self.devtools_drag.is_some() {
-                    self.devtools_drag_to(id, p);
+                    self.devtools_drag_to(pc, id, p);
                     return Task::none();
                 }
-                if Some(id) == self.window {
-                    return self.update_inner(Message::DragMoved(p));
+                if Some(id) == pc.win.id {
+                    return self.update_inner(pc, Message::DragMoved(p));
                 }
                 Task::none()
             }
@@ -4118,22 +3941,22 @@ impl App {
                 if self.devtools_drag.take().is_some() {
                     self.save_ui();
                 }
-                if self.dragging
-                    || self.side_dragging
-                    || self.list_dragging
-                    || self.scripts_drag.is_some()
+                if pc.drag.split
+                    || pc.drag.side
+                    || pc.drag.list
+                    || pc.drag.scripts.is_some()
                 {
-                    self.dragging = false;
-                    self.side_dragging = false;
-                    self.list_dragging = false;
-                    self.scripts_drag = None;
+                    pc.drag.split = false;
+                    pc.drag.side = false;
+                    pc.drag.list = false;
+                    pc.drag.scripts = None;
                     self.save_ui();
                 }
                 Task::none()
             }
 
             Message::WindowOpened(id) => {
-                self.window = id;
+                pc.win.id = id;
                 match id {
                     Some(id) => Task::batch([
                         window::size(id).map(move |s| Message::WindowResized(id, s)),
@@ -4143,25 +3966,25 @@ impl App {
                 }
             }
             Message::WindowResized(id, size) => {
-                if Some(id) == self.detail_window {
-                    return self.on_detail_window_resized(id, size);
-                } else if Some(id) == self.window {
-                    self.window_size = size;
+                if Some(id) == pc.detail_win.id {
+                    return self.on_detail_window_resized(pc, id, size);
+                } else if Some(id) == pc.win.id {
+                    pc.win.size = size;
                     return Task::batch([
                         crate::frame::query_maximized(id),
-                        App::query_minimized(id),
+                        ServerApp::query_minimized(id),
                     ]);
                 }
                 Task::none()
             }
             Message::WindowFocus(id, on) => {
-                if Some(id) == self.detail_window && !on {
+                if Some(id) == pc.detail_win.id && !on {
                     // A moved / resized detail window is read here on Windows (it sends the
                     // app no `Moved` messages).
                     return crate::detail_window::save_placement(id);
                 }
-                if Some(id) == self.window {
-                    self.focused = on;
+                if Some(id) == pc.win.id {
+                    pc.win.focused = on;
                     // Back in this window: the session shown here takes this client's size
                     // (the active client's, if another one resized it meanwhile).
                     if on
@@ -4172,17 +3995,17 @@ impl App {
                     }
                     // Looking at the selected session again: its notices are read.
                     if on
-                        && self.on_work_page()
+                        && self.on_work_page(pc)
                         && let Some(sid) = self.selected.clone()
                     {
-                        self.notices_seen(&sid);
+                        self.notices_seen(pc, &sid);
                     }
                 }
                 Task::none()
             }
             Message::WindowMoved(id, p) => {
-                if Some(id) == self.detail_window {
-                    self.on_detail_window_moved(p);
+                if Some(id) == pc.detail_win.id {
+                    self.on_detail_window_moved(pc, p);
                 }
                 Task::none()
             }
@@ -4190,10 +4013,10 @@ impl App {
                 if let Some(tab) = self.devtools_window_tab(id) {
                     self.close_devtools(tab);
                     Task::none()
-                } else if Some(id) == self.detail_window {
-                    self.on_detail_window_close()
-                } else if Some(id) == self.window {
-                    self.on_close_requested()
+                } else if Some(id) == pc.detail_win.id {
+                    self.on_detail_window_close(pc)
+                } else if Some(id) == pc.win.id {
+                    Task::done(Message::CloseRequested)
                 } else {
                     Task::none()
                 }
@@ -4201,46 +4024,47 @@ impl App {
             Message::WindowClosed(id) if self.devtools_window_tab(id).is_some() => {
                 self.on_devtools_window_closed(id)
             }
-            Message::WindowClosed(id) => self.on_window_closed(id),
-            Message::DetailWindow(m) => self.on_detail_window(m),
-            Message::Rail(m) => self.on_rail(m),
+            Message::WindowClosed(id) => self.on_window_closed(pc, id),
+            Message::DetailWindow(m) => self.on_detail_window(pc, m),
+            Message::Rail(m) => self.on_rail(pc, m),
             Message::ItemMenu(m) => self.on_item_menu(m),
-            Message::ItemAct(a) => self.on_item_act(a),
+            Message::ItemAct(a) => self.on_item_act(pc, a),
             Message::SessionMenu(m) => {
                 self.session_menu = m;
                 Task::none()
             }
-            Message::SessionAct(a) => self.on_session_act(a),
-            Message::Family(m) => self.on_family(m),
-            Message::Handoff(m) => self.on_handoff(m),
-            Message::SessionEdit(m) => self.on_session_edit(m),
+            Message::SessionAct(a) => self.on_session_act(pc, a),
+            Message::Family(m) => self.on_family(pc, m),
+            Message::Handoff(m) => self.on_handoff(pc, m),
+            Message::SessionEdit(m) => self.on_session_edit(pc, m),
             Message::ListEdit(m) => self.on_list_edit(m),
-            Message::Update(m) => self.on_update(m),
             Message::Usage(m) => self.on_usage(m),
-            Message::OldServer(m) => self.on_old_server(m),
-            Message::Notice(m) => self.on_notice(m),
+            Message::OldServer(m) => self.on_old_server(pc, m),
+            // The shell takes these first; sent here directly (the test script), they go on to it.
+            Message::Notice(m) => Task::done(Message::Notice(m)),
+            Message::GoSession(sid) => self.go_session(pc, sid),
             Message::SessionMenuThen(m) => {
                 self.session_menu = None;
-                self.update_inner(*m)
+                self.update_inner(pc, *m)
             }
             Message::ItemDrag(m) => self.on_item_drag(m),
-            Message::UTerm(m) => self.on_uterm(m),
-            Message::Browser(m) => self.on_browser(m),
-            Message::RemoteNet(r) => self.on_remote_net(r),
+            Message::UTerm(m) => self.on_uterm(pc, m),
+            Message::Browser(m) => self.on_browser(pc, m),
+            Message::RemoteNet(r) => self.on_remote_net(pc, r),
             Message::SetBrowserRoutes(id, routes) => {
                 if id == self.server_id {
                     self.set_browser_routes(routes);
                 }
                 Task::none()
             }
-            Message::Widget(m) => self.on_widget(m),
+            Message::Widget(m) => self.on_widget(pc, m),
             Message::Preview(m) => self.on_preview(m),
-            Message::DevTools(m) => self.on_devtools(m),
+            Message::DevTools(m) => self.on_devtools(pc, m),
             Message::Approval(m) => self.on_approval(m),
             Message::AutoAnswer(m) => self.on_auto_answer(m),
-            Message::Composer(m) => self.on_composer(m),
-            Message::FileDropped(p) => self.on_file_dropped(p),
-            Message::OsFileDropped(p) => self.on_os_file_dropped(p),
+            Message::Composer(m) => self.on_composer(pc, m),
+            Message::FileDropped(p) => self.on_file_dropped(pc, p),
+            Message::OsFileDropped(p) => self.on_os_file_dropped(pc, p),
             Message::DropHover(t, entered) => {
                 // Leaving clears only that target (another one may have been entered first).
                 if entered {
@@ -4255,7 +4079,7 @@ impl App {
                 Task::none()
             }
             Message::Modifiers(m) => {
-                self.modifiers = m;
+                pc.win.modifiers = m;
                 Task::none()
             }
             Message::PickTermFolder => {
@@ -4272,86 +4096,24 @@ impl App {
                 self.explore_settings = open;
                 Task::none()
             }
-            Message::ExploreHideIgnored(hide) => self.set_explore_hide_ignored(hide),
+            Message::ExploreHideIgnored(hide) => self.set_explore_hide_ignored(pc, hide),
             Message::SideMenuAt(p) => {
                 self.side_menu_at = Some(p);
                 Task::none()
             }
-            Message::Frame(id, m) => self.on_frame(id, m),
-            Message::CloseRequested => self.on_close_requested(),
-            Message::CloseRemember(v) => {
-                if let Some(Modal::Close(f)) = &mut self.modal {
-                    f.remember = v;
-                }
-                Task::none()
-            }
-            Message::CloseKeep => {
-                if let Some(Modal::Close(f)) = &self.modal
-                    && f.remember
-                {
-                    self.ui.on_close = CloseAction::Keep;
-                }
-                self.exit_app()
-            }
-            Message::CloseStop => {
-                let remember = matches!(&self.modal, Some(Modal::Close(f)) if f.remember);
-                if remember {
-                    self.ui.on_close = CloseAction::Stop;
-                    self.save_ui();
-                }
-                let Some(c) = self.online() else {
-                    return self.exit_app();
-                };
-                if let Some(Modal::Close(f)) = &mut self.modal {
-                    f.busy = true;
-                    f.error = None;
-                }
-                Task::perform(
-                    async move { c.shutdown_server().await },
-                    Message::CloseStopped,
-                )
-            }
-            Message::CloseStopped(r) => match r {
-                Ok(()) => {
-                    crate::script::log("closing: server stopped");
-                    self.exit_app()
-                }
-                Err(e) if e.id == "disconnected" => self.exit_app(),
-                Err(e) => {
-                    if let Some(Modal::Close(f)) = &mut self.modal {
-                        f.busy = false;
-                        f.error = Some(i18n::proto_error(&e));
-                    }
-                    Task::none()
-                }
-            },
-            Message::SetOnClose(a) => {
-                self.ui.on_close = a;
-                self.save_ui();
-                Task::none()
-            }
+            Message::Frame(id, m) => self.on_frame(pc, id, m),
+            Message::ExitApp => self.exit_app(pc),
             Message::SettingsTab(t) => {
-                self.ui.settings_tab = t;
+                pc.prefs.settings_tab = t;
                 self.save_ui();
                 // From elsewhere (the title bar's 서버 관리, the footer's server): open the page.
-                if self.ui.page != Page::Settings {
-                    return self.update(Message::Page(Page::Settings));
+                if pc.prefs.page != Page::Settings {
+                    return self.update(pc, Message::Page(Page::Settings));
                 }
                 Task::none()
             }
-            Message::SetFont(slot, name) => {
-                self.ui.fonts.set(slot, &name);
-                let name = self.ui.fonts.get(slot).to_owned();
-                match slot {
-                    // iced's default font is fixed at start: applied by the next start.
-                    FontSlot::Ui => {}
-                    FontSlot::Code => meninx_views::theme::set_code_font(&name),
-                    FontSlot::Terminal => self.apply_terminal_font(),
-                }
-                self.save_ui();
-                Task::none()
-            }
-            // The shell takes these before they reach an `App`.
+            // The app's (`pc_dialogs.rs`): the shell takes these before they reach a `ServerApp`; sent
+            // here directly (the test script), they go on to it.
             Message::Askpass(_) => Task::none(),
             Message::ServerMenu(_)
             | Message::PickServer(_)
@@ -4376,11 +4138,21 @@ impl App {
             | Message::ServerTest
             | Message::ServerInstall
             | Message::ServerTested(..)
-            | Message::ServerAutoConnect(..) => self.on_server_msg(message),
+            | Message::ServerAutoConnect(..)
+            | Message::Update(_)
+            | Message::AskStopServer(_)
+            | Message::StopServerConfirm
+            | Message::CloseRequested
+            | Message::CloseRemember(_)
+            | Message::CloseKeep
+            | Message::CloseStop
+            | Message::SetLanguage(_)
+            | Message::SetOnClose(_)
+            | Message::SetFont(..) => Task::done(message),
 
-            Message::Tick => crate::script::tick(self),
+            Message::Tick => crate::script::tick(pc, self),
             Message::Shot(name, shot) => {
-                crate::script::save_shot(self, &name, &shot);
+                crate::script::save_shot(pc, self, &name, &shot);
                 Task::none()
             }
         }
@@ -4462,41 +4234,11 @@ impl App {
         default_repos_for(saved, &registered)
     }
 
-    /// Window close: with a local server and running sessions, ask (unless remembered)
-    /// whether to keep them running in the background or stop everything.
-    fn on_close_requested(&mut self) -> Task<Message> {
-        if matches!(self.modal, Some(Modal::Close(_))) {
-            return Task::none();
-        }
-        let local = self.target.local && self.connected();
-        let running = self.sessions.iter().any(|l| l.state.is_alive());
-        crate::script::log(&format!(
-            "close requested (local {local}, running {running}, setting {:?})",
-            self.ui.on_close
-        ));
-        match self.ui.on_close {
-            CloseAction::Ask if local && running => {
-                self.modal = Some(Modal::Close(CloseForm::default()));
-                Task::none()
-            }
-            CloseAction::Stop if local => {
-                self.modal = Some(Modal::Close(CloseForm {
-                    busy: true,
-                    ..CloseForm::default()
-                }));
-                self.update(Message::CloseStop)
-            }
-            // Keep (or nothing running): the daemon keeps running and exits by itself when
-            // idle (no clients, no sessions) for its `--idle-exit` time.
-            _ => self.exit_app(),
-        }
-    }
-
-    fn exit_app(&mut self) -> Task<Message> {
+    fn exit_app(&mut self, pc: &mut Pc) -> Task<Message> {
         self.save_ui();
         crate::script::finish(self);
         self.link = None;
-        self.exit_after_saving_detail()
+        self.exit_after_saving_detail(pc)
     }
 
     /// List `dir` in the repos page's folder picker (`None` = the start list).
@@ -4527,7 +4269,7 @@ impl App {
 
     /// The repos page's base editor for the selected repo, as saved (`force`: also when it
     /// already shows that repo). Loads the refs (fixed picker) and, for a rule, its preview.
-    pub(crate) fn open_base_edit(&mut self, force: bool) -> Task<Message> {
+    pub(crate) fn open_base_edit(&mut self, pc: &mut Pc, force: bool) -> Task<Message> {
         let Some(r) = self
             .settings
             .repo_selected
@@ -4557,7 +4299,7 @@ impl App {
             },
         );
         if r.base_rule.is_some() {
-            Task::batch([refs, self.update(Message::BaseRuleCheck)])
+            Task::batch([refs, self.update(pc, Message::BaseRuleCheck)])
         } else {
             refs
         }
@@ -4672,6 +4414,7 @@ impl App {
     /// they were made in the background).
     pub(crate) fn worktree_notices(
         &mut self,
+        pc: &mut Pc,
         session: &str,
         failures: &[RepoFailureInfo],
         base_changes: &[String],
@@ -4684,7 +4427,7 @@ impl App {
                 .collect::<Vec<_>>()
                 .join("\n");
             crate::script::log(&format!("worktree failures: {detail}"));
-            self.notify(
+            self.notify(pc, 
                 Notice::error(Text::tr(tr::err_some_worktrees_failed))
                     .body(detail)
                     .session(session.to_owned())
@@ -4695,7 +4438,7 @@ impl App {
         if !base_changes.is_empty() {
             let detail = base_changes.join("\n");
             crate::script::log(&format!("base changes: {detail}"));
-            self.notify(
+            self.notify(pc, 
                 Notice::info(Text::tr(tr::base_changed_by_rule))
                     .body(detail)
                     .session(session.to_owned())
@@ -4706,6 +4449,7 @@ impl App {
 
     pub(crate) fn on_created(
         &mut self,
+        pc: &mut Pc,
         result: Result<(SessionInfo, Vec<RepoFailureInfo>, Vec<String>), ProtoError>,
     ) -> Task<Message> {
         let (info, failures, base_changes) = match result {
@@ -4731,7 +4475,7 @@ impl App {
                 .collect::<Vec<_>>(),
             info.state
         ));
-        self.worktree_notices(&info.id, &failures, &base_changes);
+        self.worktree_notices(pc, &info.id, &failures, &base_changes);
         let id = info.id.clone();
         let configuration = (info.kind == SessionKind::Agent && info.mode != meninx_client::SessionMode::Bot).then(|| info.configuration.clone());
         match self.live_mut(&id) {
@@ -4740,7 +4484,7 @@ impl App {
                 l.info = info;
             }
             None => {
-                let live = Live::new(info, &self.term_config, None);
+                let live = Live::new(info, &pc.term_config, None);
                 self.sessions.push(live);
             }
         }
@@ -4750,15 +4494,15 @@ impl App {
         self.selected = Some(id);
         self.modal = None;
         // A login terminal opened from the agents page is shown on the work page.
-        self.ui.page = Page::Work;
+        pc.prefs.page = Page::Work;
         self.save_ui();
-        self.after_select()
+        self.after_select(pc)
     }
 
-    fn on_web(&mut self, ev: WebViewEvent) {
+    fn on_web(&mut self, pc: &mut Pc, ev: WebViewEvent) {
         // Every page is a browser tab's (`browser.rs`) or its DevTools' (`devtools_ui.rs`).
-        if !self.devtools_web_event(&ev) {
-            self.browser_web_event(&ev);
+        if !self.devtools_web_event(pc, &ev) {
+            self.browser_web_event(pc, &ev);
         }
     }
 
@@ -4768,7 +4512,7 @@ impl App {
     /// script always; window, keyboard and pointer events only while it is shown
     /// (`foreground`). Web view events and widget / preview requests come through the shell,
     /// which subscribes to them once (`shell.rs`).
-    pub fn subscription(&self, foreground: bool) -> Subscription<Message> {
+    pub fn subscription(&self, pc: &Pc, foreground: bool) -> Subscription<Message> {
         let mut background = vec![self.footer_subscription()];
         if let Some(l) = &self.link {
             background.push(
@@ -4783,12 +4527,6 @@ impl App {
                     .map(|_| Message::Usage(crate::usage_ui::UsageMsg::Tick)),
             );
         }
-        if self.update_polling() {
-            background.push(
-                iced::time::every(crate::self_update::POLL)
-                    .map(|_| Message::Update(crate::self_update::UpdateMsg::Tick)),
-            );
-        }
         if self.script.as_ref().is_some_and(|s| !s.done()) {
             background.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::Tick));
         }
@@ -4796,7 +4534,7 @@ impl App {
             return Subscription::batch(background);
         }
         let mut subs = background;
-        if self.others_asking() {
+        if pc.others_asking() {
             subs.push(iced::time::every(crate::server_menu::BLINK_STEP).map(|_| Message::Blink));
         }
         subs.extend([
@@ -4811,16 +4549,16 @@ impl App {
         }));
         // Not on Windows: there the placement is read from the OS (`detail_window.rs`), and a
         // message for each step of a drag rebuilt every window's view while it moved.
-        if self.detail_window.is_some() && !cfg!(windows) {
+        if pc.detail_win.id.is_some() && !cfg!(windows) {
             subs.push(event::listen_with(|e, _, id| match e {
                 Event::Window(window::Event::Moved(p)) => Some(Message::WindowMoved(id, p)),
                 _ => None,
             }));
         }
-        if self.dragging
-            || self.side_dragging
-            || self.list_dragging
-            || self.scripts_drag.is_some()
+        if pc.drag.split
+            || pc.drag.side
+            || pc.drag.list
+            || pc.drag.scripts.is_some()
             || self.devtools_drag.is_some()
         {
             // The dividers are in the app window: the detail window's pointer does not drive them
@@ -4939,13 +4677,6 @@ impl App {
                 _ => None,
             }));
         }
-        if self.notices.has_toast() {
-            subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Expire));
-        }
-        if self.notices.running() > 0 {
-            // Turns the bell's and the list's loaders (`icons::spinner`).
-            subs.push(iced::time::every(crate::icons::SPIN_FRAME).map(|_| Message::Expire));
-        }
         subs.push(event::listen_with(|e, _, _| match e {
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),
             Event::Window(window::Event::FileDropped(p)) => Some(Message::OsFileDropped(p)),
@@ -4965,7 +4696,7 @@ impl App {
                     .map(|_| Message::UTerm(crate::uterm::UTermMsg::PortsTick)),
             );
         }
-        if self.server_menu {
+        if pc.server_menu {
             subs.push(event::listen_with(|e, _, _| match e {
                 Event::Keyboard(keyboard::Event::KeyPressed {
                     key: keyboard::Key::Named(keyboard::key::Named::Escape),
@@ -4978,29 +4709,23 @@ impl App {
     }
 
     /// Simulates closing the app (test script): drop the client and every piece of state; the
-    /// server keeps the sessions running. [`App::connect`] then acts like reopening it.
-    pub fn close_for_reopen(&mut self) -> Task<Message> {
+    /// server keeps the sessions running. [`ServerApp::connect`] then acts like reopening it.
+    pub fn close_for_reopen(&mut self, pc: &mut Pc) -> Task<Message> {
         self.save_ui();
+        // Like a new start: the PC's prefs are read back too.
+        pc.save_if_changed();
+        pc.prefs = crate::ui_state::PcPrefs::load(&pc.data_dir);
         // The detail window closes with the app (it stays detached in `ui.json`).
-        let detail_window = self
-            .detail_window
+        let detail_window = pc
+            .detail_win
+            .id
             .take()
             .map(|id| crate::detail_window::save_placement(id).chain(window::close(id)));
+        pc.detail_win = Default::default();
         self.link = None;
-        let window = self.window;
-        let size = self.window_size;
         let script = self.script.take();
-        let brief = std::mem::take(&mut self.servers_brief);
         let shown = self.shown;
-        *self = App::load(
-            self.data_dir.clone(),
-            self.runtime.clone(),
-            (self.server_id.clone(), self.server_name.clone()),
-            self.target.clone(),
-        );
-        self.window = window;
-        self.window_size = size;
-        self.servers_brief = brief;
+        *self = ServerApp::load(pc, (self.server_id.clone(), self.server_name.clone()), self.target.clone());
         self.shown = shown;
         self.script = script;
         self.conn = Conn::Disconnected(tr::conn_closed());
@@ -5027,7 +4752,7 @@ use iced::advanced::graphics::text::cosmic_text;
 /// Font families installed on this machine (first, usually English, name of each face), sorted
 /// and deduplicated: the Settings font pickers' choices. The second list holds only the monospaced
 /// ones ([`face_is_monospaced`]): the terminal draws on a fixed cell grid, so it offers only those.
-fn installed_font_families() -> (Vec<String>, Vec<String>) {
+pub(crate) fn installed_font_families() -> (Vec<String>, Vec<String>) {
     let mut fs = iced::advanced::graphics::text::font_system()
         .write()
         .unwrap_or_else(|e| e.into_inner());

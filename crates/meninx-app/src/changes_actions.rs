@@ -16,9 +16,10 @@
 //!   `all`); `false` when nothing changed.
 //! - `Detail::git_status(&self) -> Option<&meninx_client::GitStatus>`: the last `git.status`
 //!   (branch, upstream, ...).
-//! - `App::refresh_repo(&mut self, sid: &str) -> Task<Message>`: Desk's `refresh()` after a git
+//! - `ServerApp::refresh_repo(&mut self, sid: &str) -> Task<Message>`: Desk's `refresh()` after a git
 //!   action (status, History, stashes and the open branch list).
 
+use crate::pc::Pc;
 use crate::notices::{Text, Tone};
 use std::collections::{BTreeSet, HashMap};
 
@@ -28,7 +29,7 @@ use meninx_client::{
     ProtoError, RemoteFetchStatus, StashAction, StashActionResult, StashEntry, SwitchMode,
 };
 
-use crate::app::{App, Message, Modal};
+use crate::app::{ServerApp, Message, Modal};
 use crate::detail::{Detail, DetailMsg, SideTab, qualify};
 use crate::i18n::{self, tr};
 
@@ -422,7 +423,7 @@ impl Detail {
 
 // ---------------------------------------------------------------------------- logic
 
-impl App {
+impl ServerApp {
     /// Desk's `refresh()`: status, History, stashes and (when open) the branch list.
     pub fn refresh_repo(&mut self, sid: &str) -> Task<Message> {
         let branches = if self.detail(sid).is_some_and(|d| d.acts.branch.open) {
@@ -494,7 +495,7 @@ impl App {
         }
     }
 
-    pub fn on_changes_act(&mut self, sid: &str, m: ActMsg) -> Task<Message> {
+    pub fn on_changes_act(&mut self, pc: &mut Pc, sid: &str, m: ActMsg) -> Task<Message> {
         let Some(d) = self.detail_mut(sid) else {
             return Task::none();
         };
@@ -567,8 +568,8 @@ impl App {
                 a.menu = None;
                 a.commit_menu = None;
                 let q = qualify(&d.repo, &path);
-                let t = self.on_detail(sid.to_owned(), DetailMsg::Side(SideTab::Explore));
-                Task::batch([t, self.tree_reveal(sid, &q)])
+                let t = self.on_detail(pc, sid.to_owned(), DetailMsg::Side(SideTab::Explore));
+                Task::batch([t, self.tree_reveal(pc, sid, &q)])
             }
             ActMsg::StashToggle => {
                 a.stash.open = !a.stash.open;
@@ -748,7 +749,7 @@ impl App {
                     .map(|r| r.path.clone());
                 let label = crate::composer::ref_label(&format!("{} {}", c.short, c.subject));
                 let text = commit_ref(&c, path.as_deref());
-                self.deliver_ref(sid, &label, &text)
+                self.deliver_ref(pc, sid, &label, &text)
             }
             ActMsg::Copied(subject, ok) => {
                 let (tone, msg): (Tone, fn() -> String) = match (ok, subject) {
@@ -872,7 +873,7 @@ impl App {
                 if d.repo == repo {
                     return Task::none();
                 }
-                self.on_detail(sid.to_owned(), DetailMsg::PickRepo(repo))
+                self.on_detail(pc, sid.to_owned(), DetailMsg::PickRepo(repo))
             }
             ActMsg::PickBranch(name, remote) => {
                 a.branch.open = false;

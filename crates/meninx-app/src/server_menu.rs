@@ -1,21 +1,21 @@
 //! The server list in one app (`docs/multi-server.md`): the title bar's server menu, the
-//! settings page's server list, and what an `App` does when the shell shows or hides it.
+//! settings page's server list, and what a `ServerApp` does when the shell shows or hides it.
 
+use crate::pc::Pc;
 use iced::widget::{Column, button, column, container, mouse_area, pin, row, space, stack, text, text_input};
 use iced::{Alignment, Color, Element, Fill, Task, Widget as _};
 use meninx_client::AgentActivity;
 
-use crate::app::{App, Conn, Message, Modal, SSH_HOST_ID};
+use crate::app::{ServerApp, Conn, Message, SSH_HOST_ID};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
-use crate::old_server::OldServerMsg;
 use crate::shell::{LinkState, ServerBrief};
 use crate::style;
-use crate::ui_state::{LOCAL_SERVER, ServerEntry, ServerPref, new_server_id};
+use crate::ui_state::{LOCAL_SERVER, ServerEntry, ServerPref};
 
 type El<'a> = Element<'a, Message>;
 
-const DOT: &str = "●";
+pub(crate) const DOT: &str = "●";
 const MENU_W: f32 = 300.0;
 /// Where the server button or tabs start in the app window's title bar.
 fn lead_x() -> f32 {
@@ -56,7 +56,7 @@ fn tab_badge(b: &ServerBrief, shown: bool) -> Option<(usize, Color)> {
     }
 }
 
-/// A server tab's width as [`App::server_tabs`] lays it out: padding, dot, name and badge.
+/// A server tab's width as [`ServerApp::server_tabs`] lays it out: padding, dot, name and badge.
 /// The name is measured in bold for every tab (the shown one is bold): picking another tab
 /// does not change the tabs' widths, so the ones after it and the chevron stay where they are.
 fn tab_w(b: &ServerBrief, shown: bool) -> f32 {
@@ -67,7 +67,7 @@ fn tab_w(b: &ServerBrief, shown: bool) -> f32 {
     2.0 * 8.0 + style::text_width(DOT, 9.0, style::ui()) + 6.0 + style::text_width(&b.name, 12.0, font) + badge
 }
 
-fn state_color(s: LinkState) -> Color {
+pub(crate) fn state_color(s: LinkState) -> Color {
     match s {
         LinkState::Connected => style::GREEN,
         LinkState::Connecting => style::AMBER,
@@ -113,7 +113,7 @@ fn chip<'a>(label: String, color: Color) -> El<'a> {
     .boxed()
 }
 
-impl App {
+impl ServerApp {
     /// The server's name: Local's in the UI language (it follows a change), else the list's.
     pub fn display_name(&self) -> String {
         if self.server_id == LOCAL_SERVER && self.target.local {
@@ -159,220 +159,37 @@ impl App {
             .any(|b| b.view.as_ref().is_some_and(|v| v.id() == view))
     }
 
-    /// Another server is shown: close menus, hide the web views, close the detail window
-    /// (it stays detached in the UI state and reopens when this server is shown again).
-    pub fn suspend(&mut self) -> Task<Message> {
+    /// Another server is shown: close this server's menus and hide its web views. The windows
+    /// are the PC's (`Pc::win`, `Pc::detail_win`): they stay and show the other server.
+    pub fn suspend(&mut self, pc: &mut Pc) {
         self.shown = false;
-        self.server_menu = false;
+        pc.server_menu = false;
         self.session_menu = None;
         self.item_menu = None;
-        self.focused = false;
-        self.sync_browsers(None);
-        match self.detail_window.take() {
-            Some(id) => {
-                self.detail_window_ready = false;
-                crate::detail_window::save_placement(id).chain(iced::window::close(id))
-            }
-            None => Task::none(),
-        }
+        self.sync_browsers(pc, None);
     }
 
-    /// This server is shown again (after [`App::suspend`]): its web view, detail area and
+    /// This server is shown again (after [`ServerApp::suspend`]): its web view, detail area and
     /// detail window.
-    pub fn resume(&mut self) -> Task<Message> {
+    pub fn resume(&mut self, pc: &mut Pc) -> Task<Message> {
         self.shown = true;
         let shown = self.shown_browser();
-        self.sync_browsers(shown);
+        self.sync_browsers(pc, shown);
         for l in &mut self.sessions {
             l.detail.stale = true;
         }
-        Task::batch([self.sync_detail(), self.sync_detail_window(), self.after_select()])
+        Task::batch([self.sync_detail(pc), self.sync_detail_window(pc), self.after_select(pc)])
     }
 
-    /// Server menu and settings -> servers messages (the shell takes `PickServer` and
-    /// `ServerRetry` for other servers first).
-    pub(crate) fn on_server_msg(&mut self, m: Message) -> Task<Message> {
-        match m {
-            Message::ServerMenu(open) => self.server_menu = open,
-            Message::PickServer(_) => self.server_menu = false,
-            Message::GoServer(id) => return Task::done(Message::PickServer(id)),
-            // A late step after the questions ended stays bright.
-            Message::Blink => self.blink_dim = !self.blink_dim && self.others_asking(),
-            Message::ServerRetry(id) => {
-                self.server_menu = false;
-                if id == self.server_id {
-                    return self.update(Message::Retry);
-                }
-            }
-            Message::ServerManage => {
-                self.server_menu = false;
-                return self.update(Message::SettingsTab(crate::ui_state::SettingsTab::Pc));
-            }
-            Message::ServerEdit(None) => {
-                if matches!(self.modal, Some(Modal::Server(_))) {
-                    self.modal = None;
-                }
-            }
-            Message::ServerEdit(Some(id)) => {
-                // Connection files may have changed since the start.
-                crate::connections::reload();
-                let entry = self.ui.servers.iter().find(|e| e.id == id);
-                let mut f = ServerForm::new(id.clone(), entry);
-                // Its browser routes live in its own `App` / UI state file.
-                f.routes = if id == self.server_id {
-                    self.ui.browser_routes.clone()
-                } else if id.is_empty() {
-                    Default::default()
-                } else {
-                    crate::ui_state::UiState::load_from(&crate::ui_state::UiState::server_file(&self.data_dir, &id))
-                        .browser_routes
-                };
-                f.browser = f.routes.all || !f.routes.hosts.is_empty();
-                self.modal = Some(Modal::Server(f));
-                return iced::widget::operation::focus(SSH_HOST_ID);
-            }
-            Message::ServerRemove(id) => {
-                crate::script::log(&format!("server list: remove {id}"));
-                self.ui.servers.retain(|e| e.id != id);
-                if self.ui.current_server == id {
-                    self.ui.current_server = LOCAL_SERVER.to_owned();
-                }
-                self.save_ui();
-            }
-            Message::ServerAutoConnect(id, on) => {
-                if let Some(e) = self.ui.servers.iter_mut().find(|e| e.id == id) {
-                    e.auto_connect = on;
-                }
-                self.save_ui();
-            }
-            Message::ServerTested(n, t, windows) => {
-                if let Some(Modal::Server(f)) = &mut self.modal
-                    && f.test.run() == Some(n)
-                {
-                    f.test = t;
-                    // The host's OS, saved with the entry: an empty server command follows it.
-                    if let Some(w) = windows {
-                        f.windows = w;
-                    }
-                }
-            }
-            m => return self.on_server_form(m),
-        }
-        Task::none()
-    }
+    // ------------------------------------------------------------------ settings page
 
-    /// The server dialog's own messages (it is open).
-    fn on_server_form(&mut self, m: Message) -> Task<Message> {
-        let Some(Modal::Server(f)) = &mut self.modal else {
-            return Task::none();
-        };
-        match m {
-            Message::SettingsSshName(v) => f.name = v,
-            Message::SettingsSshHost(v) => {
-                f.host = v;
-                f.error = None;
-                f.test = ServerTest::Idle;
-                // Another host: its OS is found again by the check.
-                f.windows = false;
-            }
-            Message::SettingsSshCommand(v) => {
-                f.command = v;
-                f.test = ServerTest::Idle;
-            }
-            Message::ServerFormVia(v) => {
-                f.via = v;
-                f.error = None;
-                f.test = ServerTest::Idle;
-                f.windows = false;
-            }
-            Message::ServerFormAdvanced => f.advanced = !f.advanced,
-            Message::ServerFormAuto(on) => f.auto_connect = on,
-            Message::ServerFormBrowser => f.browser = !f.browser,
-            Message::ServerFormRouteInput(v) => {
-                f.route_input = v;
-                f.route_error = None;
-            }
-            Message::ServerFormRouteAdd => match crate::remote_browser::add_route(&mut f.routes, &f.route_input) {
-                Ok(()) => {
-                    f.route_input.clear();
-                    f.route_error = None;
-                }
-                Err(e) => f.route_error = Some(e),
-            },
-            Message::ServerFormRouteRemove(i) => {
-                if i < f.routes.hosts.len() {
-                    f.routes.hosts.remove(i);
-                }
-            }
-            Message::ServerFormRouteAll(on) => f.routes.all = on,
-            Message::ServerTest | Message::ServerInstall => {
-                let pref = match f.pref() {
-                    Ok(p) => p,
-                    Err(e) => {
-                        f.error = Some(e);
-                        return Task::none();
-                    }
-                };
-                let n = next_test();
-                let install = match (&m, &f.test) {
-                    (Message::ServerInstall, ServerTest::Missing { platform, .. }) => {
-                        Some((platform.clone(), Fix::Install))
-                    }
-                    (Message::ServerInstall, ServerTest::Differs { platform, incompatible, .. }) => {
-                        Some((platform.clone(), if *incompatible { Fix::Restart } else { Fix::Install }))
-                    }
-                    // The installed build is kept; the restart lets the next connection start it.
-                    (Message::ServerInstall, ServerTest::Stale { platform, .. }) => {
-                        Some((platform.clone(), Fix::Restart))
-                    }
-                    (Message::ServerInstall, ServerTest::Respawned { platform, .. }) => {
-                        Some((platform.clone(), Fix::StopApp))
-                    }
-                    (Message::ServerInstall, _) => return Task::none(),
-                    _ => None,
-                };
-                f.test = if install.is_some() { ServerTest::Installing(n) } else { ServerTest::Running(n) };
-                return Task::perform(check_server(pref, install), move |(t, c)| Message::ServerTested(n, t, c));
-            }
-            Message::SettingsApplyServer => {
-                let pref = match f.pref() {
-                    Ok(p) => p,
-                    Err(e) => {
-                        f.error = Some(e);
-                        return Task::none();
-                    }
-                };
-                let name = match f.name.trim() {
-                    "" => f.host.trim().to_owned(),
-                    n => n.to_owned(),
-                };
-                let (id, auto_connect) = (f.id.clone(), f.auto_connect);
-                crate::script::log(&format!("server list: {id:?} = {name} {pref:?}"));
-                if id.is_empty() {
-                    let id = new_server_id(&name, &self.ui.servers);
-                    self.ui.servers.push(ServerEntry {
-                        id,
-                        name,
-                        pref,
-                        auto_connect,
-                    });
-                } else if let Some(e) = self.ui.servers.iter_mut().find(|e| e.id == id) {
-                    e.name = name;
-                    e.pref = pref;
-                    e.auto_connect = auto_connect;
-                }
-                // A text still in the add field counts when it is valid.
-                let mut routes = f.routes.clone();
-                let _ = crate::remote_browser::add_route(&mut routes, &f.route_input);
-                self.modal = None;
-                self.save_ui();
-                if !id.is_empty() {
-                    return Task::done(Message::SetBrowserRoutes(id, routes));
-                }
-            }
-            _ => {}
-        }
-        Task::none()
+}
+
+/// The title bar's server control and menu: the app's (`Pc::servers`), whichever server is shown.
+impl Pc {
+    /// The shown server's line of [`Pc::servers`].
+    fn shown_brief(&self) -> Option<&ServerBrief> {
+        self.servers.iter().find(|b| b.id == self.shown)
     }
 
     // ------------------------------------------------------------------ title bar
@@ -381,21 +198,21 @@ impl App {
     /// beside the brand, the window's buttons and some room to drag it by; else `None` (the
     /// drop-down button).
     fn tabs_w(&self) -> Option<f32> {
-        if self.servers_brief.len() < 2 {
+        if self.servers.len() < 2 {
             return None;
         }
         let tabs: f32 = self
-            .servers_brief
+            .servers
             .iter()
-            .map(|b| tab_w(b, b.id == self.server_id).ceil() + TAB_GAP)
+            .map(|b| tab_w(b, b.id == self.shown).ceil() + TAB_GAP)
             .sum();
         let w = tabs + TABS_MENU_W;
-        let room = self.window_size.width - lead_x() - crate::frame::WINDOW_BUTTONS_W - TABS_DRAG_ROOM;
+        let room = self.win.size.width - lead_x() - crate::frame::WINDOW_BUTTONS_W - TABS_DRAG_ROOM;
         (w <= room).then_some(w)
     }
 
     /// The title bar's server control: tabs when the window is wide enough
-    /// ([`App::server_tabs`]), else the drop-down button.
+    /// ([`Pc::server_tabs`]), else the drop-down button.
     pub(crate) fn server_button(&self) -> El<'_> {
         if self.tabs_w().is_some() {
             self.server_tabs()
@@ -408,8 +225,8 @@ impl App {
     /// then a button that opens the server menu (counts, retry, 서버 관리).
     fn server_tabs(&self) -> El<'_> {
         let mut r = row![].spacing(TAB_GAP).align_y(Alignment::Center);
-        for b in &self.servers_brief {
-            let shown = b.id == self.server_id;
+        for b in &self.servers {
+            let shown = b.id == self.shown;
             let mut line = row![
                 text(DOT).size(9).color(state_color(b.state)),
                 text(b.name.as_str())
@@ -456,13 +273,6 @@ impl App {
         .boxed()
     }
 
-    /// Another connected server has agent questions: its red badge blinks (`Message::Blink`).
-    pub(crate) fn others_asking(&self) -> bool {
-        self.servers_brief
-            .iter()
-            .any(|b| b.id != self.server_id && b.state == LinkState::Connected && b.asking > 0)
-    }
-
     /// A badge colour as drawn now: the questions' red fades every other blink step.
     fn blinked(&self, color: Color) -> Color {
         if color == style::RED && self.blink_dim {
@@ -477,13 +287,13 @@ impl App {
     /// sessions waiting for the user, else green with the new answers.
     fn server_dropdown(&self) -> El<'_> {
         let (asking, waiting, fresh) = self
-            .servers_brief
+            .servers
             .iter()
-            .filter(|b| b.id != self.server_id && b.state == LinkState::Connected)
+            .filter(|b| b.id != self.shown && b.state == LinkState::Connected)
             .fold((0, 0, 0), |(a, w, f), b| (a + b.asking, w + b.waiting, f + b.fresh));
         let mut r = row![
-            text(DOT).size(9).color(self.conn_color()),
-            text(self.display_name())
+            text(DOT).size(9).color(state_color(self.shown_brief().map_or(LinkState::Off, |b| b.state))),
+            text(self.shown_brief().map(|b| b.name.clone()).unwrap_or_default())
                 .size(12)
                 .color(style::TEXT)
                 .wrapping(text::Wrapping::None),
@@ -526,8 +336,8 @@ impl App {
             return space().boxed();
         }
         let mut items: Vec<El<'_>> = Vec::new();
-        for b in &self.servers_brief {
-            let shown = b.id == self.server_id;
+        for b in &self.servers {
+            let shown = b.id == self.shown;
             let connected = b.state == LinkState::Connected;
             let status: El<'_> = match b.state {
                 LinkState::Connected if b.working + b.waiting + b.fresh > 0 => {
@@ -633,7 +443,7 @@ impl App {
         let x = match self.tabs_w() {
             Some(w) => {
                 let (left, right) = (lead + w - TABS_MENU_W, lead + w);
-                if left + MENU_W <= self.window_size.width - EDGE_GAP {
+                if left + MENU_W <= self.win.size.width - EDGE_GAP {
                     left
                 } else {
                     (right - MENU_W).max(EDGE_GAP)
@@ -650,397 +460,6 @@ impl App {
         .boxed()
     }
 
-    // ------------------------------------------------------------------ settings page
-
-    /// Settings -> server: Local, then the SSH servers (auto-connect, edit, remove), and the
-    /// add / edit form.
-    pub(crate) fn server_list<'a>(&'a self) -> El<'a> {
-        let state_of = |id: &str| {
-            self.servers_brief
-                .iter()
-                .find(|b| b.id == id)
-                .map_or(LinkState::Off, |b| b.state)
-        };
-        let outdated = |id: &str| self.servers_brief.iter().any(|b| b.id == id && b.outdated);
-        let entry_row = |id: &str, name: String, detail: String, actions: El<'static>| -> El<'_> {
-            // Another build's server: the row says so (and offers 서버 재시작, `stop`).
-            let (detail, color) = if outdated(id) {
-                (tr::old_server_note(), style::RED)
-            } else {
-                (detail, style::DIM)
-            };
-            row![
-                text(DOT).size(10).color(state_color(state_of(id))),
-                column![
-                    text(name).size(13).wrapping(text::Wrapping::WordOrGlyph),
-                    text(detail)
-                        .size(11)
-                        .color(color)
-                        .wrapping(text::Wrapping::WordOrGlyph),
-                ]
-                .spacing(1)
-                .width(Fill),
-                actions,
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .boxed()
-        };
-        let small = |label: String, style: fn(&iced::Theme, button::Status) -> button::Style, msg: Message| {
-            button(text(label).size(12)).padding([4, 10]).style(style).on_press(msg)
-        };
-        // 중지 (last in every row, Local's and the SSH servers' alike): only a connected server can be asked to stop. Another build's server cannot be
-        // asked at all: 서버 재시작 ends it by its pid file instead (`old_server.rs`).
-        let stop = |id: &str| {
-            if outdated(id) {
-                return button(text(tr::old_server_confirm()).size(12))
-                    .padding([4, 10])
-                    .style(style::danger)
-                    .on_press(Message::OldServer(OldServerMsg::Ask(id.to_owned())));
-            }
-            let on = state_of(id) == LinkState::Connected;
-            button(text(tr::stop_server()).size(12))
-                .padding([4, 10])
-                .style(style::danger)
-                .on_press_maybe(on.then(|| Message::AskStopServer(id.to_owned())))
-        };
-        let mut c = column![
-            text(tr::server_list_note())
-                .size(12)
-                .color(style::DIM)
-                .wrapping(text::Wrapping::WordOrGlyph),
-            entry_row(LOCAL_SERVER, tr::conn_local(), tr::server_local_detail(), stop(LOCAL_SERVER).boxed()),
-        ]
-        .spacing(8);
-        // `MENINX_REMOTE` replaces the list (its one `App` is not Local): nothing to edit.
-        if self.server_id == LOCAL_SERVER && !self.target.local {
-            return c
-                .push(
-                    text(tr::server_env_override(&self.target.remote))
-                        .size(12)
-                        .color(style::AMBER)
-                        .boxed(),
-                )
-                .boxed();
-        }
-        for e in &self.ui.servers {
-            let detail = crate::connections::describe(&e.pref);
-            let actions = row![
-                button(text(tr::server_auto_connect()).size(12))
-                    .padding([4, 10])
-                    .style(style::choice(e.auto_connect))
-                    .on_press(Message::ServerAutoConnect(e.id.clone(), !e.auto_connect)),
-                small(tr::server_edit(), style::secondary, Message::ServerEdit(Some(e.id.clone()))),
-                small(tr::remove(), style::danger, Message::ServerRemove(e.id.clone())),
-                stop(&e.id),
-            ]
-            .spacing(6)
-            .boxed();
-            c = c.push(entry_row(&e.id, e.name.clone(), detail, actions));
-        }
-        c = c.push(
-            row![
-                space().width(Fill),
-                small(tr::server_add(), style::secondary, Message::ServerEdit(Some(String::new()))),
-            ]
-            .boxed(),
-        );
-        c.boxed()
-    }
-
-    /// The server dialog (A안): host and name with labels and hints, the server command under
-    /// 고급, auto-connect, a connection test, then 추가 / 저장.
-    /// The server dialog's 브라우저 경로 (`docs/remote-browser.md` D): folded by default (open
-    /// when the server has routes), localhost fixed on top, the route hosts with ✕, an add
-    /// field checked by `check_route_host`, and 모든 주소를 서버로.
-    fn server_browser_section<'a>(&'a self, f: &'a ServerForm) -> El<'a> {
-        let count = f.routes.hosts.len() + usize::from(f.routes.all);
-        let mut title = row![
-            icons::icon(
-                if f.browser { Icon::ChevronDown } else { Icon::ChevronRight },
-                12.0,
-                style::DIM
-            ),
-            text(tr::server_browser()).size(12).color(style::DIM),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center);
-        if count > 0 && !f.browser {
-            title = title.push(text(format!("({count})")).size(12).color(style::FAINT).boxed());
-        }
-        let toggle = button(title)
-            .padding([2, 0])
-            .style(style::ghost_choice(false))
-            .on_press(Message::ServerFormBrowser);
-        if !f.browser {
-            return toggle.boxed();
-        }
-        let line = |content: El<'a>| -> El<'a> {
-            container(content)
-                .padding([4, 8])
-                .width(Fill)
-                .style(style::bg(style::PANEL))
-                .boxed()
-        };
-        let mut list = column![line(
-            row![
-                text("localhost, 127.0.0.1, [::1]").size(12).width(Fill),
-                text(tr::server_browser_always()).size(11).color(style::FAINT),
-            ]
-            .align_y(Alignment::Center)
-            .boxed()
-        )]
-        .spacing(1);
-        for (i, h) in f.routes.hosts.iter().enumerate() {
-            list = list.push(line(
-                row![
-                    text(h.clone()).size(12).width(Fill),
-                    button(icons::icon(Icon::X, 13.0, style::DIM))
-                        .padding([0, 6])
-                        .style(style::icon)
-                        .on_press(Message::ServerFormRouteRemove(i)),
-                ]
-                .align_y(Alignment::Center)
-                .boxed(),
-            ));
-        }
-        let add = row![
-            text_input(tr::server_browser_placeholder(), &f.route_input)
-                .on_input(Message::ServerFormRouteInput)
-                .on_submit(Message::ServerFormRouteAdd)
-                .size(12)
-                .padding([5, 8])
-                .style(style::input)
-                .width(Fill),
-            button(text(tr::add()).size(12))
-                .padding([5, 10])
-                .style(style::secondary)
-                .on_press_maybe((!f.route_input.trim().is_empty()).then_some(Message::ServerFormRouteAdd)),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-        let mut col = column![
-            toggle,
-            text(tr::server_browser_hint())
-                .size(11)
-                .color(style::FAINT)
-                .wrapping(text::Wrapping::WordOrGlyph),
-            list,
-            add,
-        ]
-        .spacing(6);
-        if let Some(e) = &f.route_error {
-            col = col.push(text(e.clone()).size(11).color(style::AMBER).boxed());
-        }
-        col = col.push(
-            column![
-                iced::widget::checkbox(f.routes.all)
-                    .label(tr::server_browser_all())
-                    .on_toggle(Message::ServerFormRouteAll)
-                    .size(15)
-                    .text_size(13),
-                text(tr::server_browser_all_hint())
-                    .size(11)
-                    .color(style::FAINT)
-                    .wrapping(text::Wrapping::WordOrGlyph),
-            ]
-            .spacing(3)
-            .boxed(),
-        );
-        col.boxed()
-    }
-
-    pub(crate) fn server_dialog<'a>(&'a self, f: &'a ServerForm) -> El<'a> {
-        let field = |label: String, input: El<'a>, hint: Option<String>| -> El<'a> {
-            let mut c = column![text(label).size(12).color(style::DIM), input].spacing(4);
-            if let Some(h) = hint {
-                c = c.push(
-                    text(h)
-                        .size(11)
-                        .color(style::FAINT)
-                        .wrapping(text::Wrapping::WordOrGlyph)
-                        .boxed(),
-                );
-            }
-            c.boxed()
-        };
-        let input = |placeholder: String, value: &'a str, on: fn(String) -> Message| {
-            text_input(placeholder, value)
-                .on_input(on)
-                .on_submit(Message::SettingsApplyServer)
-                .size(13)
-                .padding([6, 9])
-                .style(style::input)
-        };
-        let new = f.id.is_empty();
-        let conns = crate::connections::all();
-        let conn = conns.iter().find(|c| c.id == f.via).cloned().unwrap_or_else(|| conns[0].clone());
-        let host_placeholder = if conn.id == crate::connections::SSH {
-            tr::ssh_host_placeholder()
-        } else {
-            String::new()
-        };
-        // 연결 방식: SSH, Tailscale SSH, WSL, Docker and the files' (`connections.rs`).
-        let vias = conns.iter().fold(row![].spacing(6), |r, c| {
-            r.push(
-                button(text(c.name.clone()).size(12))
-                    .padding([4, 10])
-                    .style(style::choice(c.id == conn.id))
-                    .on_press(Message::ServerFormVia(c.id.clone()))
-                    .boxed(),
-            )
-        });
-        let mut via_col = column![text(tr::server_via_label()).size(12).color(style::DIM), vias.wrap()].spacing(4);
-        for (file, why) in crate::connections::errors() {
-            via_col = via_col.push(
-                text(tr::conn_file_error(&file, &why))
-                    .size(11)
-                    .color(style::AMBER)
-                    .wrapping(text::Wrapping::WordOrGlyph)
-                    .boxed(),
-            );
-        }
-        let name_placeholder = match f.host.trim() {
-            "" => tr::server_name_placeholder(),
-            h => h.to_owned(),
-        };
-        let mut c = column![
-            column![
-                text(if new { tr::server_add() } else { tr::server_edit_title() })
-                    .size(18)
-                    .font(style::bold()),
-                text(tr::server_dialog_sub()).size(12).color(style::DIM),
-            ]
-            .spacing(2),
-            via_col.boxed(),
-            field(
-                conn.host_label(),
-                input(host_placeholder, &f.host, Message::SettingsSshHost)
-                    .id(SSH_HOST_ID)
-                    .boxed(),
-                Some(conn.host_hint()).filter(|h| !h.is_empty()),
-            ),
-            field(
-                tr::server_name_label(),
-                input(name_placeholder, &f.name, Message::SettingsSshName).boxed(),
-                Some(tr::server_name_hint()),
-            ),
-            button(
-                row![
-                    icons::icon(
-                        if f.advanced { Icon::ChevronDown } else { Icon::ChevronRight },
-                        12.0,
-                        style::DIM
-                    ),
-                    text(tr::server_advanced()).size(12).color(style::DIM),
-                ]
-                .spacing(4)
-                .align_y(Alignment::Center),
-            )
-            .padding([2, 0])
-            .style(style::ghost_choice(false))
-            .on_press(Message::ServerFormAdvanced),
-        ]
-        .spacing(12);
-        if f.advanced {
-            c = c.push(field(
-                tr::server_command_label(),
-                input(tr::ssh_command_placeholder(), &f.command, Message::SettingsSshCommand).boxed(),
-                None,
-            ));
-        }
-        c = c.push(
-            iced::widget::checkbox(f.auto_connect)
-                .label(tr::server_auto_connect_hint())
-                .on_toggle(Message::ServerFormAuto)
-                .size(15)
-                .text_size(13)
-                .boxed(),
-        );
-        if !new {
-            c = c.push(self.server_browser_section(f));
-        }
-        if let Some(e) = &f.error {
-            c = c.push(crate::view::error_box(e));
-        }
-        // The check's result, and 설치 / 업데이트 when it offers one.
-        let (color, status, action) = match &f.test {
-            ServerTest::Idle => (style::FAINT, String::new(), None),
-            ServerTest::Running(_) => (style::AMBER, tr::server_testing(), None),
-            ServerTest::Installing(_) => (style::AMBER, tr::server_installing(), None),
-            ServerTest::Ok(v) => (style::GREEN, tr::conn_connected(v), None),
-            ServerTest::Missing { platform, bundled: true } => {
-                (style::AMBER, tr::server_missing(platform), Some(tr::server_install()))
-            }
-            ServerTest::Missing { platform, bundled: false } => {
-                (style::RED, tr::server_no_build(platform), None)
-            }
-            ServerTest::Differs { version, incompatible: false, .. } => {
-                (style::AMBER, tr::server_differs(version), Some(tr::server_update()))
-            }
-            ServerTest::Differs { version, incompatible: true, .. } => {
-                (style::RED, tr::server_incompatible(version), Some(tr::server_update()))
-            }
-            ServerTest::Stale { version, proto, .. } => {
-                (style::RED, tr::server_stale(version, proto), Some(tr::restart()))
-            }
-            ServerTest::Respawned { proto, .. } => {
-                (style::RED, tr::server_respawned(proto), Some(tr::server_stop_app()))
-            }
-            ServerTest::Failed(e) => (style::RED, tr::server_test_failed(e), None),
-        };
-        let testing = f.test.run().is_some();
-        let mut test_row = row![].spacing(8).align_y(Alignment::Center);
-        if !status.is_empty() {
-            test_row = test_row.push(text(DOT).size(10).color(color).boxed());
-        }
-        c = c.push(
-            container(space()).height(1).width(Fill).style(style::bg(style::BORDER)).boxed(),
-        );
-        c = c.push(
-            test_row
-                .push(
-                    text(status)
-                        .size(12)
-                        .color(style::DIM)
-                        .wrapping(text::Wrapping::WordOrGlyph)
-                        .width(Fill)
-                        .boxed(),
-                )
-                .push(
-                    button(text(tr::server_test()).size(12))
-                        .padding([4, 10])
-                        .style(style::secondary)
-                        .on_press_maybe((!testing).then_some(Message::ServerTest))
-                        .boxed(),
-                )
-                .push(match action {
-                    Some(label) => button(text(label).size(12))
-                        .padding([4, 10])
-                        .style(style::primary)
-                        .on_press(Message::ServerInstall)
-                        .boxed(),
-                    None => space().boxed(),
-                })
-                .boxed(),
-        );
-        c = c.push(
-            row![
-                space().width(Fill),
-                button(text(tr::cancel()).size(13))
-                    .padding([6, 14])
-                    .style(style::secondary)
-                    .on_press(Message::ServerEdit(None)),
-                button(text(if new { tr::add() } else { tr::save() }).size(13))
-                    .padding([6, 14])
-                    .style(style::primary)
-                    .on_press(Message::SettingsApplyServer),
-            ]
-            .spacing(8)
-            .boxed(),
-        );
-        c.width(440).boxed()
-    }
 }
 
 /// The server dialog's state (`Modal::Server`).
@@ -1137,7 +556,7 @@ pub fn bundled_server(platform: &str) -> Option<std::path::PathBuf> {
 
 /// What the dialog's button does before the check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fix {
+pub(crate) enum Fix {
     /// Install the app's build (named unless a newer one is; the daemon keeps running).
     Install,
     /// Install, then end the daemon: the next connection starts the named build.
@@ -1149,7 +568,7 @@ enum Fix {
 /// Check server `pref` (first doing `install`'s [`Fix`] for its platform): what is installed,
 /// whether this app can talk to it, and whether the host is Windows (`None`: not probed, a
 /// custom command).
-async fn check_server(pref: ServerPref, install: Option<(String, Fix)>) -> (ServerTest, Option<bool>) {
+pub(crate) async fn check_server(pref: ServerPref, install: Option<(String, Fix)>) -> (ServerTest, Option<bool>) {
     use meninx_client::remote_install as ri;
     let failed = |e: String| (ServerTest::Failed(e), None);
     let command = match &pref {
@@ -1327,7 +746,7 @@ fn with_windows(pref: &ServerPref, windows: bool) -> ServerPref {
 }
 
 impl ServerForm {
-    fn new(id: String, entry: Option<&ServerEntry>) -> Self {
+    pub(crate) fn new(id: String, entry: Option<&ServerEntry>) -> Self {
         let mut f = ServerForm {
             id,
             via: crate::connections::SSH.to_owned(),
@@ -1349,7 +768,7 @@ impl ServerForm {
     }
 
     /// The edited server (`Err` = localized validation message).
-    fn pref(&self) -> Result<ServerPref, String> {
+    pub(crate) fn pref(&self) -> Result<ServerPref, String> {
         let host = self.host.trim();
         let ssh = self.via == crate::connections::SSH;
         if host.is_empty() || host.starts_with('-') || host.contains(char::is_whitespace) {
@@ -1372,9 +791,303 @@ impl ServerForm {
     }
 }
 
-fn next_test() -> u64 {
+pub(crate) fn next_test() -> u64 {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
+/// The server dialog's 브라우저 경로 (`docs/remote-browser.md` D): folded by default (open
+/// when the server has routes), localhost fixed on top, the route hosts with ✕, an add
+/// field checked by `check_route_host`, and 모든 주소를 서버로.
+fn server_browser_section<'a>(f: &'a ServerForm) -> El<'a> {
+    let count = f.routes.hosts.len() + usize::from(f.routes.all);
+    let mut title = row![
+        icons::icon(
+            if f.browser { Icon::ChevronDown } else { Icon::ChevronRight },
+            12.0,
+            style::DIM
+        ),
+        text(tr::server_browser()).size(12).color(style::DIM),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    if count > 0 && !f.browser {
+        title = title.push(text(format!("({count})")).size(12).color(style::FAINT).boxed());
+    }
+    let toggle = button(title)
+        .padding([2, 0])
+        .style(style::ghost_choice(false))
+        .on_press(Message::ServerFormBrowser);
+    if !f.browser {
+        return toggle.boxed();
+    }
+    let line = |content: El<'a>| -> El<'a> {
+        container(content)
+            .padding([4, 8])
+            .width(Fill)
+            .style(style::bg(style::PANEL))
+            .boxed()
+    };
+    let mut list = column![line(
+        row![
+            text("localhost, 127.0.0.1, [::1]").size(12).width(Fill),
+            text(tr::server_browser_always()).size(11).color(style::FAINT),
+        ]
+        .align_y(Alignment::Center)
+        .boxed()
+    )]
+    .spacing(1);
+    for (i, h) in f.routes.hosts.iter().enumerate() {
+        list = list.push(line(
+            row![
+                text(h.clone()).size(12).width(Fill),
+                button(icons::icon(Icon::X, 13.0, style::DIM))
+                    .padding([0, 6])
+                    .style(style::icon)
+                    .on_press(Message::ServerFormRouteRemove(i)),
+            ]
+            .align_y(Alignment::Center)
+            .boxed(),
+        ));
+    }
+    let add = row![
+        text_input(tr::server_browser_placeholder(), &f.route_input)
+            .on_input(Message::ServerFormRouteInput)
+            .on_submit(Message::ServerFormRouteAdd)
+            .size(12)
+            .padding([5, 8])
+            .style(style::input)
+            .width(Fill),
+        button(text(tr::add()).size(12))
+            .padding([5, 10])
+            .style(style::secondary)
+            .on_press_maybe((!f.route_input.trim().is_empty()).then_some(Message::ServerFormRouteAdd)),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+    let mut col = column![
+        toggle,
+        text(tr::server_browser_hint())
+            .size(11)
+            .color(style::FAINT)
+            .wrapping(text::Wrapping::WordOrGlyph),
+        list,
+        add,
+    ]
+    .spacing(6);
+    if let Some(e) = &f.route_error {
+        col = col.push(text(e.clone()).size(11).color(style::AMBER).boxed());
+    }
+    col = col.push(
+        column![
+            iced::widget::checkbox(f.routes.all)
+                .label(tr::server_browser_all())
+                .on_toggle(Message::ServerFormRouteAll)
+                .size(15)
+                .text_size(13),
+            text(tr::server_browser_all_hint())
+                .size(11)
+                .color(style::FAINT)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        ]
+        .spacing(3)
+        .boxed(),
+    );
+    col.boxed()
+}
+
+/// The server dialog (A안): host and name with labels and hints, the server command under
+/// 고급, auto-connect, a connection test, then 추가 / 저장.
+pub(crate) fn server_dialog<'a>(f: &'a ServerForm) -> El<'a> {
+    let field = |label: String, input: El<'a>, hint: Option<String>| -> El<'a> {
+        let mut c = column![text(label).size(12).color(style::DIM), input].spacing(4);
+        if let Some(h) = hint {
+            c = c.push(
+                text(h)
+                    .size(11)
+                    .color(style::FAINT)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .boxed(),
+            );
+        }
+        c.boxed()
+    };
+    let input = |placeholder: String, value: &'a str, on: fn(String) -> Message| {
+        text_input(placeholder, value)
+            .on_input(on)
+            .on_submit(Message::SettingsApplyServer)
+            .size(13)
+            .padding([6, 9])
+            .style(style::input)
+    };
+    let new = f.id.is_empty();
+    let conns = crate::connections::all();
+    let conn = conns.iter().find(|c| c.id == f.via).cloned().unwrap_or_else(|| conns[0].clone());
+    let host_placeholder = if conn.id == crate::connections::SSH {
+        tr::ssh_host_placeholder()
+    } else {
+        String::new()
+    };
+    // 연결 방식: SSH, Tailscale SSH, WSL, Docker and the files' (`connections.rs`).
+    let vias = conns.iter().fold(row![].spacing(6), |r, c| {
+        r.push(
+            button(text(c.name.clone()).size(12))
+                .padding([4, 10])
+                .style(style::choice(c.id == conn.id))
+                .on_press(Message::ServerFormVia(c.id.clone()))
+                .boxed(),
+        )
+    });
+    let mut via_col = column![text(tr::server_via_label()).size(12).color(style::DIM), vias.wrap()].spacing(4);
+    for (file, why) in crate::connections::errors() {
+        via_col = via_col.push(
+            text(tr::conn_file_error(&file, &why))
+                .size(11)
+                .color(style::AMBER)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .boxed(),
+        );
+    }
+    let name_placeholder = match f.host.trim() {
+        "" => tr::server_name_placeholder(),
+        h => h.to_owned(),
+    };
+    let mut c = column![
+        column![
+            text(if new { tr::server_add() } else { tr::server_edit_title() })
+                .size(18)
+                .font(style::bold()),
+            text(tr::server_dialog_sub()).size(12).color(style::DIM),
+        ]
+        .spacing(2),
+        via_col.boxed(),
+        field(
+            conn.host_label(),
+            input(host_placeholder, &f.host, Message::SettingsSshHost)
+                .id(SSH_HOST_ID)
+                .boxed(),
+            Some(conn.host_hint()).filter(|h| !h.is_empty()),
+        ),
+        field(
+            tr::server_name_label(),
+            input(name_placeholder, &f.name, Message::SettingsSshName).boxed(),
+            Some(tr::server_name_hint()),
+        ),
+        button(
+            row![
+                icons::icon(
+                    if f.advanced { Icon::ChevronDown } else { Icon::ChevronRight },
+                    12.0,
+                    style::DIM
+                ),
+                text(tr::server_advanced()).size(12).color(style::DIM),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([2, 0])
+        .style(style::ghost_choice(false))
+        .on_press(Message::ServerFormAdvanced),
+    ]
+    .spacing(12);
+    if f.advanced {
+        c = c.push(field(
+            tr::server_command_label(),
+            input(tr::ssh_command_placeholder(), &f.command, Message::SettingsSshCommand).boxed(),
+            None,
+        ));
+    }
+    c = c.push(
+        iced::widget::checkbox(f.auto_connect)
+            .label(tr::server_auto_connect_hint())
+            .on_toggle(Message::ServerFormAuto)
+            .size(15)
+            .text_size(13)
+            .boxed(),
+    );
+    if !new {
+        c = c.push(server_browser_section(f));
+    }
+    if let Some(e) = &f.error {
+        c = c.push(crate::view::error_box(e));
+    }
+    // The check's result, and 설치 / 업데이트 when it offers one.
+    let (color, status, action) = match &f.test {
+        ServerTest::Idle => (style::FAINT, String::new(), None),
+        ServerTest::Running(_) => (style::AMBER, tr::server_testing(), None),
+        ServerTest::Installing(_) => (style::AMBER, tr::server_installing(), None),
+        ServerTest::Ok(v) => (style::GREEN, tr::conn_connected(v), None),
+        ServerTest::Missing { platform, bundled: true } => {
+            (style::AMBER, tr::server_missing(platform), Some(tr::server_install()))
+        }
+        ServerTest::Missing { platform, bundled: false } => {
+            (style::RED, tr::server_no_build(platform), None)
+        }
+        ServerTest::Differs { version, incompatible: false, .. } => {
+            (style::AMBER, tr::server_differs(version), Some(tr::server_update()))
+        }
+        ServerTest::Differs { version, incompatible: true, .. } => {
+            (style::RED, tr::server_incompatible(version), Some(tr::server_update()))
+        }
+        ServerTest::Stale { version, proto, .. } => {
+            (style::RED, tr::server_stale(version, proto), Some(tr::restart()))
+        }
+        ServerTest::Respawned { proto, .. } => {
+            (style::RED, tr::server_respawned(proto), Some(tr::server_stop_app()))
+        }
+        ServerTest::Failed(e) => (style::RED, tr::server_test_failed(e), None),
+    };
+    let testing = f.test.run().is_some();
+    let mut test_row = row![].spacing(8).align_y(Alignment::Center);
+    if !status.is_empty() {
+        test_row = test_row.push(text(DOT).size(10).color(color).boxed());
+    }
+    c = c.push(
+        container(space()).height(1).width(Fill).style(style::bg(style::BORDER)).boxed(),
+    );
+    c = c.push(
+        test_row
+            .push(
+                text(status)
+                    .size(12)
+                    .color(style::DIM)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .width(Fill)
+                    .boxed(),
+            )
+            .push(
+                button(text(tr::server_test()).size(12))
+                    .padding([4, 10])
+                    .style(style::secondary)
+                    .on_press_maybe((!testing).then_some(Message::ServerTest))
+                    .boxed(),
+            )
+            .push(match action {
+                Some(label) => button(text(label).size(12))
+                    .padding([4, 10])
+                    .style(style::primary)
+                    .on_press(Message::ServerInstall)
+                    .boxed(),
+                None => space().boxed(),
+            })
+            .boxed(),
+    );
+    c = c.push(
+        row![
+            space().width(Fill),
+            button(text(tr::cancel()).size(13))
+                .padding([6, 14])
+                .style(style::secondary)
+                .on_press(Message::ServerEdit(None)),
+            button(text(if new { tr::add() } else { tr::save() }).size(13))
+                .padding([6, 14])
+                .style(style::primary)
+                .on_press(Message::SettingsApplyServer),
+        ]
+        .spacing(8)
+        .boxed(),
+    );
+    c.width(440).boxed()
 }
 
 #[cfg(test)]

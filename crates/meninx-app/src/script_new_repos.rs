@@ -5,6 +5,7 @@
 //! `MENINX_APP_SCRIPT_ONLY=newrepos` runs startup, these steps and the server stop.
 //! A child module of `script.rs`: it uses the script's helpers.
 
+use crate::pc::Pc;
 use super::*;
 use crate::new_session_repos::{self, SEARCH_MIN_REPOS};
 
@@ -135,7 +136,7 @@ fn steps() -> Vec<Step> {
 }
 
 /// Ids of the scratch repos, by index (`None` where one is not registered).
-fn ids(sc: &Script, app: &App, which: &[u8]) -> Vec<Option<String>> {
+fn ids(sc: &Script, app: &ServerApp, which: &[u8]) -> Vec<Option<String>> {
     which.iter().map(|&i| registered(sc, app, Repo::Many(i))).collect()
 }
 
@@ -154,7 +155,7 @@ fn make_repos(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn run(sc: &mut Script, app: &mut App, st: NStep, el: Duration) -> (bool, Task<Message>) {
+pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: NStep, el: Duration) -> (bool, Task<Message>) {
     let timeout = |ms: u64| el > Duration::from_millis(ms);
     let mut task = Task::none();
     let next = match st {
@@ -192,7 +193,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: NStep, el: Duration) -> (b
             let want: Vec<String> = ids(sc, app, which).into_iter().flatten().collect();
             let mut tasks = Vec::new();
             for id in app.repos.iter().map(|r| r.id.clone()).collect::<Vec<_>>() {
-                tasks.push(app.update(Message::NewRepoChecked(id.clone(), want.contains(&id))));
+                tasks.push(app.update(pc, Message::NewRepoChecked(id.clone(), want.contains(&id))));
             }
             task = Task::batch(tasks);
             let checked = match &app.modal {
@@ -209,7 +210,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: NStep, el: Duration) -> (b
             true
         }
         NStep::Filter(q, which) => {
-            task = app.update(Message::NewRepoFilter(q.into()));
+            task = app.update(pc, Message::NewRepoFilter(q.into()));
             let filter = match &app.modal {
                 Some(Modal::NewSession(f)) => f.repo_filter.clone(),
                 _ => String::new(),
@@ -232,7 +233,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: NStep, el: Duration) -> (b
             true
         }
         NStep::Resize(w, h) => {
-            if let Some(id) = app.window {
+            if let Some(id) = pc.win.id {
                 log(&format!("resize the main window to {w}x{h}"));
                 task = window::resize(id, iced::Size::new(w, h));
             }
@@ -254,7 +255,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: NStep, el: Duration) -> (b
             }
         }
         NStep::WaitHeight(h, ms) => {
-            let now = app.window_size.height;
+            let now = pc.win.size.height;
             if (now - h).abs() <= 2.0 {
                 sc.check(true, &format!("main window height {now}"));
                 true

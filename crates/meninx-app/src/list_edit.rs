@@ -9,7 +9,7 @@ use iced::widget::{Column, button, container, row, space, text};
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 use meninx_client::ProtoError;
 
-use crate::app::{App, Message, Modal};
+use crate::app::{ServerApp, Message, Modal};
 use crate::changes_view::check_box;
 use crate::i18n::{self, tr};
 use crate::icons::{self, Icon};
@@ -62,7 +62,7 @@ fn lm(m: ListEditMsg) -> Message {
     Message::ListEdit(m)
 }
 
-impl App {
+impl ServerApp {
     /// `kind`'s list is in edit mode.
     pub(crate) fn list_editing(&self, kind: ListKind) -> bool {
         self.list_edit.kind == Some(kind)

@@ -14,6 +14,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod chrome;
 mod askpass_ui;
 mod bot_profile_ui;
 mod branch_badge;
@@ -39,6 +40,9 @@ mod family_ui;
 mod handoff_ui;
 mod self_update;
 mod old_server;
+mod pc;
+mod pc_dialogs;
+mod pc_settings;
 mod approvals_ui;
 mod auto_answers_ui;
 mod widgets_page;
@@ -126,11 +130,11 @@ fn main() -> anyhow::Result<()> {
     };
 
     // The UI font (Settings) is iced's default font, fixed for the run.
-    meninx_views::theme::init_ui_font(&ui_state::UiState::load(&data).fonts.ui);
+    meninx_views::theme::init_ui_font(&ui_state::PcPrefs::load(&data).fonts.ui);
     let rt = runtime.clone();
     let boot_data = data.clone();
-    // A daemon (several windows): the app window is opened by `App::boot`, the detail area's
-    // own window by `detail_window.rs`. Closing the app window ends the daemon (`App::exit_app`).
+    // A daemon (several windows): the app window is opened by `ServerApp::boot`, the detail area's
+    // own window by `detail_window.rs`. Closing the app window ends the daemon (`ServerApp::exit_app`).
     let result = iced::daemon(
         move || shell::Shell::boot(boot_data.clone(), rt.clone(), remote.clone()),
         shell::Shell::update,

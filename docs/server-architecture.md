@@ -99,7 +99,7 @@ A major-version mismatch is a clear error shown to the user.
 - **Session size**: the server owns it (the PTY size, kept across server restarts: a host made from
   a restored output log starts at the log's last size marker). It follows the client in use: a
   client sends its terminal size when its widget's grid changes, when the session is shown, when
-  its window or terminal gets the focus (`App::take_size`) and before input after a pause
+  its window or terminal gets the focus (`ServerApp::take_size`) and before input after a pause
   (`reassert_size`). A client whose widget is smaller than the session draws the grid scaled down to
   fit (`meninx-term` `Fit`, not below 70 %; below that the bottom rows stay in view) and maps
   pointer positions back to cells; a larger widget shows the grid at its size with the rest blank.
@@ -236,7 +236,7 @@ Known gaps (phase 1):
 - **Servers** (`docs/multi-server.md`): Local (`meninx-server --stdio` next to `meninx.exe`,
   `MENINX_DATA_DIR` passed through; the relay attaches to the running daemon or starts it detached
   without a console) and any number of SSH servers (`ssh <host> [command]`, `Ssh::new`), listed on
-  the settings page; one `App` per server, all connected, the shown one picked in the title bar.
+  the settings page; one `ServerApp` per server, all connected, the shown one picked in the title bar.
   `MENINX_REMOTE=ssh:<host>` replaces the list with that server. SSH is verified only for the UI/persistence path
   and "unreachable host -> disconnected, no local `meninx-server` child"; not against a real host.
 - **Terminals**: one `TermModel` per session. A session is attached (`client.attach(id,
@@ -252,7 +252,7 @@ Known gaps (phase 1):
   `meninx-app/src/i18n.rs`; unknown ids show `err-unknown` with the id and args.
 - **Closing the window** never stops agents by itself: with a local server and running sessions
   the app asks "keep running in the background" (default) / "stop all agents and the server" /
-  cancel, with "don't ask again" (stored as `on_close` in `ui.json`, changeable in Settings). With
+  cancel, with "don't ask again" (stored as `on_close` in `app.json`, changeable in Settings). With
   nothing running it exits without asking (and stops the daemon only if `on_close` = stop).
   Reopening re-attaches and replays the scrollback. Settings -> servers has a "Stop…" button (confirm) on each connected server's row.
 - **Modal z-order**: while a modal is open the web view's GPU primitive is not drawn (the detail
@@ -265,7 +265,7 @@ Known gaps (phase 1):
 `meninx-app/src/detail.rs` (state + logic) and `detail_view.rs` (drawing), mirroring Hermes Desk's
 `DetailTabs` + `ChangesPanel`:
 - **Layout**: sidebar | terminal | divider | detail pane | side panel (290 px by default, resized
-  by dragging its left edge, `ui.json` `side_width`, min 220 px; outside the split; the divider
+  by dragging its left edge, `app.json` `side_width`, min 220 px; outside the split; the divider
   shares the rest; hidden or detached, the detail pane takes no room and the session header's
   "상세 영역" toggle shows it). The detail pane has one header row: the shown item's
   identity (file-type icon, name, dirty dot, "kind · folder") or, for a browser tab, its

@@ -5,10 +5,11 @@
 //! chip sent as its title, id and folder (an agent reads it with `meninx_read_session`). Desk's 마스터
 //! 세션에 첨부 is left out (no master session).
 
+use crate::pc::Pc;
 use iced::widget::{Column, button, container, mouse_area, pin, space, stack, text};
 use iced::{Element, Fill, Point, Task, Widget as _};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::i18n::tr;
 use crate::style;
 
@@ -47,8 +48,8 @@ pub fn with_menu<'a>(row: El<'a>, sid: &str) -> El<'a> {
         .into()
 }
 
-impl App {
-    pub(crate) fn on_session_act(&mut self, act: SessionAct) -> Task<Message> {
+impl ServerApp {
+    pub(crate) fn on_session_act(&mut self, pc: &mut Pc, act: SessionAct) -> Task<Message> {
         let Some(m) = self.session_menu.take() else {
             return Task::none();
         };
@@ -72,7 +73,7 @@ impl App {
                 let label = if title.is_empty() { m.session.as_str() } else { title };
                 let label = crate::composer::ref_label(label);
                 let text = session_ref(&live.info.title, &m.session, &root);
-                self.deliver_ref(&target, &label, &text)
+                self.deliver_ref(pc, &target, &label, &text)
             }
             SessionAct::CopyFolder => {
                 toast(self, crate::notices::Tone::Success, crate::notices::Text::tr(tr::session_copied_folder));
@@ -92,7 +93,7 @@ impl App {
     }
 
     /// The session menu as a layer over the app window (`space()` when it is not open).
-    pub(crate) fn session_menu_layer(&self) -> El<'_> {
+    pub(crate) fn session_menu_layer<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let Some(m) = &self.session_menu else {
             return space().boxed();
         };
@@ -253,7 +254,7 @@ impl App {
             .width(MENU_W)
             .style(style::modal_card);
         // Kept inside the window: flipped to the left / upwards near an edge.
-        let win = self.window_size;
+        let win = pc.win.size;
         let iced::Point { x, y } = meninx_views::menu_origin(m.at, iced::Size::new(MENU_W, h), win);
         let backdrop = mouse_area(space().width(Fill).height(Fill))
             .on_press(Message::SessionMenu(None))

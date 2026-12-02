@@ -3,10 +3,11 @@
 //! status offers 서버 재시작: the daemon named in `<data>/meninx-server.pid` (only that one) is ended
 //! by pid with its process tree, then reconnecting starts the app's own server.
 
+use crate::pc::Pc;
 use iced::widget::{button, column, row, space, text};
 use iced::{Element, Fill, Task, Widget as _};
 
-use crate::app::{App, Message, Modal, StopServerForm};
+use crate::app::{ServerApp, Message, Modal, StopServerForm};
 use crate::i18n::tr;
 use crate::style;
 use crate::view::error_box;
@@ -16,9 +17,9 @@ pub enum OldServerMsg {
     /// The restart dialog for this server id (the shown server's or another's).
     Ask(String),
     Confirm,
-    /// Restart this server: the shell hands it to that server's `App` (its data dir).
+    /// Restart this server: the shell hands it to that server's `ServerApp` (its data dir).
     Restart(String),
-    /// Server `id` was ended (or not); the shell also tells the shown `App`'s dialog.
+    /// Server `id` was ended (or not); the shell also tells the shown `ServerApp`'s dialog.
     Stopped(String, Result<(), String>),
 }
 
@@ -62,14 +63,14 @@ fn kill_tree(pid: u32) -> Result<(), String> {
     }
 }
 
-impl App {
-    pub(crate) fn on_old_server(&mut self, m: OldServerMsg) -> Task<Message> {
+impl ServerApp {
+    pub(crate) fn on_old_server(&mut self, pc: &mut Pc, m: OldServerMsg) -> Task<Message> {
         match m {
             OldServerMsg::Ask(id) => {
                 let outdated = if id == self.server_id {
                     self.server_outdated
                 } else {
-                    self.servers_brief.iter().any(|b| b.id == id && b.outdated)
+                    pc.servers.iter().any(|b| b.id == id && b.outdated)
                 };
                 if outdated {
                     self.modal = Some(Modal::RestartOldServer(StopServerForm {
@@ -88,7 +89,7 @@ impl App {
                 Task::done(Message::OldServer(OldServerMsg::Restart(f.server.clone())))
             }
             OldServerMsg::Restart(id) => {
-                let data = self.data_dir.clone();
+                let data = pc.data_dir.clone();
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || stop_daemon(&data))

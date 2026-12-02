@@ -3,13 +3,14 @@
 //! time (others wait in a queue) and answers `once` / `session` / `always`, or refuses (also
 //! when the dialog is closed). Settings -> 권한 lists the kept grants with 취소.
 
+use crate::pc::Pc;
 use std::collections::VecDeque;
 
 use iced::widget::{Column, button, column, container, row, space, text};
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 use meninx_client::{ApprovalInfo, ProtoError};
 
-use crate::app::{App, Message, Modal};
+use crate::app::{ServerApp, Message, Modal};
 use crate::i18n::tr;
 use crate::style;
 
@@ -94,7 +95,7 @@ fn capability_text(c: &str) -> String {
     }
 }
 
-impl App {
+impl ServerApp {
     /// The daemon asks for an approval (answered when the user decides).
     pub(crate) fn approval_request(&mut self, request: u64, args: &serde_json::Value) -> Task<Message> {
         let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
@@ -130,7 +131,7 @@ impl App {
 
     /// The daemon stopped waiting for `request` (answered elsewhere, timed out, its caller
     /// went): its question goes, whether shown or waiting, and is not answered any more.
-    pub(crate) fn agent_request_ended(&mut self, request: u64, timed_out: bool) -> Task<Message> {
+    pub(crate) fn agent_request_ended(&mut self, pc: &mut Pc, request: u64, timed_out: bool) -> Task<Message> {
         self.approvals.queue.retain(|f| f.request != request);
         let shown = match &self.modal {
             Some(Modal::Approval(f)) => f.request == request,
@@ -141,7 +142,7 @@ impl App {
             crate::script::log(&format!("question {request} ended (timed out: {timed_out})"));
             self.modal = None;
             if timed_out {
-                self.notify(crate::notices::Notice::warning(crate::notices::Text::tr(tr::approval_timed_out)).toast());
+                self.notify(pc, crate::notices::Notice::warning(crate::notices::Text::tr(tr::approval_timed_out)).toast());
             }
             self.next_approval();
         }

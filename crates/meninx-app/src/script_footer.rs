@@ -9,6 +9,7 @@
 //! `url.<bare origin>.insteadOf` (git pushes to the bare repo, the PR backend sees a GitHub
 //! repo); restored at the end. A child module of `script.rs`: it uses the script's helpers.
 
+use crate::pc::Pc;
 use std::sync::Mutex;
 
 use super::*;
@@ -303,7 +304,7 @@ fn steps() -> Vec<Step> {
     v
 }
 
-fn footer_of<'a>(sc: &Script, app: &'a App) -> Option<&'a crate::footer::RepoFooter> {
+fn footer_of<'a>(sc: &Script, app: &'a ServerApp) -> Option<&'a crate::footer::RepoFooter> {
     let d = p2_detail(sc, app)?;
     d.footer.repos.get(&d.repo)
 }
@@ -330,9 +331,9 @@ fn git_env(dir: &Path, envs: &[(&str, &str)], args: &[&str]) -> Result<String, S
     }
 }
 
-pub(super) fn run(
+pub(super) fn run(pc: &mut Pc, 
     sc: &mut Script,
-    app: &mut App,
+    app: &mut ServerApp,
     st: FStep,
     el: Duration,
 ) -> (bool, Task<Message>) {
@@ -418,7 +419,7 @@ pub(super) fn run(
         }
         FStep::Msg(x) => {
             log(&format!("footer <- {x:?}"));
-            task = app.update(Message::Footer(sid, *x));
+            task = app.update(pc, Message::Footer(sid, *x));
             true
         }
         FStep::WaitSync(ahead, behind, unpublished, ms) => {

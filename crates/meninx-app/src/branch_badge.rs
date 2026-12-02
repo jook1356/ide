@@ -10,7 +10,7 @@ use iced::widget::{container, text};
 use iced::{Color, Element, Widget as _};
 use meninx_client::{BranchBadge, BranchState, Landed};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::i18n::tr;
 use crate::style;
 use crate::view::tip;
@@ -53,7 +53,7 @@ fn kind(b: &BranchState) -> Option<Kind> {
     }
 }
 
-impl App {
+impl ServerApp {
     /// The badge of a session row (nothing for sessions without repos).
     pub(crate) fn branch_badge(&self, badge: Option<&BranchBadge>, has_repos: bool) -> Option<El<'_>> {
         if !has_repos {

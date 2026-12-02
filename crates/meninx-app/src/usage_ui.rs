@@ -10,7 +10,7 @@ use iced::widget::{Column, button, column, container, popover, row, space, text}
 use iced::{Alignment, Border, Color, Element, Fill, Length, Task, Theme, Widget as _};
 use meninx_client::{ProtoError, UsageInfo, UsageProblemInfo, UsageWindowInfo};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::i18n::tr;
 use crate::style;
 use crate::view::tip;
@@ -186,7 +186,7 @@ fn small<'a>(s: String, c: Color) -> El<'a> {
     text(s).size(11).color(c).wrapping(text::Wrapping::None).boxed()
 }
 
-impl App {
+impl ServerApp {
     /// The account of the selected session, if any.
     fn usage_key(&self) -> Option<UsageKey> {
         let l = self.selected_live()?;

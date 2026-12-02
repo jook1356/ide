@@ -75,11 +75,11 @@ port, never another address). Each accepted connection: read the SOCKS5 greeting
 Then answer success or the matching SOCKS error (`net-refused` -> connection refused,
 `net-unreachable` -> host unreachable, other -> general failure) and copy bytes both ways. The
 rules can be replaced while the proxy runs (`set_rules`; new connections use them). The proxy
-counts tunnels per route (`stats`). It stops when dropped (with the connection's `App`).
+counts tunnels per route (`stats`). It stops when dropped (with the connection's `ServerApp`).
 
 The route hosts are stored per server in the app (the server's own UI state
-`<data>/servers/<id>/ui.json`, field `browser_routes {all, hosts}`, a per-server field of
-`UiState`), not on the server: they describe this PC's browser.
+`<data>/servers/<id>/ui.json`, field `browser_routes {all, hosts}`, a field of
+`ServerUi`), not on the server: they describe this PC's browser.
 
 Chromium sends names unresolved (SOCKS5 with a domain), so `localhost` is resolved by the
 server. IPv6 literals arrive as a domain without brackets (`::1`, seen in the spike).
@@ -94,7 +94,7 @@ CONNECT proxy with a random `Proxy-Authorization` token answered by CEF's
 
 Done in phase 1: `meninx_web::BrowserContext` (`meninx-web/src/context.rs`),
 `ViewOptions::context`. Views without one use the global context as before. A remote server's
-`App` creates its tabs with its own context:
+`ServerApp` creates its tabs with its own context:
 
 - `BrowserContext::new(runtime, "server-<id>", Proxy::Socks5(addr))`: cache `<data>/cef/server-<id>`
   (its own cookies and logins). The folder must sit directly below CEF's root cache folder (the
@@ -153,8 +153,8 @@ Local tabs show none of this.
   (`check_route_host`, no duplicates; the reason in amber) and the switch 모든 주소를 서버로
   (off by default; its hint says it can be slower and fails when the server has no internet).
   Existing servers only (a new one: after saving). The dialog reads the routes from that
-  server's `ui.json` (its own `App`'s for the shown server); 저장 sends
-  `Message::SetBrowserRoutes(id, routes)`, which the shell hands to that server's `App`
+  server's `ui.json` (its own `ServerApp`'s for the shown server); 저장 sends
+  `Message::SetBrowserRoutes(id, routes)`, which the shell hands to that server's `ServerApp`
   (`set_browser_routes`: stored, applied to its proxy). A valid text still in the add field
   counts.
 - Changes apply at once: the app calls `BrowserProxy::set_rules` (no browser restart).
@@ -210,7 +210,7 @@ Done 2026-12-01. CLIs open URLs with `$BROWSER` (gh, Python's `webbrowser`, many
    refused / unknown hosts, the proxy's routes and `set_rules` over an in-process server). Not
    yet tried over a real SSH / WSL connection (phase 3's app script does that).
 3. App (`meninx-app/src/remote_browser.rs`): on connecting to a remote server with
-   `net-connect`, `App` starts its `BrowserProxy` and makes `BrowserContext` `server-<id>`;
+   `net-connect`, `ServerApp` starts its `BrowserProxy` and makes `BrowserContext` `server-<id>`;
    tab views (`sync_browsers`, the agent's `browser_view`) wait while it starts and then use
    it; the A badge (button + popover) in the browser header; 실행 중인 서버 opens remote ports.
    `MENINX_REMOTE` now also takes `<connection>:<target>` (`wsl:Ubuntu`). App script

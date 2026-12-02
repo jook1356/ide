@@ -11,8 +11,9 @@ use iced::{Alignment, Element, Fill, Task, Widget as _};
 
 use meninx_client::{BotInfo, BotWritePolicy, ConfigurationInfo, ProtoError, SessionInfo};
 
-use crate::app::{App, Choice, ConfigEdit, Message, RunState};
+use crate::app::{ServerApp, Choice, ConfigEdit, Message, RunState};
 use crate::i18n::tr;
+use crate::pc::Pc;
 use crate::style;
 use crate::ui_state::Page;
 use crate::view::{card, provider_glyph};
@@ -59,22 +60,22 @@ pub(crate) fn same_bot(a: Option<&BotInfo>, b: Option<&BotInfo>) -> bool {
     strip(a) == strip(b)
 }
 
-impl App {
-    pub(crate) fn on_bot(&mut self, m: BotMsg) -> Task<Message> {
+impl ServerApp {
+    pub(crate) fn on_bot(&mut self, pc: &mut Pc, m: BotMsg) -> Task<Message> {
         match m {
             BotMsg::Kind(bot) => {
                 self.settings.cfg_bot = bot;
                 Task::none()
             }
             BotMsg::New => {
-                let go = self.go_profiles();
-                let open = self.update(Message::ProfileAdding(true));
+                let go = self.go_profiles(pc);
+                let open = self.update(pc, Message::ProfileAdding(true));
                 self.settings.cfg_bot = true;
                 Task::batch([go, open])
             }
             BotMsg::OpenProfile(slug) => {
-                let go = self.go_profiles();
-                Task::batch([go, self.update(Message::CfgEdit(slug))])
+                let go = self.go_profiles(pc);
+                Task::batch([go, self.update(pc, Message::CfgEdit(slug))])
             }
             BotMsg::Avatar(v) => self.with_bot(|b, _| b.avatar = v),
             BotMsg::Purpose(a) => self.with_bot(|_, e| e.purpose.perform(a)),
@@ -124,7 +125,7 @@ impl App {
                 match r {
                     Ok(info) => {
                         self.settings.error = None;
-                        Task::batch([self.on_created(Ok((info, Vec::new(), Vec::new()))), self.refresh()])
+                        Task::batch([self.on_created(pc, Ok((info, Vec::new(), Vec::new()))), self.refresh()])
                     }
                     Err(e) => {
                         self.settings.error = Some(crate::i18n::proto_error(&e));
@@ -136,11 +137,11 @@ impl App {
     }
 
     /// The profiles page, shown (its list too).
-    fn go_profiles(&mut self) -> Task<Message> {
-        if self.ui.page == Page::Configurations {
+    fn go_profiles(&mut self, pc: &mut Pc) -> Task<Message> {
+        if pc.prefs.page == Page::Configurations {
             Task::none()
         } else {
-            self.update(Message::Page(Page::Configurations))
+            self.update(pc, Message::Page(Page::Configurations))
         }
     }
 

@@ -7,6 +7,7 @@
 //! follow the tabs' state after each update (`sync_devtools_windows`). See
 //! `docs/browser-devtools.md`.
 
+use crate::pc::Pc;
 use iced::widget::{button, column, container, mouse_area, row, space, text};
 use iced::{
     Alignment, Element, Fill, FillPortion, Rectangle, Size, Task, Widget as _, mouse,
@@ -14,7 +15,7 @@ use iced::{
 };
 use meninx_web::{ViewOptions, WebView, WebViewWidget};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::browser::Browser;
 use crate::i18n::tr;
 use crate::icons::Icon;
@@ -60,16 +61,16 @@ pub enum DevToolsMsg {
     SplitPressed(u32),
 }
 
-impl App {
-    pub(crate) fn on_devtools(&mut self, m: DevToolsMsg) -> Task<Message> {
+impl ServerApp {
+    pub(crate) fn on_devtools(&mut self, pc: &mut Pc, m: DevToolsMsg) -> Task<Message> {
         match m {
-            DevToolsMsg::Toggle(id) => self.toggle_devtools(id),
+            DevToolsMsg::Toggle(id) => self.toggle_devtools(pc, id),
             DevToolsMsg::ToggleShown => {
                 if let Some(id) = self.shown_browser() {
-                    self.toggle_devtools(id);
+                    self.toggle_devtools(pc, id);
                 }
             }
-            DevToolsMsg::Dock(id, dock) => self.open_devtools(id, dock),
+            DevToolsMsg::Dock(id, dock) => self.open_devtools(pc, id, dock),
             DevToolsMsg::Close(id) => self.close_devtools(id),
             DevToolsMsg::Menu(open) => self.devtools_menu = open,
             DevToolsMsg::SplitPressed(id) => self.devtools_drag = Some(id),
@@ -77,20 +78,20 @@ impl App {
         Task::none()
     }
 
-    fn toggle_devtools(&mut self, id: u32) {
+    fn toggle_devtools(&mut self, pc: &mut Pc, id: u32) {
         let open = self.browser_mut(id).is_some_and(|b| b.devtools.is_some());
         if open {
             self.close_devtools(id);
         } else {
-            self.open_devtools(id, self.ui.devtools.dock);
+            self.open_devtools(pc, id, pc.prefs.devtools.dock);
         }
     }
 
     /// Open a tab's DevTools at `dock` (moving them there when open elsewhere); remembered as
     /// the place to open them next time.
-    fn open_devtools(&mut self, id: u32, dock: DevToolsDock) {
+    fn open_devtools(&mut self, pc: &mut Pc, id: u32, dock: DevToolsDock) {
         self.devtools_menu = None;
-        let runtime = self.runtime.clone();
+        let runtime = pc.runtime.clone();
         let shown = self.shown_browser() == Some(id);
         let Some(b) = self.browser_mut(id) else { return };
         let Some(page) = b.view.clone() else { return };
@@ -116,7 +117,7 @@ impl App {
             open.view.set_hidden(open.hidden(shown));
             open.view.set_focus(true);
         }
-        self.ui.devtools.dock = dock;
+        pc.prefs.devtools.dock = dock;
         self.save_ui();
     }
 
@@ -131,8 +132,8 @@ impl App {
     }
 
     /// The pointer moved while the split of `id` is dragged (window `win`'s coordinates).
-    pub(crate) fn devtools_drag_to(&mut self, win: window::Id, p: iced::Point) {
-        let pane_window = if self.ui.detail_detached { self.detail_window } else { self.window };
+    pub(crate) fn devtools_drag_to(&mut self, pc: &mut Pc, win: window::Id, p: iced::Point) {
+        let pane_window = if pc.prefs.detail_detached { pc.detail_win.id } else { pc.win.id };
         let Some(id) = self.devtools_drag else { return };
         if pane_window != Some(win) {
             return;
@@ -149,11 +150,11 @@ impl App {
         let range = crate::ui_state::DEVTOOLS_RANGE;
         match open.dock {
             DevToolsDock::Bottom => {
-                self.ui.devtools.bottom =
+                pc.prefs.devtools.bottom =
                     ((all.y + all.height - p.y) / all.height).clamp(range.0, range.1);
             }
             DevToolsDock::Right => {
-                self.ui.devtools.right =
+                pc.prefs.devtools.right =
                     ((all.x + all.width - p.x) / all.width).clamp(range.0, range.1);
             }
             DevToolsDock::Window => {}
@@ -161,7 +162,7 @@ impl App {
     }
 
     /// An event of a tab's DevTools view (`true`: it was one).
-    pub(crate) fn devtools_web_event(&mut self, ev: &meninx_web::WebViewEvent) -> bool {
+    pub(crate) fn devtools_web_event(&mut self, pc: &mut Pc, ev: &meninx_web::WebViewEvent) -> bool {
         use meninx_web::WebEvent;
         let shown = self.shown_browser();
         let found = self
@@ -184,7 +185,7 @@ impl App {
                     .iter()
                     .find(|l| l.browsers.iter().any(|b| b.id == id))
                     .map(|l| l.info.id.clone());
-                let _ = self.open_browser(sid, global, url.clone());
+                let _ = self.open_browser(pc, sid, global, url.clone());
             }
             _ => {}
         }
@@ -355,13 +356,13 @@ impl App {
     }
 
     /// A tab's page with its docked DevTools, if any (`page`: the page's widget).
-    pub(crate) fn with_devtools<'a>(&'a self, b: &'a Browser, page: El<'a>) -> El<'a> {
+    pub(crate) fn with_devtools<'a>(&'a self, pc: &'a Pc, b: &'a Browser, page: El<'a>) -> El<'a> {
         let Some(DevToolsOpen { dock, view: v }) = &b.devtools else { return page };
         let dock = *dock;
         if dock == DevToolsDock::Window {
             return page;
         }
-        let share = self.ui.devtools.share(dock);
+        let share = pc.prefs.devtools.share(dock);
         let (dt_part, page_part) = (
             (share * 1000.0).round() as u16,
             ((1.0 - share) * 1000.0).round() as u16,
@@ -370,7 +371,7 @@ impl App {
         let front = WebViewWidget::new(v)
             .width(Fill)
             .height(Fill)
-            .dimmed(self.web_covered())
+            .dimmed(self.web_covered(pc))
             .boxed();
         let tools = column![strip, front];
         let dragging = self.devtools_drag == Some(b.id);

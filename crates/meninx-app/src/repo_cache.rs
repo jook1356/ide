@@ -5,14 +5,14 @@
 //! What is kept: [`crate::detail::RepoView`] (tree, Changes list, History, the changes actions'
 //! data, the 스크립트 list). What marks an entry outdated ([`Refresh`]):
 //! - `FsChanged` (files: tree + status + stashes) / `GitChanged` (also History) of a hidden repo
-//!   (every repo of the shown session is watched, `App::on_fs_notify`);
+//!   (every repo of the shown session is watched, `ServerApp::on_fs_notify`);
 //! - an answer of the repo arriving while it is hidden (it is dropped, so the entry misses it);
 //! - the detail area going stale (`Detail::stale`: unwatched while hidden, reconnect): every entry;
 //! - the repo not being watched when it is shown again, or the entry being older than
 //!   [`MAX_AGE`] (a safety net for changes no notification reported): everything.
 //!
 //! Memory: at most [`CACHE_MAX`] repos per detail area (least recently stored dropped first);
-//! repos detached from the session are dropped (`App::sync_detail`).
+//! repos detached from the session are dropped (`ServerApp::sync_detail`).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};

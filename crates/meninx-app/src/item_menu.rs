@@ -2,10 +2,11 @@
 //! window's tab list or the 열린 항목 popover, drawn at the pointer at the root of the window
 //! that shows the detail pane.
 
+use crate::pc::Pc;
 use iced::widget::{Column, button, container, mouse_area, pin, space, stack, text};
 use iced::{Element, Fill, Point, Task, Widget as _};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::detail::{CloseSet, DetailMsg, ItemKey, SideTab, split_q};
 use crate::detail_view::commit_info;
 use crate::i18n::tr;
@@ -69,7 +70,7 @@ fn group(k: &ItemKey) -> u8 {
     }
 }
 
-impl App {
+impl ServerApp {
     /// An item row of the tab list or the popover: right-click menu, drag within its group
     /// (when the group has more than one item) and the drop line above / below it.
     pub(crate) fn item_row<'a>(&self, live: &crate::app::Live, row: El<'a>, key: &ItemKey) -> El<'a> {
@@ -168,7 +169,7 @@ pub fn with_menu<'a>(row: El<'a>, sid: &str, key: &ItemKey) -> El<'a> {
         .into()
 }
 
-impl App {
+impl ServerApp {
     pub(crate) fn on_item_menu(&mut self, m: Option<ItemMenu>) -> Task<Message> {
         if m.is_some() {
             // Drawn at the window's root, under an open popover: the popover goes.
@@ -179,7 +180,7 @@ impl App {
         Task::none()
     }
 
-    pub(crate) fn on_item_act(&mut self, act: ItemAct) -> Task<Message> {
+    pub(crate) fn on_item_act(&mut self, pc: &mut Pc, act: ItemAct) -> Task<Message> {
         let Some(m) = self.item_menu.take() else {
             return Task::none();
         };
@@ -244,14 +245,14 @@ impl App {
                             .map(|r| r.path.clone());
                         let label = crate::composer::ref_label(&format!("{} {}", c.short, c.subject));
                         let text = crate::changes_actions::commit_ref(&c, worktree.as_deref());
-                        self.deliver_ref(sid, &label, &text)
+                        self.deliver_ref(pc, sid, &label, &text)
                     }
                     ItemKey::Browser(_) => {
                         let url = url.trim().to_owned();
                         if url.is_empty() {
                             return Task::none();
                         }
-                        self.deliver_ref(sid, &crate::composer::ref_label(&url), &url)
+                        self.deliver_ref(pc, sid, &crate::composer::ref_label(&url), &url)
                     }
                     _ => {
                         // The server's path separators (a remote server may differ from this computer).
@@ -261,8 +262,8 @@ impl App {
                         }) else {
                             return Task::none();
                         };
-                        let dest = self.attach_dest(sid);
-                        self.deliver(sid, &file, dest)
+                        let dest = self.attach_dest(pc, sid);
+                        self.deliver(pc, sid, &file, dest)
                     }
                 }
             }
@@ -289,8 +290,8 @@ impl App {
                 let Some(q) = path else {
                     return Task::none();
                 };
-                let side = self.on_detail(m.session.clone(), DetailMsg::Side(SideTab::Explore));
-                Task::batch([side, self.tree_reveal(sid, &q)])
+                let side = self.on_detail(pc, m.session.clone(), DetailMsg::Side(SideTab::Explore));
+                Task::batch([side, self.tree_reveal(pc, sid, &q)])
             }
             ItemAct::RevealOs | ItemAct::OpenVsCode | ItemAct::OpenExternal => {
                 let r = match act {
@@ -315,11 +316,11 @@ impl App {
 
     /// The open item menu as a layer over window content: `space()` when it is not shown in
     /// this window (`detail_window`: the layer of the detail window, else of the app window).
-    pub(crate) fn item_menu_layer(&self, detail_window: bool) -> El<'_> {
+    pub(crate) fn item_menu_layer<'p>(&'p self, pc: &'p Pc, detail_window: bool) -> El<'p> {
         let Some(m) = &self.item_menu else {
             return space().boxed();
         };
-        if detail_window != self.ui.detail_detached {
+        if detail_window != pc.prefs.detail_detached {
             return space().boxed();
         }
         let Some(live) = self.live(&m.session) else {
@@ -437,9 +438,9 @@ impl App {
             .style(style::modal_card);
         // Kept inside the window.
         let win = if detail_window {
-            self.detail_window_size
+            pc.detail_win.size
         } else {
-            self.window_size
+            pc.win.size
         };
         // Flipped to the left / upwards near an edge.
         let iced::Point { x, y } = meninx_views::menu_origin(m.at, iced::Size::new(MENU_W, h), win);

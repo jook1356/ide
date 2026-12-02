@@ -3,12 +3,13 @@
 //! imported from an env file on the server's machine, and a delete with an inline confirm.
 //! Changes apply at once (`secret.*`), not with the page's 저장.
 
+use crate::pc::Pc;
 use iced::widget::{Column, button, column, row, space, text, text_input};
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 
 use meninx_client::ProtoError;
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::i18n::{self, tr};
 use crate::notices::{Notice, Text};
 use crate::style;
@@ -57,10 +58,10 @@ pub struct SecretsState {
     pub error: Option<String>,
 }
 
-impl App {
+impl ServerApp {
     /// Read the shown profile's secret names again (only while the profiles page is open).
-    pub(crate) fn load_profile_secrets(&self) -> Task<Message> {
-        if self.ui.page != crate::ui_state::Page::Configurations {
+    pub(crate) fn load_profile_secrets(&self, pc: &Pc) -> Task<Message> {
+        if pc.prefs.page != crate::ui_state::Page::Configurations {
             return Task::none();
         }
         let (Some(c), Some(slug)) = (self.online(), self.profile_shown().map(|p| p.slug.clone()))
@@ -76,7 +77,7 @@ impl App {
         )
     }
 
-    pub(crate) fn on_profile_secrets(&mut self, m: SecretsMsg) -> Task<Message> {
+    pub(crate) fn on_profile_secrets(&mut self, pc: &mut Pc, m: SecretsMsg) -> Task<Message> {
         let slug = self.profile_shown().map(|p| p.slug.clone());
         let client = self.online();
         let st = &mut self.settings.secrets;
@@ -185,7 +186,7 @@ impl App {
                             Done::Imported(n) => tr::secret_imported(n),
                             Done::Deleted(n) => tr::secret_deleted(n),
                         };
-                        self.notify(Notice::success(Text::tr(msg)).toast());
+                        self.notify(pc, Notice::success(Text::tr(msg)).toast());
                     }
                     Err(e) => st.error = Some(i18n::proto_error(&e)),
                 }

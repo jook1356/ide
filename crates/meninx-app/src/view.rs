@@ -2,18 +2,19 @@
 //! divider | detail; other pages (agents, configurations, repos, settings) cover the work page,
 //! which stays in the widget tree. Modal dialogs on top.
 
+use crate::pc::Pc;
 use iced::widget::{
-    Column, Row, button, center, checkbox, column, combo_box, container, mouse_area, opaque, pick_list,
+    Column, Row, button, center, checkbox, column, container, mouse_area, opaque, pick_list,
     popover, responsive,
     row, scrollable, space, stack, text, text_input, tooltip,
 };
 use iced::{Alignment, Color, Element, Fill, FillPortion, Length, Widget as _, mouse};
 use meninx_client::BrowseEntry;
-use meninx_i18n::LanguagePref;
-use meninx_term::{TermConfig, TerminalView};
+
+use meninx_term::TerminalView;
 
 use crate::app::{
-    ALL_CONFIGURATIONS, App, Choice, Conn, DIVIDER_W, Live, Message,
+    ALL_CONFIGURATIONS, ServerApp, Choice, Conn, DIVIDER_W, Live, Message,
     Modal, NEW_TITLE_ID, NewForm, PICK_LIST_ID, PICK_PATH_ID, PickRootForm, QuickForm, RAIL_W,
     RunState, SessionReposForm, SettingsForm, SortChange,
     TERM_ID,
@@ -24,7 +25,7 @@ use crate::icons::{self, Icon};
 use crate::new_session_repos;
 use crate::session_sort::{SortDir, SortItem, SortKey};
 use crate::style;
-use crate::ui_state::{BOT_GROUP, CloseAction, FontSlot, LOGIN_GROUP, Page, SettingsTab};
+use crate::ui_state::{BOT_GROUP, LOGIN_GROUP, Page, SettingsTab};
 
 type El<'a> = Element<'a, Message>;
 
@@ -38,7 +39,7 @@ const I_RESTART: &str = "↻";
 const I_DOT: &str = "●";
 
 /// Icon and colour of a provider (from the server's provider list).
-pub fn provider_glyph(app: &App, id: &str) -> (String, Color) {
+pub fn provider_glyph(app: &ServerApp, id: &str) -> (String, Color) {
     match app.provider(id) {
         Some(p) => (
             p.glyph.clone(),
@@ -117,16 +118,6 @@ pub(crate) fn svg_button<'a>(icon: Icon, color: Color, msg: Option<Message>, lab
 
 pub(crate) fn label<'a>(s: String) -> El<'a> {
     text(s).size(11).color(style::DIM).boxed()
-}
-
-/// Name shown for the default UI font (iced's sans-serif family on each platform).
-fn default_ui_font_name() -> String {
-    if cfg!(windows) { "Segoe UI".into() } else { tr::font_system() }
-}
-
-/// Name shown for the default code font (`meninx_views::theme`).
-fn default_code_font_name() -> String {
-    if cfg!(windows) { "Consolas".into() } else { tr::font_system() }
 }
 
 /// A section of a page in a bordered card (Hermes Desk's `Paper withBorder p="md"`).
@@ -323,104 +314,38 @@ pub(crate) fn error_box<'a>(e: &'a str) -> El<'a> {
         .boxed()
 }
 
-impl App {
-    pub fn view(&self) -> El<'_> {
+impl ServerApp {
+    /// This server's part of the app window: the work page, or the page picked in the rail over
+    /// it. The frame around it (title bar, rail, footer, notices) is the app's (`chrome.rs`).
+    pub fn content<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         // The session list's slot keeps its place when hidden (same child count), so the
         // terminal and the detail area keep their widget state.
-        let (list, list_border): (El<'_>, El<'_>) = if self.ui.sessions_open {
-            (self.sidebar(), self.list_handle())
+        let (list, list_border): (El<'_>, El<'_>) = if pc.prefs.sessions_open {
+            (self.sidebar(pc), self.list_handle(pc))
         } else {
             (space().width(0).boxed(), space().width(0).boxed())
         };
         let work = row![
             list,
             list_border,
-            self.centre(),
-            self.divider(),
-            self.detail_area(),
-            self.side_area(),
+            self.centre(pc),
+            self.divider(pc),
+            self.detail_area(pc),
+            self.side_area(pc),
         ]
         .height(Fill);
         // Other pages cover the work page (like Hermes Desk, which keeps it mounted).
-        let page: El<'_> = if self.on_work_page() {
+        let page: El<'_> = if self.on_work_page(pc) {
             space().boxed()
         } else {
-            opaque(self.page_view()).into()
+            opaque(self.page_view(pc)).into()
         };
-        let base = row![self.rail(), stack![work, page].width(Fill).height(Fill),].height(Fill);
-        // Desk's app footer under everything (only the self-update control here).
-        let base = column![base, self.app_footer()].height(Fill);
-        // Always a stack so opening/closing a modal keeps the widget tree (terminal).
-        let overlay = self.modal_layer(false);
-        let mut root = stack![base, self.toast_layer(false), self.notice_layer(), overlay].boxed();
-        // Frameless window (`frame.rs`): the title bar stays usable above modals.
-        if let Some(id) = self.window {
-            let max = self.window_maximized;
-            let bar = crate::frame::title_bar(id, crate::frame::APP_TITLE.into(), self.server_button(), space().boxed(), max);
-            // The item menu is placed in window coordinates: a layer over the whole window.
-            let window = stack![
-                column![bar, root],
-                self.item_menu_layer(false),
-                self.session_menu_layer(),
-                self.drag_ghost(),
-                self.side_menu_layer(),
-                self.server_menu_layer()
-            ]
-                .width(Fill)
-                .height(Fill);
-            root = crate::frame::with_grips(id, window.boxed(), max);
-        }
-        if self.script.is_some() {
-            meninx_web::testing::Injector::new(root).into()
-        } else {
-            root
-        }
+        stack![work, page].width(Fill).height(Fill).boxed()
     }
 
     /// `msg` if connected (server actions are disabled while disconnected).
     fn when_connected(&self, msg: Message) -> Option<Message> {
         self.connected().then_some(msg)
-    }
-
-    // ------------------------------------------------------------------ rail
-
-    /// Icon and tooltip of a rail page button. On its own page the work button toggles the
-    /// session list: hovered it shows the collapse / expand icon, and its tooltip says so.
-    pub fn rail_entry(&self, page: Page) -> (Icon, String) {
-        let (icon, label) = match page {
-            Page::Work => (Icon::Messages, tr::nav_work()),
-            Page::Agents => (Icon::Robot, tr::nav_agents()),
-            Page::Configurations => (Icon::Stack2, tr::nav_configurations()),
-            Page::Repos => (Icon::GitBranch, tr::nav_repos()),
-            Page::Widgets => (Icon::Puzzle, tr::nav_widgets()),
-            Page::Settings => (Icon::Settings, tr::settings()),
-        };
-        // On its own page the work / agents / profiles / repos / widgets button shows or hides the
-        // list beside the rail.
-        if page != self.ui.page
-            || !matches!(page, Page::Work | Page::Agents | Page::Configurations | Page::Repos | Page::Widgets)
-        {
-            return (icon, label);
-        }
-        let open = self.ui.sessions_open;
-        let icon = match (self.rail_hover == Some(page), open) {
-            (false, _) => icon,
-            (true, true) => Icon::SidebarCollapse,
-            (true, false) => Icon::SidebarExpand,
-        };
-        let label = match (page, open) {
-            (Page::Work, true) => tr::sessions_hide(),
-            (Page::Work, false) => tr::sessions_show(),
-            (Page::Repos, true) => tr::repos_hide(),
-            (Page::Repos, false) => tr::repos_show(),
-            (Page::Widgets, true) => tr::widgets_hide(),
-            (Page::Widgets, false) => tr::widgets_show(),
-            (Page::Agents, true) => tr::agents_hide(),
-            (Page::Agents, false) => tr::agents_show(),
-            (_, true) => tr::profiles_hide(),
-            (_, false) => tr::profiles_show(),
-        };
-        (icon, label)
     }
 
     /// Text of the footer's server indicator: target, state and (connected) server version.
@@ -445,105 +370,16 @@ impl App {
         }
     }
 
-    /// Navigation rail (Hermes Desk's `NavRail`): 64 px, 44 px buttons 6 px apart (the server
-    /// indicator is in the app footer).
-    fn rail(&self) -> El<'_> {
-        let link = |icon: Icon, active: bool, msg: Message| {
-            let color = if active {
-                style::RAIL_ACTIVE_ICON
-            } else {
-                style::RAIL_ICON
-            };
-            button(container(icons::icon(icon, 22.0, color)).center(44))
-                .width(44)
-                .height(44)
-                .padding(0)
-                .style(style::rail_link(active))
-                .on_press(msg)
-        };
-        let tip = |content: El<'static>, label: String| -> El<'static> {
-            tooltip(
-                content,
-                container(text(label).size(14))
-                    .padding([5, 10])
-                    .style(style::rail_tip),
-            )
-            .position(tooltip::Position::Right)
-            .gap(8)
-            .boxed()
-        };
-        let mut top: Column<El<'_>> = Column::new().spacing(6).align_x(Alignment::Center);
-        for page in [
-            Page::Work,
-            Page::Configurations,
-            Page::Repos,
-            Page::Widgets,
-            Page::Agents,
-            Page::Settings,
-        ] {
-            let (icon, label) = self.rail_entry(page);
-            let mut b: El<'static> = link(icon, self.ui.page == page, Message::Page(page)).boxed();
-            if matches!(page, Page::Work | Page::Agents | Page::Configurations | Page::Repos | Page::Widgets) {
-                b = mouse_area(b)
-                    .on_enter(Message::RailHover(page, true))
-                    .on_exit(Message::RailHover(page, false))
-                    .boxed();
-            }
-            // The active page also gets an accent bar on the rail's left edge, 11 px in from the
-            // button's top and bottom.
-            let bar: El<'_> = if self.ui.page == page {
-                container(
-                    container(space())
-                        .width(3)
-                        .height(22)
-                        .style(style::rail_accent),
-                )
-                .padding(iced::Padding {
-                    top: 11.0,
-                    ..iced::Padding::ZERO
-                })
-                .boxed()
-            } else {
-                space().boxed()
-            };
-            top = top.push(
-                stack![container(tip(b, label)).center_x(Fill), bar]
-                    .width(Fill)
-                    .boxed(),
-            );
-        }
-        let col = column![top.height(Fill), self.notice_bell()]
-        .spacing(6)
-        .width(Fill)
-        .align_x(Alignment::Center)
-        .padding(iced::Padding {
-            top: 12.0,
-            bottom: 12.0,
-            ..iced::Padding::ZERO
-        });
-        row![
-            container(col)
-                .width(RAIL_W - 1.0)
-                .height(Fill)
-                .style(style::bg(style::RAIL)),
-            container(space())
-                .width(1)
-                .height(Fill)
-                .style(style::bg(style::RAIL_BORDER)),
-        ]
-        .boxed()
-    }
-
     // ------------------------------------------------------------------ sidebar
 
-    fn sidebar(&self) -> El<'_> {
+    fn sidebar<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         // Hermes Desk's agent select: 전체 (every configuration) or one configuration.
         let mut configs = vec![Choice {
             key: ALL_CONFIGURATIONS.to_owned(),
             label: tr::configurations_all(),
         }];
         configs.extend(self.config_choices());
-        let current = if self.ui.sessions_all {
+        let current = if pc.prefs.sessions_all {
             ALL_CONFIGURATIONS.to_owned()
         } else {
             self.current_configuration()
@@ -562,7 +398,7 @@ impl App {
         let sessions_header = row![
             text(tr::sessions_label()).size(13).font(style::bold()),
             space().width(Fill),
-            self.sort_control(),
+            self.sort_control(pc),
             self.edit_toggle(),
             // Sized like the sort and edit buttons beside it.
             tip(
@@ -582,8 +418,8 @@ impl App {
         .align_y(Alignment::Center);
 
         let mut list: Column<El<'_>> = Column::new().spacing(2);
-        list = list.push(self.bots_section());
-        let groups = self.sidebar_groups();
+        list = list.push(self.bots_section(pc));
+        let groups = self.sidebar_groups(pc);
         let empty = groups.is_empty();
         for (key, name, members) in groups {
             let folded = !key.is_empty() && self.ui.folded_groups.contains(&key);
@@ -623,11 +459,11 @@ impl App {
 
         let mut col = column![sessions_header, profile].spacing(10).padding(10);
         if self.session_edit.on {
-            col = col.push(self.edit_bar());
+            col = col.push(self.edit_bar(pc));
         }
         let col = col.push(scrollable(list).height(Fill).boxed());
         container(col)
-            .width(self.list_w())
+            .width(self.list_w(pc))
             .height(Fill)
             .style(style::bg(style::SIDEBAR))
             .boxed()
@@ -635,8 +471,8 @@ impl App {
 
     /// The session / profile list's right edge: a 1 px border that drags the list's width
     /// (like the side panel's left edge).
-    pub(crate) fn list_handle(&self) -> El<'_> {
-        let color = if self.list_dragging {
+    pub(crate) fn list_handle<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+        let color = if pc.drag.list {
             style::ACCENT
         } else {
             style::BORDER
@@ -659,7 +495,7 @@ impl App {
 
     /// Orca's sidebar Bots (`docs/bots.md`): a foldable 봇 block above the sessions with a +
     /// for a new bot; each bot followed by its workers (and their children), indented.
-    fn bots_section(&self) -> El<'_> {
+    fn bots_section<'a>(&'a self, pc: &'a Pc) -> El<'a> {
         let mut bots: Vec<&Live> = self
             .sessions
             .iter()
@@ -667,7 +503,7 @@ impl App {
                 l.info.mode == meninx_client::SessionMode::Bot && !self.deleting.contains(&l.info.id)
             })
             .collect();
-        crate::session_sort::sort_by(&mut bots, &self.ui.session_sort, |l| sort_item(l));
+        crate::session_sort::sort_by(&mut bots, &pc.prefs.session_sort, |l| sort_item(l));
         bots.sort_by_key(|l| !l.info.pinned);
         let folded = self.ui.folded_groups.contains(BOT_GROUP);
         let add = tip(
@@ -736,7 +572,7 @@ impl App {
                         && self.bot_owner(&l.info).as_deref() == Some(b.info.id.as_str())
                 })
                 .collect();
-            crate::session_sort::sort_by(&mut workers, &self.ui.session_sort, |l| sort_item(l));
+            crate::session_sort::sort_by(&mut workers, &pc.prefs.session_sort, |l| sort_item(l));
             for (l, depth) in self.family_order(workers) {
                 col = col.push(self.session_row(l, depth + 1));
             }
@@ -749,18 +585,18 @@ impl App {
     /// configurations page's order, empty ones left out); one configuration is a single block
     /// with key "" (no divider). Login terminals always form their own last block. Bots and
     /// their workers are left out (`bots_section`).
-    pub(crate) fn sidebar_groups(&self) -> Vec<(String, String, Vec<&Live>)> {
+    pub(crate) fn sidebar_groups(&self, pc: &Pc) -> Vec<(String, String, Vec<&Live>)> {
         let mut mine: Vec<&Live> = self
             .sessions
             .iter()
             // Bots and their workers have their own section (`bots_section`).
-            .filter(|l| self.in_filter(&l.info) && self.bot_owner(&l.info).is_none())
+            .filter(|l| self.in_filter(pc, &l.info) && self.bot_owner(&l.info).is_none())
             .collect();
-        crate::session_sort::sort_by(&mut mine, &self.ui.session_sort, |l| sort_item(l));
+        crate::session_sort::sort_by(&mut mine, &pc.prefs.session_sort, |l| sort_item(l));
         // Desk: pinned sessions first in their block (a stable sort keeps the order otherwise).
         mine.sort_by_key(|l| !l.info.pinned);
         let mut groups: Vec<(String, String, Vec<&Live>)> = Vec::new();
-        if self.ui.sessions_all {
+        if pc.prefs.sessions_all {
             for c in &self.configs {
                 groups.push((c.slug.clone(), c.name.clone(), Vec::new()));
             }
@@ -768,7 +604,7 @@ impl App {
         for l in mine {
             let (key, name) = if l.info.kind == meninx_client::SessionKind::Login {
                 (LOGIN_GROUP.to_owned(), tr::group_login())
-            } else if self.ui.sessions_all {
+            } else if pc.prefs.sessions_all {
                 (l.info.configuration.clone(), l.info.configuration.clone())
             } else {
                 (String::new(), String::new())
@@ -785,8 +621,8 @@ impl App {
 
     /// Hermes Desk's `SessionSortControl`: a header icon (tinted while criteria are set) opening
     /// the criteria list: priority, direction, remove, add, back to the default order.
-    fn sort_control(&self) -> El<'_> {
-        let crit = &self.ui.session_sort;
+    fn sort_control<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+        let crit = &pc.prefs.session_sort;
         let on = !crit.is_empty();
         let arrow = |d: SortDir| if d == SortDir::Asc { "↑" } else { "↓" };
         let summary = if on {
@@ -1191,10 +1027,10 @@ impl App {
 
     // ------------------------------------------------------------------ centre
 
-    fn centre(&self) -> El<'_> {
-        let portion = (self.ui.split_ratio * 1000.0).round() as u16;
+    fn centre<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+        let portion = (pc.prefs.split_ratio * 1000.0).round() as u16;
         // The terminal takes the detail pane's room while it is hidden or in its own window.
-        let width = if !self.detail_in_app() {
+        let width = if !self.detail_in_app(pc) {
             Fill
         } else {
             FillPortion(portion.max(1))
@@ -1260,9 +1096,9 @@ impl App {
                 r = r.push(space().width(Fill).boxed());
             }
             if composer_shown {
-                r = r.push(self.composer_toggle());
+                r = r.push(self.composer_toggle(pc));
             }
-            r = r.push(self.detail_toggle(live));
+            r = r.push(self.detail_toggle(pc, live));
             container(r)
                 .padding([6.0, HEADER_PAD_X])
                 .width(Fill)
@@ -1276,9 +1112,9 @@ impl App {
         let has_term = live.attached || live.state.is_alive() || s.term_end > 0;
         let body: El<'_> = if has_term {
             let id = s.id.clone();
-            let composer = self.composer_shown(live) && live.state.is_alive();
+            let composer = self.composer_shown(pc, live) && live.state.is_alive();
             // With the input box shown, a new terminal widget does not grab the keys from it.
-            let mut view = TerminalView::new(&live.term, &self.term_config)
+            let mut view = TerminalView::new(&live.term, &pc.term_config)
                 .autofocus(!composer)
                 .id(TERM_ID)
                 .on_event(Message::TermView);
@@ -1301,7 +1137,7 @@ impl App {
             // Like Hermes Desk's chat column: the terminal is at most as wide as the composer
             // box and centred, so wide panes keep side margins (in the terminal's own ground)
             // and lines stay readable.
-            let term_bg = self.term_config.palette.background;
+            let term_bg = pc.term_config.palette.background;
             let view = container(view)
                 .width(Fill.max(crate::composer::MAX_W))
                 .height(Fill);
@@ -1404,9 +1240,9 @@ impl App {
         button_width(&tr::detail_toggle()) + badge
     }
 
-    fn detail_toggle<'a>(&'a self, live: &'a Live) -> El<'a> {
-        let on = !self.ui.detail_collapsed;
-        let label = match (self.ui.detail_detached, on) {
+    fn detail_toggle<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
+        let on = !pc.prefs.detail_collapsed;
+        let label = match (pc.prefs.detail_detached, on) {
             (false, true) => tr::hide_detail(),
             (false, false) => tr::show_detail(),
             (true, true) => tr::detail_window_hide(),
@@ -1439,12 +1275,12 @@ impl App {
         tip(b.boxed(), label)
     }
 
-    fn divider(&self) -> El<'_> {
+    fn divider<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         // Hidden or detached detail area: no divider (the side panel's edge is the border).
-        if !self.detail_in_app() {
+        if !self.detail_in_app(pc) {
             return space().width(0).boxed();
         }
-        let color = if self.dragging {
+        let color = if pc.drag.split {
             style::ACCENT
         } else {
             style::BORDER
@@ -2081,28 +1917,28 @@ impl App {
     }
 
     /// A modal covers the window: the web view shows a dimmed, frozen snapshot (see
-    /// [`App::detail`]).
-    pub fn web_covered(&self) -> bool {
+    /// [`ServerApp::detail`]).
+    pub fn web_covered(&self, pc: &Pc) -> bool {
         // In the detail window only its own dialogs cover it.
-        if self.ui.detail_detached {
-            return self.modal_in_detail() && !self.modal_web_unsafe;
+        if pc.prefs.detail_detached {
+            return self.modal_in_detail(pc) && !self.modal_web_unsafe;
         }
-        (self.modal.is_some() && !self.modal_web_unsafe) || !self.on_work_page()
+        (self.modal.is_some() && !self.modal_web_unsafe) || !self.on_work_page(pc)
     }
 
     /// The open dialog came from the detail pane's content (unsaved-file close, definition
     /// picker) and the pane is in its own window: the dialog is drawn there.
-    pub fn modal_in_detail(&self) -> bool {
-        self.ui.detail_detached
-            && self.detail_window.is_some()
+    pub fn modal_in_detail(&self, pc: &Pc) -> bool {
+        pc.prefs.detail_detached
+            && pc.detail_win.id.is_some()
             && matches!(self.modal, Some(Modal::CloseDirty(_) | Modal::DefPicker(_)))
     }
 
     /// The open dialog over the window (`detail_window`: the detail window's layer), or
     /// `space()` when it belongs to the other window.
-    pub(crate) fn modal_layer(&self, detail_window: bool) -> El<'_> {
+    pub(crate) fn modal_layer<'p>(&'p self, pc: &'p Pc, detail_window: bool) -> El<'p> {
         match &self.modal {
-            Some(m) if self.modal_in_detail() == detail_window => self.modal_view(m),
+            Some(m) if self.modal_in_detail(pc) == detail_window => self.modal_view(m),
             _ => space().boxed(),
         }
     }
@@ -2111,25 +1947,24 @@ impl App {
 
     /// The shown page other than the work page: a centred column (like Hermes Desk's
     /// `PageLayout`: 960 px wide with 32 px margins, a 40 px title row, 20 px between sections).
-    fn page_view(&self) -> El<'_> {
+    fn page_view<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let f = &self.settings;
-        let online = self.connected();
-        let (title, sections): (String, Vec<El<'_>>) = match self.ui.page {
+        let (title, sections): (String, Vec<El<'_>>) = match pc.prefs.page {
             Page::Work => (String::new(), Vec::new()),
             // Its own layout (list beside the rail + the picked agent): `agents_page.rs`.
-            Page::Agents => return self.agents_page(),
+            Page::Agents => return self.agents_page(pc),
             // Its own layout (list beside the rail + sections): `profiles_view.rs`.
-            Page::Configurations => return self.profiles_page(),
+            Page::Configurations => return self.profiles_page(pc),
             // Its own layout (list beside the rail + the picked repository), like profiles.
-            Page::Repos => return self.repos_page(),
+            Page::Repos => return self.repos_page(pc),
             // Its own layout like repos (`widgets_page.rs`).
-            Page::Widgets => return self.widgets_page(),
+            Page::Widgets => return self.widgets_page(pc),
             // Two tabs: the shown server's settings (left) and this PC's (`SettingsTab`).
             Page::Settings => (
                 tr::settings(),
-                match self.ui.settings_tab {
+                match pc.prefs.settings_tab {
                     SettingsTab::Server => [
-                        Some(self.settings_tabs()),
+                        Some(pc.settings_tabs()),
                         Some(card(self.connection_status())),
                         self.auto_answers_section().map(card),
                         Some(card(self.approvals_section())),
@@ -2137,13 +1972,7 @@ impl App {
                     .into_iter()
                     .flatten()
                     .collect(),
-                    SettingsTab::Pc => vec![
-                        self.settings_tabs(),
-                        card(self.language_section()),
-                        card(self.font_section()),
-                        card(self.server_section(f, online)),
-                        card(self.on_close_section()),
-                    ],
+                    SettingsTab::Pc => pc.settings_pc_tab(),
                 },
             ),
         };
@@ -2153,7 +1982,7 @@ impl App {
                 .align_y(Alignment::Center),
         ]
         .spacing(20);
-        let error = match self.ui.page {
+        let error = match pc.prefs.page {
             Page::Configurations => f.error.as_deref(),
             _ => None,
         };
@@ -2163,7 +1992,7 @@ impl App {
         for s in sections {
             c = c.push(s);
         }
-        let avail = self.window_size.width - RAIL_W;
+        let avail = pc.win.size.width - RAIL_W;
         let width = (avail - 64.0).clamp(320.0, 896.0);
         container(scrollable(
             container(c.width(width)).center_x(Fill).padding([32, 0]),
@@ -2174,171 +2003,22 @@ impl App {
         .boxed()
     }
 
-    /// Settings page: UI language.
-    fn language_section(&self) -> El<'_> {
-        let languages = LanguagePref::all()
-            .into_iter()
-            .fold(row![].spacing(6), |r, p| {
-                let name = match p {
-                    LanguagePref::System => tr::language_system(),
-                    LanguagePref::Fixed(l) => l.native_name().to_owned(),
-                };
-                r.push(
-                    button(text(name).size(13))
-                        .padding([5, 12])
-                        .style(style::choice(self.ui.language == p))
-                        .on_press(Message::SetLanguage(p))
-                        .boxed(),
-                )
-            });
-        column![label(tr::language_label()), languages]
-            .spacing(10)
-            .boxed()
-    }
-
-    /// Settings page: UI / code / terminal font. Each picker lists the installed families
-    /// (type to filter); 기본값 clears the choice.
-    fn font_section(&self) -> El<'_> {
-        let rows = [
-            (FontSlot::Ui, tr::font_ui(), default_ui_font_name()),
-            (FontSlot::Code, tr::font_code(), default_code_font_name()),
-            (FontSlot::Terminal, tr::font_terminal(), TermConfig::default().font_family),
-        ];
-        let mut c = column![label(tr::font_label())].spacing(10);
-        for (i, (slot, name, default)) in rows.into_iter().enumerate() {
-            let current = match slot {
-                FontSlot::Ui => &self.ui.fonts.ui,
-                FontSlot::Code => &self.ui.fonts.code,
-                FontSlot::Terminal => &self.ui.fonts.terminal,
-            };
-            let placeholder = if current.is_empty() {
-                tr::font_default(&default)
-            } else {
-                tr::font_placeholder()
-            };
-            let picker = combo_box(
-                &self.font_pickers[i],
-                placeholder,
-                (!current.is_empty()).then_some(current),
-                move |f: String| Message::SetFont(slot, f),
-            )
-            .size(13.0)
-            .padding([5, 8])
-            .input_style(style::input)
-            // Without a cap the list takes all the room above or below the field (often hundreds of fonts).
-            .menu_height(320)
-            .width(Fill);
-            c = c.push(
-                row![
-                    text(name).size(13).width(80),
-                    picker,
-                    button(text(tr::font_reset()).size(13))
-                        .padding([5, 12])
-                        .style(style::secondary)
-                        .on_press_maybe(
-                            (!current.is_empty()).then(|| Message::SetFont(slot, String::new())),
-                        ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .boxed(),
-            );
-        }
-        if self.ui.fonts.ui != self.boot_ui_font {
-            c = c.push(
-                text(tr::font_restart_note())
-                    .size(12)
-                    .color(style::AMBER)
-                    .boxed(),
-            );
-        }
-        c.boxed()
-    }
-
-    /// Settings page: the tabs (the shown server's settings, then this PC's) and a line on
-    /// where the shown tab's settings are kept.
-    fn settings_tabs<'a>(&'a self) -> El<'a> {
-        let tab = |t: SettingsTab, name: String| -> El<'a> {
-            let active = self.ui.settings_tab == t;
-            column![
-                button(text(name).size(13))
-                    .padding([8, 14])
-                    .style(style::tab_flat(active))
-                    .on_press(Message::SettingsTab(t)),
-                container(space())
-                    .height(2)
-                    .width(Fill)
-                    .style(style::bg(if active { style::ACCENT } else { style::BG })),
-            ]
-            .width(Length::Shrink)
-            .boxed()
-        };
-        let note = match self.ui.settings_tab {
-            SettingsTab::Server => tr::settings_server_note(),
-            SettingsTab::Pc => tr::settings_pc_note(),
-        };
-        column![
-            column![
-                row![
-                    tab(SettingsTab::Server, tr::settings_tab_server(&self.display_name())),
-                    tab(SettingsTab::Pc, tr::settings_tab_pc()),
-                ],
-                container(space()).height(1).width(Fill).style(style::bg(style::BORDER)),
-            ],
-            text(note).size(12).color(style::DIM),
-        ]
-        .spacing(8)
-        .boxed()
-    }
-
-    /// Settings page: the server list (each with its stop button). The shown server's
-    /// connection status is on the server tab.
-    fn server_section<'a>(&'a self, _f: &'a SettingsForm, _online: bool) -> El<'a> {
-        let mut c = column![label(tr::server_label())].spacing(10);
-        c = c.push(self.server_list());
-        // Each server's row has its own 중지 (or, another build's server, 서버 재시작) button.
-        c = c.push(text(tr::server_note()).size(12).color(style::DIM).boxed());
-        c.boxed()
-    }
-
-    /// Settings page: what closing the window does.
-    fn on_close_section(&self) -> El<'_> {
-        let on_close = [
-            (CloseAction::Ask, tr::on_close_ask()),
-            (CloseAction::Keep, tr::on_close_keep()),
-            (CloseAction::Stop, tr::on_close_stop()),
-        ]
-        .into_iter()
-        .fold(row![].spacing(6), |r, (a, name)| {
-            r.push(
-                button(text(name).size(13))
-                    .padding([5, 12])
-                    .style(style::choice(self.ui.on_close == a))
-                    .on_press(Message::SetOnClose(a))
-                    .boxed(),
-            )
-        });
-        column![label(tr::on_close_label()), on_close]
-            .spacing(10)
-            .boxed()
-    }
-
     /// Repos page (Hermes Desk's `RepoList` + `ReposPage`): like the profiles page, the
     /// repository list sits beside the rail (the page's rail button shows / hides it) and the
     /// page shows the picked repository.
-    fn repos_page(&self) -> El<'_> {
-        let page = self.repo_view();
-        if !self.ui.sessions_open {
+    fn repos_page<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+        let page = self.repo_view(pc);
+        if !pc.prefs.sessions_open {
             return page;
         }
-        row![self.repo_list(), self.list_handle(), page]
+        row![self.repo_list(pc), self.list_handle(pc), page]
             .height(Fill)
             .boxed()
     }
 
     /// Desk's `RepoList`: title and hide button, "레포 추가" (folder picker), a path input,
     /// one row per repository.
-    fn repo_list(&self) -> El<'_> {
+    fn repo_list<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let f = &self.settings;
         let online = self.connected();
         let head = row![
@@ -2418,7 +2098,7 @@ impl App {
                 .spacing(10)
                 .padding(10),
         )
-        .width(self.list_w())
+        .width(self.list_w(pc))
         .height(Fill)
         .style(style::bg(style::SIDEBAR))
         .boxed()
@@ -2426,7 +2106,7 @@ impl App {
 
     /// The picked repository: name, path and "unregister (files kept)" with a confirm step in
     /// the title row, then the base branch and the sessions using it, one card each.
-    fn repo_view(&self) -> El<'_> {
+    fn repo_view<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let f = &self.settings;
         let online = self.connected();
         let selected = f
@@ -2535,7 +2215,7 @@ impl App {
                 ));
             }
         }
-        let avail = self.window_size.width - self.left_w();
+        let avail = pc.win.size.width - self.left_w(pc);
         let width = (avail - 64.0).clamp(320.0, 896.0);
         container(scrollable(
             container(c.width(width)).center_x(Fill).padding([32, 0]),
@@ -2935,88 +2615,7 @@ impl App {
                 );
                 c.width(480).boxed()
             }
-            Modal::StopServer(f) => {
-                let mut c = column![
-                    text(tr::stop_server_title(&f.name)).size(18).font(style::bold()),
-                    text(tr::stop_server_body()).size(13).color(style::DIM),
-                ]
-                .spacing(10);
-                if let Some(e) = &f.error {
-                    c = c.push(error_box(e));
-                }
-                c = c.push(
-                    row![
-                        space().width(Fill),
-                        button(text(tr::cancel()).size(13))
-                            .padding([6, 14])
-                            .style(style::secondary)
-                            .on_press_maybe((!f.busy).then_some(Message::CloseModal)),
-                        button(
-                            text(if f.busy {
-                                tr::stopping()
-                            } else {
-                                tr::stop_server_confirm()
-                            })
-                            .size(13)
-                        )
-                        .padding([6, 14])
-                        .style(style::danger)
-                        .on_press_maybe(
-                            (!f.busy).then_some(Message::StopServerConfirm)
-                        ),
-                    ]
-                    .spacing(8)
-                    .boxed(),
-                );
-                c.width(460).boxed()
-            }
-            Modal::Close(f) => {
-                let running = self.sessions.iter().filter(|l| l.state.is_alive()).count();
-                let mut c = column![
-                    text(tr::close_title()).size(18).font(style::bold()),
-                    text(tr::close_body(i18n::count(running)))
-                        .size(13)
-                        .color(style::DIM),
-                    checkbox(f.remember)
-                        .label(tr::close_remember())
-                        .on_toggle_maybe((!f.busy).then_some(Message::CloseRemember))
-                        .size(16)
-                        .text_size(13),
-                ]
-                .spacing(10);
-                if let Some(e) = &f.error {
-                    c = c.push(error_box(e));
-                }
-                c = c.push(
-                    row![
-                        button(text(tr::cancel()).size(13))
-                            .padding([6, 14])
-                            .style(style::secondary)
-                            .on_press_maybe((!f.busy).then_some(Message::CloseModal)),
-                        space().width(Fill),
-                        button(
-                            text(if f.busy {
-                                tr::stopping()
-                            } else {
-                                tr::close_stop()
-                            })
-                            .size(13)
-                        )
-                        .padding([6, 14])
-                        .style(style::danger)
-                        .on_press_maybe((!f.busy).then_some(Message::CloseStop)),
-                        button(text(tr::close_keep()).size(13))
-                            .padding([6, 14])
-                            .style(style::primary)
-                            .on_press_maybe((!f.busy).then_some(Message::CloseKeep)),
-                    ]
-                    .spacing(8)
-                    .boxed(),
-                );
-                c.width(560).boxed()
-            }
             Modal::QuickOpen(f) => self.quick_open_card(f),
-            Modal::Server(f) => self.server_dialog(f),
             Modal::Changes(f) => self.changes_modal_card(f),
             Modal::Footer(f) => self.footer_modal_card(f),
             Modal::SkillEdit(f) => self.skill_modal_card(f),
@@ -3026,7 +2625,6 @@ impl App {
             Modal::Handoff(f) => self.handoff_card(f),
             Modal::BulkDelete(f) => self.bulk_delete_card(f),
             Modal::ListDelete(f) => self.list_delete_card(f),
-            Modal::SelfUpdate => self.update_card(),
             Modal::RestartOldServer(f) => self.old_server_card(f),
             Modal::WidgetRegister(f) => self.widget_register_card(f),
             Modal::Approval(f) => self.approval_card(f),
@@ -3224,6 +2822,141 @@ impl App {
         };
         opaque(backdrop).into()
     }
+}
+
+
+/// The navigation rail: the app's (its page and the notification bell), whichever server is shown.
+impl Pc {
+    // ------------------------------------------------------------------ rail
+
+    /// Icon and tooltip of a rail page button. On its own page the work button toggles the
+    /// session list: hovered it shows the collapse / expand icon, and its tooltip says so.
+    pub fn rail_entry(&self, page: Page) -> (Icon, String) {
+        let (icon, label) = match page {
+            Page::Work => (Icon::Messages, tr::nav_work()),
+            Page::Agents => (Icon::Robot, tr::nav_agents()),
+            Page::Configurations => (Icon::Stack2, tr::nav_configurations()),
+            Page::Repos => (Icon::GitBranch, tr::nav_repos()),
+            Page::Widgets => (Icon::Puzzle, tr::nav_widgets()),
+            Page::Settings => (Icon::Settings, tr::settings()),
+        };
+        // On its own page the work / agents / profiles / repos / widgets button shows or hides the
+        // list beside the rail.
+        if page != self.prefs.page
+            || !matches!(page, Page::Work | Page::Agents | Page::Configurations | Page::Repos | Page::Widgets)
+        {
+            return (icon, label);
+        }
+        let open = self.prefs.sessions_open;
+        let icon = match (self.rail_hover == Some(page), open) {
+            (false, _) => icon,
+            (true, true) => Icon::SidebarCollapse,
+            (true, false) => Icon::SidebarExpand,
+        };
+        let label = match (page, open) {
+            (Page::Work, true) => tr::sessions_hide(),
+            (Page::Work, false) => tr::sessions_show(),
+            (Page::Repos, true) => tr::repos_hide(),
+            (Page::Repos, false) => tr::repos_show(),
+            (Page::Widgets, true) => tr::widgets_hide(),
+            (Page::Widgets, false) => tr::widgets_show(),
+            (Page::Agents, true) => tr::agents_hide(),
+            (Page::Agents, false) => tr::agents_show(),
+            (_, true) => tr::profiles_hide(),
+            (_, false) => tr::profiles_show(),
+        };
+        (icon, label)
+    }
+
+    /// Navigation rail (Hermes Desk's `NavRail`): 64 px, 44 px buttons 6 px apart (the server
+    /// indicator is in the app footer).
+    pub(crate) fn rail(&self) -> El<'_> {
+        let link = |icon: Icon, active: bool, msg: Message| {
+            let color = if active {
+                style::RAIL_ACTIVE_ICON
+            } else {
+                style::RAIL_ICON
+            };
+            button(container(icons::icon(icon, 22.0, color)).center(44))
+                .width(44)
+                .height(44)
+                .padding(0)
+                .style(style::rail_link(active))
+                .on_press(msg)
+        };
+        let tip = |content: El<'static>, label: String| -> El<'static> {
+            tooltip(
+                content,
+                container(text(label).size(14))
+                    .padding([5, 10])
+                    .style(style::rail_tip),
+            )
+            .position(tooltip::Position::Right)
+            .gap(8)
+            .boxed()
+        };
+        let mut top: Column<El<'_>> = Column::new().spacing(6).align_x(Alignment::Center);
+        for page in [
+            Page::Work,
+            Page::Configurations,
+            Page::Repos,
+            Page::Widgets,
+            Page::Agents,
+            Page::Settings,
+        ] {
+            let (icon, label) = self.rail_entry(page);
+            let mut b: El<'static> = link(icon, self.prefs.page == page, Message::Page(page)).boxed();
+            if matches!(page, Page::Work | Page::Agents | Page::Configurations | Page::Repos | Page::Widgets) {
+                b = mouse_area(b)
+                    .on_enter(Message::RailHover(page, true))
+                    .on_exit(Message::RailHover(page, false))
+                    .boxed();
+            }
+            // The active page also gets an accent bar on the rail's left edge, 11 px in from the
+            // button's top and bottom.
+            let bar: El<'_> = if self.prefs.page == page {
+                container(
+                    container(space())
+                        .width(3)
+                        .height(22)
+                        .style(style::rail_accent),
+                )
+                .padding(iced::Padding {
+                    top: 11.0,
+                    ..iced::Padding::ZERO
+                })
+                .boxed()
+            } else {
+                space().boxed()
+            };
+            top = top.push(
+                stack![container(tip(b, label)).center_x(Fill), bar]
+                    .width(Fill)
+                    .boxed(),
+            );
+        }
+        let col = column![top.height(Fill), self.notice_bell()]
+        .spacing(6)
+        .width(Fill)
+        .align_x(Alignment::Center)
+        .padding(iced::Padding {
+            top: 12.0,
+            bottom: 12.0,
+            ..iced::Padding::ZERO
+        });
+        row![
+            container(col)
+                .width(RAIL_W - 1.0)
+                .height(Fill)
+                .style(style::bg(style::RAIL)),
+            container(space())
+                .width(1)
+                .height(Fill)
+                .style(style::bg(style::RAIL_BORDER)),
+        ]
+        .boxed()
+    }
+
 }
 
 #[cfg(test)]

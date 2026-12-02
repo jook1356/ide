@@ -5,13 +5,14 @@
 //! pages they get no Meninx API. URL previews are ordinary web pages in such a tab (same id =
 //! the same tab). No approval: a preview only shows something in the user's own window.
 
+use crate::pc::Pc;
 use std::sync::{Arc, Mutex};
 
 use iced::widget::{row, text};
 use iced::{Alignment, Element, Fill, Subscription, Task, Widget as _};
 use meninx_web::{Responder, SchemeRequest, SchemeResponse};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::browser::Browser;
 use crate::detail::ItemKey;
 use crate::i18n::tr;
@@ -140,7 +141,7 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-impl App {
+impl ServerApp {
     /// The tab showing a session's preview.
     pub(crate) fn preview_tab_id(&self, session: &str, id: &str) -> Option<u32> {
         self.sessions
@@ -175,7 +176,7 @@ impl App {
     }
 
     /// The agent's `meninx_preview` `show` / `close` (the server checked and stored it).
-    pub(crate) fn agent_preview(&mut self, request: u64, session: String, args: &serde_json::Value) -> Task<Message> {
+    pub(crate) fn agent_preview(&mut self, pc: &mut Pc, request: u64, session: String, args: &serde_json::Value) -> Task<Message> {
         let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
         crate::script::log(&format!("agent {session}: preview {args}"));
         if self.live(&session).is_none() {
@@ -190,25 +191,25 @@ impl App {
                     title: s("title"),
                     kind: s("kind"),
                 };
-                let (show, how) = self.show_preview(tab, s("url"));
+                let (show, how) = self.show_preview(pc, tab, s("url"));
                 Task::batch([show, self.reply_preview(request, Ok(how.to_owned()))])
             }
             "close" => {
                 let r = match self.preview_tab_id(&session, &id) {
                     Some(tab) => {
-                        self.close_browser(tab);
+                        self.close_browser(pc, tab);
                         "closed"
                     }
                     None => "it was not open",
                 };
-                Task::batch([self.sync_detail(), self.reply_preview(request, Ok(r.to_owned()))])
+                Task::batch([self.sync_detail(pc), self.reply_preview(request, Ok(r.to_owned()))])
             }
             _ => self.reply_preview(request, Err(format!("{}: unknown action", meninx_client::AGENT_TOOL_PREVIEW))),
         }
     }
 
     /// Open a preview's tab, or reload it when open; shows it in the session's pane.
-    fn show_preview(&mut self, tab: PreviewTab, url: String) -> (Task<Message>, &'static str) {
+    fn show_preview(&mut self, pc: &mut Pc, tab: PreviewTab, url: String) -> (Task<Message>, &'static str) {
         let owner = self.workspace_owner(&tab.session);
         let how = if let Some(id) = self.preview_tab_id(&tab.session, &tab.id) {
             if let Some(b) = self.browser_mut(id) {
@@ -220,12 +221,12 @@ impl App {
                 }
             }
             self.new_menu = false;
-            self.ui.detail_collapsed = false;
-            if self.ui.page != crate::ui_state::Page::Work {
-                self.ui.page = crate::ui_state::Page::Work;
+            pc.prefs.detail_collapsed = false;
+            if pc.prefs.page != crate::ui_state::Page::Work {
+                pc.prefs.page = crate::ui_state::Page::Work;
             }
-            let show = self.activate(&owner, ItemKey::Browser(id));
-            return (Task::batch([show, self.sync_detail()]), "reloaded");
+            let show = self.activate(pc, &owner, ItemKey::Browser(id));
+            return (Task::batch([show, self.sync_detail(pc)]), "reloaded");
         } else {
             "opened"
         };
@@ -237,12 +238,12 @@ impl App {
             return (Task::none(), "this session is not open in the Meninx window");
         };
         l.browsers.push(b);
-        self.ui.page = crate::ui_state::Page::Work;
+        pc.prefs.page = crate::ui_state::Page::Work;
         self.new_menu = false;
         self.rail_open = false;
-        self.ui.detail_collapsed = false;
-        let show = self.activate(&owner, ItemKey::Browser(id));
-        (Task::batch([show, self.sync_detail()]), how)
+        pc.prefs.detail_collapsed = false;
+        let show = self.activate(pc, &owner, ItemKey::Browser(id));
+        (Task::batch([show, self.sync_detail(pc)]), how)
     }
 
     pub(crate) fn on_preview(&mut self, m: PreviewMsg) -> Task<Message> {

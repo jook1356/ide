@@ -2,6 +2,7 @@
 //! bar (drag, double-click to maximise, Windows 11-style caption buttons) and thin resize grips
 //! along its edges. Used by the app window and the detail window.
 
+use crate::pc::Pc;
 use std::sync::LazyLock;
 
 use iced::widget::{button, column, container, image, mouse_area, row, space, stack, svg, text};
@@ -10,7 +11,7 @@ use iced::{
     window,
 };
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::i18n::tr;
 use crate::style;
 use crate::view::tip;
@@ -142,33 +143,33 @@ pub fn with_icon(settings: window::Settings) -> window::Settings {
     window::Settings { icon, ..settings }
 }
 
-impl App {
-    pub(crate) fn on_frame(&mut self, id: window::Id, m: FrameMsg) -> Task<Message> {
+impl ServerApp {
+    pub(crate) fn on_frame(&mut self, pc: &mut Pc, id: window::Id, m: FrameMsg) -> Task<Message> {
         match m {
             FrameMsg::Drag => window::drag(id),
             FrameMsg::Resize(d) => window::drag_resize(id, d),
             FrameMsg::Minimize => window::minimize(id, true),
             FrameMsg::ToggleMaximize => window::toggle_maximize(id),
             FrameMsg::Maximized(m) => {
-                if Some(id) == self.detail_window {
-                    self.detail_window_maximized = m;
-                } else if Some(id) == self.window {
-                    self.window_maximized = m;
+                if Some(id) == pc.detail_win.id {
+                    pc.detail_win.maximized = m;
+                } else if Some(id) == pc.win.id {
+                    pc.win.maximized = m;
                 }
                 Task::none()
             }
             FrameMsg::Minimized(m) => {
                 let now = m.unwrap_or(false);
-                if Some(id) != self.window || now == self.window_minimized {
+                if Some(id) != pc.win.id || now == pc.win.minimized {
                     return Task::none();
                 }
-                self.window_minimized = now;
+                pc.win.minimized = now;
                 if now {
                     // Remembered as the app goes away (the owned window's own state changes next).
-                    self.remaximize_detail = self.ui.detail_pinned && self.detail_window_maximized;
+                    pc.detail_win.remaximize = pc.prefs.detail_pinned && pc.detail_win.maximized;
                     return Task::none();
                 }
-                match (std::mem::take(&mut self.remaximize_detail), self.detail_window) {
+                match (std::mem::take(&mut pc.detail_win.remaximize), pc.detail_win.id) {
                     (true, Some(detail)) => {
                         Task::perform(tokio::time::sleep(REMAXIMIZE_AFTER), |()| ())
                             .then(move |()| window::maximize(detail, true))

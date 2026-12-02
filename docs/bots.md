@@ -94,8 +94,9 @@ From a worker, `meninx_list_related_sessions` shows its bot with `relation` = `b
   자동화 (a later step), then the ordinary 지침 / 스킬 / MCP / 비밀값 / 변경 이력 (no 기본 / 기본 레포).
   Edits wait for 저장 like the rest of the profile.
 - The profile list shows ordinary profiles, then the bot profiles under 봇, with their faces.
-- Sidebar: a foldable 봇 / Bots block above the session groups (fold key `:bots` in
-  `ui.json`'s `folded_groups`) listing the started bots (face, row, ⚙ for the profile) with a
+- Sidebar: a foldable 봇 / Bots block above the session groups (fold key `:bots` in the
+  server's `servers/<id>/ui.json` `folded_groups`, `docs/multi-server.md`; sorted by the app's
+  `session_sort`) listing the started bots (face, row, ⚙ for the profile) with a
   ＋ that opens 프로필 추가 with 봇 picked. Each bot is followed by its workers and their children,
   indented. Bots and their workers are left out of the configuration groups and are shown
   whatever the configuration filter is.

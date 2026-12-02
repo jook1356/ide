@@ -9,6 +9,7 @@
 //! remembered by the server (`widget.set_open`) and restored at start. The 위젯 page is in
 //! `widgets_page.rs`.
 
+use crate::pc::Pc;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
@@ -17,7 +18,7 @@ use iced::{Alignment, Element, Fill, Subscription, Task, Widget as _};
 use meninx_client::{AGENT_TOOL_WIDGET, ProtoError, WidgetDataOp, WidgetInfo};
 use meninx_web::{Responder, SchemeRequest, SchemeResponse};
 
-use crate::app::{App, Message, Modal};
+use crate::app::{ServerApp, Message, Modal};
 use crate::browser::Browser;
 use crate::detail::ItemKey;
 use crate::i18n::tr;
@@ -307,7 +308,7 @@ fn api_error(e: impl Into<String>) -> SchemeResponse {
     json(serde_json::json!({ "ok": false, "error": e.into() }))
 }
 
-impl App {
+impl ServerApp {
     /// Every browser tab (sessions' and 공용).
     fn all_browsers(&self) -> impl Iterator<Item = &Browser> {
         self.sessions
@@ -397,7 +398,7 @@ impl App {
 
     /// Show a widget in a session: reload its tab when open, else open a new one (a global
     /// widget's is 공용).
-    fn show_widget(&mut self, session: &str, w: &WidgetInfo) -> Task<Message> {
+    fn show_widget(&mut self, pc: &mut Pc, session: &str, w: &WidgetInfo) -> Task<Message> {
         self.widgets.seen.insert((w.id.clone(), session.to_owned()));
         let persist = self.persist_open(session, &w.id, true);
         if let Some(id) = self.widget_tab_id(session, &w.id) {
@@ -419,20 +420,20 @@ impl App {
             }
             let owner = self.workspace_owner(session);
             self.new_menu = false;
-            self.ui.detail_collapsed = false;
-            if self.ui.page != crate::ui_state::Page::Work {
-                self.ui.page = crate::ui_state::Page::Work;
+            pc.prefs.detail_collapsed = false;
+            if pc.prefs.page != crate::ui_state::Page::Work {
+                pc.prefs.page = crate::ui_state::Page::Work;
             }
-            let show = self.activate(&owner, ItemKey::Browser(id));
-            return Task::batch([show, self.sync_detail(), persist]);
+            let show = self.activate(pc, &owner, ItemKey::Browser(id));
+            return Task::batch([show, self.sync_detail(pc), persist]);
         }
         let tab = WidgetTab {
             session: session.to_owned(),
             id: w.id.clone(),
             name: w.name.clone(),
         };
-        self.ui.page = crate::ui_state::Page::Work;
-        let open = self.open_browser_tab(
+        pc.prefs.page = crate::ui_state::Page::Work;
+        let open = self.open_browser_tab(pc, 
             Some(session.to_owned()),
             is_global(w),
             widget_url(session, &w.id),
@@ -442,9 +443,9 @@ impl App {
     }
 
     /// Close a widget's tab in a session (its 공용 tab for a global widget).
-    fn close_widget(&mut self, session: &str, widget: &str) -> Option<Task<Message>> {
+    fn close_widget(&mut self, pc: &mut Pc, session: &str, widget: &str) -> Option<Task<Message>> {
         let id = self.widget_tab_id(session, widget)?;
-        let w = self.close_browser(id)?;
+        let w = self.close_browser(pc, id)?;
         Some(self.widget_closed(&w))
     }
 
@@ -522,7 +523,7 @@ impl App {
     }
 
     /// Tabs of widgets that are no longer registered close.
-    fn drop_unregistered_tabs(&mut self) {
+    fn drop_unregistered_tabs(&mut self, pc: &mut Pc) {
         let gone: Vec<u32> = self
             .all_browsers()
             .filter(|b| {
@@ -533,12 +534,12 @@ impl App {
             .map(|b| b.id)
             .collect();
         for id in gone {
-            self.close_browser(id);
+            self.close_browser(pc, id);
         }
     }
 
     /// The agent's `meninx_widget` `register` / `open` / `close` (the server checked the widget).
-    pub(crate) fn agent_widget(&mut self, request: u64, session: String, args: &serde_json::Value) -> Task<Message> {
+    pub(crate) fn agent_widget(&mut self, pc: &mut Pc, request: u64, session: String, args: &serde_json::Value) -> Task<Message> {
         let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
         let widget = s("widget");
         crate::script::log(&format!("agent {session}: widget {args}"));
@@ -575,7 +576,7 @@ impl App {
             }
             "open" => self.fetch_and_open(session, widget, Some(request)),
             "close" => {
-                let r = match self.close_widget(&session, &widget) {
+                let r = match self.close_widget(pc, &session, &widget) {
                     Some(t) => (Ok("closed".to_owned()), t),
                     None => (Ok("it was not open".to_owned()), Task::none()),
                 };
@@ -596,7 +597,7 @@ impl App {
         }
     }
 
-    pub(crate) fn on_widget(&mut self, m: WidgetMsg) -> Task<Message> {
+    pub(crate) fn on_widget(&mut self, pc: &mut Pc, m: WidgetMsg) -> Task<Message> {
         match m {
             WidgetMsg::Listed(r) => {
                 if let Ok(list) = r {
@@ -610,21 +611,21 @@ impl App {
                         self.widgets.selected = None;
                         self.widgets.delete_armed = false;
                     }
-                    self.drop_unregistered_tabs();
+                    self.drop_unregistered_tabs(pc);
                     self.restore_widget_tabs();
-                    return self.sync_detail();
+                    return self.sync_detail(pc);
                 }
                 Task::none()
             }
             WidgetMsg::Open { session, widget } => {
                 self.new_menu = false;
                 match self.widgets.get(&widget).cloned() {
-                    Some(w) => self.show_widget(&session, &w),
+                    Some(w) => self.show_widget(pc, &session, &w),
                     None => self.fetch_and_open(session, widget, None),
                 }
             }
             WidgetMsg::Close { session, widget } => {
-                        self.close_widget(&session, &widget).unwrap_or_else(Task::none)
+                        self.close_widget(pc, &session, &widget).unwrap_or_else(Task::none)
             }
             WidgetMsg::Fetched {
                 session,
@@ -646,7 +647,7 @@ impl App {
                     return self.reply_agent(request, Err(format!("no registered widget `{widget}`")));
                 };
                 let reloaded = self.widget_tab_id(&session, &w.id).is_some();
-                let show = self.show_widget(&session, &w);
+                let show = self.show_widget(pc, &session, &w);
                 let answer = self.reply_agent(
                     request,
                     Ok(if reloaded { "reloaded" } else { "opened" }.to_owned()),
@@ -687,7 +688,7 @@ impl App {
                     }
                 }
             }
-            WidgetMsg::Request(req, resp) => self.serve_widget(req, resp),
+            WidgetMsg::Request(req, resp) => self.serve_widget(pc, req, resp),
             WidgetMsg::Reload(id) => {
                 if let Some(b) = self.browser_mut(id)
                     && let (Some(v), Some(w)) = (&b.view, &b.widget)
@@ -733,7 +734,7 @@ impl App {
     }
 
     /// Answer a widget page's request: only for the tab the app opened for that widget.
-    fn serve_widget(&mut self, req: SchemeRequest, resp: Responder) -> Task<Message> {
+    fn serve_widget(&mut self, pc: &mut Pc, req: SchemeRequest, resp: Responder) -> Task<Message> {
         let Some((widget, session, path)) = parse_url(&req.url) else {
             resp.respond(SchemeResponse::text(400, "bad widget URL"));
             return Task::none();
@@ -772,7 +773,7 @@ impl App {
                 // Open a web page in Meninx's browser, in a session (default: the selected one).
                 "browser" => {
                     let url = text("url");
-                    let r = self.widget_open_browser(&widget, &url, &text("session"));
+                    let r = self.widget_open_browser(pc, &widget, &url, &text("session"));
                     let (r, task) = match r {
                         Ok(t) => (json(serde_json::json!({ "ok": true })), t),
                         Err(e) => (api_error(e), Task::none()),
@@ -860,7 +861,7 @@ impl App {
     /// A widget page opens `url` in a browser tab of `session` (empty: the selected session).
     /// Allowed like the agent tool `meninx_browser_open` (declared, not blocked); no site approval:
     /// the widget is the user's own.
-    fn widget_open_browser(&mut self, widget: &str, url: &str, session: &str) -> Result<Task<Message>, String> {
+    fn widget_open_browser(&mut self, pc: &mut Pc, widget: &str, url: &str, session: &str) -> Result<Task<Message>, String> {
         let w = self.widgets.get(widget).ok_or("the widget is not registered")?;
         let name = meninx_proto::browser::TOOL_OPEN;
         let has = |l: &[String]| l.iter().any(|t| t == name || t == "*");
@@ -877,8 +878,8 @@ impl App {
         let sid = if session.is_empty() { self.selected.clone() } else { Some(session.to_owned()) };
         let sid = sid.filter(|s| self.live(s).is_some()).ok_or("no such open session")?;
         crate::script::log(&format!("widget {widget}: browser {url} in {sid}"));
-        self.ui.page = crate::ui_state::Page::Work;
-        Ok(self.open_browser_tab(Some(sid), false, url.to_owned(), None))
+        pc.prefs.page = crate::ui_state::Page::Work;
+        Ok(self.open_browser_tab(pc, Some(sid), false, url.to_owned(), None))
     }
 
     /// The pane's header for a widget tab: its name, reload, developer tools.

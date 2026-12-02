@@ -8,6 +8,7 @@
 //! (`fs.*`, `git.*`, `search.*`, `def.lookup`); the visible session is watched (`fs.watch`) and
 //! refreshed from `FsChanged` / `GitChanged`.
 
+use crate::pc::Pc;
 use crate::notices::Tone;
 use std::collections::{BTreeSet, HashSet};
 
@@ -26,7 +27,7 @@ use meninx_views::{
     TreeMessage,
 };
 
-use crate::app::{App, Message, Modal};
+use crate::app::{ServerApp, Message, Modal};
 use crate::i18n::{self, tr};
 use crate::ui_state::DetailUi;
 
@@ -374,7 +375,7 @@ pub struct Detail {
     pub toasts: Vec<(crate::notices::Tone, crate::notices::Text)>,
     /// Views of the repos picked before (`repo_cache.rs`).
     pub cache: RepoCache<RepoView>,
-    /// What the restored repo view needs loaded again (taken by `App::sync_detail`).
+    /// What the restored repo view needs loaded again (taken by `ServerApp::sync_detail`).
     pub refresh: Refresh,
     /// Commit / sync / PR footer under Changes and History (`footer.rs`).
     pub footer: crate::footer::Footer,
@@ -491,7 +492,7 @@ impl Detail {
 
     /// Show another repo in Changes / History / Explore. The old repo's view is kept
     /// (`repo_cache.rs`); a kept view of the new one is shown at once and `refresh` says what
-    /// `App::sync_detail` loads again, otherwise everything is loaded afresh.
+    /// `ServerApp::sync_detail` loads again, otherwise everything is loaded afresh.
     pub fn set_repo(&mut self, repo: String) {
         if self.repo == repo {
             return;
@@ -881,7 +882,7 @@ pub(crate) fn msg(sid: &str, m: DetailMsg) -> Message {
 
 // ---------------------------------------------------------------------------------- logic
 
-impl App {
+impl ServerApp {
     /// The detail area of `sid`'s folder (shared by the sessions of one folder).
     pub fn detail(&self, sid: &str) -> Option<&Detail> {
         let owner = self.workspace_owner(sid);
@@ -897,8 +898,8 @@ impl App {
     }
 
     /// The session whose detail area is on screen.
-    pub fn shown_detail(&self) -> Option<String> {
-        (!self.ui.detail_collapsed)
+    pub fn shown_detail(&self, pc: &Pc) -> Option<String> {
+        (!pc.prefs.detail_collapsed)
             .then(|| self.selected.clone())
             .flatten()
             .map(|id| self.workspace_owner(&id))
@@ -919,11 +920,11 @@ impl App {
 
     /// Watch every repo of the shown session (and only it), load what it shows and refresh it
     /// when stale.
-    pub fn sync_detail(&mut self) -> Task<Message> {
+    pub fn sync_detail(&mut self, pc: &mut Pc) -> Task<Message> {
         let Some(c) = self.online() else {
             return Task::none();
         };
-        let shown = self.shown_detail();
+        let shown = self.shown_detail(pc);
         let mut tasks = Vec::new();
         // Unwatch other sessions and repos no longer attached.
         let mut unwatch: Vec<(String, String)> = Vec::new();
@@ -1252,7 +1253,7 @@ impl App {
     }
 
     /// Show `key` (opening it if needed) and give it focus.
-    pub fn activate(&mut self, sid: &str, key: ItemKey) -> Task<Message> {
+    pub fn activate(&mut self, pc: &mut Pc, sid: &str, key: ItemKey) -> Task<Message> {
         let Some(d) = self.detail_mut(sid) else {
             return Task::none();
         };
@@ -1260,7 +1261,7 @@ impl App {
         // the empty pane.
         if let ItemKey::Nothing | ItemKey::Terminal(_) | ItemKey::Browser(_) = &key {
             d.active = key;
-            self.sync_web();
+            self.sync_web(pc);
             return Task::none();
         }
         if d.item(&key).is_none() {
@@ -1300,7 +1301,7 @@ impl App {
             _ => None,
         };
         self.persist_detail(sid);
-        self.sync_web();
+        self.sync_web(pc);
         Task::batch([
             self.ensure_active_loaded(sid),
             focus.unwrap_or_else(Task::none),
@@ -1308,9 +1309,9 @@ impl App {
     }
 
     /// Open `path` (1-based line/column; 0 = keep) in the editor.
-    pub fn open_file_at(&mut self, sid: &str, path: &str, line: u32, col: u32) -> Task<Message> {
+    pub fn open_file_at(&mut self, pc: &mut Pc, sid: &str, path: &str, line: u32, col: u32) -> Task<Message> {
         let key = ItemKey::File(path.to_owned());
-        let act = self.activate(sid, key);
+        let act = self.activate(pc, sid, key);
         let goto = (line > 0).then_some((line as usize, col.max(1) as usize));
         let Some(f) = self.detail_mut(sid).and_then(|d| d.file_mut(path)) else {
             return act;
@@ -1328,7 +1329,7 @@ impl App {
 
     /// Close `keys`: asks once first when some are files with unsaved edits (Desk's
     /// `closeMany` / `confirmDiscard`).
-    fn close_keys(&mut self, sid: &str, keys: Vec<ItemKey>) -> Task<Message> {
+    fn close_keys(&mut self, pc: &mut Pc, sid: &str, keys: Vec<ItemKey>) -> Task<Message> {
         // Browser tabs close here; terminals are stopped and removed by the server.
         let (tabs, keys): (Vec<ItemKey>, Vec<ItemKey>) = keys
             .into_iter()
@@ -1336,7 +1337,7 @@ impl App {
         let mut closed = Vec::new();
         for k in tabs {
             if let ItemKey::Browser(id) = k
-                && let Some(w) = self.close_browser(id)
+                && let Some(w) = self.close_browser(pc, id)
             {
                 closed.push(self.widget_closed(&w));
             }
@@ -1354,11 +1355,11 @@ impl App {
         if keys.is_empty() {
             return Task::batch([closed, removed]);
         }
-        Task::batch([closed, removed, self.close_files(sid, keys)])
+        Task::batch([closed, removed, self.close_files(pc, sid, keys)])
     }
 
     /// [`Self::close_keys`] for the items (files, diffs, commits).
-    fn close_files(&mut self, sid: &str, keys: Vec<ItemKey>) -> Task<Message> {
+    fn close_files(&mut self, pc: &mut Pc, sid: &str, keys: Vec<ItemKey>) -> Task<Message> {
         let dirty: Vec<String> = match self.detail(sid) {
             Some(d) => keys
                 .iter()
@@ -1379,13 +1380,13 @@ impl App {
             }));
             return Task::none();
         }
-        let t = self.close_items(sid, &keys);
+        let t = self.close_items(pc, sid, &keys);
         self.persist_detail(sid);
         t
     }
 
     /// Remove `keys` and show the item that took the shown one's place.
-    pub(crate) fn close_items(&mut self, sid: &str, keys: &[ItemKey]) -> Task<Message> {
+    pub(crate) fn close_items(&mut self, pc: &mut Pc, sid: &str, keys: &[ItemKey]) -> Task<Message> {
         let Some(d) = self.detail_mut(sid) else {
             return Task::none();
         };
@@ -1399,10 +1400,10 @@ impl App {
                 .unwrap_or(ItemKey::Nothing);
         }
         let next = d.active.clone();
-        self.activate(sid, next)
+        self.activate(pc, sid, next)
     }
 
-    fn close_item(&mut self, sid: &str, key: &ItemKey) -> Task<Message> {
+    fn close_item(&mut self, pc: &mut Pc, sid: &str, key: &ItemKey) -> Task<Message> {
         if self.detail(sid).is_none_or(|d| d.item(key).is_none()) {
             return Task::none();
         }
@@ -1421,7 +1422,7 @@ impl App {
                 .unwrap_or(ItemKey::Nothing);
         }
         let next = d.active.clone();
-        self.activate(sid, next)
+        self.activate(pc, sid, next)
     }
 
     /// Files changed in `repo`: refresh the tree / Changes when it is the picked repo, and
@@ -1548,7 +1549,7 @@ impl App {
         }
     }
 
-    pub fn on_detail(&mut self, sid: String, m: DetailMsg) -> Task<Message> {
+    pub fn on_detail(&mut self, pc: &mut Pc, sid: String, m: DetailMsg) -> Task<Message> {
         let sid = sid.as_str();
         if self.live(sid).is_none() {
             return Task::none();
@@ -1564,12 +1565,12 @@ impl App {
                 {
                     self.selected = Some(sid.to_owned());
                     self.save_ui();
-                    let shown = self.activate(sid, k);
-                    return Task::batch([shown, self.select_shown()]);
+                    let shown = self.activate(pc, sid, k);
+                    return Task::batch([shown, self.select_shown(pc)]);
                 }
-                self.activate(sid, k)
+                self.activate(pc, sid, k)
             }
-            DetailMsg::Close(k) => self.close_keys(sid, vec![k]),
+            DetailMsg::Close(k) => self.close_keys(pc, sid, vec![k]),
             DetailMsg::CloseSome(set) => {
                 let mut keys = self
                     .detail(sid)
@@ -1600,7 +1601,7 @@ impl App {
                         );
                     }
                 }
-                self.close_keys(sid, keys)
+                self.close_keys(pc, sid, keys)
             }
             DetailMsg::Side(tab) => {
                 let d = self.detail_mut(sid).expect("session");
@@ -1615,7 +1616,7 @@ impl App {
                 }
             }
             DetailMsg::Tree(tm) => {
-                let mods = self.modifiers;
+                let mods = pc.win.modifiers;
                 let d = self.detail_mut(sid).expect("session");
                 // Ctrl / Shift+click select several (the tree sees only key presses).
                 d.tree.set_modifiers(mods);
@@ -1623,7 +1624,7 @@ impl App {
                 let sid2 = sid.to_owned();
                 let task = task.map(move |m| msg(&sid2, DetailMsg::Tree(m)));
                 match ev {
-                    Some(ev) => Task::batch([task, self.on_tree_event(sid, ev)]),
+                    Some(ev) => Task::batch([task, self.on_tree_event(pc, sid, ev)]),
                     None => task,
                 }
             }
@@ -1632,7 +1633,7 @@ impl App {
                 d.set_repo(repo.clone());
                 crate::script::log(&format!("detail {sid}: repo {repo}"));
                 // File names are matched in the shown repo.
-                Task::batch([self.sync_detail(), self.find_files(sid), self.scripts_follow_repo(sid)])
+                Task::batch([self.sync_detail(pc), self.find_files(pc, sid), self.scripts_follow_repo(sid)])
             }
             DetailMsg::Listed(repo, dir, r) => {
                 let d = self.detail_mut(sid).expect("session");
@@ -1680,7 +1681,7 @@ impl App {
                             self.detail(sid).and_then(|d| d.item(&key)),
                             Some(Item::Diff(x)) if x.view.is_some()
                         );
-                        let act = self.activate(sid, key.clone());
+                        let act = self.activate(pc, sid, key.clone());
                         let r = if reload {
                             self.load_diff(sid, key)
                         } else {
@@ -1691,8 +1692,8 @@ impl App {
                     None => task,
                 }
             }
-            DetailMsg::Acts(m) => self.on_changes_act(sid, m),
-            DetailMsg::Scripts(m) => self.on_scripts(sid, m),
+            DetailMsg::Acts(m) => self.on_changes_act(pc, sid, m),
+            DetailMsg::Scripts(m) => self.on_scripts(pc, sid, m),
             DetailMsg::Status(repo, r) => {
                 let d = self.detail_mut(sid).expect("session");
                 if d.repo != repo {
@@ -1756,8 +1757,8 @@ impl App {
                 let sid2 = sid.to_owned();
                 task.map(move |m| msg(&sid2, DetailMsg::Diff(key.clone(), m)))
             }
-            DetailMsg::FileLoaded(path, reason, r) => self.on_file_loaded(sid, path, reason, r),
-            DetailMsg::Saved(path, text, r) => self.on_saved(sid, &path, &text, r),
+            DetailMsg::FileLoaded(path, reason, r) => self.on_file_loaded(pc, sid, path, reason, r),
+            DetailMsg::Saved(path, text, r) => self.on_saved(pc, sid, &path, &text, r),
             DetailMsg::BarReload(path) => {
                 if let Some(f) = self.detail_mut(sid).and_then(|d| d.file_mut(&path)) {
                     f.loading = true;
@@ -1807,7 +1808,7 @@ impl App {
                 }
                 Task::none()
             }
-            DetailMsg::FsDone(repo, op, r) => self.on_fs_done(sid, &repo, op, r),
+            DetailMsg::FsDone(repo, op, r) => self.on_fs_done(pc, sid, &repo, op, r),
             DetailMsg::ExplorePaste(repo, dir, files) => self.explore_paste(sid, &repo, &dir, files),
             DetailMsg::RemoteUrl(r) => self.remote_url_done(sid, r),
             DetailMsg::SearchInput(q) => {
@@ -1824,7 +1825,7 @@ impl App {
                 let pause = Task::perform(tokio::time::sleep(SEARCH_DELAY), move |_| {
                     msg(&sid2, DetailMsg::SearchTyped(typed))
                 });
-                Task::batch([self.find_files(sid), pause])
+                Task::batch([self.find_files(pc, sid), pause])
             }
             DetailMsg::SearchTyped(typed) => {
                 if self.detail(sid).expect("session").search.typed != typed {
@@ -1908,12 +1909,12 @@ impl App {
             }
             DetailMsg::OpenAt(path, line, col) => {
                 self.modal = None;
-                self.open_file_at(sid, &path, line, col)
+                self.open_file_at(pc, sid, &path, line, col)
             }
             DetailMsg::Def(repo, r) => match r {
                 Ok(DefResult::One(t)) => {
                     crate::script::log(&format!("definition -> {}:{}:{}", t.path, t.line, t.col));
-                    self.open_file_at(sid, &qualify(&repo, &t.path), t.line, t.col)
+                    self.open_file_at(pc, sid, &qualify(&repo, &t.path), t.line, t.col)
                 }
                 Ok(DefResult::Many { name, targets }) => {
                     crate::script::log(&format!("definition of {name}: {} targets", targets.len()));
@@ -2071,7 +2072,7 @@ impl App {
                     path,
                 };
                 self.open_items = false;
-                let t = self.activate(sid, key.clone());
+                let t = self.activate(pc, sid, key.clone());
                 if let Some(Item::Diff(x)) = self.detail_mut(sid).and_then(|d| d.item_mut(&key))
                     && info.is_some()
                 {
@@ -2082,7 +2083,7 @@ impl App {
         }
     }
 
-    fn on_tree_event(&mut self, sid: &str, ev: TreeEvent) -> Task<Message> {
+    fn on_tree_event(&mut self, pc: &mut Pc, sid: &str, ev: TreeEvent) -> Task<Message> {
         let Some(c) = self.online() else {
             return Task::none();
         };
@@ -2097,7 +2098,7 @@ impl App {
         match ev {
             TreeEvent::Expand(dir) => self.list_dirs(sid, vec![dir]),
             TreeEvent::Collapse(_) | TreeEvent::Select(_) => Task::none(),
-            TreeEvent::Open(path) => self.open_file_at(sid, &qualify(&r, &path), 0, 0),
+            TreeEvent::Open(path) => self.open_file_at(pc, sid, &qualify(&r, &path), 0, 0),
             // Explore's menu and drag actions (`explore_actions.rs`).
             ev @ (TreeEvent::DragStart(_)
             | TreeEvent::DragEnd
@@ -2109,7 +2110,7 @@ impl App {
             | TreeEvent::Reveal(_)
             | TreeEvent::CopyPath(_)
             | TreeEvent::CopyRelPath(_)
-            | TreeEvent::CopyRemoteUrl(_)) => self.on_explore_event(sid, &r, ev),
+            | TreeEvent::CopyRemoteUrl(_)) => self.on_explore_event(pc, sid, &r, ev),
             TreeEvent::CreateFile { dir, name } => {
                 let path = join(&dir, &name);
                 let op = FsOp::Created {
@@ -2194,6 +2195,7 @@ impl App {
 
     fn on_fs_done(
         &mut self,
+        pc: &mut Pc,
         sid: &str,
         repo: &str,
         op: FsOp,
@@ -2219,7 +2221,7 @@ impl App {
                 let t = if *is_dir {
                     Task::none()
                 } else {
-                    self.open_file_at(sid, &qualify(repo, path), 0, 0)
+                    self.open_file_at(pc, sid, &qualify(repo, path), 0, 0)
                 };
                 (vec![parent(path).to_owned()], t)
             }
@@ -2271,7 +2273,7 @@ impl App {
                     .unwrap_or_default();
                 let mut tasks = Vec::new();
                 for k in keys {
-                    tasks.push(self.close_item(sid, &k));
+                    tasks.push(self.close_item(pc, sid, &k));
                 }
                 if let Some(d) = self.detail_mut(sid)
                     && d.repo == repo
@@ -2364,6 +2366,7 @@ impl App {
 
     fn on_saved(
         &mut self,
+        pc: &mut Pc,
         sid: &str,
         path: &str,
         text: &str,
@@ -2389,10 +2392,10 @@ impl App {
                 let cmp = ItemKey::Compare(path.to_owned());
                 let mut tasks = Vec::new();
                 if d.item(&cmp).is_some() {
-                    tasks.push(self.close_item(sid, &cmp));
+                    tasks.push(self.close_item(pc, sid, &cmp));
                 }
                 if close {
-                    tasks.push(self.close_item(sid, &ItemKey::File(path.to_owned())));
+                    tasks.push(self.close_item(pc, sid, &ItemKey::File(path.to_owned())));
                     self.persist_detail(sid);
                 }
                 Task::batch(tasks)
@@ -2412,6 +2415,7 @@ impl App {
 
     fn on_file_loaded(
         &mut self,
+        pc: &mut Pc,
         sid: &str,
         path: String,
         reason: LoadReason,
@@ -2439,7 +2443,7 @@ impl App {
                         Some((_, i)) => *i = item,
                         None => d.items.push((key.clone(), item)),
                     }
-                    self.activate(sid, key)
+                    self.activate(pc, sid, key)
                 }
                 Err(e) => {
                     let text = i18n::proto_error(&e);
@@ -2520,7 +2524,7 @@ impl App {
                 f.bar = None;
                 let cmp = ItemKey::Compare(path);
                 if self.detail(sid).and_then(|d| d.item(&cmp)).is_some() {
-                    return self.close_item(sid, &cmp);
+                    return self.close_item(pc, sid, &cmp);
                 }
                 Task::none()
             }
@@ -2570,20 +2574,20 @@ impl App {
     }
 
     /// Desk's 파일 찾기 설정: gitignored entries in or out; the shown search runs again.
-    pub(crate) fn set_explore_hide_ignored(&mut self, hide: bool) -> Task<Message> {
-        self.ui.explore_hide_ignored = hide;
+    pub(crate) fn set_explore_hide_ignored(&mut self, pc: &mut Pc, hide: bool) -> Task<Message> {
+        pc.prefs.explore_hide_ignored = hide;
         self.save_ui();
         match self.selected.clone() {
-            Some(sid) => self.find_files(&sid),
+            Some(sid) => self.find_files(pc, &sid),
             None => Task::none(),
         }
     }
 
     /// Explore's file-name matches for the current query in the shown repo (Hermes Desk's
     /// 파일 찾기: path substring, folders too; gitignored entries per the setting).
-    fn find_files(&mut self, sid: &str) -> Task<Message> {
+    fn find_files(&mut self, pc: &mut Pc, sid: &str) -> Task<Message> {
         let c = self.online();
-        let include_ignored = !self.ui.explore_hide_ignored;
+        let include_ignored = !pc.prefs.explore_hide_ignored;
         let Some(d) = self.detail_mut(sid) else {
             return Task::none();
         };
@@ -2613,7 +2617,7 @@ impl App {
 
     /// Select `path` ([`qualify`]d) in the tree, expanding (and listing) its folders; shows its
     /// repo first. Like Hermes Desk, revealing clears Explore's search so the tree is shown.
-    pub fn tree_reveal(&mut self, sid: &str, path: &str) -> Task<Message> {
+    pub fn tree_reveal(&mut self, pc: &mut Pc, sid: &str, path: &str) -> Task<Message> {
         let (repo, rel) = split_q(path);
         let Some(d) = self.detail_mut(sid) else {
             return Task::none();
@@ -2624,14 +2628,14 @@ impl App {
         let mut switched = Task::none();
         if !repo.is_empty() && d.repo != repo {
             d.set_repo(repo.to_owned());
-            switched = self.sync_detail();
+            switched = self.sync_detail(pc);
         }
         let d = self.detail_mut(sid).expect("session");
         let (task, events) = d.tree.reveal(rel);
         let sid2 = sid.to_owned();
         let mut tasks = vec![switched, task.map(move |m| msg(&sid2, DetailMsg::Tree(m)))];
         for ev in events {
-            tasks.push(self.on_tree_event(sid, ev));
+            tasks.push(self.on_tree_event(pc, sid, ev));
         }
         Task::batch(tasks)
     }
@@ -2670,7 +2674,7 @@ impl App {
     }
 
     /// Ctrl+Shift+F: show Explore with its search input focused.
-    pub fn open_search(&mut self) -> Task<Message> {
+    pub fn open_search(&mut self, pc: &mut Pc) -> Task<Message> {
         let Some(sid) = self.selected.clone() else {
             return Task::none();
         };
@@ -2678,13 +2682,13 @@ impl App {
             return Task::none();
         }
         let mut tasks = Vec::new();
-        if self.ui.detail_collapsed {
-            self.ui.detail_collapsed = false;
+        if pc.prefs.detail_collapsed {
+            pc.prefs.detail_collapsed = false;
             self.save_ui();
-            self.sync_web();
-            tasks.push(self.sync_detail());
+            self.sync_web(pc);
+            tasks.push(self.sync_detail(pc));
         }
-        tasks.push(self.on_detail(sid, DetailMsg::Side(SideTab::Explore)));
+        tasks.push(self.on_detail(pc, sid, DetailMsg::Side(SideTab::Explore)));
         tasks.push(iced::widget::operation::focus(SEARCH_ID));
         Task::batch(tasks)
     }

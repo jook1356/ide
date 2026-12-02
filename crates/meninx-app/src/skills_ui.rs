@@ -10,7 +10,7 @@ use iced::{Alignment, Element, Fill, Task, Widget as _};
 
 use meninx_client::{ConfigurationInfo, ProtoError};
 
-use crate::app::{App, Message, Modal, PickPurpose, PickRootForm};
+use crate::app::{ServerApp, Message, Modal, PickPurpose, PickRootForm};
 use crate::i18n::{self, tr};
 use crate::icons::Icon;
 use crate::style;
@@ -62,7 +62,7 @@ pub struct SkillEditForm {
     pub error: Option<String>,
 }
 
-impl App {
+impl ServerApp {
     /// The slug of the profile being edited.
     fn edited_slug(&self) -> Option<String> {
         self.settings.cfg_edit.as_ref().map(|e| e.base.slug.clone())

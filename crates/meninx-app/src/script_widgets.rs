@@ -7,6 +7,7 @@
 //! tab and `close` closes it; the page deletes it. Screenshots `widget_*` (Korean `ko_widget_*`).
 //! A child module of `script.rs`: it uses the script's helpers.
 
+use crate::pc::Pc;
 use super::*;
 use crate::widgets_ui::{WidgetMsg, console_lines};
 
@@ -242,7 +243,7 @@ fn steps() -> Vec<Step> {
 }
 
 /// Tabs of the demo widget.
-fn tabs(app: &App, sid: &str) -> usize {
+fn tabs(app: &ServerApp, sid: &str) -> usize {
     app.sessions
         .iter()
         .flat_map(|l| l.browsers.iter())
@@ -250,7 +251,7 @@ fn tabs(app: &App, sid: &str) -> usize {
         .count()
 }
 
-pub(super) fn run(sc: &mut Script, app: &mut App, st: WStep, el: Duration) -> (bool, Task<Message>) {
+pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, el: Duration) -> (bool, Task<Message>) {
     let timeout = |ms: u64| el > Duration::from_millis(ms);
     let mut task = Task::none();
     macro_rules! wait {
@@ -298,7 +299,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: WStep, el: Duration) -> (b
             )
         }
         WStep::Open => {
-            task = app.update(Message::Widget(WidgetMsg::Open {
+            task = app.update(pc, Message::Widget(WidgetMsg::Open {
                 session: sid.clone(),
                 widget: WIDGET.into(),
             }));
@@ -356,11 +357,11 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: WStep, el: Duration) -> (b
                 "detail": "Stop here: the API changed, rebase on the parent first.",
             });
             // The answer goes to an unknown request: ignored by the server.
-            task = app.on_agent_request(u64::MAX - request, sid.clone(), meninx_client::APPROVAL_REQUEST.into(), args.to_string());
+            task = app.on_agent_request(pc, u64::MAX - request, sid.clone(), meninx_client::APPROVAL_REQUEST.into(), args.to_string());
             true
         }
         WStep::ApprovalEnded(request, timed_out) => {
-            task = app.agent_request_ended(u64::MAX - request, timed_out);
+            task = app.agent_request_ended(pc, u64::MAX - request, timed_out);
             true
         }
         WStep::WaitApprovalWait(want, ms) => {
@@ -396,7 +397,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: WStep, el: Duration) -> (b
                 serde_json::json!({ "action": action, "widget": WIDGET })
             };
             // As the server hands it over (the reply goes to an unknown request: ignored).
-            task = app.on_agent_request(u64::MAX, sid.clone(), "meninx_widget".into(), args.to_string());
+            task = app.on_agent_request(pc, u64::MAX, sid.clone(), "meninx_widget".into(), args.to_string());
             true
         }
     };

@@ -5,6 +5,7 @@
 //! a draggable top edge; folded or not and its height are kept in `ui.json` (Desk's
 //! `scripts-collapsed` / `scripts-height`).
 
+use crate::pc::Pc;
 use std::collections::HashMap;
 
 use iced::widget::{
@@ -14,7 +15,7 @@ use iced::widget::{
 use iced::{Alignment, Border, Element, Fill, Length, Padding, Task, Widget as _, mouse};
 use meninx_client::{GitStatus, ProtoError, ScriptGroup, ScriptItem, SessionState};
 
-use crate::app::{App, Live, Message};
+use crate::app::{ServerApp, Live, Message};
 use crate::detail::{DetailMsg, ItemKey};
 use crate::i18n::{self, tr};
 use crate::icons::{Icon, icon};
@@ -189,7 +190,7 @@ fn same_dir(a: &str, b: &str) -> bool {
     n(a) == n(b)
 }
 
-impl App {
+impl ServerApp {
     fn load_scripts(&mut self, sid: &str) -> Task<Message> {
         let Some(c) = self.online() else {
             return Task::none();
@@ -227,14 +228,14 @@ impl App {
         }
     }
 
-    pub(crate) fn on_scripts(&mut self, sid: &str, m: ScriptsMsg) -> Task<Message> {
+    pub(crate) fn on_scripts(&mut self, pc: &mut Pc, sid: &str, m: ScriptsMsg) -> Task<Message> {
         if let ScriptsMsg::ToggleSection = m {
-            self.ui.scripts_collapsed = !self.ui.scripts_collapsed;
+            pc.prefs.scripts_collapsed = !pc.prefs.scripts_collapsed;
             self.save_ui();
             return Task::none();
         }
         if let ScriptsMsg::ResizePressed = m {
-            self.scripts_drag = Some((None, self.ui.scripts_height));
+            pc.drag.scripts = Some((None, pc.prefs.scripts_height));
             return Task::none();
         }
         if let ScriptsMsg::ToggleFavorite { file, name } = m {
@@ -316,7 +317,7 @@ impl App {
                 let tsid = self.term_session(sid);
                 let live = self.live(&tsid);
                 if let Some(id) = live.and_then(|l| running(l, &repo, &folder, &command)) {
-                    return self.on_detail(sid.to_owned(), DetailMsg::Activate(ItemKey::Terminal(id)));
+                    return self.on_detail(pc, sid.to_owned(), DetailMsg::Activate(ItemKey::Terminal(id)));
                 }
                 let Some(c) = self.online() else {
                     return Task::none();
@@ -349,22 +350,22 @@ impl App {
     }
 
     /// The section's height while its top edge is dragged (`y`: the pointer).
-    pub(crate) fn scripts_drag_to(&mut self, y: f32) {
-        let Some((start, h)) = self.scripts_drag else {
+    pub(crate) fn scripts_drag_to(&mut self, pc: &mut Pc, y: f32) {
+        let Some((start, h)) = pc.drag.scripts else {
             return;
         };
         match start {
-            None => self.scripts_drag = Some((Some(y), h)),
-            Some(y0) => self.ui.scripts_height = (h + y0 - y).round().clamp(MIN_H, MAX_H),
+            None => pc.drag.scripts = Some((Some(y), h)),
+            Some(y0) => pc.prefs.scripts_height = (h + y0 - y).round().clamp(MIN_H, MAX_H),
         }
     }
 
     /// The section under the Changes list: its top edge, header, and when open the tree.
-    pub fn scripts_section<'a>(&'a self, live: &'a Live) -> El<'a> {
+    pub fn scripts_section<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
         let d = &live.detail;
         let s = &d.scripts;
         let sid = live.info.id.as_str();
-        let collapsed = self.ui.scripts_collapsed;
+        let collapsed = pc.prefs.scripts_collapsed;
         let groups: Option<&[ScriptGroup]> = match &s.list {
             Some((r, Ok(g))) if *r == d.repo => Some(g),
             _ => None,
@@ -477,7 +478,7 @@ impl App {
                 ));
         }
 
-        let edge = self.scripts_edge(sid, collapsed);
+        let edge = self.scripts_edge(pc, sid, collapsed);
         if collapsed {
             return column![edge, head.boxed()].boxed();
         }
@@ -703,17 +704,17 @@ impl App {
             );
         }
         col.push(scrollable(list).height(Fill).boxed())
-            .height(Length::Fixed(self.ui.scripts_height.clamp(MIN_H, MAX_H)))
+            .height(Length::Fixed(pc.prefs.scripts_height.clamp(MIN_H, MAX_H)))
             .boxed()
     }
 
     /// The section's top border; while open it drags the height (Desk's `scripts-resizer`).
-    fn scripts_edge(&self, sid: &str, collapsed: bool) -> El<'_> {
+    fn scripts_edge<'p>(&'p self, pc: &'p Pc, sid: &str, collapsed: bool) -> El<'p> {
         let line = |c| container(space()).height(1).width(Fill).style(style::bg(c));
         if collapsed {
             return line(style::BORDER).boxed();
         }
-        let color = if self.scripts_drag.is_some() { style::ACCENT } else { style::BORDER };
+        let color = if pc.drag.scripts.is_some() { style::ACCENT } else { style::BORDER };
         mouse_area(container(line(color)).center_y(5).width(Fill))
             .on_press(sm(sid, ScriptsMsg::ResizePressed))
             .interaction(mouse::Interaction::ResizingVertically)

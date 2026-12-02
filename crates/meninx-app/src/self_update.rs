@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use iced::widget::{button, column, container, row, space, text};
-use iced::{Alignment, Element, Fill, Task, Widget as _};
+use iced::{Alignment, Element, Fill, Widget as _};
 use serde::{Deserialize, Serialize};
 
-use crate::app::{App, Message, Modal};
+use crate::app::{ServerApp, Message};
+use crate::pc::Pc;
 use crate::i18n::tr;
 use crate::icons::{Icon, icon};
 use crate::style;
@@ -55,7 +56,6 @@ pub enum UpdateMsg {
     /// Ask first (the confirm dialog).
     Ask,
     Start,
-    Tick,
     /// The build is ready: restart into it.
     Apply,
 }
@@ -216,58 +216,100 @@ fn spawn_script(_script: &Path, _args: &[(&str, &std::ffi::OsStr)]) -> std::io::
     Err(std::io::Error::other("self-update is not supported on this OS"))
 }
 
-impl App {
-    pub(crate) fn on_update(&mut self, m: UpdateMsg) -> Task<Message> {
-        match m {
+/// The PC's self-update ([`crate::pc::Pc::update`]): one run at a time for the whole app,
+/// whichever server is shown.
+#[derive(Debug, Default)]
+pub struct SelfUpdate {
+    /// Possible here ([`available`]).
+    pub available: bool,
+    /// The last run's status as read from its file.
+    pub status: Option<Status>,
+    /// The run this app started or applied: it quits when that run swaps.
+    pub run: Option<String>,
+}
+
+impl SelfUpdate {
+    pub fn load(data_dir: &Path) -> Self {
+        Self {
+            available: available(),
+            status: read_status(data_dir),
+            run: None,
+        }
+    }
+
+    /// A run works (or waits for the restart): no other may start.
+    pub fn running(&self) -> bool {
+        self.status.as_ref().is_some_and(Status::running)
+    }
+
+    /// Poll the status file while a run is going.
+    pub fn polling(&self) -> bool {
+        self.available && self.running()
+    }
+
+    /// Start a run (unless one is going).
+    fn start(&mut self, data_dir: &Path) -> Result<(), String> {
+        self.status = read_status(data_dir);
+        if self.running() {
+            return Ok(());
+        }
+        let run = start(data_dir)?;
+        crate::script::log(&format!("self-update run {run}"));
+        self.run = Some(run);
+        self.status = read_status(data_dir);
+        Ok(())
+    }
+
+    /// Read the status file; `true` when this app's run swaps (the app quits, the server and
+    /// its sessions stay).
+    pub fn tick(&mut self, data_dir: &Path) -> bool {
+        let s = read_status(data_dir);
+        let ours = s
+            .as_ref()
+            .is_some_and(|s| s.phase == "swapping" && self.run.as_deref() == Some(s.run_id.as_str()));
+        self.status = s;
+        ours
+    }
+
+    /// The build is ready: ask the script to restart into it.
+    fn apply(&mut self, data_dir: &Path) -> Result<(), String> {
+        let Some(s) = &self.status else {
+            return Ok(());
+        };
+        if s.phase != "ready" {
+            return Ok(());
+        }
+        let (_, _, apply, _) = files(data_dir);
+        // Only the app that applied quits on `swapping`.
+        self.run = Some(s.run_id.clone());
+        write_atomic(&apply, &s.run_id).map_err(|e| e.to_string())
+    }
+}
+
+impl Pc {
+    /// Ask / start / apply, from the footer or the notice (the app's one run; the shell polls
+    /// it, `shell.rs`).
+    pub(crate) fn on_update(&mut self, m: UpdateMsg) {
+        let r = match m {
             UpdateMsg::Ask => {
-                self.modal = Some(Modal::SelfUpdate);
-                Task::none()
+                self.modal = Some(crate::pc_dialogs::PcModal::SelfUpdate);
+                Ok(())
             }
             UpdateMsg::Start => {
                 self.modal = None;
-                match start(&self.data_dir) {
-                    Ok(run) => {
-                        crate::script::log(&format!("self-update run {run}"));
-                        self.update_run = Some(run);
-                        self.update_status = read_status(&self.data_dir);
-                    }
-                    Err(e) => self.update_start_failed(e),
-                }
-                Task::none()
+                self.update.start(&self.data_dir)
             }
-            UpdateMsg::Tick => {
-                let s = read_status(&self.data_dir);
-                // Ours swaps: this app quits (the server and its sessions stay).
-                if let Some(s) = &s
-                    && s.phase == "swapping"
-                    && self.update_run.as_deref() == Some(s.run_id.as_str())
-                {
-                    return iced::exit();
-                }
-                self.update_status = s;
-                Task::none()
-            }
-            UpdateMsg::Apply => {
-                let Some(s) = &self.update_status else {
-                    return Task::none();
-                };
-                if s.phase == "ready" {
-                    let (_, _, apply, _) = files(&self.data_dir);
-                    // Only the app that started the run quits on `swapping`.
-                    self.update_run = Some(s.run_id.clone());
-                    if let Err(e) = write_atomic(&apply, &s.run_id) {
-                        self.update_start_failed(e.to_string());
-                    }
-                }
-                Task::none()
-            }
+            UpdateMsg::Apply => self.update.apply(&self.data_dir),
+        };
+        if let Err(e) = r {
+            self.update_start_failed(e);
         }
     }
 
     /// A run that could not start (or be applied): an error toast in the notification centre.
     fn update_start_failed(&mut self, e: String) {
         use crate::notices::{Notice, NoticeKey, Text};
-        self.notify(
+        self.notices.push(
             Notice::error(Text::tr(move || tr::update_start_failed(&e)))
                 .key(NoticeKey::Update)
                 .toast(),
@@ -280,9 +322,9 @@ impl App {
     /// is shown once).
     ///
     /// [`NoticeKey::Update`]: crate::notices::NoticeKey::Update
-    pub(crate) fn update_notice(&self) -> Option<(String, crate::notice_view::AppNotice, Option<String>)> {
+    pub(crate) fn update_notice(pc: &Pc) -> Option<(String, crate::notice_view::AppNotice, Option<String>)> {
         use crate::notices::{ActionStyle, Notice, TaskState, Text};
-        let s = self.update_status.as_ref()?;
+        let s = pc.update.status.as_ref()?;
         let sig = format!("{}:{}", s.run_id, s.phase);
         let step = match s.phase.as_str() {
             "pulling" => Some(Text::tr(tr::update_step_pulling)),
@@ -306,7 +348,7 @@ impl App {
                 None,
             ));
         }
-        if !s.finished() || self.ui.update_seen.as_deref() == Some(s.run_id.as_str()) {
+        if !s.finished() || pc.prefs.update_seen.as_deref() == Some(s.run_id.as_str()) {
             return None;
         }
         let n = match s.phase.as_str() {
@@ -325,14 +367,12 @@ impl App {
         Some((sig, n.toast(), Some(s.run_id.clone())))
     }
 
-    /// Poll the status file while a run is going.
-    pub(crate) fn update_polling(&self) -> bool {
-        self.update_available && self.update_status.as_ref().is_some_and(Status::running)
-    }
+}
 
-    /// The footer: Desk's thin status bar (server, the session's account usage, self-update).
-    pub(crate) fn app_footer(&self) -> El<'_> {
-        // Left: the server indicator (Desk's process dot + dim label); opens the settings page.
+impl ServerApp {
+    /// This server's part of the footer: its indicator (Desk's process dot + dim label; it
+    /// opens the settings page) and the selected session's account usage (`usage_ui.rs`).
+    pub(crate) fn footer_parts(&self) -> (El<'_>, Option<El<'_>>) {
         let server = button(
             row![
                 container(space().width(8).height(8)).style(style::dot(self.conn_color())),
@@ -344,15 +384,22 @@ impl App {
         .padding([0, 4])
         .style(style::icon)
         .on_press(Message::SettingsTab(crate::ui_state::SettingsTab::Server));
+        (server.boxed(), self.usage_chip())
+    }
+}
+
+impl Pc {
+    /// The footer: Desk's thin status bar under everything: the shown server's indicator and
+    /// usage ([`ServerApp::footer_parts`]), and the app's self-update control.
+    pub(crate) fn footer<'a>(&'a self, server: El<'a>, usage: Option<El<'a>>) -> El<'a> {
         let mut r = row![server, space().width(Fill)]
             .spacing(8)
             .align_y(Alignment::Center);
-        // The selected session's account usage (`usage_ui.rs`).
-        if let Some(chip) = self.usage_chip() {
+        if let Some(chip) = usage {
             r = r.push(chip);
         }
-        let s = self.update_status.as_ref();
-        if self.update_available {
+        let s = self.update.status.as_ref();
+        if self.update.available {
             let small = |i: Icon, c, msg: Option<Message>, label: String| {
                 tip(
                     button(icon(i, 12.0, c))

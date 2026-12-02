@@ -1,9 +1,10 @@
 //! Browser tabs of another machine's sessions (`docs/remote-browser.md`): a remote server's
-//! `App` runs a `BrowserProxy` (SOCKS5 on this PC, routing by the server's `browser_routes`)
+//! `ServerApp` runs a `BrowserProxy` (SOCKS5 on this PC, routing by the server's `browser_routes`)
 //! and creates its web views in a `BrowserContext` of its own that sends every request to
 //! it, so `localhost` in those tabs is the server's. The address badge (A) shows and changes
 //! where the page's host goes.
 
+use crate::pc::Pc;
 use std::sync::Arc;
 
 use iced::widget::{Column, button, column, container, row, text};
@@ -11,7 +12,7 @@ use iced::{Alignment, Element, Task, Widget as _};
 use meninx_client::browser_proxy::{BrowserProxy, Route, is_loopback};
 use meninx_web::{BrowserContext, Proxy};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::browser::{Browser, BrowserMsg};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
@@ -23,7 +24,7 @@ const ROUTE_ICON: f32 = 15.0;
 
 type El<'a> = Element<'a, Message>;
 
-/// The browser network of this `App`'s server.
+/// The browser network of this `ServerApp`'s server.
 #[derive(Default)]
 pub enum RemoteNet {
     /// Local, an older server without `net-connect`, or not connected yet: views use the
@@ -40,9 +41,9 @@ pub enum RemoteNet {
     Failed,
 }
 
-impl App {
+impl ServerApp {
     /// After connecting: start the proxy of a remote server that offers `net.connect`. The
-    /// proxy follows the client across reconnects, so it starts once per `App`.
+    /// proxy follows the client across reconnects, so it starts once per `ServerApp`.
     pub(crate) fn start_remote_net(&mut self) -> Task<Message> {
         if self.target.local || !matches!(self.remote_net, RemoteNet::Off | RemoteNet::Failed) {
             return Task::none();
@@ -64,10 +65,10 @@ impl App {
     }
 
     /// The proxy started (or not): make the context and create the views that waited.
-    pub(crate) fn on_remote_net(&mut self, r: Result<Arc<BrowserProxy>, String>) -> Task<Message> {
+    pub(crate) fn on_remote_net(&mut self, pc: &mut Pc, r: Result<Arc<BrowserProxy>, String>) -> Task<Message> {
         let name = format!("server-{}", self.server_id);
         let made = r.and_then(|proxy| {
-            BrowserContext::new(&self.runtime, &name, Proxy::Socks5(proxy.addr()))
+            BrowserContext::new(&pc.runtime, &name, Proxy::Socks5(proxy.addr()))
                 .map(|context| (proxy, context))
                 .map_err(|e| format!("{e:#}"))
         });
@@ -84,7 +85,7 @@ impl App {
             }
         };
         let shown = self.shown_browser();
-        self.sync_browsers(shown);
+        self.sync_browsers(pc, shown);
         Task::none()
     }
 
@@ -126,7 +127,7 @@ impl App {
     /// A remote server's window opens it in a tab of the session (or 공용 for ""), so a
     /// login's `localhost` callback reaches the server; a window on the server's own machine
     /// declines (the helper then uses the desktop's browser).
-    pub(crate) fn open_url_from_terminal(&mut self, session: &str, url: String) -> (Result<String, String>, Task<Message>) {
+    pub(crate) fn open_url_from_terminal(&mut self, pc: &mut Pc, session: &str, url: String) -> (Result<String, String>, Task<Message>) {
         if self.target.local {
             return (Err("this Meninx window runs on the same machine: use its browser".into()), Task::none());
         }
@@ -136,13 +137,13 @@ impl App {
         crate::script::log(&format!("open url from a terminal of {session:?}: {url}"));
         let task = if session.is_empty() || self.live(session).is_none() {
             if self.selected.is_some() {
-                self.open_browser(None, true, url)
+                self.open_browser(pc, None, true, url)
             } else {
                 self.add_browser_tab_quietly("", true, url, None);
                 Task::none()
             }
         } else {
-            self.open_browser(Some(session.to_owned()), false, url)
+            self.open_browser(pc, Some(session.to_owned()), false, url)
         };
         (Ok("opened in Meninx".into()), task)
     }

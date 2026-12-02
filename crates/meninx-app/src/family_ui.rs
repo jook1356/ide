@@ -2,6 +2,7 @@
 //! a child into its parent / syncing a child from it (row menu, result toast), and the session
 //! list's tree order with folding.
 
+use crate::pc::Pc;
 use std::collections::HashMap;
 
 use iced::widget::{
@@ -10,7 +11,7 @@ use iced::widget::{
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 use meninx_client::{MergeResult, ProtoError, RepoMerge};
 
-use crate::app::{App, Choice, Live, Message, Modal};
+use crate::app::{ServerApp, Choice, Live, Message, Modal};
 use crate::i18n::{self, tr};
 use crate::style;
 
@@ -86,7 +87,7 @@ fn fm(m: FamilyMsg) -> Message {
     Message::Family(m)
 }
 
-impl App {
+impl ServerApp {
     /// The bot whose sidebar section lists `info` (`docs/bots.md`): a bot itself, a session a
     /// bot started (its worker) and that worker's children. `None` for the other sessions.
     pub(crate) fn bot_owner(&self, info: &meninx_client::SessionInfo) -> Option<String> {
@@ -190,7 +191,7 @@ impl App {
         out
     }
 
-    pub(crate) fn on_family(&mut self, m: FamilyMsg) -> Task<Message> {
+    pub(crate) fn on_family(&mut self, pc: &mut Pc, m: FamilyMsg) -> Task<Message> {
         match m {
             FamilyMsg::Open(parent) => {
                 if !self.connected() || !self.can_have_child(&parent) {
@@ -329,7 +330,7 @@ impl App {
                 Ok(info) => {
                     // The grouped sessions are its children now: leave the edit mode.
                     self.session_edit = Default::default();
-                    self.on_created(Ok((info, Vec::new(), Vec::new())))
+                    self.on_created(pc, Ok((info, Vec::new(), Vec::new())))
                 }
                 Err(e) => {
                     if let Some(Modal::Group(f)) = &mut self.modal {
@@ -392,7 +393,7 @@ impl App {
                 )
             }
             FamilyMsg::Created(r) => match *r {
-                Ok((info, failures)) => self.on_created(Ok((info, failures, Vec::new()))),
+                Ok((info, failures)) => self.on_created(pc, Ok((info, failures, Vec::new()))),
                 Err(e) => {
                     if let Some(Modal::NewChild(f)) = &mut self.modal {
                         f.busy = false;
@@ -441,7 +442,7 @@ impl App {
                 };
                 crate::script::log(&format!("merge result for {session}: {msg}"));
                 let owner = self.workspace_owner(&session);
-                self.notify(
+                self.notify(pc, 
                     Notice::new(tone, Text::tr(tr::merge_notice_title))
                         .body(msg)
                         .session(owner)
@@ -709,7 +710,7 @@ impl App {
     }
 }
 
-/// What [`App::agent_fields`] sends: the picked provider id, account slug (empty = the CLI's
+/// What [`ServerApp::agent_fields`] sends: the picked provider id, account slug (empty = the CLI's
 /// default login) and configuration slug.
 #[derive(Clone, Copy)]
 pub(crate) struct AgentFieldMsgs {

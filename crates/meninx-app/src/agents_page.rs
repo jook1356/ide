@@ -3,13 +3,14 @@
 //! home, which sessions without an account use: login and Meninx integration need no account)
 //! and its accounts (`docs/agent-providers.md`, "UI").
 
+use crate::pc::Pc;
 use iced::widget::{Column, button, column, container, row, scrollable, space, text, text_input};
 use iced::{Alignment, Color, Element, Fill, Widget as _};
 use meninx_client::{
     AccountInfo, AccountState, IntegrationAction as A, IntegrationInfo, IntegrationState as S, ProviderInfo,
 };
 
-use crate::app::{App, LoginKey, Message};
+use crate::app::{ServerApp, LoginKey, Message};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::style;
@@ -50,7 +51,7 @@ impl Readiness {
     }
 }
 
-impl App {
+impl ServerApp {
     /// The agents the page lists: providers with a login, accounts or an integration (not the
     /// plain shell).
     pub(crate) fn agents(&self) -> impl Iterator<Item = &ProviderInfo> {
@@ -107,15 +108,15 @@ impl App {
     }
 
     /// The 에이전트 page: the list beside the rail (hidden with the rail button) and the picked agent.
-    pub(crate) fn agents_page(&self) -> El<'_> {
-        let page = self.agent_view();
-        if !self.ui.sessions_open {
+    pub(crate) fn agents_page<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+        let page = self.agent_view(pc);
+        if !pc.prefs.sessions_open {
             return page;
         }
-        row![self.agent_list(), self.list_handle(), page].height(Fill).boxed()
+        row![self.agent_list(pc), self.list_handle(pc), page].height(Fill).boxed()
     }
 
-    fn agent_list(&self) -> El<'_> {
+    fn agent_list<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let head = row![
             text(tr::nav_agents()).size(13).font(style::bold()),
             space().width(Fill),
@@ -166,7 +167,7 @@ impl App {
             list = list.push(text(tr::agents_none()).size(12).color(style::DIM).boxed());
         }
         container(column![head, scrollable(list).height(Fill)].spacing(10).padding(10))
-            .width(self.list_w())
+            .width(self.list_w(pc))
             .height(Fill)
             .style(style::bg(style::SIDEBAR))
             .boxed()
@@ -217,7 +218,7 @@ impl App {
     }
 
     /// The picked agent: what the server found, its default login and its accounts.
-    fn agent_view(&self) -> El<'_> {
+    fn agent_view<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let online = self.connected();
         let f = &self.settings;
         let mut c = Column::<El<'_>>::new().spacing(20);
@@ -232,7 +233,7 @@ impl App {
                 c = c.push(error_box(e));
             }
             c = c.push(text(tr::agents_none()).size(13).color(style::DIM).boxed());
-            return self.page_frame(c);
+            return self.page_frame(pc, c);
         };
         let ready = self.readiness(p);
         let (g, gc) = provider_glyph(self, &p.id);
@@ -304,7 +305,7 @@ impl App {
         if p.caps.accounts {
             c = c.push(card(self.agent_accounts_section(p, online)));
         }
-        self.page_frame(c)
+        self.page_frame(pc, c)
     }
 
     /// The default login: the CLI's own config home, as sessions without an account use it.
