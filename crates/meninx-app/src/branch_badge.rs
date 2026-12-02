@@ -106,8 +106,22 @@ fn detail(k: Kind, b: &BranchState) -> Option<String> {
     })
 }
 
+/// [`detail`] kept short for the per-repo tooltip, so it stays narrow (`None`: the label says
+/// it all, also for work merged into the base on the remote).
+fn short_detail(k: Kind, b: &BranchState) -> Option<String> {
+    Some(match k {
+        Kind::Unlanded => tr::badge_repo_unmerged(i64::from(b.unlanded)),
+        Kind::Ahead => tr::badge_repo_ahead(i64::from(b.ahead)),
+        Kind::Publish => tr::badge_repo_publish(i64::from(b.ahead)),
+        Kind::PrMerged => tr::badge_repo_pr_merged(),
+        Kind::InParent => tr::badge_repo_in_parent(),
+        Kind::Merged if b.landed == Some(Landed::LocalBase) => tr::badge_repo_merged_local(),
+        Kind::Merged | Kind::Dirty | Kind::Pr | Kind::PrConflict => return None,
+    })
+}
+
 /// The badge's tooltip with each repo's facts (Desk's `SessionRepositoryTooltip`): its name
-/// and every state it is in, with a line for each that has more to say.
+/// and every state it is in, with a short line for each that has more to say.
 fn repos_tip<'a>(repos: &[RepoBranch]) -> El<'a> {
     let mut col = column![].spacing(8);
     for r in repos {
@@ -129,7 +143,7 @@ fn repos_tip<'a>(repos: &[RepoBranch]) -> El<'a> {
             .align_y(Alignment::Center)
         ]
         .spacing(2);
-        for d in kinds.iter().filter_map(|&k| detail(k, &r.state)) {
+        for d in kinds.iter().filter_map(|&k| short_detail(k, &r.state)) {
             repo = repo.push(text(d).size(11).color(style::DIM).boxed());
         }
         col = col.push(repo);
