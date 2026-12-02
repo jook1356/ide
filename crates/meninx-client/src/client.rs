@@ -507,7 +507,19 @@ impl Client {
     /// `configuration.create`.
     pub async fn create_configuration(&self, name: &str) -> Result<ConfigurationInfo, ProtoError> {
         expect_configuration(
-            self.call(Request::ConfigurationCreate { name: name.into() })
+            self.call(Request::ConfigurationCreate { name: name.into(), bot: false })
+                .await,
+        )
+    }
+
+    /// `configuration.create` of a bot profile (`bot`) or an ordinary one.
+    pub async fn create_configuration_kind(
+        &self,
+        name: &str,
+        bot: bool,
+    ) -> Result<ConfigurationInfo, ProtoError> {
+        expect_configuration(
+            self.call(Request::ConfigurationCreate { name: name.into(), bot })
                 .await,
         )
     }
@@ -769,6 +781,27 @@ impl Client {
             } => Some((session, failures, base_changes)),
             _ => None,
         })
+    }
+
+    /// `bot.start`: start the bot of the bot profile `configuration` (`docs/bots.md`), creating
+    /// its session the first time.
+    pub async fn start_bot(
+        &self,
+        configuration: &str,
+        size: (u16, u16),
+    ) -> Result<SessionInfo, ProtoError> {
+        expect(
+            self.call(Request::BotStart {
+                configuration: configuration.into(),
+                cols: size.0,
+                rows: size.1,
+            })
+            .await,
+            |r| match r {
+                Response::SessionCreated { session, .. } => Some(session),
+                _ => None,
+            },
+        )
     }
 
     /// `session.attach_repo`: give a workspace session a worktree of a registered repo.

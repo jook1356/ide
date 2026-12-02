@@ -393,6 +393,8 @@ pub struct SettingsForm {
     /// Agents page: the detection is being checked again (`provider.list {refresh}`).
     pub agents_checking: bool,
     pub cfg_name: String,
+    /// The add dialog makes a bot profile (`docs/bots.md`).
+    pub cfg_bot: bool,
     /// Profiles page (Desk's agents page): the profile picked in the list beside the rail
     /// (`None` = the first) and the armed delete of the title row.
     pub profile_sel: Option<String>,
@@ -549,6 +551,9 @@ pub struct ConfigEdit {
     pub mcp: Vec<McpRow>,
     /// Desk's "기본 레포" (`None` = every registered repo).
     pub default_repos: Option<Vec<String>>,
+    /// A bot profile's settings (`docs/bots.md`; `purpose` is edited in `purpose`).
+    pub bot: Option<meninx_client::BotInfo>,
+    pub purpose: text_editor::Content,
     /// The saved profile changed elsewhere (e.g. a session's `meninx_profile_edit`) while this
     /// editor had unsaved edits: saving would overwrite that change.
     pub outdated: bool,
@@ -562,6 +567,8 @@ impl ConfigEdit {
             name: c.name.clone(),
             instructions: text_editor::Content::with_text(&c.instructions),
             skills: Default::default(),
+            bot: c.bot.clone(),
+            purpose: text_editor::Content::with_text(c.bot.as_ref().map(|b| b.purpose.as_str()).unwrap_or_default()),
             default_repos: c.default_repos.clone(),
             mcp: c
                 .mcp_servers
@@ -607,6 +614,10 @@ impl ConfigEdit {
                         .collect(),
                 })
                 .collect(),
+            bot: self.bot.clone().map(|b| meninx_client::BotInfo {
+                purpose: self.purpose.text().trim_end_matches('\n').to_owned(),
+                ..b
+            }),
             default_repos: self.default_repos.clone(),
             ..self.base.clone()
         }
@@ -620,6 +631,7 @@ impl ConfigEdit {
             || i.instructions != b.instructions
             || i.mcp_servers != b.mcp_servers
             || i.default_repos != b.default_repos
+            || !crate::bot_profile_ui::same_bot(i.bot.as_ref(), b.bot.as_ref())
     }
 }
 
@@ -773,6 +785,8 @@ pub enum Message {
     CfgInstructions(text_editor::Action),
     /// The profile's own skills (`skills_ui.rs`).
     Skill(crate::skills_ui::SkillMsg),
+    /// Bot profiles (`bot_profile_ui.rs`).
+    Bot(crate::bot_profile_ui::BotMsg),
     ProfileHistory(crate::profile_history_ui::HistoryMsg),
     ProfileSecrets(crate::profile_secrets_ui::SecretsMsg),
     CfgMcp(usize, McpField, String),
@@ -1853,16 +1867,17 @@ impl App {
         self.ui
             .configuration
             .clone()
-            .filter(|p| self.configs.is_empty() || self.configs.iter().any(|x| &x.slug == p))
-            .or_else(|| self.configs.first().map(|p| p.slug.clone()))
+            .filter(|p| self.configs.is_empty() || self.configs.iter().any(|x| &x.slug == p && x.bot.is_none()))
+            .or_else(|| self.configs.iter().find(|x| x.bot.is_none()).map(|p| p.slug.clone()))
             .unwrap_or_else(|| DEFAULT_CONFIGURATION.to_owned())
     }
 
     /// Whether the sidebar lists a session: every session under 전체, else sessions of the
-    /// current configuration, and login terminals always.
+    /// current configuration, and login terminals and bots (with their workers) always.
     pub fn in_filter(&self, info: &SessionInfo) -> bool {
         !self.deleting.contains(&info.id)
             && (self.ui.sessions_all
+                || self.bot_owner(info).is_some()
                 || info.kind == SessionKind::Login
                 || info.configuration == self.current_configuration())
     }
@@ -3609,9 +3624,10 @@ impl App {
                 };
                 let f = &mut self.settings;
                 let name = f.cfg_name.trim().to_owned();
+                let bot = f.cfg_bot;
                 f.busy = true;
                 Task::perform(
-                    async move { c.create_configuration(&name).await },
+                    async move { c.create_configuration_kind(&name, bot).await },
                     Message::ProfileCreated,
                 )
             }
@@ -3643,6 +3659,7 @@ impl App {
                 self.modal = open.then_some(Modal::AddProfile);
                 let f = &mut self.settings;
                 f.cfg_name.clear();
+                f.cfg_bot = false;
                 f.error = None;
                 if open {
                     operation::focus(CONFIG_NAME_ID)
@@ -3668,6 +3685,7 @@ impl App {
             Message::CfgEditName(v) => self.with_cfg(|e| e.name = v),
             Message::CfgInstructions(a) => self.with_cfg(|e| e.instructions.perform(a)),
             Message::Skill(m) => self.on_skill(m),
+            Message::Bot(m) => self.on_bot(m),
             Message::ProfileHistory(m) => self.on_profile_history(m),
             Message::ProfileSecrets(m) => self.on_profile_secrets(m),
             Message::CfgMcp(i, field, v) => self.with_cfg(|e| {
@@ -4389,7 +4407,13 @@ impl App {
                 let changed = b.name != shown.name
                     || b.instructions != shown.instructions
                     || b.mcp_servers != shown.mcp_servers
-                    || b.default_repos != shown.default_repos;
+                    || b.default_repos != shown.default_repos
+                    || !crate::bot_profile_ui::same_bot(b.bot.as_ref(), shown.bot.as_ref());
+                // The bot session is the server's, never an edit.
+                let session = shown.bot.as_ref().and_then(|b| b.session.clone());
+                for b in [e.base.bot.as_mut(), e.bot.as_mut()].into_iter().flatten() {
+                    b.session = session.clone();
+                }
                 if changed && !e.dirty() {
                     // Changed elsewhere (a session, another window) and nothing edited here:
                     // show the new version.
@@ -4709,7 +4733,7 @@ impl App {
         ));
         self.worktree_notices(&info.id, &failures, &base_changes);
         let id = info.id.clone();
-        let configuration = (info.kind == SessionKind::Agent).then(|| info.configuration.clone());
+        let configuration = (info.kind == SessionKind::Agent && info.mode != meninx_client::SessionMode::Bot).then(|| info.configuration.clone());
         match self.live_mut(&id) {
             Some(l) => {
                 l.state = info.state.into();

@@ -39,7 +39,7 @@ pub enum SkillMsg {
     DeleteArm(Option<String>),
     Delete(String),
     /// A change applied (the profile as it is now).
-    Done(Result<ConfigurationInfo, ProtoError>),
+    Done(Box<Result<ConfigurationInfo, ProtoError>>),
 }
 
 /// The editing state of the skills of the profile being edited.
@@ -85,7 +85,7 @@ impl App {
             s.busy = true;
             s.error = None;
         }
-        Task::perform(f(c, slug), |r| Message::Skill(SkillMsg::Done(r)))
+        Task::perform(f(c, slug), |r| Message::Skill(SkillMsg::Done(Box::new(r))))
     }
 
     pub(crate) fn on_skill(&mut self, m: SkillMsg) -> Task<Message> {
@@ -189,7 +189,7 @@ impl App {
                 let (slug, name, text) = (f.configuration.clone(), f.name.clone(), f.content.text());
                 Task::perform(
                     async move { c.skill_write(&slug, &name, &text).await },
-                    |r| Message::Skill(SkillMsg::Done(r)),
+                    |r| Message::Skill(SkillMsg::Done(Box::new(r))),
                 )
             }
             SkillMsg::DeleteArm(name) => {
@@ -202,6 +202,7 @@ impl App {
                 self.skill_call(move |c, slug| async move { c.skill_delete(&slug, &name).await })
             }
             SkillMsg::Done(r) => {
+                let r = *r;
                 crate::script::log(&format!(
                     "skill change: {:?}",
                     r.as_ref().map(|c| c.skills.iter().map(|s| (&s.name, s.enabled)).collect::<Vec<_>>())

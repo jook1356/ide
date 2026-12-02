@@ -977,3 +977,175 @@ async fn write_guard_asks_per_folder() {
     app.delete_session(&s.id, true).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Bots (`docs/bots.md`): a bot profile (made with only a name and the kind, filled in later)
+/// starts its bot; the bot runs in the folder of every session's workspace without a worktree,
+/// nothing is written into that folder, its bridge tools reach every session, the sessions it
+/// starts are its workers (with the profile's worker defaults), writing into a session's
+/// workspace asks the user (refused without a question when the profile is read-only), and
+/// deleting the profile removes the bot but never the workspaces.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bots_reach_every_session() {
+    use meninx_proto::{AgentHookEvent, BotWritePolicy};
+    let dir = tmp_dir("bridge-bots");
+    let repo = dir.join("repo");
+    init_repo(&repo);
+    let data = dir.join("data");
+    let server = bridged_server(&data, &dir.join("bin"));
+    let app = Client::connect(memory(&server), opts()).await.unwrap();
+    let repo_id = app.register_repo(&repo.display().to_string()).await.unwrap().id;
+    let (w, _) = app.create_session(new_session("shell", None, vec![repo_id.clone()])).await.unwrap();
+
+    // A bot profile: only a name and the kind; the server fills in the rest.
+    let profile = app.create_configuration_kind("Watcher", true).await.unwrap();
+    let b = profile.bot.clone().expect("a bot profile");
+    assert!(!b.avatar.is_empty() && b.session.is_none());
+    assert_eq!(b.write_policy, BotWritePolicy::Ask);
+    assert_eq!(b.worker_configuration.as_deref(), Some("default"));
+    let plain = app.create_configuration_kind("Plain", false).await.unwrap();
+    assert!(plain.bot.is_none());
+    // Filled in on the profile page; the bot runs the shell here (no real agent in tests).
+    let profile = app
+        .update_configuration(ConfigurationInfo {
+            bot: Some(meninx_proto::BotInfo {
+                purpose: "Watch every session.".into(),
+                provider: "shell".into(),
+                worker_provider: Some("shell".into()),
+                worker_repos: vec![repo_id.clone()],
+                ..b
+            }),
+            ..profile
+        })
+        .await
+        .unwrap();
+    let bot = app.start_bot(&profile.slug, (80, 24)).await.unwrap();
+    assert_eq!(bot.mode, meninx_proto::SessionMode::Bot);
+    assert_eq!((bot.title.as_str(), bot.configuration.as_str()), ("Watcher", profile.slug.as_str()));
+    assert!(bot.repos.is_empty());
+    let workspaces = data.join("workspaces");
+    assert!(meninx_core::same_path(Path::new(&bot.root), &workspaces), "{}", bot.root);
+    let listed = app.configurations().await.unwrap();
+    let listed = listed.iter().find(|c| c.slug == profile.slug).unwrap();
+    assert_eq!(listed.bot.as_ref().unwrap().session.as_deref(), Some(bot.id.as_str()));
+    // Starting it again is the same bot.
+    assert_eq!(app.start_bot(&profile.slug, (80, 24)).await.unwrap().id, bot.id);
+    assert!(app.start_bot("default", (80, 24)).await.is_err(), "not a bot profile");
+
+    let ctx = server.authorize(server.user()).unwrap();
+    let mut as_claude = ctx.resolve_session(&bot.id).unwrap();
+    as_claude.provider = "claude".into();
+    let spec = ctx.launch_spec(&as_claude).unwrap();
+    assert!(meninx_core::same_path(&spec.cwd, &workspaces));
+    // The guidance (with what it does) goes through the instructions, never into the folder.
+    assert!(!workspaces.join("CLAUDE.md").exists() && !workspaces.join(".claude").exists());
+    let at = spec.args.iter().position(|a| a == "--append-system-prompt-file").expect("instructions");
+    let text = std::fs::read_to_string(&spec.args[at + 1]).unwrap();
+    assert!(text.contains("Watch every session.") && text.contains("Meninx bot"), "{text}");
+    let token = env_of(&spec.env, TOKEN_ENV).unwrap();
+    let (mux, mut rx, r) = agent_conn(&server, &bot.id, &token).await;
+    assert!(r.is_ok());
+    let mut id = 10;
+    let mut call = async |tool: &str, args: serde_json::Value| {
+        id += 1;
+        let req = Request::AgentCall { tool: tool.into(), args: args.to_string() };
+        match agent_req(&mux, &mut rx, id, req).await {
+            Ok(Response::AgentResult(r)) => {
+                (r.is_error, serde_json::from_str(&r.text).unwrap_or(serde_json::Value::String(r.text)))
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+
+    // Every session is related to the bot.
+    let (e, v) = call("meninx_list_related_sessions", serde_json::json!({})).await;
+    assert!(!e, "{v}");
+    let row = v["sessions"].as_array().unwrap().iter().find(|x| x["id"] == w.id.as_str()).cloned().unwrap();
+    assert_eq!(row["relation"], "session");
+    assert!(meninx_core::same_path(Path::new(row["folder"].as_str().unwrap()), Path::new(&w.root)));
+
+    // Workers: any registered repository, the profile's defaults when it names none, recorded
+    // as the bot's; never the bot profile itself.
+    let (e, v) = call("meninx_create_child_session", serde_json::json!({"repos": ["nope"]})).await;
+    assert!(e && v.as_str().unwrap().contains("nope"), "{v}");
+    let (e, v) = call("meninx_create_child_session", serde_json::json!({"title": "Worker"})).await;
+    assert!(!e, "{v}");
+    let worker = v["id"].as_str().unwrap().to_owned();
+    let sessions = app.sessions().await.unwrap();
+    let wi = sessions.iter().find(|x| x.id == worker).unwrap();
+    assert_eq!(wi.bot.as_deref(), Some(bot.id.as_str()));
+    // The profile's worker repos (being created in the background, or done).
+    assert_eq!(wi.repos.len() + wi.pending_repos.len(), 1, "{wi:?}");
+    assert_eq!(wi.mode, meninx_proto::SessionMode::Workspace);
+    assert_eq!((wi.provider.as_str(), wi.configuration.as_str()), ("shell", "default"));
+    let (e, v) = call(
+        "meninx_create_child_session",
+        serde_json::json!({"profile": profile.slug, "title": "W2"}),
+    )
+    .await;
+    assert!(!e, "{v}");
+    assert_eq!(v["profile"], "default", "{v}");
+    let w2 = v["id"].as_str().unwrap().to_owned();
+    let (_, v) = call("meninx_list_related_sessions", serde_json::json!({})).await;
+    let row = v["sessions"].as_array().unwrap().iter().find(|x| x["id"] == worker.as_str()).cloned().unwrap();
+    assert_eq!(row["relation"], "worker");
+
+    // Writes: its own folder is free; a session's workspace asks the user.
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let mut events = app.events().unwrap();
+    let (app2, asked2) = (app.clone(), asked.clone());
+    tokio::spawn(async move {
+        while let Some(e) = events.next().await {
+            if let ClientEvent::Notify(Notify::AgentRequest { request, tool, args, .. }) = e
+                && tool == meninx_proto::APPROVAL_REQUEST
+            {
+                asked2.lock().unwrap().push(serde_json::from_str(&args).unwrap());
+                let _ = app2.agent_reply(request, Err("refused".into())).await;
+            }
+        }
+    });
+    let fwd = |p: &Path| p.display().to_string().replace('\\', "/");
+    let home = meninx_core::bot_home(&Paths::new(&data), &bot.id);
+    let mut hook = async |path: String| {
+        id += 1;
+        let event = AgentHookEvent::PreEdit { tool: "Write".into(), paths: vec![path] };
+        match agent_req(&mux, &mut rx, id, Request::AgentHook { event }).await {
+            Ok(Response::AgentHookDecision(d)) => d,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(hook(format!("{}/notes.md", fwd(&home))).await, None);
+    assert!(asked.lock().unwrap().is_empty());
+    let in_w = format!("{}/x.txt", fwd(Path::new(&w.root)));
+    let deny = hook(in_w.clone()).await.expect("refused");
+    assert!(deny.contains("bot") && deny.contains("meninx_send_to_session"), "{deny}");
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    // Read-only: refused without a question. Allowed: no question.
+    let set_policy = async |p: BotWritePolicy| {
+        let c = app.configurations().await.unwrap().into_iter().find(|c| c.slug == profile.slug).unwrap();
+        let b = c.bot.clone().unwrap();
+        app.update_configuration(ConfigurationInfo {
+            bot: Some(meninx_proto::BotInfo { write_policy: p, ..b }),
+            ..c
+        })
+        .await
+        .unwrap();
+    };
+    set_policy(BotWritePolicy::ReadOnly).await;
+    let deny = hook(in_w.clone()).await.expect("refused");
+    assert!(deny.contains("read-only"), "{deny}");
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    set_policy(BotWritePolicy::Allow).await;
+    assert_eq!(hook(in_w.clone()).await, None);
+    assert_eq!(asked.lock().unwrap().len(), 1);
+
+    // Deleting the profile removes its bot, keeps every workspace and the workers.
+    app.delete_configuration(&profile.slug).await.unwrap();
+    assert!(workspaces.is_dir() && Path::new(&w.root).is_dir());
+    assert!(!home.exists());
+    let left = app.sessions().await.unwrap();
+    assert!(left.iter().any(|x| x.id == worker) && !left.iter().any(|x| x.id == bot.id));
+    for s in [worker, w2, w.id] {
+        app.delete_session(&s, true).await.unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

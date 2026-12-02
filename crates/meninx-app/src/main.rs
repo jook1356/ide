@@ -15,6 +15,7 @@
 
 mod app;
 mod askpass_ui;
+mod bot_profile_ui;
 mod branch_badge;
 mod browser;
 mod browser_agent;

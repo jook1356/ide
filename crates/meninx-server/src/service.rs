@@ -267,7 +267,8 @@ impl Server {
     }
 }
 
-/// Create the worktrees a server that went away left half-way. Sessions that were running
+/// Create the worktrees a server that went away left half-way, and start the bots whose
+/// profile asks for it. Other sessions that were running
 /// then ([`Session::autostart`]) are not restarted here: a client resumes each one when the
 /// user opens it (`SessionInfo::resume_on_open`), so a server start does not launch every
 /// agent CLI at once.
@@ -278,6 +279,8 @@ fn spawn_resume_preparing(ctx: std::sync::Weak<UserCtx>) {
     rt.spawn(async move {
         if let Some(c) = ctx.upgrade() {
             c.resume_preparing();
+            // Bots whose profile asks for it start with the server (`docs/bots.md`).
+            c.autostart_bots();
         }
     });
 }
@@ -564,14 +567,22 @@ impl UserCtx {
                             "parent"
                         } else if x.parent.as_ref() == Some(&s.id) {
                             "child"
-                        } else {
+                        } else if s.bot.as_ref() == Some(&x.id) {
+                            "bot"
+                        } else if x.bot.as_ref() == Some(&s.id) {
+                            "worker"
+                        } else if s.parent.is_some() && x.parent == s.parent {
                             "sibling"
+                        } else {
+                            // A bot sees every session (`docs/bots.md`).
+                            "session"
                         };
                         let info = self.info(x);
                         serde_json::json!({
                             "id": x.id.to_string(),
                             "title": x.title,
                             "relation": relation,
+                            "folder": x.root,
                             "shared_folder": x.shared,
                             "running": info.state == SessionState::Running,
                             "activity": format!("{:?}", info.activity),
@@ -591,13 +602,21 @@ impl UserCtx {
                 let shared = args.get("shared").and_then(|v| v.as_bool()).unwrap_or(false);
                 let repos = self.repos.lock().unwrap().clone();
                 let mut ids = Vec::new();
-                for want in args
+                let wanted: Vec<&str> = args
                     .get("repos")
                     .and_then(|v| v.as_array())
                     .into_iter()
                     .flatten()
                     .filter_map(|v| v.as_str())
-                {
+                    .collect();
+                // A bot's workers pick from every registered repository (`docs/bots.md`).
+                if s.is_bot() {
+                    match self.registered_repo_ids(&wanted) {
+                        Ok(found) => ids = found,
+                        Err(e) => return Some(err(e)),
+                    }
+                }
+                for want in wanted.iter().copied().filter(|_| !s.is_bot()) {
                     let found = s.worktrees.iter().find(|w| {
                         w.name.eq_ignore_ascii_case(want)
                             || repos.get(&w.repo).is_some_and(|r| r.name.eq_ignore_ascii_case(want))
@@ -613,7 +632,12 @@ impl UserCtx {
                 };
                 let prompt = text("prompt");
                 let first = Some(prompt.as_str()).filter(|p| !p.is_empty());
-                match self.create_child(session, shared, &ids, &text("title"), agent, Some(first), (0, 0)) {
+                let created = if s.is_bot() {
+                    self.bot_worker(&s, ids, &text("title"), agent, first)
+                } else {
+                    self.create_child(session, shared, &ids, &text("title"), agent, Some(first), (0, 0))
+                };
+                match created {
                     Ok((Response::SessionCreated { session: c, failures, .. }, in_args)) => {
                         // On its command line the CLI submits it itself after its start
                         // dialogs; otherwise it is typed in once the CLI is at its input.
@@ -719,7 +743,9 @@ impl UserCtx {
                 // stopped child of the sender (its CLI ended, e.g. it exited at a start dialog):
                 // the parent hands it work and nobody else would start it again.
                 let mut woken = false;
-                if (target.autostart || target.parent.as_ref() == Some(&s.id))
+                if (target.autostart
+                    || target.parent.as_ref() == Some(&s.id)
+                    || target.bot.as_ref() == Some(&s.id))
                     && target.kind == SessionKind::Agent
                     && !self.existing_host(tid).is_some_and(|h| h.is_running())
                 {
@@ -1628,6 +1654,7 @@ impl UserCtx {
             mode: match s.mode {
                 SessionMode::Workspace => meninx_proto::SessionMode::Workspace,
                 SessionMode::OriginalRepo => meninx_proto::SessionMode::OriginalRepo,
+                SessionMode::Bot => meninx_proto::SessionMode::Bot,
             },
             root: s.root.display().to_string(),
             repos: s
@@ -1656,6 +1683,7 @@ impl UserCtx {
                 _ => meninx_proto::AgentActivity::Unknown,
             },
             parent: s.parent.as_ref().map(|p| p.to_string()),
+            bot: s.bot.as_ref().map(|b| b.to_string()),
             shared: s.shared,
             writer: self.shares_folder(s)
                 && self.bridge.writer(self.folder_owner(s).as_str()) == s.id.as_str(),
@@ -2530,24 +2558,24 @@ impl UserCtx {
                 .account_login(&provider, slug.as_deref(), cols, rows)
                 .map(Response::Session),
             Request::ConfigurationList => {
-                let store = self.configs.lock().unwrap();
+                let list: Vec<ConfigurationInfo> = {
+                    let store = self.configs.lock().unwrap();
+                    store.list().iter().map(|c| configuration_info(&store, c)).collect()
+                };
                 Ok(Response::Configurations(
-                    store
-                        .list()
-                        .iter()
-                        .map(|c| configuration_info(&store, c))
-                        .collect(),
+                    list.into_iter().map(|c| self.with_bot_session(c)).collect(),
                 ))
             }
-            Request::ConfigurationCreate { name } => {
+            Request::ConfigurationCreate { name, bot } => {
+                let settings = bot.then(|| self.default_bot_settings());
                 let c = {
                     let mut store = self.configs.lock().unwrap();
-                    let slug = store.create(&name).map_err(core)?.slug.clone();
+                    let slug = store.create_kind(&name, settings).map_err(core)?.slug.clone();
                     self.configuration_of(&store, &slug)?
                 };
-                self.audit("configuration.create", &c.slug);
+                self.audit("configuration.create", &format!("{} bot={bot}", c.slug));
                 self.notify(Notify::ConfigurationsChanged);
-                Ok(Response::Configuration(c))
+                Ok(Response::Configuration(self.with_bot_session(c)))
             }
             Request::ConfigurationUpdate(info) => {
                 let c = {
@@ -2561,7 +2589,7 @@ impl UserCtx {
                 };
                 self.audit("configuration.update", &c.slug);
                 self.configuration_changed(&c.slug);
-                Ok(Response::Configuration(c))
+                Ok(Response::Configuration(self.with_bot_session(c)))
             }
             Request::SkillRead {
                 configuration,
@@ -2657,6 +2685,15 @@ impl UserCtx {
                 .secret_request(&slug, meninx_core::secrets::SecretChange::Delete { name })
                 .map(Response::SecretNames),
             Request::ConfigurationDelete { slug } => {
+                // A bot profile takes its bot session with it (`docs/bots.md`); its workers
+                // stay (ordinary sessions of other profiles).
+                let is_bot = self.configs.lock().unwrap().require(&slug).map_err(core)?.bot.is_some();
+                if is_bot && let Some(b) = self.bot_session_of(&slug) {
+                    self.handle_blocking(Request::SessionDelete {
+                        id: b.id.to_string(),
+                        remove_worktree: true,
+                    })?;
+                }
                 let sessions = self.sessions.lock().unwrap();
                 let mut configs = self.configs.lock().unwrap();
                 let name = configs.require(&slug).map_err(core)?.name.clone();
@@ -2684,10 +2721,169 @@ impl UserCtx {
         Ok(configuration_info(store, c))
     }
 
+    /// The bot session of the bot profile `slug` (`docs/bots.md`), if it was started.
+    fn bot_session_of(&self, slug: &str) -> Option<Session> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .list()
+            .iter()
+            .find(|s| s.is_bot() && s.configuration == slug)
+            .cloned()
+    }
+
+    /// `c` with its bot session filled in (takes the session store's lock: call it without
+    /// the configuration store's).
+    fn with_bot_session(&self, mut c: ConfigurationInfo) -> ConfigurationInfo {
+        if let Some(b) = c.bot.as_mut() {
+            b.session = self.bot_session_of(&c.slug).map(|s| s.id.to_string());
+        }
+        c
+    }
+
+    /// The settings of a new bot profile: the first usable agent (else the first one) with
+    /// its CLI's own login, asking before writes, workers of the first ordinary profile.
+    fn default_bot_settings(&self) -> meninx_core::BotSettings {
+        let providers = self.providers.list();
+        let provider = providers
+            .iter()
+            .find(|p| self.detection(p.as_ref(), false).usable())
+            .or_else(|| providers.first())
+            .map(|p| p.id().to_owned())
+            .unwrap_or_default();
+        let worker_configuration = self
+            .configs
+            .lock()
+            .unwrap()
+            .list()
+            .iter()
+            .find(|c| c.bot.is_none())
+            .map(|c| c.slug.clone());
+        meninx_core::BotSettings {
+            provider,
+            worker_configuration,
+            ..Default::default()
+        }
+    }
+
+    /// The bot settings of `s`'s profile (`None`: not a bot profile).
+    fn bot_settings(&self, s: &Session) -> Option<meninx_core::BotSettings> {
+        self.configs
+            .lock()
+            .unwrap()
+            .get(&s.configuration)
+            .and_then(|c| c.bot.clone())
+    }
+
+    /// `bot.start` (`docs/bots.md`): the bot of the bot profile `slug`. Its session is created
+    /// the first time (named after the profile); afterwards it is started again (when not
+    /// running) with the profile's current agent and account: a changed agent or account starts
+    /// a new conversation.
+    fn bot_start(&self, slug: &str, (cols, rows): (u16, u16)) -> Result<Response, ProtoError> {
+        let core = |e: meninx_core::Error| core_error(&e);
+        let (name, settings) = {
+            let store = self.configs.lock().unwrap();
+            let c = store.require(slug).map_err(core)?;
+            let b = c.bot.clone().ok_or_else(|| {
+                ProtoError::new("bad-request").arg("method", "bot.start (not a bot profile)")
+            })?;
+            (c.name.clone(), b)
+        };
+        let target = SessionTarget {
+            provider: settings.provider.clone(),
+            account: settings.account.clone(),
+            configuration: slug.to_owned(),
+        };
+        let p = self.check_target(&target)?;
+        if let Some(mut s) = self.bot_session_of(slug) {
+            if !self.existing_host(s.id.as_str()).is_some_and(|h| h.is_running()) {
+                if s.provider != target.provider || s.account != target.account {
+                    s.provider = target.provider.clone();
+                    s.account = target.account.clone();
+                    s.conversation = None;
+                }
+                s.title = name;
+                self.sessions.lock().unwrap().upsert(s.clone()).map_err(core)?;
+                self.start(&s)?;
+                self.audit("bot.start", &format!("{slug} {}", s.id));
+                self.notify(Notify::SessionsChanged);
+                self.notify(Notify::ConfigurationsChanged);
+            }
+            return Ok(Response::SessionCreated {
+                base_changes: Vec::new(),
+                session: self.info(&s),
+                failures: Vec::new(),
+            });
+        }
+        let req = meninx_core::NewBot {
+            target,
+            title: name,
+            provider_name: p.display_name().to_owned(),
+        };
+        let session = meninx_core::create_bot(&self.paths, &req, |_| {
+            p.program_path(&self.launch_env).map(drop)
+        })
+        .map_err(core)?;
+        self.sessions
+            .lock()
+            .unwrap()
+            .upsert(session.clone())
+            .map_err(core)?;
+        self.host_sized(
+            session.id.as_str(),
+            if cols == 0 { DEFAULT_COLS } else { cols },
+            if rows == 0 { DEFAULT_ROWS } else { rows },
+        );
+        self.audit(
+            "bot.start",
+            &format!(
+                "{slug} {} {} provider={} account={} (new)",
+                session.id,
+                session.root.display(),
+                session.provider,
+                session.account.as_deref().unwrap_or("-"),
+            ),
+        );
+        self.notify(Notify::SessionsChanged);
+        self.notify(Notify::ConfigurationsChanged);
+        self.start(&session)?;
+        Ok(Response::SessionCreated {
+            base_changes: Vec::new(),
+            session: self.info(&session),
+            failures: Vec::new(),
+        })
+    }
+
+    /// Bots whose profile says so start with the server (`BotSettings::autostart`), resuming
+    /// their conversation; a failure is logged.
+    fn autostart_bots(&self) {
+        let slugs: Vec<String> = self
+            .configs
+            .lock()
+            .unwrap()
+            .list()
+            .iter()
+            .filter(|c| c.bot.as_ref().is_some_and(|b| b.autostart))
+            .map(|c| c.slug.clone())
+            .collect();
+        for slug in slugs {
+            if let Err(e) = self.bot_start(&slug, (0, 0)) {
+                tracing::warn!("bot {slug} did not start: {e}");
+            }
+        }
+    }
+
     /// Configuration `slug` changed: workspace sessions using it get their root files (skills,
     /// guidance) regenerated now (a running agent sees them on its next start), and clients
-    /// reload the list.
+    /// reload the list. A bot session takes the profile's new name.
     fn configuration_changed(&self, slug: &str) {
+        let name = self.configs.lock().unwrap().get(slug).map(|c| c.name.clone());
+        if let (Some(b), Some(name)) = (self.bot_session_of(slug), name)
+            && b.title != name
+        {
+            let _ = self.sessions.lock().unwrap().set_title(&b.id, name);
+            self.notify(Notify::SessionsChanged);
+        }
         let users: Vec<Session> = self
             .sessions
             .lock()
@@ -2831,6 +3027,11 @@ impl UserCtx {
                 ))
             }
             Request::SessionCreate(req) => self.session_create(req),
+            Request::BotStart {
+                configuration,
+                cols,
+                rows,
+            } => self.bot_start(&configuration, (cols, rows)),
             Request::SessionCreateChild {
                 parent,
                 shared,
@@ -3480,6 +3681,111 @@ impl UserCtx {
         })
     }
 
+    /// The registered repositories named `names` (name, any case, or id), or the first unknown
+    /// name.
+    fn registered_repo_ids(&self, names: &[&str]) -> Result<Vec<String>, String> {
+        let registry = self.repos.lock().unwrap();
+        names
+            .iter()
+            .map(|want| {
+                registry
+                    .list()
+                    .iter()
+                    .find(|r| r.name.eq_ignore_ascii_case(want) || r.id.as_str() == *want)
+                    .map(|r| r.id.to_string())
+                    .ok_or_else(|| format!("no registered repository `{want}`"))
+            })
+            .collect()
+    }
+
+    /// A bot's `meninx_create_child_session` (`docs/bots.md`): a new top-level workspace
+    /// session of the registered repositories `ids`, recorded as the bot's worker and started
+    /// with `first_prompt`. Answers like `create_child`: the created session and whether the
+    /// prompt went on its command line.
+    fn bot_worker(
+        &self,
+        bot: &Session,
+        ids: Vec<String>,
+        title: &str,
+        agent: Option<SessionTarget>,
+        first_prompt: Option<&str>,
+    ) -> Result<(Response, bool), ProtoError> {
+        let core = |e: meninx_core::Error| core_error(&e);
+        // The bot profile's worker defaults (`docs/bots.md`); a worker never runs the bot
+        // profile itself.
+        let settings = self.bot_settings(bot).unwrap_or_default();
+        let worker_configuration = {
+            let store = self.configs.lock().unwrap();
+            settings
+                .worker_configuration
+                .clone()
+                .filter(|w| store.get(w).is_some_and(|c| c.bot.is_none()))
+                .or_else(|| store.list().iter().find(|c| c.bot.is_none()).map(|c| c.slug.clone()))
+                .unwrap_or_else(|| meninx_core::DEFAULT_CONFIGURATION.to_owned())
+        };
+        let mut target = agent.unwrap_or_else(|| {
+            let provider = settings.worker_provider.clone().unwrap_or_else(|| bot.provider.clone());
+            SessionTarget {
+                account: if provider == bot.provider { bot.account.clone() } else { None },
+                provider,
+                configuration: worker_configuration.clone(),
+            }
+        });
+        if target.configuration == bot.configuration {
+            target.configuration = worker_configuration;
+        }
+        let mut ids = ids;
+        if ids.is_empty() {
+            let registry = self.repos.lock().unwrap();
+            ids = settings
+                .worker_repos
+                .iter()
+                .filter(|r| registry.get(r).is_some())
+                .map(|r| r.to_string())
+                .collect();
+        }
+        let background = !ids.is_empty();
+        let created = self.session_create(NewSession {
+            provider: target.provider,
+            account: target.account,
+            configuration: target.configuration,
+            repos: ids,
+            original_repo: None,
+            refresh_base: false,
+            bases: Default::default(),
+            background,
+            title: title.to_owned(),
+            start: false,
+            cols: 0,
+            rows: 0,
+        })?;
+        let Response::SessionCreated { session: info, failures, base_changes } = created else {
+            return Err(ProtoError::new("bad-request").arg("detail", "unexpected answer"));
+        };
+        let worker = {
+            let mut sessions = self.sessions.lock().unwrap();
+            let id = SessionId::parse(&info.id).map_err(core)?;
+            let mut w = sessions
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| ProtoError::new("session-not-found").arg("id", info.id.as_str()))?;
+            w.bot = Some(bot.id.clone());
+            sessions.upsert(w.clone()).map_err(core)?;
+            w
+        };
+        self.audit("bot.worker", &format!("{} -> {}", bot.id, worker.id));
+        let in_args = self.start_with(&worker, first_prompt)?;
+        self.notify(Notify::SessionsChanged);
+        Ok((
+            Response::SessionCreated {
+                session: self.info(&worker),
+                failures,
+                base_changes,
+            },
+            in_args,
+        ))
+    }
+
     /// Desk: rule picks that changed are reported ("기준 브랜치가 규칙에 따라 바뀌었습니다").
     /// Records each worktree's base plan in the registry and returns those changes.
     fn record_plans(&self, plans: &[(RepoId, meninx_core::BasePlan)]) -> Vec<String> {
@@ -3709,8 +4015,11 @@ impl UserCtx {
             let kids = meninx_core::family::children(all, &s.id);
             meninx_core::family::family_guidance(s, parent, &kids)
         };
+        let bot = if s.is_bot() { self.bot_settings(s) } else { None };
         let repos = self.repos.lock().unwrap();
-        let guidance = match (meninx_core::session_guidance(s, &repos), family) {
+        let own = meninx_core::session_guidance(s, &repos)
+            .or_else(|| meninx_core::bot_guidance(&self.paths, s, bot.as_ref()));
+        let guidance = match (own, family) {
             (Some(g), Some(f)) => Some(format!("{g}\n\n{f}")),
             (g, f) => g.or(f),
         };
@@ -4129,6 +4438,7 @@ fn configuration_info(
             .as_ref()
             .map(|v| v.iter().map(|r| r.to_string()).collect()),
         created_at: c.created_at,
+        bot: c.bot.as_ref().map(bot_info),
     }
 }
 
@@ -4158,6 +4468,7 @@ fn configuration_from_info(i: ConfigurationInfo) -> meninx_core::Configuration {
                 .collect()
         }),
         created_at: i.created_at,
+        bot: i.bot.map(bot_from_info),
     }
 }
 
@@ -4882,5 +5193,49 @@ fn usage_info(u: meninx_agents::Usage) -> meninx_proto::UsageInfo {
             P::Unavailable => I::Unavailable,
             P::Failed(d) => I::Failed(d),
         }),
+    }
+}
+
+/// A bot profile's settings as the protocol shows them (`session`: filled in by
+/// `UserCtx::with_bot_session`).
+fn bot_info(b: &meninx_core::BotSettings) -> meninx_proto::BotInfo {
+    meninx_proto::BotInfo {
+        avatar: b.avatar.clone(),
+        purpose: b.purpose.clone(),
+        provider: b.provider.clone(),
+        account: b.account.clone(),
+        autostart: b.autostart,
+        write_policy: match b.write_policy {
+            meninx_core::BotWritePolicy::Ask => meninx_proto::BotWritePolicy::Ask,
+            meninx_core::BotWritePolicy::ReadOnly => meninx_proto::BotWritePolicy::ReadOnly,
+            meninx_core::BotWritePolicy::Allow => meninx_proto::BotWritePolicy::Allow,
+        },
+        worker_configuration: b.worker_configuration.clone(),
+        worker_provider: b.worker_provider.clone(),
+        worker_repos: b.worker_repos.iter().map(|r| r.to_string()).collect(),
+        session: None,
+    }
+}
+
+fn bot_from_info(b: meninx_proto::BotInfo) -> meninx_core::BotSettings {
+    let none_if_empty = |v: Option<String>| v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    meninx_core::BotSettings {
+        avatar: b.avatar.trim().to_owned(),
+        purpose: b.purpose,
+        provider: b.provider.trim().to_owned(),
+        account: none_if_empty(b.account),
+        autostart: b.autostart,
+        write_policy: match b.write_policy {
+            meninx_proto::BotWritePolicy::Ask => meninx_core::BotWritePolicy::Ask,
+            meninx_proto::BotWritePolicy::ReadOnly => meninx_core::BotWritePolicy::ReadOnly,
+            meninx_proto::BotWritePolicy::Allow => meninx_core::BotWritePolicy::Allow,
+        },
+        worker_configuration: none_if_empty(b.worker_configuration),
+        worker_provider: none_if_empty(b.worker_provider),
+        worker_repos: b
+            .worker_repos
+            .iter()
+            .filter_map(|r| meninx_core::RepoId::parse(r).ok())
+            .collect(),
     }
 }

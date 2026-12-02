@@ -61,8 +61,18 @@ impl UserCtx {
     /// Where `s` writes without asking.
     fn write_scope(&self, s: &Session) -> Scope {
         let repos = self.repos.lock().unwrap().clone();
+        // A bot's cwd holds every session's workspace (`docs/bots.md`): only its own folder
+        // (under `sessions/<id>`, below) is free, unless its profile allows writing there.
+        let bot_allows = s.is_bot()
+            && self
+                .bot_settings(s)
+                .is_some_and(|b| b.write_policy == meninx_core::BotWritePolicy::Allow);
         let mut free: Vec<PathBuf> = vec![
-            s.root.clone(),
+            if s.is_bot() && !bot_allows {
+                meninx_core::bot_home(&self.paths, s.id.as_str())
+            } else {
+                s.root.clone()
+            },
             self.paths.session_dir(s.id.as_str()),
             // The agents' own state (memory, plans, settings) lives in their account folders.
             self.paths.root().join("accounts"),
@@ -125,6 +135,22 @@ impl UserCtx {
         let found = tokio::task::spawn_blocking(move || this.write_needs(&sc, &ev))
             .await
             .unwrap_or_default();
+        // A read-only bot (`docs/bots.md`) is refused without a question.
+        let read_only = s.is_bot()
+            && self
+                .bot_settings(&s)
+                .is_some_and(|b| b.write_policy == meninx_core::BotWritePolicy::ReadOnly);
+        if read_only && let Some(n) = found.first() {
+            self.audit("agent.write_refused", &format!("{session} {} (read-only bot)", folder_key(&n.folder)));
+            return Some(format!(
+                "Meninx refused this: this bot is read-only in other sessions' workspaces ({what}); \
+                 it writes only in `{home}`. Do not work around this with other commands or tools: \
+                 ask that session's agent to make the change (`{send}`).",
+                what = n.what.replace('\n', "; "),
+                home = folder_key(&meninx_core::bot_home(&self.paths, s.id.as_str())),
+                send = crate::bridge::TOOL_SEND,
+            ));
+        }
         for n in found {
             if self
                 .grants
@@ -137,6 +163,19 @@ impl UserCtx {
             let folder = folder_key(&n.folder);
             if let Err(why) = self.approve_action(session, CAP_WRITE, &folder, &n.action, &n.what).await {
                 self.audit("agent.write_refused", &format!("{session} {folder}"));
+                if s.is_bot() {
+                    return Some(format!(
+                        "Meninx refused this: it writes outside this bot's own folder ({what}). A \
+                         bot reads every session's workspace but writes freely only in `{home}`; \
+                         writing in a session's workspace needs the user's approval for the \
+                         folder `{folder}`, and {why}. Do not work around this with other \
+                         commands or tools: ask that session's agent to make the change \
+                         (`{send}`), or tell the user what you wanted to do there and why.",
+                        what = n.what.replace('\n', "; "),
+                        home = folder_key(&meninx_core::bot_home(&self.paths, s.id.as_str())),
+                        send = crate::bridge::TOOL_SEND,
+                    ));
+                }
                 return Some(format!(
                     "Meninx refused this: it writes outside this session ({what}). This session may \
                      write freely only inside its workspace `{root}` and on its own branches; \

@@ -522,7 +522,8 @@ pub fn remove_session_files(
     repos: &RepoStore,
     remove_worktrees: bool,
 ) -> Result<()> {
-    if remove_worktrees && s.is_workspace() {
+    // A bot's root is the parent of every workspace: it is never removed (`docs/bots.md`).
+    if remove_worktrees && s.is_workspace() && !s.is_bot() {
         for wt in &s.worktrees {
             remove_worktree(paths, wt, repos.get(&wt.repo), true)?;
         }

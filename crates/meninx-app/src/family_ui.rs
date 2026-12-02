@@ -87,6 +87,26 @@ fn fm(m: FamilyMsg) -> Message {
 }
 
 impl App {
+    /// The bot whose sidebar section lists `info` (`docs/bots.md`): a bot itself, a session a
+    /// bot started (its worker) and that worker's children. `None` for the other sessions.
+    pub(crate) fn bot_owner(&self, info: &meninx_client::SessionInfo) -> Option<String> {
+        let is_bot = |id: &str| {
+            self.live(id)
+                .is_some_and(|l| l.info.mode == meninx_client::SessionMode::Bot)
+        };
+        if info.mode == meninx_client::SessionMode::Bot {
+            return Some(info.id.clone());
+        }
+        let mut cur = info;
+        for _ in 0..=MAX_DEPTH {
+            if let Some(b) = cur.bot.as_deref().filter(|b| is_bot(b)) {
+                return Some(b.to_owned());
+            }
+            cur = &self.live(cur.parent.as_deref()?)?.info;
+        }
+        None
+    }
+
     /// Levels above `id` (0 = a root).
     pub(crate) fn family_depth(&self, id: &str) -> usize {
         let mut n = 0;
