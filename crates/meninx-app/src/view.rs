@@ -24,7 +24,7 @@ use crate::icons::{self, Icon};
 use crate::new_session_repos;
 use crate::session_sort::{SortDir, SortItem, SortKey};
 use crate::style;
-use crate::ui_state::{CloseAction, FontSlot, LOGIN_GROUP, Page, SettingsTab};
+use crate::ui_state::{BOT_GROUP, CloseAction, FontSlot, LOGIN_GROUP, Page, SettingsTab};
 
 type El<'a> = Element<'a, Message>;
 
@@ -582,6 +582,7 @@ impl App {
         .align_y(Alignment::Center);
 
         let mut list: Column<El<'_>> = Column::new().spacing(2);
+        list = list.push(self.bots_section());
         let groups = self.sidebar_groups();
         let empty = groups.is_empty();
         for (key, name, members) in groups {
@@ -656,15 +657,86 @@ impl App {
         .boxed()
     }
 
+    /// Orca's sidebar Bots (`docs/bots.md`): a foldable 봇 block above the sessions with a +
+    /// for a new bot; each bot followed by its workers (and their children), indented.
+    fn bots_section(&self) -> El<'_> {
+        let mut bots: Vec<&Live> = self
+            .sessions
+            .iter()
+            .filter(|l| {
+                l.info.mode == meninx_client::SessionMode::Bot && !self.deleting.contains(&l.info.id)
+            })
+            .collect();
+        crate::session_sort::sort_by(&mut bots, &self.ui.session_sort, |l| sort_item(l));
+        bots.sort_by_key(|l| !l.info.pinned);
+        let folded = self.ui.folded_groups.contains(BOT_GROUP);
+        let add = tip(
+            button(icons::icon(
+                Icon::Plus,
+                14.0,
+                if self.connected() { style::DIM } else { style::FAINT },
+            ))
+            .padding([6, 3])
+            .style(style::icon)
+            .on_press_maybe(self.when_connected(Message::OpenNewBot))
+            .boxed(),
+            tr::new_bot(),
+        );
+        let mut col: Column<El<'_>> = Column::new().spacing(2).push(
+            row![
+                container(group_divider(
+                    BOT_GROUP.to_owned(),
+                    tr::bots_label(),
+                    bots.len(),
+                    folded,
+                    None,
+                ))
+                .width(Fill),
+                add,
+            ]
+            .align_y(Alignment::End)
+            .boxed(),
+        );
+        if folded {
+            return col.boxed();
+        }
+        if bots.is_empty() {
+            col = col.push(
+                container(text(tr::no_bots()).size(12).color(style::DIM))
+                    .padding([4, 4])
+                    .boxed(),
+            );
+        }
+        for b in bots {
+            col = col.push(self.session_row(b, 0));
+            let mut workers: Vec<&Live> = self
+                .sessions
+                .iter()
+                .filter(|l| {
+                    l.info.id != b.info.id
+                        && !self.deleting.contains(&l.info.id)
+                        && self.bot_owner(&l.info).as_deref() == Some(b.info.id.as_str())
+                })
+                .collect();
+            crate::session_sort::sort_by(&mut workers, &self.ui.session_sort, |l| sort_item(l));
+            for (l, depth) in self.family_order(workers) {
+                col = col.push(self.session_row(l, depth + 1));
+            }
+        }
+        col.boxed()
+    }
+
     /// The session list's groups in display order: (key, divider label, sessions sorted by
     /// the sort criteria). As Hermes Desk: under 전체 one block per configuration (in the
     /// configurations page's order, empty ones left out); one configuration is a single block
-    /// with key "" (no divider). Login terminals always form their own last block.
+    /// with key "" (no divider). Login terminals always form their own last block. Bots and
+    /// their workers are left out (`bots_section`).
     pub(crate) fn sidebar_groups(&self) -> Vec<(String, String, Vec<&Live>)> {
         let mut mine: Vec<&Live> = self
             .sessions
             .iter()
-            .filter(|l| self.in_filter(&l.info))
+            // Bots and their workers have their own section (`bots_section`).
+            .filter(|l| self.in_filter(&l.info) && self.bot_owner(&l.info).is_none())
             .collect();
         crate::session_sort::sort_by(&mut mine, &self.ui.session_sort, |l| sort_item(l));
         // Desk: pinned sessions first in their block (a stable sort keeps the order otherwise).
@@ -2759,14 +2831,21 @@ impl App {
                         .size(13)
                         .padding([6, 8])
                         .style(style::input),
-                    self.new_workspace_section(f),
+                    if f.bot {
+                        // A bot has no repositories (`docs/bots.md`).
+                        text(tr::bot_scope_note()).size(12).color(style::DIM).boxed()
+                    } else {
+                        self.new_workspace_section(f)
+                    },
                 ]
                 .spacing(8);
                 // The title and the buttons stay put; the fields between them scroll when the
                 // dialog would be taller than the window (`fit_up_to_room`: as tall as the
                 // fields, at most the room the title and buttons leave).
                 let mut c = column![
-                    text(tr::new_session()).size(18).font(style::bold()),
+                    text(if f.bot { tr::new_bot() } else { tr::new_session() })
+                        .size(18)
+                        .font(style::bold()),
                     scrollable(body).height(fit_up_to_room()).spacing(6),
                 ]
                 .spacing(8);

@@ -183,6 +183,8 @@ pub struct NewForm {
     pub repo_filter: String,
     pub error: Option<String>,
     pub busy: bool,
+    /// A bot instead of a session (`docs/bots.md`): no repositories, no worktree.
+    pub bot: bool,
 }
 
 /// The repos page's folder picker: any folder the server's OS user can read
@@ -715,6 +717,8 @@ pub enum Message {
     DeleteDone(String, Vec<(String, String, Result<(), ProtoError>)>),
 
     OpenNew,
+    /// The new-session dialog for a bot (`docs/bots.md`).
+    OpenNewBot,
     /// "워크트리 사용" on / off.
     NewUseWorktrees(bool),
     /// Check / uncheck a repo for the session folder.
@@ -1857,10 +1861,11 @@ impl App {
     }
 
     /// Whether the sidebar lists a session: every session under 전체, else sessions of the
-    /// current configuration, and login terminals always.
+    /// current configuration, and login terminals and bots (with their workers) always.
     pub fn in_filter(&self, info: &SessionInfo) -> bool {
         !self.deleting.contains(&info.id)
             && (self.ui.sessions_all
+                || self.bot_owner(info).is_some()
                 || info.kind == SessionKind::Login
                 || info.configuration == self.current_configuration())
     }
@@ -2665,6 +2670,7 @@ impl App {
                     repo_filter: String::new(),
                     error: None,
                     busy: false,
+                    bot: false,
                 }));
                 self.open_items = false;
                 Task::batch([
@@ -2672,6 +2678,13 @@ impl App {
                     self.load_repos(),
                     self.load_origin_branches(),
                 ])
+            }
+            Message::OpenNewBot => {
+                let task = self.update(Message::OpenNew);
+                if let Some(Modal::NewSession(f)) = &mut self.modal {
+                    f.bot = true;
+                }
+                task
             }
             Message::NewUseWorktrees(v) => self.with_new(|f| f.use_worktrees = v),
             Message::NewRepoChecked(id, on) => {
@@ -4586,6 +4599,21 @@ impl App {
         };
         if f.busy {
             return Task::none();
+        }
+        // A bot: no repositories, no worktree (`docs/bots.md`).
+        if f.bot {
+            f.busy = true;
+            f.error = None;
+            let (provider, account, configuration, title) =
+                (f.provider.clone(), f.account.clone(), f.configuration.clone(), f.title.clone());
+            return Task::perform(
+                async move {
+                    c.create_bot(&provider, account.as_deref(), &configuration, &title, true, (cols, rows))
+                        .await
+                        .map(|s| (s, Vec::new(), Vec::new()))
+                },
+                Message::NewCreated,
+            );
         }
         let (repos, original_repo) = if f.use_worktrees {
             (f.repos.clone(), None)
