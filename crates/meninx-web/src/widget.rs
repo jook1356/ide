@@ -735,10 +735,12 @@ where
             && !self.view.frozen.load(SeqCst)
             && let Some(c) = crate::windowed::probe_color()
         {
-            renderer.fill_quad(
-                renderer::Quad { bounds: layout.bounds(), ..renderer::Quad::default() },
-                c,
-            );
+            // A layer of its own: in one layer iced draws the shader (a stale snapshot) over
+            // quads. The UI over the page comes in later layers, above it.
+            let bounds = layout.bounds();
+            renderer.with_layer(bounds, |r| {
+                r.fill_quad(renderer::Quad { bounds, ..renderer::Quad::default() }, c);
+            });
         }
     }
 }
