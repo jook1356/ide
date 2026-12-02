@@ -295,6 +295,11 @@ impl RuntimeInner {
         if self.shut_down.swap(true, Ordering::SeqCst) {
             return;
         }
+        // Windows: a windowed browser closing on CEF's UI thread waits for the app window's
+        // thread (this one) and `cef::shutdown` waits for CEF's UI thread. The loops below answer
+        // those waits; should CEF still hang, the process ends instead of hanging at exit.
+        #[cfg(windows)]
+        let _watchdog = Watchdog::start(Duration::from_secs(15));
         view::close_all();
         let t = Instant::now();
         while LIVE_BROWSERS.load(Ordering::SeqCst) > 0 && t.elapsed() < Duration::from_secs(3) {
@@ -327,6 +332,44 @@ impl RuntimeInner {
         crate::mac::unload_framework();
         INITIALIZED.store(false, Ordering::SeqCst);
         tracing::info!(left = LIVE_BROWSERS.load(Ordering::SeqCst), "CEF shut down");
+    }
+}
+
+/// Ends the process when shutdown takes longer than `limit` (Windows: `RuntimeInner::shutdown`).
+/// Dropping it disarms it.
+#[cfg(windows)]
+struct Watchdog(std::sync::Arc<AtomicBool>);
+
+#[cfg(windows)]
+impl Watchdog {
+    fn start(limit: Duration) -> Self {
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        let spawned = std::thread::Builder::new().name("cef-shutdown-watchdog".into()).spawn(move || {
+            let t = Instant::now();
+            while t.elapsed() < limit {
+                if flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            tracing::error!(
+                left = LIVE_BROWSERS.load(Ordering::SeqCst),
+                "CEF shutdown hung for {limit:?}: ending the process"
+            );
+            std::process::exit(0);
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("no shutdown watchdog: {e}");
+        }
+        Self(done)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
     }
 }
 

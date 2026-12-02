@@ -289,11 +289,16 @@ impl ViewShared {
 /// `WindowInfo` of a windowed browser: a child of `parent`, hidden until its widget places it.
 #[cfg(windows)]
 fn windowed_info(parent: isize, sh: &ViewShared) -> WindowInfo {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_TABSTOP};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY, WS_TABSTOP,
+    };
     let scale = sh.scale();
     let (w, h) = sh.logical_size();
     WindowInfo {
         style: WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_TABSTOP,
+        // No WM_PARENTNOTIFY sent to the app window when CEF's UI thread creates or destroys
+        // it: one wait for iced's thread less (`docs/windowed-browser.md`, Threads).
+        ex_style: WS_EX_NOPARENTNOTIFY,
         parent_window: cef::sys::HWND(parent as *mut _),
         bounds: Rect {
             x: 0,
