@@ -118,9 +118,13 @@ fn main() -> anyhow::Result<()> {
     // The server setting lives in ui.json (Settings -> Server); `MENINX_REMOTE` overrides it.
     let remote = std::env::var(REMOTE_ENV).ok().filter(|v| !v.is_empty());
     let mut web = meninx_web::RuntimeSettings::new(data.join("web"));
-    // The app script captures windowed pages also while other windows cover the app
-    // (`script.rs`, `docs/windowed-browser.md` "Testing").
-    web.paint_when_covered = std::env::var("MENINX_APP_SCRIPT").is_ok_and(|v| !v.is_empty() && v != "0");
+    // Windowed pages keep painting while other windows cover the app, as off-screen pages always
+    // did: agents read, drive and capture tabs while the person works in another program, and
+    // the app script captures them whatever covers the app (`docs/windowed-browser.md`,
+    // Testing, "Covered windows paint"). `MENINX_BROWSER_OCCLUSION=1` keeps Chromium's occlusion tracking (a
+    // covered page stops painting, like a covered Chrome window), to compare.
+    let flag = |name: &str| std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0");
+    web.paint_when_covered = (meninx_web::windowed_requested() || flag("MENINX_APP_SCRIPT")) && !flag("MENINX_BROWSER_OCCLUSION");
     let runtime = match meninx_web::initialize(web) {
         Ok(runtime) => runtime,
         // macOS: run without web views (browser tabs, widgets, previews fail to open with this
