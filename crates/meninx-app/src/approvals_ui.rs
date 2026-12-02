@@ -60,6 +60,7 @@ fn question(f: &ApprovalForm) -> String {
     match f.capability.as_str() {
         "session.steer" => tr::approval_steer(who, whom),
         "session.interrupt" => tr::approval_interrupt(who, whom),
+        "session.group" => tr::approval_group(who, whom),
         // The target is the folder itself (`docs/write-guard.md`).
         "folder.write" => tr::approval_folder_write(who, whom),
         "terminal.input" => tr::approval_terminal_input(who, whom),
@@ -84,6 +85,7 @@ fn capability_text(c: &str) -> String {
     match c {
         "session.steer" => tr::approval_cap_steer(),
         "session.interrupt" => tr::approval_cap_interrupt(),
+        "session.group" => tr::approval_cap_group(),
         "folder.write" => tr::approval_cap_folder_write(),
         "terminal.input" => tr::approval_cap_terminal_input(),
         meninx_proto::browser::CAP_ACT => tr::approval_cap_browser_act(),

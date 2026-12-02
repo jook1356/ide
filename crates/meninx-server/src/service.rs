@@ -644,6 +644,46 @@ impl UserCtx {
                     Err(e) => err(format!("could not create the child session: {e}")),
                 }
             }
+            crate::bridge::TOOL_GROUP => {
+                // Sessions other than the caller were approved by the user before (`agent_call`).
+                let ids = match group_members(&all, args) {
+                    Ok(ids) => ids,
+                    Err(e) => return Some(err(e)),
+                };
+                let agent = match self.child_agent_arg(&s, &text("agent"), &text("account"), &text("profile")) {
+                    Ok(a) => a.unwrap_or_else(|| s.target()),
+                    Err(e) => return Some(err(e)),
+                };
+                let prompt = text("prompt");
+                let first = Some(prompt.as_str()).filter(|p| !p.is_empty());
+                match self.group_sessions(&ids, &text("title"), Some(agent), Some(first), (0, 0)) {
+                    Ok((Response::SessionCreated { session: p, .. }, in_args)) => {
+                        if first.is_some() && !in_args {
+                            self.bridge.enqueue(&p.id, Some(s.id.as_str()), prompt.clone());
+                            self.deliver_pending(&p.id);
+                        }
+                        ok(serde_json::json!({
+                            "id": p.id,
+                            "title": p.title,
+                            "agent": p.provider,
+                            "account": p.account,
+                            "profile": p.configuration,
+                            "folder": p.root,
+                            "children": ids,
+                            "repositories": p.repos.iter().map(|r| serde_json::json!({
+                                "name": r.name, "branch": r.branch, "base": r.base, "folder": r.path,
+                            })).collect::<Vec<_>>(),
+                            "first_prompt": match (first, in_args) {
+                                (None, _) => "none",
+                                (Some(_), true) => "passed on its command line: its agent starts on it",
+                                (Some(_), false) => "queued until it is ready",
+                            },
+                        }))
+                    }
+                    Ok(_) => err("unexpected answer".into()),
+                    Err(e) => err(format!("could not group the sessions: {e}")),
+                }
+            }
             TOOL_SEND => {
                 // `steer` / `interrupt` were approved by the user before (`agent_call`).
                 let message = text("message");
@@ -907,6 +947,17 @@ impl UserCtx {
     /// `meninx_send_to_session` `steer` / `interrupt`: the user's approval (`docs/approvals.md`),
     /// asked before the family tool runs. `Ok` for other tools and modes.
     async fn approve_family(self: &Arc<Self>, session: &str, tool: &str, args: &serde_json::Value) -> Result<(), String> {
+        if tool == crate::bridge::TOOL_GROUP {
+            // Grouping changes other sessions' families: the user allows each one.
+            let all = self.sessions.lock().unwrap().list().to_vec();
+            let title = |id: &str| all.iter().find(|s| s.id.as_str() == id).map_or_else(String::new, |s| s.title.clone());
+            let ids = group_members(&all, args)?;
+            let detail = ids.iter().map(|id| title(id)).collect::<Vec<_>>().join(", ");
+            for id in ids.iter().filter(|id| id.as_str() != session) {
+                self.approve(session, approvals::CAP_GROUP, id, &detail).await?;
+            }
+            return Ok(());
+        }
         if tool != crate::bridge::TOOL_SEND {
             return Ok(());
         }
@@ -2093,6 +2144,102 @@ impl UserCtx {
         Ok((r, prompt_in_args))
     }
 
+    /// `session.group` (`docs/session-family.md`): put `ids` under a new parent session.
+    /// `agent`: `None` = the first session's. `start`: `Some(first prompt)` starts the new
+    /// parent (as [`Self::create_child`]); the `bool`: the prompt went on its command line.
+    fn group_sessions(
+        &self,
+        ids: &[String],
+        title: &str,
+        agent: Option<SessionTarget>,
+        start: Option<Option<&str>>,
+        (cols, rows): (u16, u16),
+    ) -> Result<(Response, bool), ProtoError> {
+        let core = |e: meninx_core::Error| core_error(&e);
+        let mut members = Vec::new();
+        for id in ids {
+            let s = self.resolve_session(id)?;
+            Self::not_preparing(&s)?;
+            members.push(s);
+        }
+        let Some(first) = members.first() else {
+            return Err(core(meninx_core::Error::GroupNoSessions));
+        };
+        let target = agent.unwrap_or_else(|| first.target());
+        let p = self.check_target(&target)?;
+        let req = meninx_core::family::NewGroup {
+            target,
+            title: title.to_owned(),
+            members: members.iter().map(|m| m.id.clone()).collect(),
+        };
+        let snapshot = self.repos.lock().unwrap().clone();
+        let all = self.sessions.lock().unwrap().list().to_vec();
+        let old_parent = first
+            .parent
+            .as_ref()
+            .and_then(|id| all.iter().find(|s| &s.id == id).cloned());
+        let grouped = meninx_core::family::group_sessions(&self.paths, &snapshot, &all, &req, |_| {
+            p.program_path(&self.launch_env).map(drop)
+        })
+        .map_err(core)?;
+        let parent = grouped.parent;
+        {
+            let mut sessions = self.sessions.lock().unwrap();
+            sessions.upsert(parent.clone()).map_err(core)?;
+            for m in &grouped.members {
+                sessions.upsert(m.clone()).map_err(core)?;
+            }
+        }
+        for m in &grouped.members {
+            // Their shared children work in the same worktrees: same bases.
+            self.sync_shared_children(m);
+            self.branch_badges.mark(m.id.as_str());
+        }
+        self.host_sized(
+            parent.id.as_str(),
+            if cols == 0 { DEFAULT_COLS } else { cols },
+            if rows == 0 { DEFAULT_ROWS } else { rows },
+        );
+        self.audit(
+            "session.group",
+            &format!(
+                "{} parent={} agent={} members={} repos={}",
+                parent.id,
+                parent.parent.as_ref().map_or("-", |p| p.as_str()),
+                parent.provider,
+                grouped.members.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(","),
+                parent.worktrees.iter().map(|w| w.repo.as_str()).collect::<Vec<_>>().join(","),
+            ),
+        );
+        self.notify(Notify::SessionsChanged);
+        self.notify(Notify::ReposChanged);
+        let prompt_in_args = match start {
+            Some(prompt) => self.start_with(&parent, prompt)?,
+            None => {
+                self.refresh_root(&parent);
+                false
+            }
+        };
+        // Every member's guidance names its new parent and base; its shared children's name
+        // the new bases; the old parent lists other children now.
+        let now = self.sessions.lock().unwrap().list().to_vec();
+        for m in &grouped.members {
+            self.refresh_root(m);
+            for c in meninx_core::family::children(&now, &m.id).into_iter().filter(|c| c.shared) {
+                self.refresh_root(c);
+            }
+        }
+        if let Some(op) = old_parent.and_then(|op| now.iter().find(|s| s.id == op.id).cloned()) {
+            self.refresh_root(&op);
+        }
+        let r = Response::SessionCreated {
+            base_changes: Vec::new(),
+            session: self.info(&parent),
+            failures: Vec::new(),
+        };
+        Ok((r, prompt_in_args))
+    }
+
     /// A child and its parent (`bad-request` for a session without a parent).
     fn child_and_parent(&self, id: &str) -> Result<(Session, Session), ProtoError> {
         let c = self.resolve_session(id)?;
@@ -2694,6 +2841,22 @@ impl UserCtx {
                 cols,
                 rows,
             } => self.session_create_child(&parent, shared, &repos, &title, agent, start, (cols, rows)),
+            Request::SessionGroup {
+                sessions,
+                title,
+                agent,
+                start,
+                cols,
+                rows,
+            } => {
+                let agent = agent.map(|a| SessionTarget {
+                    provider: a.provider,
+                    account: a.account,
+                    configuration: a.configuration,
+                });
+                self.group_sessions(&sessions, &title, agent, start.then_some(None), (cols, rows))
+                    .map(|(r, _)| r)
+            }
             Request::SessionMergeChild { id, squash } => {
                 Ok(Response::Merges(self.merge_child(&id, squash)?))
             }
@@ -3757,6 +3920,45 @@ fn send_mode(args: &serde_json::Value) -> Result<&'static str, String> {
     }
 }
 
+/// `meninx_group_sessions`'s `sessions`: each an id, else the exact title (case ignored) of one
+/// session; the ids in order, without duplicates.
+fn group_members(all: &[Session], args: &serde_json::Value) -> Result<Vec<String>, String> {
+    let mut ids: Vec<String> = Vec::new();
+    for want in args
+        .get("sessions")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+        .map(str::trim)
+    {
+        let id = match all.iter().find(|s| s.id.as_str() == want) {
+            Some(s) => s.id.to_string(),
+            None => {
+                let named: Vec<&Session> = all.iter().filter(|s| s.title.eq_ignore_ascii_case(want)).collect();
+                match named.as_slice() {
+                    [s] => s.id.to_string(),
+                    [] => return Err(format!("no session `{want}` (give its id or exact title)")),
+                    many => {
+                        return Err(format!(
+                            "{} sessions are titled `{want}`: give one of their ids ({})",
+                            many.len(),
+                            many.iter().map(|s| s.id.as_str()).collect::<Vec<_>>().join(", ")
+                        ));
+                    }
+                }
+            }
+        };
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return Err("`sessions` is required: the ids or titles of the sessions to group".into());
+    }
+    Ok(ids)
+}
+
 /// Merge results as JSON for the agent.
 fn merges_json(r: &[meninx_proto::RepoMerge]) -> Vec<serde_json::Value> {
     r.iter()
@@ -3857,7 +4059,12 @@ pub fn core_error(e: &meninx_core::Error) -> ProtoError {
         ErrorMessage::RepoNotAttached { name } => p.arg("name", name),
         ErrorMessage::NotAWorkspaceSession { id } => p.arg("id", id),
         ErrorMessage::FamilyNeedsWorkspace { id } => p.arg("id", id),
-        ErrorMessage::FamilyTooDeep | ErrorMessage::SharedChildRepos => p,
+        ErrorMessage::FamilyTooDeep
+        | ErrorMessage::SharedChildRepos
+        | ErrorMessage::GroupNoSessions
+        | ErrorMessage::GroupParentsDiffer => p,
+        ErrorMessage::GroupSharedChild { title } => p.arg("title", title),
+        ErrorMessage::GroupBasesDiffer { name, bases } => p.arg("name", name).arg("bases", bases),
         ErrorMessage::RepoNotInParent { name } => p.arg("name", name),
         ErrorMessage::SessionHasChildren { count } => p.arg("count", count.to_string()),
         ErrorMessage::RepoUsedByChildren { name, count } => {

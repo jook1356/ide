@@ -854,6 +854,20 @@ pub enum Request {
         cols: u16,
         rows: u16,
     },
+    /// Put `sessions` under a new parent session (`SessionCreated`: the new parent;
+    /// `docs/session-family.md`). They must have the same parent: none (the new parent is a
+    /// root with worktrees of all their repos from their common base), or one session (the new
+    /// parent goes in between, as a separate child of it). `agent`: the new parent's provider,
+    /// account and configuration (`None` = the first session's).
+    SessionGroup {
+        sessions: Vec<String>,
+        title: String,
+        #[serde(default)]
+        agent: Option<ChildAgent>,
+        start: bool,
+        cols: u16,
+        rows: u16,
+    },
     /// Merge child `id`'s branches into its parent's worktrees (`Merges`).
     SessionMergeChild {
         id: String,
@@ -1505,6 +1519,7 @@ impl Request {
             Request::SessionRename { .. } => "session.rename",
             Request::SessionSetFlags { .. } => "session.set_flags",
             Request::SessionCreateChild { .. } => "session.create_child",
+            Request::SessionGroup { .. } => "session.group",
             Request::SessionMergeChild { .. } => "session.merge_child",
             Request::SessionSyncParent { .. } => "session.sync_parent",
             Request::SessionHandoff { .. } => "session.handoff",

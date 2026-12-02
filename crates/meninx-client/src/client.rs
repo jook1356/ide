@@ -1301,6 +1301,31 @@ impl Client {
         }
     }
 
+    /// `session.group`: put `sessions` (same parent, or none) under a new parent session.
+    /// `agent`: `None` = the first session's.
+    pub async fn group_sessions(
+        &self,
+        sessions: Vec<String>,
+        title: &str,
+        agent: Option<ChildAgent>,
+        start: bool,
+    ) -> Result<SessionInfo, ProtoError> {
+        match self
+            .call(Request::SessionGroup {
+                sessions,
+                title: title.into(),
+                agent,
+                start,
+                cols: 0,
+                rows: 0,
+            })
+            .await?
+        {
+            Response::SessionCreated { session, .. } => Ok(session),
+            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a session")),
+        }
+    }
+
     /// `session.merge_child`: the child's branches into its parent's worktrees.
     pub async fn merge_child(&self, id: &str, squash: bool) -> Result<Vec<RepoMerge>, ProtoError> {
         match self
