@@ -159,6 +159,9 @@ pub(crate) struct ViewShared {
     pub counters: Counters,
     /// DevTools requests and the console log (`devtools.rs`).
     pub cdp: crate::devtools::CdpState,
+    /// A windowed browser (a child window of the app window, `windowed.rs`) instead of an
+    /// off-screen one.
+    pub windowed: Option<crate::windowed::Windowed>,
 }
 
 impl ViewShared {
@@ -184,8 +187,16 @@ impl ViewShared {
 
     /// Tells CEF whether it is hidden: by the app or while frozen under a modal.
     pub fn apply_hidden(&self) {
-        let hidden = (self.app_hidden.load(SeqCst) || self.frozen.load(SeqCst))
-            && self.cdp.awake.load(SeqCst) == 0;
+        let awake = self.cdp.awake.load(SeqCst) > 0;
+        let hidden = (self.app_hidden.load(SeqCst) || self.frozen.load(SeqCst)) && !awake;
+        if let Some(w) = &self.windowed {
+            // A windowed browser shows again when its widget is drawn (`gpu.rs`); a frozen one
+            // hides there, after its snapshot.
+            if self.app_hidden.load(SeqCst) {
+                w.hide(awake);
+            }
+            return;
+        }
         if let Some(host) = self.host() {
             host.was_hidden(hidden as _);
         }
@@ -215,10 +226,13 @@ impl ViewShared {
     fn create_browser(self: &Arc<Self>, url: &str) -> bool {
         let generation = self.generation.fetch_add(1, SeqCst) + 1;
         let gpu = self.gpu_mode.load(SeqCst);
-        let window_info = WindowInfo {
-            windowless_rendering_enabled: true as _,
-            shared_texture_enabled: gpu as _,
-            ..Default::default()
+        let window_info = match &self.windowed {
+            Some(w) => windowed_info(w.parent, self),
+            None => WindowInfo {
+                windowless_rendering_enabled: true as _,
+                shared_texture_enabled: gpu as _,
+                ..Default::default()
+            },
         };
         let browser_settings = BrowserSettings {
             windowless_frame_rate: runtime::options().frame_rate as _,
@@ -233,6 +247,7 @@ impl ViewShared {
             RenderHandlerBuilder::new(handler.clone()),
             DisplayHandlerBuilder::new(handler.clone()),
             LoadHandlerBuilder::new(handler.clone()),
+            KeyboardHandlerBuilder::new(handler.clone()),
             LifeSpanHandlerBuilder::new(handler),
         );
         let created = browser_host_create_browser(
@@ -269,6 +284,30 @@ impl ViewShared {
         };
         self.create_browser(&url);
     }
+}
+
+/// `WindowInfo` of a windowed browser: a child of `parent`, hidden until its widget places it.
+#[cfg(windows)]
+fn windowed_info(parent: isize, sh: &ViewShared) -> WindowInfo {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_TABSTOP};
+    let scale = sh.scale();
+    let (w, h) = sh.logical_size();
+    WindowInfo {
+        style: WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_TABSTOP,
+        parent_window: cef::sys::HWND(parent as *mut _),
+        bounds: Rect {
+            x: 0,
+            y: 0,
+            width: (w as f32 * scale) as i32,
+            height: (h as f32 * scale) as i32,
+        },
+        ..Default::default()
+    }
+}
+
+#[cfg(not(windows))]
+fn windowed_info(_parent: isize, _sh: &ViewShared) -> WindowInfo {
+    unreachable!("windowed browsers are Windows only")
 }
 
 fn argb(c: Color) -> u32 {
@@ -582,7 +621,8 @@ wrap_display_handler! {
             _custom_cursor_info: Option<&CursorInfo>,
         ) -> ::std::os::raw::c_int {
             self.h.shared.cursor.store(crate::widget::cursor_index(type_), Relaxed);
-            1
+            // A windowed browser's own window sets the cursor.
+            self.h.shared.windowed.is_none() as _
         }
     }
 }
@@ -679,7 +719,19 @@ wrap_life_span_handler! {
                 return;
             }
             *sh.browser.lock().unwrap() = Some(SendBrowser(browser.clone()));
-            if let Some(host) = browser.host() {
+            if let Some(w) = &sh.windowed {
+                let hwnd = browser.host().map(|h| h.window_handle().0 as isize).unwrap_or(0);
+                w.hwnd.store(hwnd, SeqCst);
+                w.unplaced.store(true, SeqCst);
+                tracing::info!(view = sh.id.0, hwnd, style = ?browser.host().map(|h| h.runtime_style()), "windowed browser created");
+                if sh.input.lock().unwrap().focused
+                    && let Some(host) = browser.host()
+                {
+                    host.set_focus(1);
+                }
+                // Placed and shown by its widget's next frame.
+                sh.wake();
+            } else if let Some(host) = browser.host() {
                 host.was_resized();
                 if sh.app_hidden.load(SeqCst) || sh.frozen.load(SeqCst) {
                     host.was_hidden(1);
@@ -707,11 +759,43 @@ wrap_life_span_handler! {
     }
 }
 
+wrap_keyboard_handler! {
+    struct KeyboardHandlerBuilder {
+        h: Handler,
+    }
+
+    impl KeyboardHandler {
+        fn on_pre_key_event(
+            &self,
+            _browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            os_event: Option<&mut cef::sys::MSG>,
+            _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            // A windowed page gets the keys from the OS: the app's shortcuts go to the app.
+            let (Some(w), Some(event)) = (&self.h.shared.windowed, event) else { return 0 };
+            if event.type_ != KeyEventType::RAWKEYDOWN
+                || !crate::windowed::is_app_shortcut(event.windows_key_code, event.modifiers)
+            {
+                return 0;
+            }
+            #[cfg(windows)]
+            if let Some(msg) = os_event {
+                crate::windowed_win::forward_key(w.parent, msg.message, msg.wParam as _, msg.lParam as _);
+                return 1;
+            }
+            let _ = (w, os_event);
+            0
+        }
+    }
+}
+
 wrap_client! {
     struct ClientBuilder {
         render: RenderHandler,
         display: DisplayHandler,
         load: LoadHandler,
+        keyboard: KeyboardHandler,
         life_span: LifeSpanHandler,
     }
 
@@ -724,6 +808,9 @@ wrap_client! {
         }
         fn load_handler(&self) -> Option<cef::LoadHandler> {
             Some(self.load.clone())
+        }
+        fn keyboard_handler(&self) -> Option<cef::KeyboardHandler> {
+            Some(self.keyboard.clone())
         }
         fn life_span_handler(&self) -> Option<cef::LifeSpanHandler> {
             Some(self.life_span.clone())
@@ -751,6 +838,17 @@ pub(crate) fn view_of_browser(id: i32) -> Option<ViewId> {
                 .is_some_and(|b| b.0.identifier() == id)
         })
         .map(|v| v.id)
+}
+
+/// The live windowed views that are children of window `parent`.
+pub(crate) fn windowed_views(parent: isize) -> Vec<Arc<ViewShared>> {
+    REGISTRY
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.upgrade())
+        .filter(|v| v.windowed.as_ref().is_some_and(|w| w.parent == parent) && !v.closed.load(SeqCst))
+        .collect()
 }
 
 /// Closes every live browser (used by `WebRuntime::shutdown`).
@@ -795,6 +893,10 @@ pub struct ViewOptions {
     /// Request context of its own (cookies, cache, proxy; `docs/remote-browser.md`). `None`:
     /// CEF's global context.
     pub context: Option<crate::BrowserContext>,
+    /// Windows: create a windowed browser, a child window of this window (HWND), instead of an
+    /// off-screen one (spike, `windowed.rs`). Its widget must be drawn inside a
+    /// [`crate::WindowedHost`] of the same window. Ignored on other systems.
+    pub parent_window: Option<isize>,
 }
 
 impl Default for ViewOptions {
@@ -805,6 +907,7 @@ impl Default for ViewOptions {
             caret_probe: true,
             background: Color::WHITE,
             context: None,
+            parent_window: None,
         }
     }
 }
@@ -861,7 +964,12 @@ impl WebView {
             anyhow::bail!("web views are off: {reason}");
         }
         let id = ViewId(NEXT_ID.fetch_add(1, Relaxed));
-        let gpu = !runtime::options().force_cpu;
+        let windowed = options
+            .parent_window
+            .filter(|_| cfg!(windows))
+            .map(crate::windowed::Windowed::new);
+        // A windowed browser has no frames to import: only frozen snapshots, as CPU frames.
+        let gpu = !runtime::options().force_cpu && windowed.is_none();
         let shared = Arc::new(ViewShared {
             id,
             browser: Mutex::new(None),
@@ -900,6 +1008,7 @@ impl WebView {
             counters: Counters::default(),
             cdp: Default::default(),
             context: options.context.clone(),
+            windowed,
         });
         if !shared.create_browser(url) {
             anyhow::bail!("browser_host_create_browser failed");
@@ -969,6 +1078,7 @@ impl WebView {
         let old_w = sh.width.swap(w, Relaxed);
         let old_h = sh.height.swap(h, Relaxed);
         if (old_w, old_h) != (w, h)
+            && sh.windowed.is_none()
             && let Some(host) = sh.host()
         {
             host.was_resized();
@@ -980,6 +1090,7 @@ impl WebView {
         let sh = self.shared();
         let scale = scale.max(0.25);
         if sh.scale_bits.swap(scale.to_bits(), Relaxed) != scale.to_bits()
+            && sh.windowed.is_none()
             && let Some(host) = sh.host()
         {
             host.notify_screen_info_changed();
@@ -1080,6 +1191,11 @@ impl WebView {
     /// Text of the IME composition currently shown in the page, if any.
     pub fn composition(&self) -> Option<String> {
         self.shared().input.lock().unwrap().composing.clone()
+    }
+
+    /// `true` for a windowed browser ([`ViewOptions::parent_window`]).
+    pub fn is_windowed(&self) -> bool {
+        self.shared().windowed.is_some()
     }
 
     pub fn render_mode(&self) -> RenderMode {

@@ -2820,7 +2820,8 @@ impl ServerApp {
         } else {
             backdrop.on_press(Message::CloseModal)
         };
-        opaque(backdrop).into()
+        // Windowed browsers freeze into a snapshot under the backdrop (`meninx_web::covering_web`).
+        crate::browser::covering_web(opaque(backdrop)).into()
     }
 }
 

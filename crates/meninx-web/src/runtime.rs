@@ -302,6 +302,9 @@ impl RuntimeInner {
             // iced, so the browsers close only while this loop runs CEF's work.
             #[cfg(target_os = "macos")]
             crate::mac::pump_once();
+            // Windows: a windowed browser's teardown waits for the app window's thread.
+            #[cfg(windows)]
+            crate::windowed_win::answer_sent_messages();
             std::thread::sleep(Duration::from_millis(20));
         }
         // Give CEF a moment to run the final close tasks on its UI thread.
@@ -311,7 +314,11 @@ impl RuntimeInner {
             std::thread::sleep(Duration::from_millis(20));
         }
         #[cfg(not(target_os = "macos"))]
-        std::thread::sleep(Duration::from_millis(100));
+        for _ in 0..5 {
+            #[cfg(windows)]
+            crate::windowed_win::answer_sent_messages();
+            std::thread::sleep(Duration::from_millis(20));
+        }
         #[cfg(target_os = "macos")]
         crate::mac::stop_pump();
         cef::shutdown();

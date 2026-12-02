@@ -149,6 +149,8 @@ pub struct AppWindow {
     pub focused: bool,
     /// The keyboard's modifiers (Alt+클릭 = 공용).
     pub modifiers: keyboard::Modifiers,
+    /// Its HWND (Windows): the parent of windowed browsers (`MENINX_BROWSER_WINDOWED`).
+    pub hwnd: Option<isize>,
 }
 
 impl Default for AppWindow {
@@ -158,6 +160,7 @@ impl Default for AppWindow {
             size: Size::new(1400.0, 860.0),
             maximized: false,
             minimized: false,
+            hwnd: None,
             focused: true,
             modifiers: keyboard::Modifiers::default(),
         }

@@ -1,0 +1,309 @@
+//! Win32 glue of windowed browsers (`windowed.rs`, FFI only): CEF's browser window as a child of
+//! the app window, placed, cut and hidden from the app's render pass; its picture for frozen
+//! snapshots; the keyboard focus between the two windows.
+//!
+//! Threads: CEF's browser window belongs to CEF's UI thread (`multi_threaded_message_loop`), the
+//! app window to iced's. Position and visibility changes use the asynchronous calls
+//! (`SWP_ASYNCWINDOWPOS`, `ShowWindowAsync`) so the render pass never waits for CEF's thread;
+//! `SetWindowRgn` and `PrintWindow` do wait (a sent message), which CEF's UI thread answers
+//! while it pumps. Nothing here injects input: the key forwarding posts the key message CEF got
+//! to the app's own window.
+
+#![cfg(windows)]
+
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, ClientToScreen, CombineRgn, CreateCompatibleBitmap,
+    CreateCompatibleDC, CreateRectRgn, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits,
+    HGDIOBJ, RGN_DIFF, ReleaseDC, SRCCOPY, SelectObject, SetWindowRgn,
+};
+use windows_sys::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    IsChild, IsWindow, PostMessageW, SW_HIDE, SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetWindowPos, ShowWindowAsync,
+};
+
+use crate::gpu::PhysRect;
+
+/// `PW_RENDERFULLCONTENT`: also DirectComposition content (Chromium's GPU output).
+const PW_RENDERFULLCONTENT: PRINT_WINDOW_FLAGS = 2;
+
+fn hwnd(h: isize) -> HWND {
+    h as HWND
+}
+
+/// `true` while `h` names a live window.
+pub(crate) fn alive(h: isize) -> bool {
+    // SAFETY: `IsWindow` accepts any value and only reports whether it is a window handle.
+    h != 0 && unsafe { IsWindow(hwnd(h)) } != 0
+}
+
+/// Moves / sizes the browser window to `rect` (parent client pixels) without waiting for CEF's
+/// thread; shows it when `show`.
+pub(crate) fn place(h: isize, rect: PhysRect, show: bool) {
+    if !alive(h) {
+        return;
+    }
+    let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+    if show {
+        flags |= windows_sys::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW;
+    }
+    // SAFETY: `h` is a live window of this process (checked above); SetWindowPos only reads the
+    // integer arguments. `SWP_ASYNCWINDOWPOS` posts the change to the window's own thread.
+    unsafe {
+        SetWindowPos(hwnd(h), std::ptr::null_mut(), rect.x, rect.y, rect.width as i32, rect.height as i32, flags);
+    }
+}
+
+/// Shows (without activating) or hides the browser window, asynchronously.
+pub(crate) fn show(h: isize, visible: bool) {
+    if !alive(h) {
+        return;
+    }
+    // SAFETY: live window of this process; `ShowWindowAsync` posts to its thread and returns.
+    unsafe {
+        ShowWindowAsync(hwnd(h), if visible { SW_SHOWNA } else { SW_HIDE });
+    }
+}
+
+/// Clips the browser window to its `width` x `height` client minus `holes` (window-relative
+/// pixels): the app's UI drawn there shows through and gets the mouse. `None` removes the
+/// clip; `Some(&[])` with `empty` set leaves nothing visible (the window keeps painting).
+pub(crate) fn set_region(h: isize, width: u32, height: u32, holes: Option<&[PhysRect]>, empty: bool) {
+    if !alive(h) {
+        return;
+    }
+    // SAFETY: GDI regions are created and combined here; `SetWindowRgn` takes ownership of the
+    // region it is given (it must not be deleted after a successful call), every other region is
+    // deleted. `h` is a live window of this process.
+    unsafe {
+        let Some(holes) = holes else {
+            SetWindowRgn(hwnd(h), std::ptr::null_mut(), 1);
+            return;
+        };
+        let rgn = if empty {
+            CreateRectRgn(0, 0, 0, 0)
+        } else {
+            CreateRectRgn(0, 0, width as i32, height as i32)
+        };
+        if rgn.is_null() {
+            return;
+        }
+        for r in holes {
+            let hole = CreateRectRgn(r.x, r.y, r.x + r.width as i32, r.y + r.height as i32);
+            if !hole.is_null() {
+                CombineRgn(rgn, rgn, hole, RGN_DIFF);
+                DeleteObject(hole as HGDIOBJ);
+            }
+        }
+        if SetWindowRgn(hwnd(h), rgn, 1) == 0 {
+            DeleteObject(rgn as HGDIOBJ);
+        }
+    }
+}
+
+/// The browser window's picture, `width` x `height` pixels as opaque BGRA (top-down): what a
+/// frozen view shows instead of the hidden window. Tries `PrintWindow` (also GPU content), then
+/// a copy of the screen where the window is.
+pub(crate) fn capture(h: isize, width: u32, height: u32) -> Option<Vec<u8>> {
+    if !alive(h) || width == 0 || height == 0 {
+        return None;
+    }
+    let (w, ht) = (width as i32, height as i32);
+    let mut out = vec![0u8; width as usize * height as usize * 4];
+    // SAFETY: standard GDI capture: a memory DC with a bitmap compatible with the window's DC,
+    // filled by PrintWindow (or BitBlt from the screen DC), read back with GetDIBits into `out`,
+    // which holds exactly width*height*4 bytes for the 32-bit top-down DIB described by `bmi`.
+    // Every DC / bitmap obtained is released or deleted before returning.
+    let ok = unsafe {
+        let wdc = GetDC(hwnd(h));
+        if wdc.is_null() {
+            return None;
+        }
+        let mem = CreateCompatibleDC(wdc);
+        let bmp = CreateCompatibleBitmap(wdc, w, ht);
+        let old = SelectObject(mem, bmp as HGDIOBJ);
+        let mut ok = PrintWindow(hwnd(h), mem, PW_RENDERFULLCONTENT) != 0;
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -ht,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
+        let read = |out: &mut [u8], bmi: &mut BITMAPINFO| {
+            GetDIBits(mem, bmp, 0, height, out.as_mut_ptr().cast(), bmi, DIB_RGB_COLORS) == ht
+        };
+        ok = ok && read(&mut out, &mut bmi) && out.as_chunks::<4>().0.iter().any(|p| p[..3] != [0, 0, 0]);
+        if !ok {
+            // Fallback: the pixels on screen where the window is.
+            let mut origin = POINT { x: 0, y: 0 };
+            ClientToScreen(hwnd(h), &mut origin);
+            let sdc = GetDC(std::ptr::null_mut());
+            ok = BitBlt(mem, 0, 0, w, ht, sdc, origin.x, origin.y, SRCCOPY) != 0
+                && read(&mut out, &mut bmi);
+            ReleaseDC(std::ptr::null_mut(), sdc);
+        }
+        SelectObject(mem, old);
+        DeleteObject(bmp as HGDIOBJ);
+        DeleteDC(mem);
+        ReleaseDC(hwnd(h), wdc);
+        ok
+    };
+    if !ok {
+        return None;
+    }
+    // GDI leaves alpha at 0: the frame is opaque.
+    for px in out.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
+    Some(out)
+}
+
+/// The app's UI was clicked: the keyboard focus leaves the browser window for the app window
+/// (`parent`). Without this the page kept the keys after a click on the terminal.
+pub(crate) fn reclaim_focus(parent: isize) {
+    // SAFETY: GetFocus / IsChild / SetFocus take window handles by value; the browser window is a
+    // child of `parent`, so the two threads share their input state and both calls are allowed
+    // from the app's thread.
+    unsafe {
+        let f = GetFocus();
+        if !f.is_null() && f != hwnd(parent) && IsChild(hwnd(parent), f) != 0 {
+            SetFocus(hwnd(parent));
+        }
+    }
+}
+
+/// An app shortcut pressed in the page: the app window takes the focus and gets the same key
+/// message (posted, so iced reads it as its own key press with the current modifiers).
+pub(crate) fn forward_key(parent: isize, message: u32, wparam: WPARAM, lparam: LPARAM) {
+    if !alive(parent) {
+        return;
+    }
+    // SAFETY: called on CEF's UI thread, whose input state is shared with the app window's
+    // thread (child window), so SetFocus may move the focus to `parent`. PostMessageW queues a
+    // copy of the plain key message (integers only) to the app's own window.
+    unsafe {
+        SetFocus(hwnd(parent));
+        PostMessageW(hwnd(parent), message, wparam, lparam);
+    }
+}
+
+
+/// Test / diagnostics: the app window's client area as the user sees it (the browser windows
+/// included), copied from the screen: `(width, height, RGBA)`. A read-only screen copy, no input.
+pub(crate) fn capture_client_on_screen(parent: isize) -> Option<(u32, u32, Vec<u8>)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+    if !alive(parent) {
+        return None;
+    }
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: `r` is a valid out pointer for a live window of this process.
+    if unsafe { GetClientRect(hwnd(parent), &mut r) } == 0 {
+        return None;
+    }
+    let (w, h) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut bgra = vec![0u8; w as usize * h as usize * 4];
+    // SAFETY: a memory DC + bitmap filled by BitBlt from the screen DC at the window's client
+    // origin, read back with GetDIBits into `bgra` (exactly w*h*4 bytes for the 32-bit
+    // top-down DIB in `bmi`); every DC and bitmap is released or deleted before returning.
+    let ok = unsafe {
+        let mut origin = POINT { x: 0, y: 0 };
+        ClientToScreen(hwnd(parent), &mut origin);
+        let sdc = GetDC(std::ptr::null_mut());
+        let mem = CreateCompatibleDC(sdc);
+        let bmp = CreateCompatibleBitmap(sdc, w as i32, h as i32);
+        let old = SelectObject(mem, bmp as HGDIOBJ);
+        let mut ok = BitBlt(mem, 0, 0, w as i32, h as i32, sdc, origin.x, origin.y, SRCCOPY) != 0;
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            biHeight: -(h as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
+        ok = ok && GetDIBits(mem, bmp, 0, h, bgra.as_mut_ptr().cast(), &mut bmi, DIB_RGB_COLORS) == h as i32;
+        SelectObject(mem, old);
+        DeleteObject(bmp as HGDIOBJ);
+        DeleteDC(mem);
+        ReleaseDC(std::ptr::null_mut(), sdc);
+        ok
+    };
+    if !ok {
+        return None;
+    }
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+        px[3] = 255;
+    }
+    Some((w, h, bgra))
+}
+
+/// Test only: posts a key press (down + up) of virtual key `vk` to Chromium's input window
+/// inside the browser window `h` (`Chrome_WidgetWin_*`), as if the OS delivered it there. A
+/// message to the app's own window: nothing reaches other windows or the OS input queue.
+pub(crate) fn post_key_to_page(h: isize, vk: u16) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW, WM_KEYDOWN, WM_KEYUP};
+    unsafe extern "system" fn find(child: HWND, out: LPARAM) -> i32 {
+        let mut name = [0u16; 64];
+        // SAFETY: `name` is a writable buffer of the length passed; `out` points at the
+        // `isize` of `post_key_to_page` for the duration of the enumeration.
+        unsafe {
+            let n = GetClassNameW(child, name.as_mut_ptr(), name.len() as i32);
+            let class = String::from_utf16_lossy(&name[..n.max(0) as usize]);
+            tracing::debug!(child = child as isize, class, "browser window child");
+            if class.starts_with("Chrome_WidgetWin") {
+                *(out as *mut isize) = child as isize;
+                return 0;
+            }
+        }
+        1
+    }
+    if !alive(h) {
+        return false;
+    }
+    let mut target: isize = 0;
+    // SAFETY: the callback only writes the found handle through the pointer to `target`, which
+    // outlives the synchronous enumeration. PostMessageW queues plain integers.
+    unsafe {
+        // The browser window itself may be Chromium's input window (Chrome style), else a child.
+        if find(hwnd(h), &mut target as *mut isize as LPARAM) == 1 {
+            EnumChildWindows(hwnd(h), Some(find), &mut target as *mut isize as LPARAM);
+        }
+        if target == 0 {
+            tracing::warn!(h, "post_key_to_page: no Chrome_WidgetWin child");
+            return false;
+        }
+        let scan = MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC);
+        let down = 1 | (scan << 16) as isize;
+        let up = down | (1 << 30) | (1 << 31);
+        PostMessageW(hwnd(target), WM_KEYDOWN, vk as WPARAM, down);
+        PostMessageW(hwnd(target), WM_KEYUP, vk as WPARAM, up);
+    }
+    true
+}
+
+/// Answers messages other threads sent to this thread's windows (no posted message is taken):
+/// CEF's UI thread closing a windowed browser waits for its parent window, the app window, whose
+/// thread is then waiting for the browsers to close (`runtime.rs` shutdown).
+pub(crate) fn answer_sent_messages() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MSG, PM_NOREMOVE, PeekMessageW};
+    // SAFETY: `msg` is a valid out buffer; PeekMessageW with PM_NOREMOVE dispatches pending sent
+    // messages to their window procedures and leaves the posted ones queued.
+    unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+    }
+}

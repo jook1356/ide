@@ -45,6 +45,16 @@ fn b(x: BStep) -> Step {
 /// The fixture's address and the opened tab.
 static STATE: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 
+/// Sets `$URL` (the windowed steps' own fixture, `script_windowed.rs`).
+pub(super) fn set_url(url: String) {
+    STATE.lock().unwrap().0 = url;
+}
+
+/// `$TAB`: the tab id kept by `SaveTab`.
+pub(super) fn tab() -> String {
+    STATE.lock().unwrap().1.clone()
+}
+
 const FIXTURE: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>Browser fixture</title></head>
 <body style="font: 16px sans-serif">

@@ -453,7 +453,7 @@ impl Pc {
         };
         stack![
             backdrop,
-            pin(card).x(x).y(crate::frame::BAR_H).width(Fill).height(Fill)
+            pin(crate::browser::over_web(card)).x(x).y(crate::frame::BAR_H).width(Fill).height(Fill)
         ]
         .width(Fill)
         .height(Fill)

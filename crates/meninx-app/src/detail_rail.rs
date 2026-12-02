@@ -212,7 +212,7 @@ impl ServerApp {
         .style(style::icon_toggle(self.rail_menu && menu))
         .on_press(Message::Rail(RailMsg::Menu(!self.rail_menu)));
         let popup = (self.rail_menu && menu).then(|| self.rail_menu_view(pc, sid));
-        let settings = popover(tip(settings.boxed(), tr::rail_settings()), popup)
+        let settings = popover(tip(settings.boxed(), tr::rail_settings()), popup.map(crate::browser::over_web))
             .position(iced::widget::popover::Position::Bottom)
             .gap(4)
             .on_close(Message::Rail(RailMsg::Menu(false)));

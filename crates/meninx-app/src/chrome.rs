@@ -74,6 +74,10 @@ impl Shell {
             .height(Fill);
             root = crate::frame::with_grips(id, window.boxed(), max);
         }
+        // Windowed browsers (spike, `MENINX_BROWSER_WINDOWED=1`): placed and cut out per frame.
+        if let Some(hwnd) = crate::browser::windowed_parent(pc) {
+            root = meninx_web::WindowedHost::new(hwnd, root).into();
+        }
         if app.script.is_some() {
             meninx_web::testing::Injector::new(root).into()
         } else {
