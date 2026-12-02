@@ -341,6 +341,8 @@ enum Step {
     WaitBar(&'static str, Option<FileBar>, u64),
     WaitActive(ItemKey, u64),
     WaitChange(&'static str, u64),
+    /// Explore's tree marks the listed entry so (marks come from `git.status`, not `fs.list`).
+    WaitMark(&'static str, Option<meninx_views::GitStatus>, u64),
     OpenChange(ChangeGroup, &'static str),
     WaitDiff(u64),
     WaitSearch(usize, u64),
@@ -1555,6 +1557,8 @@ fn phase2() -> Vec<Step> {
         WaitBuffer(main, "external-1", 10_000),
         D(DetailMsg::Side(SideTab::Changes)),
         WaitChange(main, 10_000),
+        WaitMark(main, Some(meninx_views::GitStatus::Modified), 10_000),
+        WaitMark("src", Some(meninx_views::GitStatus::Modified), 10_000),
         Wait(400),
         Shot("35_external_change_reloaded"),
         Log("--- external change on a dirty buffer: 'changed on disk' bar"),
@@ -3046,6 +3050,10 @@ fn step_p2(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: Step, el: Dura
             });
             wait!(ok, ms, format!("changes list has {path} ({total} changed)"))
         }
+        Step::WaitMark(path, want, ms) => {
+            let got = p2_detail(sc, app).and_then(|d| d.tree.status_of(path));
+            wait!(got == want, ms, format!("tree mark of {path}: {got:?}, want {want:?}"))
+        }
         Step::OpenChange(g, path) => {
             let i = p2_detail(sc, app)
                 .and_then(|d| d.changes.entries(g).iter().position(|e| e.path == path));
@@ -4364,6 +4372,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             | Step::WaitBar(..)
             | Step::WaitActive(..)
             | Step::WaitChange(..)
+            | Step::WaitMark(..)
             | Step::OpenChange(..)
             | Step::WaitDiff(_)
             | Step::WaitSearch(..)

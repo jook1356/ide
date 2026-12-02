@@ -10,7 +10,7 @@
 
 use crate::pc::Pc;
 use crate::notices::Tone;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::history::{CommitFiles, HistoryState};
 use crate::repo_cache::{Refresh, RepoCache};
@@ -363,6 +363,9 @@ pub struct Detail {
     pub changes: ChangesList,
     pub status_loaded: bool,
     pub status_error: Option<String>,
+    /// Explore's git marks from the last `git.status` (`meninx_proto::path_marks`): `fs.list`
+    /// is asked without them (no git process per folder). `None` until a status arrived.
+    pub git_marks: Option<HashMap<String, ChangeKind>>,
     pub search: SearchState,
     /// History of the picked repo.
     pub history: HistoryState,
@@ -426,6 +429,7 @@ impl Detail {
             changes: ChangesList::new(),
             status_loaded: false,
             status_error: None,
+            git_marks: None,
             search: SearchState::default(),
             history: HistoryState::default(),
             diff_mode: DiffMode::Unified,
@@ -522,6 +526,7 @@ impl Detail {
             changes,
             status_loaded,
             status_error,
+            git_marks,
             mut history,
             acts,
             scripts_list,
@@ -540,6 +545,7 @@ impl Detail {
             changes: std::mem::replace(&mut self.changes, changes),
             status_loaded: std::mem::replace(&mut self.status_loaded, status_loaded),
             status_error: std::mem::replace(&mut self.status_error, status_error),
+            git_marks: std::mem::replace(&mut self.git_marks, git_marks),
             history: std::mem::replace(&mut self.history, history),
             acts: std::mem::replace(&mut self.acts, acts).kept(),
             scripts_list: std::mem::replace(&mut self.scripts.list, scripts_list),
@@ -551,6 +557,37 @@ impl Detail {
     /// An answer for hidden `repo` was dropped: its kept view misses it.
     pub(crate) fn missed(&mut self, repo: &str, what: Refresh) {
         self.cache.invalidate(repo, what);
+    }
+
+    /// Whether a change re-lists listed folder `dir` now: only when it is expanded. A
+    /// collapsed one keeps its old listing until it is expanded again, which lists it anew.
+    pub(crate) fn relists(&self, dir: &str) -> bool {
+        self.loaded_dirs.contains(dir) && self.tree.is_expanded(dir)
+    }
+
+    /// The listed folders a change of the whole repo re-lists ([`Detail::relists`]).
+    pub(crate) fn relist_dirs(&self) -> Vec<String> {
+        self.loaded_dirs
+            .iter()
+            .filter(|d| self.tree.is_expanded(d))
+            .cloned()
+            .collect()
+    }
+
+    /// The git mark of `path` (root-relative): from the last `git.status`; before one
+    /// arrived, what the server sent (`fallback`; an older server still marks `fs.list`).
+    fn git_mark(&self, path: &str, fallback: Option<ChangeKind>) -> Option<ChangeKind> {
+        match &self.git_marks {
+            Some(m) => m.get(path).copied(),
+            None => fallback,
+        }
+    }
+
+    /// Mark the tree's listed entries from a new `git.status`.
+    fn set_git_marks(&mut self, marks: HashMap<String, ChangeKind>) {
+        self.tree
+            .set_statuses(|path| marks.get(path).copied().map(view_status));
+        self.git_marks = Some(marks);
     }
 
     /// Show a message for a few seconds (a toast of the notification centre, which also keeps
@@ -569,6 +606,7 @@ pub struct RepoView {
     changes: ChangesList,
     status_loaded: bool,
     status_error: Option<String>,
+    git_marks: Option<HashMap<String, ChangeKind>>,
     pub history: HistoryState,
     acts: crate::changes_actions::ChangesActs,
     pub scripts_list: Option<(String, Result<Vec<meninx_client::ScriptGroup>, String>)>,
@@ -585,6 +623,7 @@ impl RepoView {
             changes: ChangesList::new(),
             status_loaded: false,
             status_error: None,
+            git_marks: None,
             history: HistoryState::default(),
             acts: Default::default(),
             scripts_list: None,
@@ -766,13 +805,14 @@ pub(crate) fn view_status(k: ChangeKind) -> meninx_views::GitStatus {
     }
 }
 
-fn tree_entry(e: &FsEntry) -> TreeEntry {
+/// `git`: the entry's mark ([`Detail::git_mark`]).
+fn tree_entry(e: &FsEntry, git: Option<ChangeKind>) -> TreeEntry {
     let mut t = if e.kind == EntryKind::Dir {
         TreeEntry::dir(e.name.clone())
     } else {
         TreeEntry::file(e.name.clone())
     };
-    t.status = e.git.map(view_status);
+    t.status = git.map(view_status);
     t.ignored = e.ignored;
     t
 }
@@ -999,7 +1039,7 @@ impl ServerApp {
             d.root_loading = true;
             tasks.push(self.list_dirs(&sid, vec![String::new()]));
         } else if refresh.files {
-            let dirs: Vec<String> = d.loaded_dirs.iter().cloned().collect();
+            let dirs = d.relist_dirs();
             tasks.push(self.list_dirs(&sid, dirs));
         }
         let d = self.detail_mut(&sid).expect("session");
@@ -1072,7 +1112,8 @@ impl ServerApp {
         })
     }
 
-    /// List folders of the picked repo's tree.
+    /// List folders of the picked repo's tree. Without git marks (a `git status` per folder
+    /// made each one take 0.1-1 s): entries are marked from the last `git.status`.
     fn list_dirs(&self, sid: &str, dirs: Vec<String>) -> Task<Message> {
         let Some(c) = self.online() else {
             return Task::none();
@@ -1084,7 +1125,7 @@ impl ServerApp {
         Task::batch(dirs.into_iter().map(|dir| {
             let (c, s, d, r) = (c.clone(), sid.to_owned(), dir.clone(), repo.clone());
             let (sid, repo) = (sid.to_owned(), repo.clone());
-            Task::perform(async move { c.fs_list(&s, &r, &d, true).await }, move |res| {
+            Task::perform(async move { c.fs_list_plain(&s, &r, &d, true).await }, move |res| {
                 msg(&sid, DetailMsg::Listed(repo.clone(), dir.clone(), res))
             })
         }))
@@ -1441,19 +1482,20 @@ impl ServerApp {
         let dirs: Vec<String> = if !shown {
             Vec::new()
         } else if rescan {
-            d.loaded_dirs.iter().cloned().collect()
+            d.relist_dirs()
         } else {
-            // The folder of each changed path and its ancestors (folder badges), and the
-            // path itself when it is a listed folder.
+            // The folder of each changed path and its ancestors, and the path itself when it
+            // is a listed folder; expanded ones only ([`Detail::relists`]). Marks follow the
+            // `git.status` loaded below.
             let mut set = BTreeSet::new();
             for p in paths {
                 let mut dir = p.as_str();
-                if d.loaded_dirs.contains(dir) {
+                if d.relists(dir) {
                     set.insert(dir.to_owned());
                 }
                 loop {
                     dir = parent(dir);
-                    if d.loaded_dirs.contains(dir) {
+                    if d.relists(dir) {
                         set.insert(dir.to_owned());
                     }
                     if dir.is_empty() {
@@ -1504,7 +1546,7 @@ impl ServerApp {
         };
         let shown = d.repo == repo;
         let dirs: Vec<String> = if shown {
-            d.loaded_dirs.iter().cloned().collect()
+            d.relist_dirs()
         } else {
             Vec::new()
         };
@@ -1646,8 +1688,18 @@ impl ServerApp {
                 }
                 match r {
                     Ok(entries) => {
-                        d.tree
-                            .set_children(&dir, entries.iter().map(tree_entry).collect());
+                        let entries = entries
+                            .iter()
+                            .map(|e| {
+                                let path = if dir.is_empty() {
+                                    e.name.clone()
+                                } else {
+                                    format!("{dir}/{}", e.name)
+                                };
+                                tree_entry(e, d.git_mark(&path, e.git))
+                            })
+                            .collect();
+                        d.tree.set_children(&dir, entries);
                         if dir.is_empty() {
                             d.tree_error = None;
                         }
@@ -1716,6 +1768,7 @@ impl ServerApp {
                                 .collect(),
                         );
                         d.status_error = None;
+                        d.set_git_marks(s.path_marks());
                         d.acts.on_status(&s);
                         d.scripts.input_key = crate::scripts_view::input_key(&s);
                     }

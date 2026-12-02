@@ -990,6 +990,12 @@ pub enum Request {
         repo: String,
         dir: String,
         include_ignored: bool,
+        /// Leave [`FsEntry::git`](crate::FsEntry) empty: no `git status` for the listing
+        /// (each one starts a git process, 0.1-1 s on Windows). The app marks entries from
+        /// its own `git.status` ([`path_marks`](crate::path_marks)). Missing = `false`, so
+        /// older clients still get the marks.
+        #[serde(default)]
+        no_git: bool,
     },
     FsStat {
         session: String,
