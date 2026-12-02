@@ -567,7 +567,8 @@ impl UserCtx {
                             "parent"
                         } else if x.parent.as_ref() == Some(&s.id) {
                             "child"
-                        } else if s.bot.as_ref() == Some(&x.id) {
+                        } else if s.bot.as_ref() == Some(&x.id) || x.is_bot() {
+                            // Its own bot, or any bot (every session reaches the bots).
                             "bot"
                         } else if x.bot.as_ref() == Some(&s.id) {
                             "worker"

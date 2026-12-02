@@ -904,7 +904,8 @@ fn core_tools() -> Vec<AgentTool> {
                           siblings, with id, title, relation, whether it shares the parent's \
                           folder, whether it runs, what its agent is doing, and its repositories \
                           (branch, folder). For a bot: every session (its workers marked \
-                          `worker`); for a bot's worker also its bot."
+                          `worker`); for every session also the bots (relation `bot`), which it can \
+                          message with meninx_send_to_session to report back."
                 .into(),
             input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
         },
