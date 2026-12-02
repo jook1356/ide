@@ -58,8 +58,13 @@ so the page follows the pane:
   pages move back the same way, then `iced::exit()`; the runtime's shutdown (3 s wait, 15 s
   watchdog) then closes every browser from the app window. A window closed by the OS itself (not
   through the app) still takes its pages with it.
+- **DevTools** of a windowed page are windowed too (CEF's own, `docs/browser-devtools.md`):
+  docked ones follow the page into the detail window and back, wait hidden in the app window
+  while it is closed; a DevTools window of their own has a host of its own and hands its
+  DevTools to the app window before it closes or the app quits.
 
-Checked by `MENINX_APP_SCRIPT_ONLY=windowed` (also `windowed-detail` alone), see
+Checked by `MENINX_APP_SCRIPT_ONLY=windowed` (also `windowed-detail` and `windowed-devtools`
+alone), see
 `docs/windowed-browser.md` (Checked).
 
 ## Spike findings (iced master 98bd48fe, CEF 156, DX12, this host: one 2x display)
