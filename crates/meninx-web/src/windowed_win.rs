@@ -6,10 +6,10 @@
 //! thread (`multi_threaded_message_loop`), the app window to iced's. A call that changes or
 //! reads a window through a message (`SetWindowPos`, `ShowWindow`, `SetWindowRgn`,
 //! `PrintWindow`, `SetFocus` away from it) waits for that window's thread. So the functions
-//! that touch the browser window ([`place`], [`show`], [`set_region`], [`capture`],
-//! [`reclaim_focus`]) run on CEF's UI thread (`windowed.rs` posts them) and never wait for
-//! another thread; the app thread only uses the calls that send nothing ([`alive`],
-//! [`page_has_focus`], the screen copy of tests). CEF's UI thread may wait for the app window
+//! that touch the browser window ([`place`], [`show`], [`set_region`], [`set_parent`],
+//! [`capture`], [`reclaim_focus`]) run on CEF's UI thread (`windowed.rs` posts them) and never
+//! wait for another thread; the app thread only uses the calls that send nothing ([`alive`],
+//! [`parent_of`], [`page_has_focus`], the screen copy of tests). CEF's UI thread may wait for the app window
 //! (focus moves, a closing child), which iced's thread answers while it pumps. Nothing here
 //! injects input: the key forwarding posts the key message CEF got to the app's own window.
 
@@ -58,6 +58,32 @@ pub(crate) fn place(h: isize, rect: PhysRect, show: bool) {
     unsafe {
         SetWindowPos(hwnd(h), std::ptr::null_mut(), rect.x, rect.y, rect.width as i32, rect.height as i32, flags);
     }
+}
+
+/// Makes the browser window `h` a child of window `parent` (the app window or the detail
+/// window); it keeps its client-relative position, so the caller places it next. `true` when
+/// it moved. CEF's UI thread (the browser window's own): `SetParent` sends the child its
+/// position changes there; both parents belong to iced's thread, which pumps, so the input
+/// state the windows share does not change.
+pub(crate) fn set_parent(h: isize, parent: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetParent;
+    if !alive(h) || !alive(parent) {
+        return false;
+    }
+    // SAFETY: both are live windows of this process (checked above); SetParent takes the two
+    // handles by value and returns the old parent (null on failure).
+    unsafe { !SetParent(hwnd(h), hwnd(parent)).is_null() }
+}
+
+/// The window `h` is a child of (0: none or not a window). Any thread: `GetParent` reads the
+/// window's links and sends nothing.
+pub(crate) fn parent_of(h: isize) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetParent;
+    if !alive(h) {
+        return 0;
+    }
+    // SAFETY: GetParent takes a window handle by value and only reads the window's parent link.
+    unsafe { GetParent(hwnd(h)) as isize }
 }
 
 /// Shows (without activating) or hides the browser window. CEF's UI thread.
@@ -201,6 +227,7 @@ pub(crate) fn reclaim_focus(parent: isize) {
 /// message (posted, so iced reads it as its own key press with the current modifiers). CEF's
 /// UI thread, holding no lock (SetFocus waits for the app window's thread).
 pub(crate) fn forward_key(parent: isize, message: u32, wparam: WPARAM, lparam: LPARAM) {
+    tracing::info!(parent, message, key = wparam as u64, "app shortcut from a page");
     if !alive(parent) {
         return;
     }
@@ -359,4 +386,12 @@ pub(crate) fn answer_sent_messages() {
         let mut msg: MSG = std::mem::zeroed();
         PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
     }
+}
+
+/// Test / diagnostics: the active window and the keyboard focus window of the calling thread's
+/// input state (shared with the browser windows' thread), as HWNDs (0: none). Sends nothing.
+pub(crate) fn focus_state() -> (isize, isize) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+    // SAFETY: GetActiveWindow and GetFocus take nothing and only read the thread's input state.
+    unsafe { (GetActiveWindow() as isize, GetFocus() as isize) }
 }

@@ -227,7 +227,7 @@ impl ViewShared {
         let generation = self.generation.fetch_add(1, SeqCst) + 1;
         let gpu = self.gpu_mode.load(SeqCst);
         let window_info = match &self.windowed {
-            Some(w) => windowed_info(w.parent, self),
+            Some(w) => windowed_info(w.parent(), self),
             None => WindowInfo {
                 windowless_rendering_enabled: true as _,
                 shared_texture_enabled: gpu as _,
@@ -727,6 +727,9 @@ wrap_life_span_handler! {
             if let Some(w) = &sh.windowed {
                 let hwnd = browser.host().map(|h| h.window_handle().0 as isize).unwrap_or(0);
                 w.hwnd.store(hwnd, SeqCst);
+                // The window it was created in (the view's window when `create_browser` ran).
+                #[cfg(windows)]
+                w.created_in(crate::windowed_win::parent_of(hwnd));
                 w.unplaced.store(true, SeqCst);
                 tracing::info!(view = sh.id.0, hwnd, style = ?browser.host().map(|h| h.runtime_style()), "windowed browser created");
                 // Read before: focusing the browser window waits for the app window's thread,
@@ -788,7 +791,7 @@ wrap_keyboard_handler! {
             }
             #[cfg(windows)]
             if let Some(msg) = os_event {
-                crate::windowed_win::forward_key(w.parent, msg.message, msg.wParam as _, msg.lParam as _);
+                crate::windowed_win::forward_key(w.os_parent(), msg.message, msg.wParam as _, msg.lParam as _);
                 return 1;
             }
             let _ = (w, os_event);
@@ -847,14 +850,25 @@ pub(crate) fn view_of_browser(id: i32) -> Option<ViewId> {
         .map(|v| v.id)
 }
 
-/// The live windowed views that are children of window `parent`.
+/// Every live windowed view, whatever its window.
+pub(crate) fn windowed_views_any() -> Vec<Arc<ViewShared>> {
+    REGISTRY
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.upgrade())
+        .filter(|v| v.windowed.is_some() && !v.closed.load(SeqCst))
+        .collect()
+}
+
+/// The live windowed views that belong to window `parent` (drawn there last).
 pub(crate) fn windowed_views(parent: isize) -> Vec<Arc<ViewShared>> {
     REGISTRY
         .lock()
         .unwrap()
         .iter()
         .filter_map(|w| w.upgrade())
-        .filter(|v| v.windowed.as_ref().is_some_and(|w| w.parent == parent) && !v.closed.load(SeqCst))
+        .filter(|v| v.windowed.as_ref().is_some_and(|w| w.parent() == parent) && !v.closed.load(SeqCst))
         .collect()
 }
 

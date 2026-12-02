@@ -8,9 +8,13 @@
 //! sends their clicks to the app window. The holes are found where the UI is put together, so
 //! a single menu or tooltip cannot forget them:
 //!
-//! - [`WindowedHost`] wraps a window's whole content (the frame of one `draw` pass). Windowed
-//!   views drawn in it are placed over their widget's rectangle in the render pass
-//!   (`gpu.rs`); views of that window that were not drawn are hidden.
+//! - [`WindowedHost`] wraps a window's whole content (the frame of one `draw` pass), one host
+//!   per window (the app window, the detail window). Windowed views drawn in it are placed over
+//!   their widget's rectangle in the render pass (`gpu.rs`); views of that window that were not
+//!   drawn are hidden. A view drawn in another host's window moves there: its browser window
+//!   becomes a child of that window (`SetParent` on CEF's UI thread). Before a window with
+//!   pages closes, [`release_windowed_pages`] moves them out (else the OS destroys them with
+//!   it).
 //! - **Every iced overlay** (pop-overs, tooltips, `pick_list` menus, nested overlays) passes
 //!   through the host's `overlay`: the host wraps it and its rectangle becomes a hole when it
 //!   draws (found with an [`Operation`] over the overlay's widgets, [`overlay_bounds`]).
@@ -31,8 +35,8 @@
 //!
 //! Keys: a page with the keyboard focus gets every key from the OS, so the app's own
 //! shortcuts ([`set_app_shortcuts`]) are taken in `KeyboardHandler::on_pre_key_event` and
-//! posted to the app window (`windowed_win::forward_key`). A click on the app's UI moves the
-//! focus back to the app window.
+//! posted to the window the page is in (the app or the detail window, `windowed_win::forward_key`).
+//! A click on the app's UI moves the focus back to that window.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{self, Operation, Tree, Widget, tree};
@@ -61,8 +65,16 @@ pub fn windowed_requested() -> bool {
 /// app thread waits for CEF's thread, and a newer state replaces an older one not yet applied,
 /// so an old region can never land after a new one.
 pub(crate) struct Windowed {
-    /// The app window the browser window is a child of (HWND).
-    pub parent: isize,
+    /// App side: the window (HWND) whose host last drew the view: its browser window is, or is
+    /// about to be, a child of it.
+    parent: AtomicIsize,
+    /// App side: the host window of the current draw pass (0: drawn outside any usable host,
+    /// e.g. a window that is closing: the browser window hides). Set by `mark_drawn`, read by
+    /// the render pass right after.
+    drawn_in: AtomicIsize,
+    /// The window the browser window is a child of now (`SetParent` done on CEF's UI thread).
+    /// Read by the key forwarding (CEF's UI thread) and by tests.
+    os_parent: AtomicIsize,
     /// CEF's browser window (HWND), 0 until the browser exists.
     pub hwnd: AtomicIsize,
     /// The browser window exists but was not placed yet: the widget asks for a frame.
@@ -90,8 +102,9 @@ pub(crate) enum Target {
     /// Shown with an empty region: hidden from the user, still painting (an agent captures or
     /// drives a page of a tab that is not shown).
     Ghost,
-    /// Over `rect` (parent client px) minus `holes` (window-relative px; `None`: no region).
-    Visible { rect: PhysRect, holes: Option<Vec<PhysRect>> },
+    /// A child of window `parent` (moved there first if it is not), over `rect` (that window's
+    /// client px) minus `holes` (window-relative px; `None`: no region).
+    Visible { parent: isize, rect: PhysRect, holes: Option<Vec<PhysRect>> },
     /// Capture the shown window's picture into the view's frame (freeze `epoch`); the window
     /// stays as it is.
     Capture { epoch: u64 },
@@ -99,6 +112,8 @@ pub(crate) enum Target {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Applied {
+    /// The window the browser window is a child of.
+    parent: isize,
     rect: Option<PhysRect>,
     /// The holes of the region, `None`: no region.
     holes: Option<Vec<PhysRect>>,
@@ -142,14 +157,16 @@ enum Step {
 impl Windowed {
     pub fn new(parent: isize, view: Weak<ViewShared>) -> Self {
         Self {
-            parent,
+            parent: AtomicIsize::new(parent),
+            drawn_in: AtomicIsize::new(0),
+            os_parent: AtomicIsize::new(parent),
             hwnd: AtomicIsize::new(0),
             unplaced: AtomicBool::new(false),
             want_frame: AtomicBool::new(false),
             asked: Mutex::new(None),
             pending: Mutex::new(None),
             posted: AtomicBool::new(false),
-            applied: Mutex::new(Applied::default()),
+            applied: Mutex::new(Applied { parent, ..Applied::default() }),
             freeze: Mutex::new(Freeze::default()),
             view,
         }
@@ -157,6 +174,27 @@ impl Windowed {
 
     fn hwnd(&self) -> isize {
         self.hwnd.load(SeqCst)
+    }
+
+    /// App side: the window the browser window belongs to (see [`Windowed::parent`]).
+    pub fn parent(&self) -> isize {
+        self.parent.load(SeqCst)
+    }
+
+    /// The window the browser window is a child of now (see [`Windowed::os_parent`]).
+    pub fn os_parent(&self) -> isize {
+        self.os_parent.load(SeqCst)
+    }
+
+    /// The host window of this draw pass (0: none usable), see [`Windowed::drawn_in`].
+    pub fn drawn_in(&self) -> isize {
+        self.drawn_in.load(SeqCst)
+    }
+
+    /// CEF's UI thread: CEF created the browser window as a child of `parent`.
+    pub fn created_in(&self, parent: isize) {
+        self.applied.lock().unwrap().parent = parent;
+        self.os_parent.store(parent, SeqCst);
     }
 
     /// The widget should draw another frame (placement or a freeze step is due).
@@ -172,9 +210,10 @@ impl Windowed {
         self.request(if awake { Target::Ghost } else { Target::Hidden });
     }
 
-    /// Places the window over `rect` (parent client px) minus `holes` (window-relative px) and
-    /// shows it. Render pass (app thread).
-    pub fn show_at(&self, rect: PhysRect, holes: Vec<PhysRect>) {
+    /// Places the window over `rect` (client px of window `parent`, the host that drew it; the
+    /// browser window moves there if it is a child of another window) minus `holes`
+    /// (window-relative px) and shows it. Render pass (app thread).
+    pub fn show_at(&self, parent: isize, rect: PhysRect, holes: Vec<PhysRect>) {
         // Not created yet: placed by the frame its creation asks for (`unplaced`).
         if self.hwnd() == 0 {
             return;
@@ -190,7 +229,7 @@ impl Windowed {
             }
         }
         let holes = (!holes.is_empty()).then_some(holes);
-        self.request(Target::Visible { rect, holes });
+        self.request(Target::Visible { parent, rect, holes });
     }
 
     /// The view is frozen (under a dialog's backdrop, dimmed): one step per frame of the render
@@ -299,7 +338,25 @@ impl Windowed {
                 a.holes = Some(Vec::new());
                 a.shown = Shown::Ghost;
             }
-            Target::Visible { rect, holes } => {
+            Target::Visible { parent, rect, holes } => {
+                if a.parent != parent {
+                    // Another window drew the view (the pane moved into or out of the detail
+                    // window): the browser window becomes its child, hidden until placed below.
+                    // Never into a window that is closing: it would be destroyed with it.
+                    if a.shown != Shown::Hidden {
+                        win::show(h, false);
+                    }
+                    a.shown = Shown::Hidden;
+                    let moved = !closing(parent) && win::set_parent(h, parent);
+                    tracing::info!(view = sh.id.0, from = a.parent, to = parent, moved, "windowed browser moved to another window");
+                    if !moved {
+                        return;
+                    }
+                    a.parent = parent;
+                    self.os_parent.store(parent, SeqCst);
+                    a.rect = None;
+                    a.holes = None;
+                }
                 let was = a.shown;
                 // The region first: a menu over the page must not flash under the window.
                 if a.holes != holes || was == Shown::Ghost || a.rect.map(|r| (r.width, r.height)) != Some((rect.width, rect.height)) {
@@ -339,6 +396,94 @@ impl Windowed {
 
     #[cfg(not(windows))]
     fn apply(&self, _sh: &ViewShared, _t: Target) {}
+
+    /// CEF's UI thread: if the browser window is a child of `from`, it hides and becomes a
+    /// child of `to` ([`release_windowed_pages`]). `true` when it was moved.
+    #[cfg(windows)]
+    fn move_out(&self, sh: &ViewShared, from: isize, to: isize) -> bool {
+        use crate::windowed_win as win;
+        let h = self.hwnd();
+        let mut a = self.applied.lock().unwrap();
+        if a.parent != from || !win::alive(h) {
+            return false;
+        }
+        if a.shown != Shown::Hidden {
+            win::show(h, false);
+        }
+        let moved = win::set_parent(h, to);
+        tracing::info!(view = sh.id.0, from, to, moved, "windowed browser moved out of a closing window");
+        if moved {
+            a.parent = to;
+            self.os_parent.store(to, SeqCst);
+        }
+        a.shown = Shown::Hidden;
+        a.rect = None;
+        a.holes = None;
+        moved
+    }
+
+    #[cfg(not(windows))]
+    fn move_out(&self, _sh: &ViewShared, _from: isize, _to: isize) -> bool {
+        false
+    }
+}
+
+// ------------------------------------------------------------------ closing windows
+
+/// Windows about to close ([`release_windowed_pages`]): no browser window moves into them. A
+/// destroyed one leaves the list at the next frame of any host.
+static CLOSING: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+fn closing(parent: isize) -> bool {
+    CLOSING.lock().unwrap().contains(&parent)
+}
+
+/// Before window `from` (a host's window: the detail window) closes, the windowed browsers that
+/// are children of it move to window `to` (the app window), hidden, and nothing moves into
+/// `from` any more. Without this the OS destroys them with `from` and their tabs break.
+///
+/// Threads (`docs/windowed-browser.md`): the move runs on CEF's UI thread (posted); the caller
+/// does not wait. The returned future completes once they were moved, with how many moved, or
+/// with `None` when CEF did not run the task within 2 s (CEF shut down or hanging: close the
+/// window anyway). Close `from` only after it completed.
+pub fn release_windowed_pages(from: isize, to: isize) -> impl std::future::Future<Output = Option<usize>> + Send + 'static {
+    use iced::futures::channel::oneshot;
+    let (tx, rx) = oneshot::channel::<usize>();
+    if from != 0 && from != to {
+        CLOSING.lock().unwrap().push(from);
+        // App side: they belong to `to` from now on; a state not yet applied is replaced.
+        for v in crate::view::windowed_views(from) {
+            if let Some(w) = &v.windowed {
+                w.parent.store(to, SeqCst);
+                w.request(Target::Hidden);
+            }
+        }
+        let tx = std::sync::Arc::new(Mutex::new(Some(tx)));
+        let timer = tx.clone();
+        let _ = std::thread::Builder::new().name("windowed-release-timeout".into()).spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            // Dropping the sender ends the wait with `None`.
+            drop(timer.lock().unwrap().take());
+        });
+        crate::devtools::on_ui(move || {
+            // Every windowed view: a browser window still a child of `from` may belong to
+            // another window on the app side already (drawn there, not placed yet).
+            let mut moved = 0;
+            for v in crate::view::windowed_views_any() {
+                if let Some(w) = &v.windowed
+                    && w.move_out(&v, from, to)
+                {
+                    moved += 1;
+                }
+            }
+            if let Some(tx) = tx.lock().unwrap().take() {
+                let _ = tx.send(moved);
+            }
+        });
+    } else {
+        let _ = tx.send(0);
+    }
+    async move { rx.await.ok() }
 }
 
 /// Test / diagnostics: a windowed view's browser window as the OS has it, read on the calling
@@ -353,6 +498,9 @@ pub struct WindowedState {
     pub region: Option<(i32, i32, u32, u32)>,
     /// Where the last frame asked the window to be (`None`: hidden or not placed).
     pub asked: Option<(i32, i32, u32, u32)>,
+    /// The window (HWND) the browser window is a child of, as the OS has it; `rect` is in its
+    /// client area.
+    pub parent: isize,
     /// The last frame froze the view and its snapshot was drawn.
     pub frozen: bool,
 }
@@ -370,8 +518,9 @@ pub fn windowed_state(view: &crate::WebView) -> Option<WindowedState> {
     let frozen = w.freeze.lock().unwrap().step == Step::Done;
     #[cfg(windows)]
     {
-        let (visible, rect, region) = crate::windowed_win::window_state(w.parent, w.hwnd())?;
-        Some(WindowedState { visible, rect: t(rect), region: region.map(t), asked, frozen })
+        let parent = crate::windowed_win::parent_of(w.hwnd());
+        let (visible, rect, region) = crate::windowed_win::window_state(parent, w.hwnd())?;
+        Some(WindowedState { visible, rect: t(rect), region: region.map(t), asked, frozen, parent })
     }
     #[cfg(not(windows))]
     {
@@ -465,6 +614,8 @@ fn with_current(f: impl FnOnce(&mut HostFrame)) {
 
 fn begin_frame(parent: isize) {
     CURRENT.store(parent, SeqCst);
+    #[cfg(windows)]
+    CLOSING.lock().unwrap().retain(|&h| crate::windowed_win::alive(h));
     let mut frames = FRAMES.lock().unwrap();
     match frames.iter_mut().find(|f| f.parent == parent) {
         Some(f) => *f = HostFrame { parent, ..Default::default() },
@@ -481,6 +632,9 @@ fn end_content(parent: isize) {
         .find(|f| f.parent == parent)
         .map(|f| f.drawn.clone())
         .unwrap_or_default();
+    // What draws from now on (another window's content without a host) is not this window's:
+    // iced overlays name their host themselves (`HoleOverlay`).
+    CURRENT.store(0, SeqCst);
     for v in crate::view::windowed_views(parent) {
         if !drawn.contains(&v.id) {
             let awake = v.cdp.awake.load(SeqCst) > 0;
@@ -491,9 +645,21 @@ fn end_content(parent: isize) {
     }
 }
 
-/// The web widget of a windowed view draws (in the current window's pass).
+/// The web widget of a windowed view draws (in the current window's pass): the view belongs to
+/// that window from now on (its browser window moves there when the render pass places it).
+/// Outside any host, or in a window that is closing, it has nowhere to go and hides.
 pub(crate) fn mark_drawn(sh: &ViewShared) {
-    with_current(|f| f.drawn.push(sh.id));
+    let host = CURRENT.load(SeqCst);
+    let usable = host != 0 && !closing(host);
+    if let Some(w) = &sh.windowed {
+        w.drawn_in.store(if usable { host } else { 0 }, SeqCst);
+        if usable && w.parent.swap(host, SeqCst) != host {
+            tracing::info!(view = sh.id.0, window = host, "windowed view drawn in another window");
+        }
+    }
+    if usable {
+        with_current(|f| f.drawn.push(sh.id));
+    }
 }
 
 /// For the render pass of a windowed view: the holes over it (window-relative px) and whether
