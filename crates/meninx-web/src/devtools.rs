@@ -193,7 +193,9 @@ impl DevTools {
     pub fn awake(&self) -> Awake {
         self.0.cdp.awake.fetch_add(1, SeqCst);
         self.0.apply_hidden();
-        if let Some(host) = self.0.host() {
+        if self.0.windowed.is_none()
+            && let Some(host) = self.0.host()
+        {
             host.invalidate(PaintElementType::VIEW);
         }
         Awake(self.0.clone())

@@ -210,3 +210,28 @@ where
         Widget::<Message, Theme, Renderer>::_boxed(i)
     }
 }
+
+/// Windowed browsers (spike, `windowed.rs`): window `parent`'s client area as it is on screen,
+/// the browser windows included (iced's `window::screenshot` has only iced's own pixels).
+/// `(width, height, RGBA)`; `None` off Windows. A read-only screen copy: no input.
+pub fn capture_window_on_screen(parent: isize) -> Option<(u32, u32, Vec<u8>)> {
+    #[cfg(windows)]
+    return crate::windowed_win::capture_client_on_screen(parent);
+    #[cfg(not(windows))]
+    {
+        let _ = parent;
+        None
+    }
+}
+
+/// Windowed browsers: posts a key press of virtual key `vk` to the page's own input window, as
+/// if the OS delivered it there (the app-shortcut path of `KeyboardHandler::on_pre_key_event`).
+/// A message to the app's own window, never OS input. `false` when there is no such window.
+pub fn post_key_to_windowed_page(view: &crate::WebView, vk: u16) -> bool {
+    #[cfg(windows)]
+    if let Some(w) = &view.shared().windowed {
+        return crate::windowed_win::post_key_to_page(w.hwnd.load(std::sync::atomic::Ordering::SeqCst), vk);
+    }
+    let _ = (view, vk);
+    false
+}

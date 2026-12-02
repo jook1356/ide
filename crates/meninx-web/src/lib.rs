@@ -45,6 +45,9 @@ mod scheme;
 pub mod testing;
 mod view;
 mod widget;
+mod windowed;
+#[cfg(windows)]
+mod windowed_win;
 
 pub use caption::enable_snap_layout;
 pub use context::{BrowserContext, Proxy};
@@ -61,6 +64,9 @@ pub use runtime::{RuntimeSettings, WebRuntime, initialize, maybe_run_subprocess}
 pub use runtime::run_mac_helper;
 pub use view::{FrameDump, RenderStats, ViewOptions, WebView};
 pub use widget::{DEFAULT_DIM, WebViewWidget, web_view};
+pub use windowed::{
+    AppShortcut, WindowedHost, covering_web, over_web, set_app_shortcuts, windowed_requested,
+};
 
 /// CEF log severity, for [`RuntimeSettings::log_severity`].
 pub use cef::LogSeverity;

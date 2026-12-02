@@ -644,6 +644,16 @@ where
             *self.view.waker.lock().unwrap() = Some(shell.waker().clone());
         }
         sync_frozen(&self.view, self.dimmed);
+        if self.view.windowed.is_some() {
+            // A windowed page takes its input from the OS itself (`windowed.rs`).
+            if let Event::Waken = event
+                && (self.view.frame_seq.load(Acquire) != self.view.drawn_seq.load(Acquire)
+                    || self.view.windowed.as_ref().is_some_and(|w| w.unplaced.load(Acquire)))
+            {
+                shell.request_redraw();
+            }
+            return;
+        }
         if self.dimmed {
             // Frozen snapshot: nothing reaches the page; a drag in progress ends.
             match event {
@@ -691,7 +701,7 @@ where
         _viewport: &Rectangle,
         _renderer: &Renderer,
     ) -> mouse::Interaction {
-        if !self.dimmed && cursor.is_over(layout.bounds()) {
+        if !self.dimmed && self.view.windowed.is_none() && cursor.is_over(layout.bounds()) {
             interaction(self.view.cursor.load(Relaxed))
         } else {
             mouse::Interaction::None
@@ -712,6 +722,9 @@ where
         // `renderer.draw_primitive(bounds, program.draw(..))`.
         *self.view.last_bounds.lock().unwrap() = Some(layout.bounds());
         sync_frozen(&self.view, self.dimmed);
+        if self.view.windowed.is_some() {
+            crate::windowed::mark_drawn(&self.view);
+        }
         let shader = Shader::new(&self.program);
         Widget::<Message, Theme, Renderer>::draw(
             &shader, tree, renderer, theme, style, layout, cursor, viewport,
