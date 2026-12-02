@@ -407,7 +407,8 @@ impl ServerApp {
         ]
         .align_y(Alignment::Center);
         let sessions_header = row![
-            text(tr::sessions_label()).size(13).font(style::bold()),
+            // The whole list (bots, sessions, login terminals): the page's name.
+            text(tr::nav_work()).size(13).font(style::bold()),
             space().width(Fill),
             self.sort_control(pc),
             self.edit_toggle(),
