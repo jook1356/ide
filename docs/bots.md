@@ -74,8 +74,9 @@ A bot is set up as a **profile of the kind 봇** (one bot profile = one bot):
 
 ## Agent bridge
 
-`meninx_core::family::related`: a bot's related sessions are **every other agent session**; a
-worker's include its bot. So the family tools reach everything from a bot without new tools:
+`meninx_core::family::related`: a bot's related sessions are **every other agent session**;
+every session's include **every bot**, so any session (not only a worker) can answer a bot with
+`meninx_send_to_session`. So the family tools reach everything from a bot without new tools:
 
 | Tool | From a bot |
 |---|---|
@@ -85,7 +86,9 @@ worker's include its bot. So the family tools reach everything from a bot withou
 | `meninx_create_child_session` | a new **top-level workspace session** (not a child): `repos` = names (or ids) of registered repositories (default none: an empty workspace), `agent` / `account` / `profile` as for children (defaults: the bot's agent and account, the first ordinary profile; never a bot profile); recorded as the bot's worker and started with `prompt` |
 | `meninx_merge_child`, `meninx_sync_from_parent` | not for bots (no worktrees) |
 
-From a worker, `meninx_list_related_sessions` shows its bot with `relation` = `bot`.
+From any session, `meninx_list_related_sessions` shows the bots with `relation` = `bot`, and
+`meninx_send_to_session` / `meninx_read_session` reach them (a session a bot messaged can report
+back without the user relaying it).
 
 ## App
 
@@ -103,9 +106,10 @@ From a worker, `meninx_list_related_sessions` shows its bot with `relation` = `b
 - The profile list shows ordinary profiles, then the bot profiles under 봇, with their faces.
 - Sidebar: a foldable 봇 / Bots block above the session groups (fold key `:bots` in the
   server's `servers/<id>/ui.json` `folded_groups`, `docs/multi-server.md`; sorted by the app's
-  `session_sort`) listing the started bots (face, row, ⚙ for the profile); no
+  `session_sort`) listing the started bots (face and row; the row's right-click menu has 봇 설정, which opens the profile, in place of 세션 설정); no
   ＋ there: bots are made on the profiles page. Each bot is followed by its workers and their children,
-  indented. Bots and their workers are left out of the configuration groups and are shown
+  indented. A worker shows its profile at the end of its second line (a child of
+  a worker only when it differs from its parent's). Bots and their workers are left out of the configuration groups and are shown
   whatever the configuration filter is.
 - The row menu, detail area and footer treat a bot like a session without repositories (no
   Changes / Explore repos, no PR actions, no child sessions).

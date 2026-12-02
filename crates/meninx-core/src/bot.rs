@@ -245,6 +245,23 @@ mod tests {
     }
 
     #[test]
+    fn every_session_reaches_the_bots() {
+        let t = crate::paths::test_util::TempDir::new("bot-related");
+        let paths = Paths::new(t.0.join("data"));
+        let req = NewBot {
+            target: target(),
+            title: "Watcher".into(),
+            provider_name: "Shell".into(),
+        };
+        let bot = create_bot(&paths, &req, |_| Ok(())).unwrap();
+        let plain = Session::new(SessionId::new(), "Plain", target(), SessionMode::Workspace, paths.workspace_dir("p"));
+        let all = vec![bot.clone(), plain.clone()];
+        // The bot reaches the session, and the session (not started by it) can report back.
+        assert!(crate::family::related(&all, &bot).iter().any(|x| x.id == plain.id));
+        assert!(crate::family::related(&all, &plain).iter().any(|x| x.id == bot.id));
+    }
+
+    #[test]
     fn deleting_a_bot_keeps_the_workspaces() {
         let t = crate::paths::test_util::TempDir::new("bot-delete");
         let paths = Paths::new(t.0.join("data"));
