@@ -550,6 +550,8 @@ impl Script {
         // `MENINX_APP_SCRIPT_ONLY=windowed`: startup, the windowed browser checks (spike; run with
         // `MENINX_BROWSER_WINDOWED=1`) and the server stop.
         let only_windowed = only == "windowed";
+        // `windowed-manual`: the manual check page, waiting for a person (`script_windowed.rs`).
+        let only_windowed_manual = only == "windowed-manual";
         log(&format!(
             "script {mode:?}: data dir {}, repo {}, evidence {}, claude {claude}",
             data.display(),
@@ -559,7 +561,9 @@ impl Script {
         Some(Script {
             ask_answered: None,
             steps: {
-                let mut s = if only_windowed {
+                let mut s = if only_windowed_manual {
+                    windowed_steps::steps_manual()
+                } else if only_windowed {
                     windowed_steps::steps_only()
                 } else if only_osc52 {
                     osc52_steps::steps_only()
@@ -584,7 +588,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed {
+                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_manual {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);

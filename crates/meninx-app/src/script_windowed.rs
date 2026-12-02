@@ -38,6 +38,12 @@ pub(super) enum WStep {
     Resize(f32, f32),
     /// Post F12 to the shown page's own input window (the app-shortcut path).
     PostF12,
+    /// Write the manual check page (`script_windowed_manual.html`); `$URL` is its address.
+    WriteManual,
+    /// Wait until the shown page's title is this (the manual page's Done button).
+    WaitTitle(&'static str, u64),
+    /// Log the whole answer of browser call `n` (the manual page's event log).
+    LogReply(u64),
 }
 
 const FIXTURE: &str = r#"<!doctype html><meta charset="utf-8"><title>windowed fixture</title>
@@ -52,9 +58,41 @@ const FIXTURE: &str = r#"<!doctype html><meta charset="utf-8"><title>windowed fi
 <div class="c">I</div><div class="c">J</div><div class="c">K</div><div class="c">L</div>
 </div><p id="out">ready</p>"#;
 
-pub(super) fn steps_only() -> Vec<Step> {
+/// `MENINX_APP_SCRIPT_ONLY=windowed-manual`: opens the manual check page in a windowed tab and
+/// waits (up to 30 min) until a person ran its checks with the real mouse and keyboard (drag and
+/// drop, a file from Explorer, `<select>`, the context menu, the file chooser, alert / confirm /
+/// prompt, Korean IME, app shortcuts) and pressed Done; then logs the page's event log. The
+/// script itself sends no input.
+pub(super) fn steps_manual() -> Vec<Step> {
+    use BStep::{Call, Expect, SaveTab};
     use Step::*;
-    let mut s = vec![
+    use WStep::*;
+    let t = 20_000;
+    let mut s = startup();
+    s.extend([
+        FillNew { repo: Repo::Test, provider: "shell", title: "windowed manual" },
+        Submit,
+        WaitCreated(90_000),
+        MarkP2,
+        WaitText(P2, ">", 15_000),
+        w(WriteManual),
+        b(Call(1, "meninx_browser_open", r#"{"url":"$URL"}"#)),
+        b(Expect(1, true, "\"tab\":\"tab-", t)),
+        b(SaveTab(1)),
+        w(WaitWindowed(t)),
+        Log("MANUAL: run the checks on the page, then press Done (30 min at most)"),
+        w(WaitTitle("MANUAL DONE", 30 * 60_000)),
+        b(Call(2, "meninx_browser_act", r#"{"tab":"$TAB","action":"evaluate","expression":"JSON.stringify(window.__log)","origin":"file://"}"#)),
+        b(Expect(2, true, "", t)),
+        w(LogReply(2)),
+    ]);
+    s.extend(shutdown());
+    s
+}
+
+fn startup() -> Vec<Step> {
+    use Step::*;
+    vec![
         Log("--- startup (windowed browsers only)"),
         SetLang(LanguagePref::Fixed(Lang::En)),
         WaitReady(30_000),
@@ -64,16 +102,25 @@ pub(super) fn steps_only() -> Vec<Step> {
         RegisterTyped(Repo::Test),
         WaitRepoRegistered(Repo::Test, 15_000),
         GoPage(Page::Work),
-    ];
-    s.extend(steps());
-    s.extend([
+    ]
+}
+
+fn shutdown() -> Vec<Step> {
+    use Step::*;
+    vec![
         GoPage(Page::Settings),
         AskStopServer,
         ConfirmStopServer,
         WaitDisconnected(15_000),
         WaitDaemonGone(10_000),
         Exit,
-    ]);
+    ]
+}
+
+pub(super) fn steps_only() -> Vec<Step> {
+    let mut s = startup();
+    s.extend(steps());
+    s.extend(shutdown());
     s
 }
 
@@ -257,6 +304,32 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
             if let Some(id) = pc.win.id {
                 task = iced::window::resize(id, iced::Size::new(wd, ht));
             }
+            true
+        }
+        WStep::WriteManual => {
+            let data = std::env::var("MENINX_DATA_DIR").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+            let path = data.join("windowed-manual.html");
+            let r = std::fs::write(&path, include_str!("script_windowed_manual.html"));
+            let url = format!("file:///{}", path.display().to_string().replace('\\', "/").trim_start_matches('/'));
+            sc.check(r.is_ok(), &format!("manual page written to {url} ({r:?})"));
+            super::browser_steps::set_url(url);
+            true
+        }
+        WStep::WaitTitle(title, ms) => {
+            let now = app.shown_browser().and_then(|id| app.browser_view_of(id)).map(|v| v.title());
+            if now.as_deref() == Some(title) {
+                sc.check(true, &format!("page title {title:?}"));
+                true
+            } else if el > Duration::from_millis(ms) {
+                sc.check(false, &format!("timeout: page title {now:?}, want {title:?}"));
+                true
+            } else {
+                false
+            }
+        }
+        WStep::LogReply(n) => {
+            let reply = crate::browser_agent::script_reply(crate::browser_agent::SCRIPT_REQUESTS + n);
+            log(&format!("browser call {n} answer: {reply:?}"));
             true
         }
         WStep::PostF12 => {
