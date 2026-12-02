@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 use crate::paths::{Paths, ensure_dir};
 use crate::registry::{RepoId, RepoStore};
 use crate::session::{Session, SessionId, SessionMode, SessionTarget};
-use crate::workspace::{RepoFailure, add_child_worktree};
+use crate::workspace::{RepoFailure, add_child_worktree, add_worktree_at};
 
 /// Levels below a root session (root -> child -> grandchild).
 pub const MAX_DEPTH: usize = 2;
@@ -159,6 +159,222 @@ pub fn attach_child_repo(
         name: r.name.clone(),
     })?;
     add_child_worktree(child, r, &w.branch)
+}
+
+/// Levels of descendants below `s` (0 = no children).
+pub fn height(sessions: &[Session], s: &Session) -> usize {
+    fn walk(sessions: &[Session], id: &SessionId, level: usize) -> usize {
+        // A cycle in a broken store must not recurse for ever.
+        if level > MAX_DEPTH + 1 {
+            return level;
+        }
+        children(sessions, id)
+            .iter()
+            .map(|c| walk(sessions, &c.id, level + 1))
+            .max()
+            .unwrap_or(level)
+    }
+    walk(sessions, &s.id, 0)
+}
+
+/// What grouping sessions under a new parent needs (`docs/session-family.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewGroup {
+    /// The new parent's provider, account and configuration.
+    pub target: SessionTarget,
+    /// The new parent's title; empty = the members' titles joined with `" + "`.
+    pub title: String,
+    /// The sessions to put under it, in this order.
+    pub members: Vec<SessionId>,
+}
+
+/// A checked group: the members' common parent (`None` = they are top-level sessions), the
+/// members, and each repository the new parent needs with the branch it starts from (top
+/// level: the members' common base; below a parent: that parent's branch).
+#[derive(Debug)]
+pub struct GroupPlan<'a> {
+    /// The members' parent, which the new parent becomes a child of.
+    pub parent: Option<&'a Session>,
+    /// The members, in the request's order, without duplicates.
+    pub members: Vec<&'a Session>,
+    /// `(repository, base)` in the order the members name them.
+    pub repos: Vec<(RepoId, String)>,
+}
+
+/// Check that `ids` can go under one new parent: workspace sessions, none a shared child, all
+/// with the same parent (none, or one session: the new parent is then inserted between them),
+/// and the family stays within [`MAX_DEPTH`] with the extra level. Top-level members must agree
+/// on each repository's base (the new parent starts there).
+pub fn check_group<'a>(sessions: &'a [Session], repos: &RepoStore, ids: &[SessionId]) -> Result<GroupPlan<'a>> {
+    let mut members: Vec<&Session> = Vec::new();
+    for id in ids {
+        let s = sessions
+            .iter()
+            .find(|s| &s.id == id)
+            .ok_or_else(|| Error::SessionNotFound(id.to_string()))?;
+        if !members.iter().any(|m| m.id == s.id) {
+            members.push(s);
+        }
+    }
+    let Some(first) = members.first() else {
+        return Err(Error::GroupNoSessions);
+    };
+    for m in &members {
+        if m.mode != SessionMode::Workspace || !m.root.is_absolute() {
+            return Err(Error::FamilyNeedsWorkspace(m.id.to_string()));
+        }
+        if m.shared {
+            return Err(Error::GroupSharedChild { title: m.title.clone() });
+        }
+        if m.parent != first.parent {
+            return Err(Error::GroupParentsDiffer);
+        }
+    }
+    let parent = match &first.parent {
+        Some(pid) => Some(
+            sessions
+                .iter()
+                .find(|s| &s.id == pid)
+                .ok_or_else(|| Error::SessionNotFound(pid.to_string()))?,
+        ),
+        None => None,
+    };
+    // The new parent sits where the members are; each member and its descendants go one down.
+    let new_depth = parent.map_or(0, |p| depth(sessions, p) + 1);
+    if let Some(p) = parent {
+        check_parent(sessions, p)?;
+    }
+    if members.iter().any(|m| new_depth + 1 + height(sessions, m) > MAX_DEPTH) {
+        return Err(Error::FamilyTooDeep);
+    }
+    let mut planned: Vec<(RepoId, Vec<String>)> = Vec::new();
+    for m in &members {
+        for w in &m.worktrees {
+            let base = match parent {
+                Some(p) => match p.worktree(&w.repo) {
+                    Some(pw) => pw.branch.clone(),
+                    None => {
+                        let name = repos.get(&w.repo).map_or_else(|| w.repo.to_string(), |r| r.name.clone());
+                        return Err(Error::RepoNotInParent { name });
+                    }
+                },
+                None => m.base_of(repos.get(&w.repo), w),
+            };
+            match planned.iter_mut().find(|(r, _)| r == &w.repo) {
+                Some((_, bases)) if !bases.contains(&base) => bases.push(base),
+                Some(_) => {}
+                None => planned.push((w.repo.clone(), vec![base])),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (repo, bases) in planned {
+        if bases.len() > 1 || bases[0].is_empty() {
+            let name = repos.get(&repo).map_or_else(|| repo.to_string(), |r| r.name.clone());
+            return Err(Error::GroupBasesDiffer {
+                name,
+                bases: bases.join(", "),
+            });
+        }
+        out.push((repo, bases.into_iter().next().expect("one base")));
+    }
+    Ok(GroupPlan {
+        parent,
+        members,
+        repos: out,
+    })
+}
+
+/// A new parent and its members as they are after [`group_sessions`].
+#[derive(Debug)]
+pub struct Grouped {
+    /// The new parent: a top-level workspace session, or a separate child of the members'
+    /// former parent.
+    pub parent: Session,
+    /// The members, now its separate children: each worktree measured against the new
+    /// parent's branch of that repository. Their branches and folders are untouched.
+    pub members: Vec<Session>,
+}
+
+/// Put sessions under a new parent (nothing persisted; see [`check_group`] for what is
+/// allowed). The new parent gets a worktree of every repository of the members: top level, from
+/// their common base ([`crate::workspace::group_start`], no fetch); below a parent, as a
+/// separate child of it. When a worktree cannot be made, everything made is removed again and
+/// the error returned. Shared children of a member follow it unchanged (the caller copies the
+/// member's new worktree list to them).
+pub fn group_sessions(
+    paths: &Paths,
+    repos: &RepoStore,
+    sessions: &[Session],
+    req: &NewGroup,
+    precheck: impl FnOnce(&Session) -> Result<()>,
+) -> Result<Grouped> {
+    let plan = check_group(sessions, repos, &req.members)?;
+    let title = match req.title.trim() {
+        "" => plan
+            .members
+            .iter()
+            .map(|m| m.title.as_str())
+            .collect::<Vec<_>>()
+            .join(" + "),
+        t => t.to_owned(),
+    };
+    let undo = |s: &Session| {
+        let _ = crate::workspace::remove_session_files(paths, s, repos, true);
+    };
+    let parent = match plan.parent {
+        Some(p) => {
+            let child = NewChild {
+                target: req.target.clone(),
+                title,
+                shared: false,
+                repos: plan.repos.iter().map(|(r, _)| r.clone()).collect(),
+            };
+            let (s, failures) = create_child(paths, repos, sessions, p, &child, precheck)?;
+            if let Some(f) = failures.into_iter().next() {
+                undo(&s);
+                return Err(f.error);
+            }
+            s
+        }
+        None => {
+            let id = SessionId::new();
+            let root = paths.workspace_dir(id.as_str());
+            let mut s = Session::new(id, title, req.target.clone(), SessionMode::Workspace, root.clone());
+            precheck(&s)?;
+            if root.exists() {
+                return Err(Error::WorktreeExists(root));
+            }
+            ensure_dir(&root)?;
+            for (rid, base) in &plan.repos {
+                let made = repos
+                    .require(rid)
+                    .and_then(|r| crate::workspace::group_start(r, base).map(|start| (r, start)))
+                    .and_then(|(r, start)| add_worktree_at(&mut s, r, &start, base));
+                if let Err(e) = made {
+                    undo(&s);
+                    return Err(e);
+                }
+            }
+            s
+        }
+    };
+    let members = plan
+        .members
+        .iter()
+        .map(|m| {
+            let mut m = (*m).clone();
+            m.parent = Some(parent.id.clone());
+            for w in &mut m.worktrees {
+                if let Some(pw) = parent.worktree(&w.repo) {
+                    w.base = pw.branch.clone();
+                    m.bases.insert(w.repo.clone(), pw.branch.clone());
+                }
+            }
+            m
+        })
+        .collect();
+    Ok(Grouped { parent, members })
 }
 
 /// Separate children of `parent` that work in `repo`.
@@ -473,6 +689,154 @@ mod tests {
             attach_child_repo(&mut c2, &parent, &repos, &id2),
             Err(Error::RepoNotInParent { .. })
         ));
+    }
+
+    fn session(paths: &Paths, repos: &RepoStore, title: &str, ids: &[RepoId]) -> Session {
+        let (s, f, _) = crate::workspace::create_session(
+            paths,
+            repos,
+            &crate::workspace::NewSession {
+                target: target(),
+                title: title.into(),
+                provider_name: "Shell".into(),
+                repos: ids.to_vec(),
+                original_repo: None,
+                refresh_base: false,
+                background: false,
+                bases: Default::default(),
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(f.is_empty());
+        s
+    }
+
+    fn group(title: &str, members: &[&Session]) -> NewGroup {
+        NewGroup {
+            target: target(),
+            title: title.into(),
+            members: members.iter().map(|m| m.id.clone()).collect(),
+        }
+    }
+
+    /// Replace the stored copies of `new` in `all` (or add them).
+    fn put(all: &mut Vec<Session>, new: &[&Session]) {
+        for s in new {
+            all.retain(|x| x.id != s.id);
+            all.push((*s).clone());
+        }
+    }
+
+    #[test]
+    fn grouping_under_a_new_parent() {
+        let t = TempDir::new("family-group");
+        let paths = Paths::new(t.0.join("data"));
+        let (r1, r2) = (t.0.join("r1"), t.0.join("r2"));
+        repo(&r1);
+        repo(&r2);
+        let mut repos = RepoStore::open(&paths).unwrap();
+        let id1 = repos.register(&r1, false).unwrap().id.clone();
+        let id2 = repos.register(&r2, false).unwrap().id.clone();
+        let a = session(&paths, &repos, "A", std::slice::from_ref(&id1));
+        let b = session(&paths, &repos, "B", &[id1.clone(), id2.clone()]);
+        let aw = a.worktree(&id1).unwrap().clone();
+        std::fs::write(aw.path.join("a2.txt"), "a\n").unwrap();
+        git(&aw.path, &["add", "."]);
+        git(&aw.path, &["commit", "-q", "-m", "a work"]);
+        // main moves on after A was made: the new parent starts at today's main.
+        std::fs::write(r1.join("m.txt"), "m\n").unwrap();
+        git(&r1, &["add", "."]);
+        git(&r1, &["commit", "-q", "-m", "main moves"]);
+        let mut all = vec![a.clone(), b.clone()];
+
+        assert!(matches!(
+            group_sessions(&paths, &repos, &all, &group("", &[]), |_| Ok(())),
+            Err(Error::GroupNoSessions)
+        ));
+        // Top level: one base per repository.
+        let mut other_base = b.clone();
+        other_base.bases.insert(id1.clone(), "release".into());
+        assert!(matches!(
+            check_group(&[a.clone(), other_base], &repos, &[a.id.clone(), b.id.clone()]),
+            Err(Error::GroupBasesDiffer { .. })
+        ));
+
+        let g = group_sessions(&paths, &repos, &all, &group("", &[&a, &b, &a]), |_| Ok(())).unwrap();
+        let p = g.parent;
+        assert_eq!(p.title, "A + B", "duplicates dropped, titles joined");
+        assert_eq!((p.parent.clone(), p.shared), (None, false));
+        assert!(p.root.starts_with(paths.workspaces_dir()) && p.root != a.root);
+        let (p1, p2) = (p.worktree(&id1).unwrap().clone(), p.worktree(&id2).unwrap().clone());
+        assert_eq!((p1.base.as_str(), p2.base.as_str()), ("main", "main"));
+        assert_eq!(p.bases.get(&id1).map(String::as_str), Some("main"));
+        assert!(p1.path.join("m.txt").is_file(), "started at main's tip");
+        let [a2, b2] = [&g.members[0], &g.members[1]];
+        assert_eq!((a2.id.clone(), b2.id.clone()), (a.id.clone(), b.id.clone()));
+        assert_eq!(a2.parent.as_ref(), Some(&p.id));
+        let a2w = a2.worktree(&id1).unwrap();
+        assert_eq!((a2w.base.as_str(), a2w.branch.as_str(), a2w.path.as_path()), (p1.branch.as_str(), aw.branch.as_str(), aw.path.as_path()));
+        assert_eq!(a2.bases.get(&id1), Some(&p1.branch));
+        assert_eq!(b2.worktree(&id2).unwrap().base, p2.branch);
+        assert_eq!(a2.root, a.root, "folders stay where they are");
+        // The parent merges an adopted child like any other.
+        assert_eq!(merge_branch(&p1.path, &aw.branch, false, "Merge A"), MergeOutcome::Merged);
+        assert!(p1.path.join("a2.txt").is_file() && p1.path.join("m.txt").is_file());
+        put(&mut all, &[&p, a2, b2]);
+
+        // Mixed parents and shared children are refused.
+        let c = session(&paths, &repos, "C", std::slice::from_ref(&id1));
+        all.push(c.clone());
+        assert!(matches!(check_group(&all, &repos, &[a.id.clone(), c.id.clone()]), Err(Error::GroupParentsDiffer)));
+        let shared_req = NewChild {
+            target: target(),
+            title: "S".into(),
+            shared: true,
+            repos: Vec::new(),
+        };
+        let (s, _) = create_child(&paths, &repos, &all, a2, &shared_req, |_| Ok(())).unwrap();
+        all.push(s.clone());
+        assert!(matches!(check_group(&all, &repos, std::slice::from_ref(&s.id)), Err(Error::GroupSharedChild { .. })));
+        // A child of a root that has its own children would end up three levels down.
+        assert_eq!(height(&all, &p), 2);
+        assert!(matches!(check_group(&all, &repos, std::slice::from_ref(&a.id)), Err(Error::FamilyTooDeep)));
+        // A root whose grandchildren exist cannot go below a new parent either.
+        let (cc, _) = create_child(&paths, &repos, &all, &c, &NewChild { title: "CC".into(), shared: false, ..shared_req.clone() }, |_| Ok(())).unwrap();
+        all.push(cc.clone());
+        assert!(check_group(&all, &repos, std::slice::from_ref(&c.id)).is_ok(), "one level below is fine");
+        let (ccc, _) = create_child(&paths, &repos, &all, &cc, &NewChild { title: "CCC".into(), shared: false, ..shared_req.clone() }, |_| Ok(())).unwrap();
+        all.push(ccc);
+        assert!(matches!(check_group(&all, &repos, std::slice::from_ref(&c.id)), Err(Error::FamilyTooDeep)));
+
+        // Between a parent and some of its children: a separate child of the parent.
+        let m = group_sessions(&paths, &repos, &all, &group("M", &[b2]), |_| Ok(())).unwrap();
+        let mp = &m.parent;
+        assert_eq!(mp.parent.as_ref(), Some(&p.id));
+        assert!(!mp.shared);
+        let mw = mp.worktree(&id2).unwrap();
+        assert_eq!(mw.base, p2.branch, "the middle parent is measured against the old parent");
+        assert_eq!(m.members[0].parent.as_ref(), Some(&mp.id));
+        assert_eq!(m.members[0].worktree(&id2).unwrap().base, mw.branch);
+        assert_eq!(m.members[0].worktree(&id1).unwrap().base, mp.worktree(&id1).unwrap().branch);
+    }
+
+    #[test]
+    fn grouping_undoes_a_failed_parent() {
+        let t = TempDir::new("family-group-undo");
+        let paths = Paths::new(t.0.join("data"));
+        let r1 = t.0.join("r1");
+        repo(&r1);
+        let mut repos = RepoStore::open(&paths).unwrap();
+        let id1 = repos.register(&r1, false).unwrap().id.clone();
+        let mut a = session(&paths, &repos, "A", std::slice::from_ref(&id1));
+        // A base that exists nowhere: the parent's worktree cannot start.
+        a.bases.insert(id1.clone(), "gone".into());
+        let before = std::fs::read_dir(paths.workspaces_dir()).unwrap().count();
+        assert!(matches!(
+            group_sessions(&paths, &repos, std::slice::from_ref(&a), &group("", &[&a]), |_| Ok(())),
+            Err(Error::OriginBranchMissing(_))
+        ));
+        assert_eq!(std::fs::read_dir(paths.workspaces_dir()).unwrap().count(), before, "no folder left");
     }
 
     #[test]

@@ -12,6 +12,7 @@ use super::UserCtx;
 /// Capabilities asked for (`docs/approvals.md`).
 pub(crate) const CAP_STEER: &str = "session.steer";
 pub(crate) const CAP_INTERRUPT: &str = "session.interrupt";
+pub(crate) const CAP_GROUP: &str = "session.group";
 
 impl UserCtx {
     /// A target's name: a session's title; a site (browser control) names itself.
