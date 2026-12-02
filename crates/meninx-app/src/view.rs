@@ -78,14 +78,14 @@ pub(crate) fn button_width(label: &str) -> f32 {
 }
 
 pub(crate) fn tip<'a>(content: impl Into<El<'a>>, label: String) -> El<'a> {
-    tooltip(
-        content.into(),
-        container(text(label).size(12))
-            .padding([3, 7])
-            .style(style::modal_card),
-    )
-    .position(tooltip::Position::Bottom)
-    .boxed()
+    tip_el(content, text(label).size(12).boxed())
+}
+
+/// [`tip`] with any element as its body (several lines, colours).
+pub(crate) fn tip_el<'a>(content: impl Into<El<'a>>, body: El<'a>) -> El<'a> {
+    tooltip(content.into(), container(body).padding([3, 7]).style(style::modal_card))
+        .position(tooltip::Position::Bottom)
+        .boxed()
 }
 
 /// Close (X) button with a tooltip: a vector X, since the ✕ glyph's font metrics sit it above

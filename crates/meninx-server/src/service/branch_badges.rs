@@ -15,7 +15,7 @@ use std::sync::{Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use meninx_core::{Session, SessionWorktree};
-use meninx_proto::{BranchBadge, BranchState, Landed, Notify, PrState, ProtoError, Request, Response};
+use meninx_proto::{BranchBadge, BranchState, Landed, Notify, PrState, ProtoError, RepoBranch, Request, Response};
 
 use crate::git_actions::{succeeds, try_git};
 
@@ -125,7 +125,20 @@ pub(crate) fn aggregate(bs: &[BranchState]) -> BranchState {
             None
         },
         pr_merged: unlanded == 0 && bs.iter().any(|b| b.pr_merged),
+        repos: Vec::new(),
     }
+}
+
+/// The aggregate of a session's repo states, carrying each repo's own state (by its name, in
+/// the session's worktree order) for the badge's tooltip.
+fn with_repos<'a>(names: impl IntoIterator<Item = &'a str>, all: Vec<BranchState>) -> BranchState {
+    let mut b = aggregate(&all);
+    b.repos = names
+        .into_iter()
+        .zip(all)
+        .map(|(name, state)| RepoBranch { name: name.to_owned(), state })
+        .collect();
+    b
 }
 
 /// The newest commit made on a branch, from its reflog (`%H<TAB>%gs`, newest first): commits,
@@ -335,7 +348,7 @@ impl UserCtx {
                 Err(e) => return BranchBadge::Failed(e),
             }
         }
-        BranchBadge::Known(aggregate(&all))
+        BranchBadge::Known(with_repos(s.worktrees.iter().map(|w| w.name.as_str()), all))
     }
 
     /// Check the sessions `which` picks (all with `None`; with the children of each, whose
@@ -477,6 +490,16 @@ mod tests {
         assert_eq!((a.unlanded, a.pr_merged, a.landed), (0, true, Some(Landed::Base)));
         let a = aggregate(&[b(|x| { x.unlanded = 2; x.pr_merged = true }), b(|x| x.unlanded = 1)]);
         assert_eq!((a.unlanded, a.pr_merged), (1, false));
+        assert!(a.repos.is_empty());
+    }
+
+    #[test]
+    fn the_aggregate_carries_each_repos_state() {
+        let (one, two) = (b(|x| x.dirty = Some(true)), b(|x| x.landed = Some(Landed::Base)));
+        let a = with_repos(["api", "web"], vec![one.clone(), two.clone()]);
+        assert_eq!((a.dirty, a.landed), (Some(true), Some(Landed::Base)));
+        let repos: Vec<(&str, &BranchState)> = a.repos.iter().map(|r| (r.name.as_str(), &r.state)).collect();
+        assert_eq!(repos, [("api", &one), ("web", &two)]);
     }
 
     #[test]
