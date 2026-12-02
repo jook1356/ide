@@ -79,6 +79,9 @@ mod input_steps;
 #[path = "script_overlays.rs"]
 mod overlay_steps;
 pub(crate) use overlay_steps::hover_pin;
+/// The 브라우저 방식 setting (`script_browser_mode.rs`).
+#[path = "script_browser_mode.rs"]
+mod browser_mode_steps;
 
 /// Session index meaning "the phase 2 session" (created through the folder browser).
 const P2: usize = 99;
@@ -429,6 +432,7 @@ enum Step {
     Input(input_steps::IStep),
     Overlays(overlay_steps::OStep),
     NewRepos(new_repos_steps::NStep),
+    BrowserMode(browser_mode_steps::MStep),
 }
 
 /// SSH host that never resolves (`.invalid` is reserved).
@@ -590,6 +594,9 @@ impl Script {
         // `windowed-input`: startup, a session, the input checks of windowed pages (focus,
         // activation, mouse buttons, Ctrl+wheel, drag and drop; `script_windowed_input.rs`).
         let only_windowed_input = only == "windowed-input";
+        // `browser-mode`: startup, the 브라우저 방식 setting (saved, the mode in effect, a new tab;
+        // `script_browser_mode.rs`), server stop.
+        let only_browser_mode = only == "browser-mode";
         log(&format!(
             "script {mode:?}: data dir {}, repo {}, evidence {}, claude {claude}",
             data.display(),
@@ -599,7 +606,9 @@ impl Script {
         Some(Script {
             ask_answered: None,
             steps: {
-                let mut s = if only_windowed_input {
+                let mut s = if only_browser_mode {
+                    browser_mode_steps::steps_only()
+                } else if only_windowed_input {
                     input_steps::steps_only()
                 } else if only_windowed_manual {
                     windowed_steps::steps_manual()
@@ -634,7 +643,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools {
+                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -4576,6 +4585,11 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             }
             Step::NewRepos(x) => {
                 let (n, t) = new_repos_steps::run(pc, sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
+            Step::BrowserMode(x) => {
+                let (n, t) = browser_mode_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }
