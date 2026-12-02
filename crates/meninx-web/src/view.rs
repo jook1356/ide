@@ -724,9 +724,10 @@ wrap_life_span_handler! {
                 w.hwnd.store(hwnd, SeqCst);
                 w.unplaced.store(true, SeqCst);
                 tracing::info!(view = sh.id.0, hwnd, style = ?browser.host().map(|h| h.runtime_style()), "windowed browser created");
-                if sh.input.lock().unwrap().focused
-                    && let Some(host) = browser.host()
-                {
+                // Read before: focusing the browser window waits for the app window's thread,
+                // which may want `input` meanwhile (no app lock across such a call).
+                let focused = sh.input.lock().unwrap().focused;
+                if focused && let Some(host) = browser.host() {
                     host.set_focus(1);
                 }
                 // Placed and shown by its widget's next frame.
@@ -736,7 +737,8 @@ wrap_life_span_handler! {
                 if sh.app_hidden.load(SeqCst) || sh.frozen.load(SeqCst) {
                     host.was_hidden(1);
                 }
-                if sh.input.lock().unwrap().focused {
+                let focused = sh.input.lock().unwrap().focused;
+                if focused {
                     host.set_focus(1);
                 }
             }
