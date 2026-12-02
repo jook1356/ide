@@ -50,6 +50,11 @@ pub(super) fn set_url(url: String) {
     STATE.lock().unwrap().0 = url;
 }
 
+/// Sets `$TAB` (the windowed input steps put the windowed checks' tab back, `script_windowed_input.rs`).
+pub(super) fn set_tab(tab: String) {
+    STATE.lock().unwrap().1 = tab;
+}
+
 /// `$TAB`: the tab id kept by `SaveTab`.
 pub(super) fn tab() -> String {
     STATE.lock().unwrap().1.clone()

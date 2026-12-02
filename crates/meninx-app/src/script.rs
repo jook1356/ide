@@ -72,6 +72,9 @@ mod rbrowser_steps;
 /// Windowed browsers (spike, `script_windowed.rs`).
 #[path = "script_windowed.rs"]
 mod windowed_steps;
+/// Input to windowed pages: focus, activation, mouse buttons, drag and drop (`script_windowed_input.rs`).
+#[path = "script_windowed_input.rs"]
+mod input_steps;
 /// Overlays over windowed pages: every one cut out of the browser window (`script_overlays.rs`).
 #[path = "script_overlays.rs"]
 mod overlay_steps;
@@ -423,6 +426,7 @@ enum Step {
     Osc52(osc52_steps::OStep),
     RBrowser(rbrowser_steps::RStep),
     Windowed(windowed_steps::WStep),
+    Input(input_steps::IStep),
     Overlays(overlay_steps::OStep),
     NewRepos(new_repos_steps::NStep),
 }
@@ -577,6 +581,9 @@ impl Script {
         // `overlays`: startup, every overlay over a windowed page checked against the browser
         // window's holes (`script_overlays.rs`, with `MENINX_BROWSER_WINDOWED=1`), server stop.
         let only_overlays = only == "overlays";
+        // `windowed-input`: startup, a session, the input checks of windowed pages (focus,
+        // activation, mouse buttons, Ctrl+wheel, drag and drop; `script_windowed_input.rs`).
+        let only_windowed_input = only == "windowed-input";
         log(&format!(
             "script {mode:?}: data dir {}, repo {}, evidence {}, claude {claude}",
             data.display(),
@@ -586,7 +593,9 @@ impl Script {
         Some(Script {
             ask_answered: None,
             steps: {
-                let mut s = if only_windowed_manual {
+                let mut s = if only_windowed_input {
+                    input_steps::steps_only()
+                } else if only_windowed_manual {
                     windowed_steps::steps_manual()
                 } else if only_overlays {
                     overlay_steps::steps_only()
@@ -617,7 +626,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_manual && !only_overlays {
+                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_manual && !only_overlays && !only_windowed_input {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -4535,6 +4544,11 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             }
             Step::Windowed(x) => {
                 let (n, t) = windowed_steps::run(pc, sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
+            Step::Input(x) => {
+                let (n, t) = input_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }
