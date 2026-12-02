@@ -29,6 +29,7 @@ pub use code::{CodeEvent, CodeMessage, CodeView};
 pub use diff::{DiffFile, DiffLine, DiffMode, DiffView, DiffViewEvent, DiffViewMessage, Hunk, LineKind};
 pub use interact::Interact;
 pub use reorder::Reorder;
+pub use vlist::{BAR_ROOM, bar as scroll_bar, scroll, scroll_style};
 pub use tree::{FileTree, MenuAction, TreeEntry, TreeEvent, TreeMessage};
 
 use iced::Color;

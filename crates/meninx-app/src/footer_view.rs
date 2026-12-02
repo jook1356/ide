@@ -7,9 +7,10 @@
 use std::sync::LazyLock;
 
 use iced::widget::{
-    Column, button, checkbox, column, container, pick_list, popover, row, scrollable, space, stack,
+    Column, button, checkbox, column, container, pick_list, popover, row, space, stack,
     svg, text, text_input,
 };
+use meninx_views::scroll;
 use iced::{
     Alignment, Background, Border, Color, Element, Fill, Length, Shadow, Theme, Widget as _, color,
 };
@@ -961,7 +962,7 @@ impl ServerApp {
                     .align_y(Alignment::Center));
                     if f.show_body {
                         col = col.pb(container(
-                            scrollable(text(p.body.as_str()).size(11).font(style::mono()))
+                            scroll(text(p.body.as_str()).size(11).font(style::mono()))
                                 .height(160),
                         )
                         .padding([6, 8])
@@ -1144,7 +1145,7 @@ impl ServerApp {
             .on_press_maybe((can && !blocked).then(|| fm(sid, FooterMsg::PrSubmit(false)))));
         }
         c = c.pb(buttons);
-        scrollable(c.width(540)).height(Length::Shrink).boxed()
+        scroll(c.width(540)).height(Length::Shrink).boxed()
     }
 
     fn recheck_card<'a>(&'a self, f: &'a RecheckForm) -> El<'a> {
@@ -1539,7 +1540,7 @@ fn leftover_card<'a>(f: &'a PrForm, file: &'a meninx_client::PrLeftoverFile) -> 
     col = col.pb(container(t).padding([6, 8]).width(Fill).style(band));
     if f.show_left_body {
         col = col.pb(container(
-            scrollable(text(file.body.as_str()).size(11).font(style::mono())).height(160),
+            scroll(text(file.body.as_str()).size(11).font(style::mono())).height(160),
         )
         .padding([6, 8])
         .width(Fill)
@@ -1804,7 +1805,7 @@ fn continue_card(f: &ContinueForm) -> El<'_> {
                 ));
         }
         commits = commits.pb(container(
-            scrollable(list).height(Length::Fixed((info.commits.len() as f32 * 26.0).min(240.0))),
+            scroll(list).height(Length::Fixed((info.commits.len() as f32 * 26.0).min(240.0))),
         )
         .width(Fill)
         .style(band));

@@ -7,9 +7,10 @@
 
 use crate::pc::Pc;
 use iced::widget::{
-    Column, button, checkbox, column, container, row, scrollable, space, text, text_editor,
+    Column, button, checkbox, column, container, row, space, text, text_editor,
     text_input,
 };
+use meninx_views::scroll;
 use iced::{Alignment, Element, Fill, Widget as _};
 
 use meninx_client::{ConfigurationInfo, Support};
@@ -137,7 +138,7 @@ impl ServerApp {
         }
         let bar = editing.then(|| self.list_edit_bar(ListKind::Profiles));
         container(
-            column![head, add, bar, scrollable(list).height(Fill)]
+            column![head, add, bar, scroll(list).height(Fill)]
                 .spacing(10)
                 .padding(10),
         )
@@ -196,7 +197,7 @@ impl ServerApp {
             }
         }
         container(
-            scrollable(container(c.width(width)).center_x(Fill).padding([32, 0]))
+            scroll(container(c.width(width)).center_x(Fill).padding([32, 0]))
                 .id(crate::app::PROFILE_PAGE_ID),
         )
         .width(Fill)

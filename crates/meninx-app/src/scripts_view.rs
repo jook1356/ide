@@ -9,9 +9,10 @@ use crate::pc::Pc;
 use std::collections::HashMap;
 
 use iced::widget::{
-    Column, Row, button, column, container, hover, mouse_area, operation, row, scrollable, space,
+    Column, Row, button, column, container, hover, mouse_area, operation, row, space,
     text, text_input,
 };
+use meninx_views::scroll;
 use iced::{Alignment, Border, Element, Fill, Length, Padding, Task, Widget as _, mouse};
 use meninx_client::{GitStatus, ProtoError, ScriptGroup, ScriptItem, SessionState};
 
@@ -703,7 +704,7 @@ impl ServerApp {
                     .boxed(),
             );
         }
-        col.push(scrollable(list).height(Fill).boxed())
+        col.push(scroll(list).height(Fill).boxed())
             .height(Length::Fixed(pc.prefs.scripts_height.clamp(MIN_H, MAX_H)))
             .boxed()
     }
