@@ -44,6 +44,18 @@ pub(super) enum WStep {
     WaitTitle(&'static str, u64),
     /// Log the whole answer of browser call `n` (the manual page's event log).
     LogReply(u64),
+    /// Remember the shown browser tab as the second tab (for `Stress`).
+    SaveSecond,
+    /// `n` quick changes, one per script tick (50 ms) and some in bursts: dialog open / close,
+    /// tab switches, the item menu, window resizes; ends on the first tab, no dialog, no menu,
+    /// 1440 x 880. Checks that the app thread never stalled (no tick gap over 1.5 s).
+    Stress(u32),
+    /// The first tab's browser window is shown exactly where the frame asked, unclipped, every
+    /// other windowed tab hidden, and the real capture shows the live fixture (bright red tiles).
+    CheckLive(&'static str),
+    /// Under a dialog: the first tab's window is hidden and the real capture shows its dimmed
+    /// snapshot (dark red tiles, not a blank pane).
+    CheckFrozen(&'static str),
 }
 
 const FIXTURE: &str = r#"<!doctype html><meta charset="utf-8"><title>windowed fixture</title>
@@ -185,6 +197,7 @@ fn steps() -> Vec<Step> {
         b(Call(5, "meninx_browser_open", r#"{"url":"$URL"}"#)),
         b(Expect(5, true, "\"tab\":\"tab-", t)),
         Wait(1_000),
+        w(SaveSecond),
         w(RealShot("07_second_tab")),
         b(Call(6, "meninx_browser_screenshot", r#"{"tab":"$TAB","origin":"file://"}"#)),
         b(Expect(6, true, "\"data\":\"iVBOR", t)),
@@ -200,6 +213,18 @@ fn steps() -> Vec<Step> {
         w(RealShot("10_resized")),
         w(Resize(1440.0, 880.0)),
         Wait(800),
+        // Threads (`docs/windowed-browser.md`): quick changes never wait for CEF's UI thread;
+        // the newest state wins.
+        Log("--- windowed browser: stress (dialogs, tab switches, menus, resizes)"),
+        w(Stress(160)),
+        Wait(1_200),
+        w(CheckLive("12_stress_settled")),
+        w(QuickOpen),
+        Wait(800),
+        w(CheckFrozen("13_stress_modal")),
+        w(CloseModal),
+        Wait(600),
+        w(CheckLive("14_stress_modal_closed")),
         // F12 pressed in the page (posted to its input window) opens the tab's DevTools.
         w(PostF12),
         b(WaitDevTools(Some(crate::ui_state::DevToolsDock::Bottom), t)),
@@ -332,6 +357,87 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
             log(&format!("browser call {n} answer: {reply:?}"));
             true
         }
+        WStep::SaveSecond => {
+            let id = app.shown_browser();
+            sc.check(id.is_some(), &format!("second tab shown ({id:?})"));
+            *STRESS.lock().unwrap() = Stress { second: id, ..Stress::default() };
+            true
+        }
+        WStep::Stress(n) => {
+            let mut s = STRESS.lock().unwrap();
+            let now = Instant::now();
+            if let Some(last) = s.last {
+                s.max_gap = s.max_gap.max(now - last);
+            }
+            s.last = Some(now);
+            let (Some(first), Some(second)) = (first_tab(), s.second) else {
+                sc.check(false, "stress: first and second tab known");
+                return (true, task);
+            };
+            let i = s.done;
+            s.done += 1;
+            let activate = |id: u32| Message::Detail(sid.clone(), DetailMsg::Activate(crate::detail::ItemKey::Browser(id)));
+            let menu = |open: bool| {
+                Message::ItemMenu(open.then(|| ItemMenu {
+                    session: sid.clone(),
+                    key: crate::detail::ItemKey::Browser(first),
+                    at: iced::Point::new(800.0, 200.0),
+                }))
+            };
+            let mut tasks = Vec::new();
+            let mut msgs = Vec::new();
+            if i >= n {
+                // The end state the checks expect.
+                msgs.extend([Message::CloseModal, menu(false), activate(first)]);
+                if let Some(id) = pc.win.id {
+                    tasks.push(iced::window::resize(id, iced::Size::new(1440.0, 880.0)));
+                }
+            } else {
+                match i % 8 {
+                    0 => msgs.push(Message::QuickOpen),
+                    1 => msgs.push(Message::CloseModal),
+                    2 => msgs.push(activate(second)),
+                    3 => msgs.push(activate(first)),
+                    4 => msgs.push(menu(true)),
+                    5 => msgs.push(menu(false)),
+                    6 => {
+                        let size = if (i / 8).is_multiple_of(2) { (1100.0, 720.0) } else { (1440.0, 880.0) };
+                        if let Some(id) = pc.win.id {
+                            tasks.push(iced::window::resize(id, iced::Size::new(size.0, size.1)));
+                        }
+                    }
+                    // A burst in one tick: only the last state may stay.
+                    _ => msgs.extend([
+                        Message::QuickOpen,
+                        activate(second),
+                        menu(true),
+                        Message::CloseModal,
+                        menu(false),
+                        activate(first),
+                    ]),
+                }
+            }
+            let gap = s.max_gap;
+            drop(s);
+            for m in msgs {
+                tasks.push(app.update(pc, m));
+            }
+            task = Task::batch(tasks);
+            if i >= n {
+                sc.check(gap < Duration::from_millis(1_500), &format!("stress: {n} changes, longest app tick gap {gap:?}"));
+                true
+            } else {
+                false
+            }
+        }
+        WStep::CheckLive(name) => {
+            check_windows(pc, sc, app, name, false);
+            true
+        }
+        WStep::CheckFrozen(name) => {
+            check_windows(pc, sc, app, name, true);
+            true
+        }
         WStep::PostF12 => {
             let view = app.shown_browser().and_then(|id| app.browser_view_of(id));
             let posted = view.is_some_and(|v| {
@@ -343,4 +449,77 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
         }
     };
     (next, task)
+}
+
+#[derive(Default)]
+struct Stress {
+    second: Option<u32>,
+    done: u32,
+    last: Option<Instant>,
+    max_gap: Duration,
+}
+
+static STRESS: std::sync::Mutex<Stress> =
+    std::sync::Mutex::new(Stress { second: None, done: 0, last: None, max_gap: Duration::ZERO });
+
+/// The first browser tab opened (`$TAB`).
+fn first_tab() -> Option<u32> {
+    super::browser_steps::tab().strip_prefix("tab-").and_then(|n| n.parse().ok())
+}
+
+/// `CheckLive` / `CheckFrozen`: the browser windows as the OS has them, then a real capture of
+/// the first tab's pane. Fixture tiles are `#e33` / `#33e`: bright red pixels mean the live page,
+/// dark red ones (red dominant, dimmed) its snapshot under a dialog's backdrop.
+fn check_windows(pc: &Pc, sc: &mut Script, app: &ServerApp, name: &str, frozen: bool) {
+    let second = STRESS.lock().unwrap().second;
+    let Some(first) = first_tab() else {
+        sc.check(false, &format!("{name}: first tab known"));
+        return;
+    };
+    sc.check(app.shown_browser() == Some(first), &format!("{name}: the first tab is shown"));
+    let Some(st) = app.browser_view_of(first).and_then(|v| meninx_web::windowed_state(&v)) else {
+        sc.check(false, &format!("{name}: first tab's browser window"));
+        return;
+    };
+    log(&format!("{name}: first tab window {st:?}"));
+    if frozen {
+        sc.check(!st.visible && st.frozen, &format!("{name}: first tab frozen and its window hidden"));
+    } else {
+        sc.check(st.visible, &format!("{name}: first tab's window visible"));
+        sc.check(st.asked == Some(st.rect), &format!("{name}: window at the frame's rectangle ({:?} vs {:?})", st.rect, st.asked));
+        let full = (0, 0, st.rect.2, st.rect.3);
+        sc.check(st.region.is_none() || st.region == Some(full), &format!("{name}: no hole left in the window ({:?})", st.region));
+    }
+    if let Some(second) = second {
+        let s2 = app.browser_view_of(second).and_then(|v| meninx_web::windowed_state(&v));
+        log(&format!("{name}: second tab window {s2:?}"));
+        sc.check(s2.as_ref().is_none_or(|s| !s.visible), &format!("{name}: second tab's window hidden"));
+    }
+    // The pixels where the page is (live) or was (its snapshot): the window's rectangle.
+    let (x, y, w, h) = st.rect;
+    let Some((sw, sh, rgba)) = pc.win.hwnd.and_then(meninx_web::testing::capture_window_on_screen) else {
+        sc.check(false, &format!("{name}: real capture"));
+        return;
+    };
+    let (mut bright, mut dark, mut n) = (0u32, 0u32, 0u32);
+    let (x0, y0) = (x.max(0) as u32, y.max(0) as u32);
+    for py in (y0..(y0 + h).min(sh)).step_by(3) {
+        for px in (x0..(x0 + w).min(sw)).step_by(3) {
+            let i = (py as usize * sw as usize + px as usize) * 4;
+            let [r, g, b] = [rgba[i] as u32, rgba[i + 1] as u32, rgba[i + 2] as u32];
+            n += 1;
+            if r > 200 && g < 90 && b < 90 {
+                bright += 1;
+            } else if r > 30 && r > 2 * g && r > 2 * b {
+                dark += 1;
+            }
+        }
+    }
+    let pct = |k: u32| k as f32 * 100.0 / n.max(1) as f32;
+    log(&format!("{name}: page area red pixels bright {:.1} %, dimmed {:.1} %", pct(bright), pct(dark)));
+    if frozen {
+        sc.check(pct(dark) > 3.0 && pct(bright) < 1.0, &format!("{name}: the dimmed snapshot is shown"));
+    } else {
+        sc.check(pct(bright) > 3.0, &format!("{name}: the live page is shown"));
+    }
 }
