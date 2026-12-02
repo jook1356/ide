@@ -496,6 +496,16 @@ Stage 5 (focus and input), 2026-12-02, same PC, the app window behind the person
   fails: the page is `hidden` with 0 animation frames;
 - `browser`: see Open, "DevTools crash" (fixed).
 
+Stage 7 (browser mode setting), 2026-12-03, same PC:
+
+- `browser-mode`: 16 checks with `MENINX_BROWSER_WINDOWED=1` on a fresh data dir, 17 in each run
+  of two sequences on one data dir: no variable (off-screen by default, 창 모드 picked: saved,
+  restart note, a new tab still off-screen) -> no variable again (windowed in effect, as saved)
+  -> `=1` over a saved 기존 방식 (windowed, pick ignored); and a saved 창 모드 under `=0`
+  (off-screen). All pass;
+- `browser` 57 / 57 windowed and off-screen; `windowed` 405 / 1 (the screen copy, as before);
+  the whole app script 552 / 5 windowed and off-screen (the same 5 as stage 4); clippy clean.
+
 Overlay check, 2026-12-02, same PC (iced screenshots, no OS input):
 
 - `MENINX_APP_SCRIPT_ONLY=overlays`: 152 checks pass: item, session, Changes and server menus,
