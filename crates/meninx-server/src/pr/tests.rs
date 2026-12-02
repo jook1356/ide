@@ -449,6 +449,67 @@ fn status_gate_and_open_lookup() {
     assert_eq!(status(&fx.work, none.gh()).unwrap_err().id, "pr-detached");
 }
 
+#[test]
+fn status_finds_a_pr_pushed_under_another_name() {
+    let fx = fixture("status-other-name");
+    let head = git(&fx.work, &["rev-parse", "HEAD"]);
+    let h = head.clone();
+    // A squash-merged PR from `fix/x` (pushed with `HEAD:fix/x`, no upstream), one from a fork
+    // and an older closed one with another head.
+    let m = move |n: u64, head_ref: &str| {
+        let mut p = pr_json(n, "closed", &h);
+        p["merged"] = json!(true);
+        p["head"]["ref"] = json!(head_ref);
+        p
+    };
+    let fake = FakeGh::new(move |c| match (c.method.as_str(), c.path.as_str()) {
+        ("GET", "repos/acme/widgets/pulls") if c.q("head") == Some("acme:up/name") => r(200, json!([m(8, "up/name")])),
+        ("GET", "repos/acme/widgets/pulls") => r(200, json!([])),
+        ("GET", p) if p.starts_with("repos/acme/widgets/commits/") => {
+            let mut fork = m(9, "fix/x");
+            fork["head"]["repo"]["full_name"] = json!("fork/widgets");
+            let mut old = pr_json(2, "closed", "0123abcd");
+            old["head"]["ref"] = json!("old");
+            r(200, json!([old, fork, m(7, "fix/x")]))
+        }
+        ("GET", "repos/acme/widgets/pulls/7") => r(200, m(7, "fix/x")),
+        ("GET", "repos/acme/widgets/pulls/8") => r(200, m(8, "up/name")),
+        other => panic!("unexpected {other:?}"),
+    });
+    let st = status(&fx.work, fake.gh()).unwrap().unwrap();
+    assert_eq!(
+        (st.number, st.state, st.head_ref.as_str(), st.head_sha.as_str()),
+        (7, PrState::Merged, "fix/x", head.as_str())
+    );
+    let calls = fake.calls();
+    assert_eq!(calls[0].q("head"), Some("acme:feature"));
+    assert_eq!(calls[1].path, format!("repos/acme/widgets/commits/{head}/pulls"));
+
+    // An upstream on origin under another name is asked by name first.
+    git(&fx.work, &["config", "branch.feature.remote", "origin"]);
+    git(&fx.work, &["config", "branch.feature.merge", "refs/heads/up/name"]);
+    assert_eq!(status(&fx.work, fake.gh()).unwrap().unwrap().number, 8);
+    git(&fx.work, &["config", "--unset", "branch.feature.remote"]);
+    git(&fx.work, &["config", "--unset", "branch.feature.merge"]);
+
+    // A branch only created at that commit (another branch's PR head) has no PR of its own:
+    // the commit is not looked up.
+    git(&fx.work, &["checkout", "-q", "-b", "fresh"]);
+    let before = fake.calls().len();
+    assert_eq!(status(&fx.work, fake.gh()).unwrap(), None);
+    let after = fake.calls();
+    assert_eq!(after.len(), before + 1);
+    assert_eq!(after[before].q("head"), Some("acme:fresh"));
+    // Its own commit there, whose PR lookup GitHub refuses: still none, no error.
+    commit(&fx.work, "b.txt", "b\n", "기능 B");
+    let refused = FakeGh::new(|c| match c.path.as_str() {
+        "repos/acme/widgets/pulls" => r(200, json!([])),
+        _ => r(404, json!({ "message": "Not Found" })),
+    });
+    assert_eq!(status(&fx.work, refused.gh()).unwrap(), None);
+    assert_eq!(refused.calls().len(), 2);
+}
+
 // ---- create -------------------------------------------------------------------------------
 
 fn request<'a>(base: &'a str, pr_file: &'a Path) -> CreateRequest<'a> {
@@ -1166,7 +1227,8 @@ fn transport_sends_the_credential_token_over_https() {
         }
     );
     let seen = http.seen();
-    assert_eq!(seen.len(), 2, "{seen:?}");
+    // No PR by name, then by the branch's own HEAD commit (404 here: none), then the GraphQL call.
+    assert_eq!(seen.len(), 3, "{seen:?}");
     assert_eq!(
         (
             seen[0].0.q("state"),
@@ -1175,7 +1237,8 @@ fn transport_sends_the_credential_token_over_https() {
         ),
         (Some("all"), Some("acme:feature"), Some("20"))
     );
-    assert_eq!(seen[1].0.body, Some(body));
+    assert!(seen[1].0.path.starts_with("repos/acme/widgets/commits/"), "{seen:?}");
+    assert_eq!(seen[2].0.body, Some(body));
     assert!(
         seen.iter()
             .all(|(_, auth)| auth.as_deref() == Some("Bearer test-token-1"))
