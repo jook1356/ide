@@ -71,7 +71,7 @@ for (const li of sort.children) {
 const files = document.getElementById('files');
 files.addEventListener('dragover', e => { e.preventDefault(); files.classList.add('over'); });
 files.addEventListener('dragleave', () => files.classList.remove('over'));
-files.addEventListener('drop', e => { e.preventDefault(); files.classList.remove('over'); const names = [...e.dataTransfer.files].map(f => f.name + ' (' + f.size + ' B)'); log('files dropped: ' + (names.join(', ') || '(none)')); });
+files.addEventListener('drop', e => { e.preventDefault(); files.classList.remove('over'); const names = [...e.dataTransfer.files].map(f => f.name + ' (' + f.size + ' B)'); files.textContent = 'dropped: ' + (names.join(', ') || '(none)'); log('files dropped: ' + (names.join(', ') || '(none)')); });
 document.addEventListener('dragover', e => e.preventDefault());
 document.addEventListener('drop', e => e.preventDefault());
 // 4
