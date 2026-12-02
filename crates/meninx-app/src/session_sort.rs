@@ -20,22 +20,26 @@ pub enum SortKey {
     Created,
     /// Process state: failed, running, starting, exited, stopped.
     Activity,
+    /// Profile (configuration) of the session's family root, in the profiles page's order: a
+    /// family stays together, its members ordered by the other criteria.
+    Profile,
 }
 
 impl SortKey {
     /// Every key, in the order the "add criterion" list shows them.
-    pub const ALL: [SortKey; 4] = [
+    pub const ALL: [SortKey; 5] = [
         SortKey::Name,
         SortKey::Updated,
         SortKey::Created,
         SortKey::Activity,
+        SortKey::Profile,
     ];
 
     /// Direction a newly added criterion starts with (newest first for times, as Desk).
     pub fn default_dir(self) -> SortDir {
         match self {
             SortKey::Updated | SortKey::Created => SortDir::Desc,
-            SortKey::Name | SortKey::Activity => SortDir::Asc,
+            SortKey::Name | SortKey::Activity | SortKey::Profile => SortDir::Asc,
         }
     }
 }
@@ -63,6 +67,8 @@ pub struct SortItem<'a> {
     pub created: u64,
     /// Rank of the process state (lower = needs attention first).
     pub activity: u8,
+    /// Rank of the family root's profile on the profiles page; `usize::MAX` = unknown.
+    pub profile: usize,
 }
 
 /// Drop repeated keys (the first one wins), e.g. from a hand-edited `ui.json`.
@@ -131,6 +137,13 @@ fn compare_one(a: &SortItem<'_>, b: &SortItem<'_>, c: SortCriterion) -> Ordering
         SortKey::Updated => time(a.updated, b.updated),
         SortKey::Created => time(a.created, b.created),
         SortKey::Activity => flip(a.activity.cmp(&b.activity)),
+        // An unknown profile (deleted) stays last in either direction.
+        SortKey::Profile => match (a.profile, b.profile) {
+            (usize::MAX, usize::MAX) => Ordering::Equal,
+            (usize::MAX, _) => Ordering::Greater,
+            (_, usize::MAX) => Ordering::Less,
+            (x, y) => flip(x.cmp(&y)),
+        },
     }
 }
 
@@ -170,6 +183,7 @@ mod tests {
             updated,
             created,
             activity,
+            profile: 0,
         }
     }
 
@@ -229,6 +243,29 @@ mod tests {
         let mut rows = vec![it("q", 0, 0, 2), it("p", 0, 0, 2)];
         sort_by(&mut rows, &[c(SortKey::Activity, SortDir::Asc)], |r| *r);
         assert_eq!(names(&rows), ["q", "p"]);
+    }
+
+    #[test]
+    fn profile_rank_then_other_criteria_unknown_last() {
+        let p = |name, profile, updated| SortItem {
+            profile,
+            ..it(name, updated, 0, 0)
+        };
+        let mut rows = vec![
+            p("gone", usize::MAX, 9),
+            p("w1", 1, 1),
+            p("d1", 0, 1),
+            p("w2", 1, 5),
+        ];
+        let crit = [
+            c(SortKey::Profile, SortDir::Asc),
+            c(SortKey::Updated, SortDir::Desc),
+        ];
+        sort_by(&mut rows, &crit, |r| *r);
+        assert_eq!(names(&rows), ["d1", "w2", "w1", "gone"]);
+        sort_by(&mut rows, &[c(SortKey::Profile, SortDir::Desc)], |r| *r);
+        assert_eq!(names(&rows), ["w2", "w1", "d1", "gone"]);
+        assert_eq!(SortKey::Profile.default_dir(), SortDir::Asc);
     }
 
     #[test]
