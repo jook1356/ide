@@ -361,7 +361,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: WStep, el: Du
             true
         }
         WStep::ApprovalEnded(request, timed_out) => {
-            task = app.agent_request_ended(u64::MAX - request, timed_out);
+            task = app.agent_request_ended(pc, u64::MAX - request, timed_out);
             true
         }
         WStep::WaitApprovalWait(want, ms) => {

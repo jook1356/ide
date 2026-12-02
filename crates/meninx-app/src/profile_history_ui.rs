@@ -97,10 +97,10 @@ impl App {
                     Ok(_) => {
                         // The editor starts again from the restored profile.
                         self.settings.cfg_edit = None;
-                        self.notify(Notice::success(Text::tr(tr::profile_restored)).toast());
+                        self.notify(pc, Notice::success(Text::tr(tr::profile_restored)).toast());
                     }
                     Err(e) => {
-                        self.notify(
+                        self.notify(pc, 
                             Notice::error(Text::tr(tr::profile_restored))
                                 .body(i18n::proto_error(&e))
                                 .toast(),
@@ -134,7 +134,7 @@ impl App {
                 .body(body)
                 .toast()
         };
-        self.notify(notice);
+        self.notify(pc, notice);
         self.load_profile_history(pc)
     }
 

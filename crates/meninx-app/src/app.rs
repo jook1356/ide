@@ -896,9 +896,10 @@ pub enum Message {
     DeleteEntryConfirm,
     CloseDirtySave,
     CloseDirtyDiscard,
-    /// Drop expired transient messages.
-    Expire,
+    /// The notification centre (`notice_view.rs`): the shell handles it (the centre is the app's).
     Notice(crate::notice_view::NoticeMsg),
+    /// Show the work page with this session selected (a notice was opened).
+    GoSession(String),
     ReposLoaded(Result<Vec<RepoInfo>, ProtoError>),
     RepoInput(String),
     /// Register the typed path.
@@ -1195,8 +1196,6 @@ pub struct App {
     pub modal: Option<Modal>,
     /// Accounts, configurations, repos and settings pages.
     pub settings: SettingsForm,
-    /// The rail page button under the pointer (on its own page it shows the list toggle icon).
-    pub rail_hover: Option<Page>,
     /// The session row under the pointer (shows its pin / delete buttons).
     pub session_hover: Option<String>,
     /// The local server speaks another protocol (`old_server.rs`).
@@ -1209,10 +1208,6 @@ pub struct App {
     /// Sessions this app asked the server to resume on open (`SessionInfo::resume_on_open`)
     /// and that have not run since: asked once, so a failing start is not repeated.
     pub resumed: std::collections::HashSet<String>,
-    /// Notification centre (`notices.rs`, `notice_view.rs`).
-    pub notices: crate::notice_view::AppNotices,
-    /// The bell's list is open.
-    pub notice_open: bool,
     /// What notices that mirror other state (PR jobs, self-update) last showed, by key: they
     /// change only when this does (`notice_view.rs` `sync_state_notices`).
     pub notice_sigs: std::collections::HashMap<NoticeKey, String>,
@@ -1346,14 +1341,11 @@ impl App {
             devtools_windows: Vec::new(),
             modal: None,
             settings,
-            rail_hover: None,
             session_hover: None,
             new_answers: Default::default(),
             resumed: Default::default(),
             server_outdated: false,
             usage: Default::default(),
-            notices: Default::default(),
-            notice_open: false,
             notice_sigs: Default::default(),
             deleting: Default::default(),
             delete_seq: 0,
@@ -1537,7 +1529,7 @@ impl App {
     /// Drops a deleted session from the app: its row, web view, saved detail state and the
     /// selection (which moves to the first listed session). The caller saves the UI state.
     pub(crate) fn forget_session(&mut self, pc: &mut Pc, id: &str) {
-        self.notices.forget_session(id);
+        pc.notices.forget_session(Some(&self.server_id), id);
         self.new_answers.remove(id);
         if let Some(idx) = self.sessions.iter().position(|l| l.id() == id) {
             let live = self.sessions.remove(idx);
@@ -1591,7 +1583,7 @@ impl App {
         }
         let n = ids.len() as i64;
         let names: Vec<&str> = ids.iter().map(|(_, name)| name.as_str()).collect();
-        self.notify(
+        self.notify(pc, 
             Notice::info(Text::tr(move || tr::notice_session_deleting(n)))
                 .body(names.join(", "))
                 .key(NoticeKey::Other(key.clone()))
@@ -1656,7 +1648,7 @@ impl App {
                 .task(TaskState::Failed)
                 .toast()
         };
-        self.notify(n.key(key));
+        self.notify(pc, n.key(key));
         Task::batch([self.after_select(pc), rehome])
     }
 
@@ -2055,7 +2047,7 @@ impl App {
                     self.global_uterms.clear();
                 }
                 self.conn = Conn::Connected(Box::new(w));
-                self.conn_notice();
+                self.conn_notice(pc);
                 // Watches and listings start over on the new connection (the gap is not
                 // replayed): refresh the shown detail area.
                 for l in &mut self.sessions {
@@ -2084,7 +2076,7 @@ impl App {
                     None => Conn::Reconnecting,
                     Some(e) => Conn::Disconnected(i18n::proto_error(&e)),
                 };
-                self.conn_notice();
+                self.conn_notice(pc);
                 Task::none()
             }
             ClientEvent::Notify(n) => self.on_notify(pc, n),
@@ -2123,11 +2115,11 @@ impl App {
                     l.attached = false;
                 }
                 if self.live(&session).is_some() {
-                    self.notify(
+                    self.notify(pc, 
                         Notice::warning(Text::tr(tr::notice_attach_failed))
                             .body(error.to_string())
                             .session(session.clone())
-                            .open(Message::Notice(crate::notice_view::NoticeMsg::GoSession(session)))
+                            .open(Message::GoSession(session))
                             .quiet(),
                     );
                 }
@@ -2185,7 +2177,7 @@ impl App {
                 tool,
                 args,
             } => self.on_agent_request(pc, request, session, tool, args),
-            Notify::AgentRequestEnded { request, timed_out } => self.agent_request_ended(request, timed_out),
+            Notify::AgentRequestEnded { request, timed_out } => self.agent_request_ended(pc, request, timed_out),
             Notify::Title { session, title } => {
                 if self.uterm_notify(&session, None, Some(title.clone())) {
                     return Task::none();
@@ -2218,7 +2210,7 @@ impl App {
                 base_changes,
             } => {
                 crate::script::log(&format!("session {session} worktrees ready"));
-                self.worktree_notices(&session, &failures, &base_changes);
+                self.worktree_notices(pc, &session, &failures, &base_changes);
                 self.refresh()
             }
             Notify::ReposChanged => self.load_repos(),
@@ -2231,7 +2223,7 @@ impl App {
                 rescan,
             } => self.on_fs_notify(&session, &repo, Some((paths, rescan))),
             Notify::GitChanged { session, repo } => self.on_fs_notify(&session, &repo, None),
-            Notify::Handoff { session, result } => self.handoff_ended(session, result),
+            Notify::Handoff { session, result } => self.handoff_ended(pc, session, result),
             // Routed to the `SearchStream`s by the client; late ones are dropped.
             Notify::SearchHits { .. } | Notify::SearchDone { .. } => Task::none(),
         }
@@ -2286,7 +2278,7 @@ impl App {
         // An approval question waits for the dialog in front of it to close.
         self.next_approval();
         // Toasts the detail panes asked for go to the notification centre.
-        self.take_detail_toasts();
+        self.take_detail_toasts(pc);
         self.sync_state_notices(pc);
         // The status bar's usage follows the selected session's account.
         let usage = self.usage_follow();
@@ -2322,7 +2314,7 @@ impl App {
                     }
                     Err(e) => {
                         if e.id != "disconnected" {
-                            self.notify(
+                            self.notify(pc, 
                                 Notice::error(Text::tr(tr::err_lists_failed))
                                     .body(i18n::proto_error(&e))
                                     .key(NoticeKey::Other("lists".into()))
@@ -2396,7 +2388,7 @@ impl App {
                     return Task::none();
                 }
                 self.new_answers.remove(&id);
-                self.notices_seen(&id);
+                self.notices_seen(pc, &id);
                 self.select_session(id.clone());
                 self.save_ui();
                 Task::batch([self.after_select(pc), self.resume_on_open(pc, &id)])
@@ -2487,7 +2479,7 @@ impl App {
                         }
                     }
                     Err(e) => {
-                        self.notify(
+                        self.notify(pc, 
                             Notice::error(Text::tr(tr::err_session_flags_failed))
                                 .body(i18n::proto_error(&e))
                                 .toast(),
@@ -2845,7 +2837,7 @@ impl App {
                 pc.prefs.page = page;
                 self.list_edit = Default::default();
                 self.open_items = false;
-                self.rail_hover = None;
+                pc.rail_hover = None;
                 self.settings.error = None;
                 self.save_ui();
                 if page == Page::Configurations {
@@ -2879,9 +2871,9 @@ impl App {
             }
             Message::RailHover(page, entered) => {
                 if entered {
-                    self.rail_hover = Some(page);
-                } else if self.rail_hover == Some(page) {
-                    self.rail_hover = None;
+                    pc.rail_hover = Some(page);
+                } else if pc.rail_hover == Some(page) {
+                    pc.rail_hover = None;
                 }
                 Task::none()
             }
@@ -3555,7 +3547,7 @@ impl App {
             Message::CfgInstructions(a) => self.with_cfg(|e| e.instructions.perform(a)),
             Message::Skill(m) => self.on_skill(m),
             Message::ProfileHistory(m) => self.on_profile_history(pc, m),
-            Message::ProfileSecrets(m) => self.on_profile_secrets(m),
+            Message::ProfileSecrets(m) => self.on_profile_secrets(pc, m),
             Message::CfgMcp(i, field, v) => self.with_cfg(|e| {
                 if let Some(m) = e.mcp.get_mut(i) {
                     match field {
@@ -3937,11 +3929,6 @@ impl App {
                 self.persist_detail(sid);
                 t
             }
-            Message::Expire => {
-                let now = std::time::Instant::now();
-                self.notices.expire(now);
-                Task::none()
-            }
             Message::DividerPressed => {
                 pc.drag.split = true;
                 Task::none()
@@ -4043,7 +4030,7 @@ impl App {
                         && self.on_work_page(pc)
                         && let Some(sid) = self.selected.clone()
                     {
-                        self.notices_seen(&sid);
+                        self.notices_seen(pc, &sid);
                     }
                 }
                 Task::none()
@@ -4080,13 +4067,15 @@ impl App {
             }
             Message::SessionAct(a) => self.on_session_act(pc, a),
             Message::Family(m) => self.on_family(pc, m),
-            Message::Handoff(m) => self.on_handoff(m),
+            Message::Handoff(m) => self.on_handoff(pc, m),
             Message::SessionEdit(m) => self.on_session_edit(pc, m),
             Message::ListEdit(m) => self.on_list_edit(m),
             Message::Update(m) => self.on_update(pc, m),
             Message::Usage(m) => self.on_usage(m),
             Message::OldServer(m) => self.on_old_server(pc, m),
-            Message::Notice(m) => self.on_notice(pc, m),
+            // The shell takes these first; sent here directly (the test script), they go on to it.
+            Message::Notice(m) => Task::done(Message::Notice(m)),
+            Message::GoSession(sid) => self.go_session(pc, sid),
             Message::SessionMenuThen(m) => {
                 self.session_menu = None;
                 self.update_inner(pc, *m)
@@ -4534,6 +4523,7 @@ impl App {
     /// they were made in the background).
     pub(crate) fn worktree_notices(
         &mut self,
+        pc: &mut Pc,
         session: &str,
         failures: &[RepoFailureInfo],
         base_changes: &[String],
@@ -4546,7 +4536,7 @@ impl App {
                 .collect::<Vec<_>>()
                 .join("\n");
             crate::script::log(&format!("worktree failures: {detail}"));
-            self.notify(
+            self.notify(pc, 
                 Notice::error(Text::tr(tr::err_some_worktrees_failed))
                     .body(detail)
                     .session(session.to_owned())
@@ -4557,7 +4547,7 @@ impl App {
         if !base_changes.is_empty() {
             let detail = base_changes.join("\n");
             crate::script::log(&format!("base changes: {detail}"));
-            self.notify(
+            self.notify(pc, 
                 Notice::info(Text::tr(tr::base_changed_by_rule))
                     .body(detail)
                     .session(session.to_owned())
@@ -4594,7 +4584,7 @@ impl App {
                 .collect::<Vec<_>>(),
             info.state
         ));
-        self.worktree_notices(&info.id, &failures, &base_changes);
+        self.worktree_notices(pc, &info.id, &failures, &base_changes);
         let id = info.id.clone();
         let configuration = (info.kind == SessionKind::Agent).then(|| info.configuration.clone());
         match self.live_mut(&id) {
@@ -4653,7 +4643,7 @@ impl App {
             return Subscription::batch(background);
         }
         let mut subs = background;
-        if self.others_asking(pc) {
+        if pc.others_asking() {
             subs.push(iced::time::every(crate::server_menu::BLINK_STEP).map(|_| Message::Blink));
         }
         subs.extend([
@@ -4795,13 +4785,6 @@ impl App {
                 }) => Some(Message::DevTools(crate::devtools_ui::DevToolsMsg::Menu(None))),
                 _ => None,
             }));
-        }
-        if self.notices.has_toast() {
-            subs.push(iced::time::every(Duration::from_millis(500)).map(|_| Message::Expire));
-        }
-        if self.notices.running() > 0 {
-            // Turns the bell's and the list's loaders (`icons::spinner`).
-            subs.push(iced::time::every(crate::icons::SPIN_FRAME).map(|_| Message::Expire));
         }
         subs.push(event::listen_with(|e, _, _| match e {
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => Some(Message::Modifiers(m)),

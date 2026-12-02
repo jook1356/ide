@@ -325,7 +325,9 @@ pub(crate) fn error_box<'a>(e: &'a str) -> El<'a> {
 }
 
 impl App {
-    pub fn view<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+    /// This server's part of the app window: the work page, or the page picked in the rail over
+    /// it. The frame around it (title bar, rail, footer, notices) is the app's (`chrome.rs`).
+    pub fn content<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         // The session list's slot keeps its place when hidden (same child count), so the
         // terminal and the detail area keep their widget state.
         let (list, list_border): (El<'_>, El<'_>) = if pc.prefs.sessions_open {
@@ -348,80 +350,12 @@ impl App {
         } else {
             opaque(self.page_view(pc)).into()
         };
-        let base = row![self.rail(pc), stack![work, page].width(Fill).height(Fill),].height(Fill);
-        // Desk's app footer under everything (only the self-update control here).
-        let base = column![base, self.app_footer(pc)].height(Fill);
-        // Always a stack so opening/closing a modal keeps the widget tree (terminal).
-        let overlay = self.modal_layer(pc, false);
-        let mut root = stack![base, self.toast_layer(pc, false), self.notice_layer(), overlay].boxed();
-        // Frameless window (`frame.rs`): the title bar stays usable above modals.
-        if let Some(id) = pc.win.id {
-            let max = pc.win.maximized;
-            let bar = crate::frame::title_bar(id, crate::frame::APP_TITLE.into(), self.server_button(pc), space().boxed(), max);
-            // The item menu is placed in window coordinates: a layer over the whole window.
-            let window = stack![
-                column![bar, root],
-                self.item_menu_layer(pc, false),
-                self.session_menu_layer(pc),
-                self.drag_ghost(),
-                self.side_menu_layer(pc),
-                self.server_menu_layer(pc)
-            ]
-                .width(Fill)
-                .height(Fill);
-            root = crate::frame::with_grips(id, window.boxed(), max);
-        }
-        if self.script.is_some() {
-            meninx_web::testing::Injector::new(root).into()
-        } else {
-            root
-        }
+        stack![work, page].width(Fill).height(Fill).boxed()
     }
 
     /// `msg` if connected (server actions are disabled while disconnected).
     fn when_connected(&self, msg: Message) -> Option<Message> {
         self.connected().then_some(msg)
-    }
-
-    // ------------------------------------------------------------------ rail
-
-    /// Icon and tooltip of a rail page button. On its own page the work button toggles the
-    /// session list: hovered it shows the collapse / expand icon, and its tooltip says so.
-    pub fn rail_entry(&self, pc: &Pc, page: Page) -> (Icon, String) {
-        let (icon, label) = match page {
-            Page::Work => (Icon::Messages, tr::nav_work()),
-            Page::Agents => (Icon::Robot, tr::nav_agents()),
-            Page::Configurations => (Icon::Stack2, tr::nav_configurations()),
-            Page::Repos => (Icon::GitBranch, tr::nav_repos()),
-            Page::Widgets => (Icon::Puzzle, tr::nav_widgets()),
-            Page::Settings => (Icon::Settings, tr::settings()),
-        };
-        // On its own page the work / agents / profiles / repos / widgets button shows or hides the
-        // list beside the rail.
-        if page != pc.prefs.page
-            || !matches!(page, Page::Work | Page::Agents | Page::Configurations | Page::Repos | Page::Widgets)
-        {
-            return (icon, label);
-        }
-        let open = pc.prefs.sessions_open;
-        let icon = match (self.rail_hover == Some(page), open) {
-            (false, _) => icon,
-            (true, true) => Icon::SidebarCollapse,
-            (true, false) => Icon::SidebarExpand,
-        };
-        let label = match (page, open) {
-            (Page::Work, true) => tr::sessions_hide(),
-            (Page::Work, false) => tr::sessions_show(),
-            (Page::Repos, true) => tr::repos_hide(),
-            (Page::Repos, false) => tr::repos_show(),
-            (Page::Widgets, true) => tr::widgets_hide(),
-            (Page::Widgets, false) => tr::widgets_show(),
-            (Page::Agents, true) => tr::agents_hide(),
-            (Page::Agents, false) => tr::agents_show(),
-            (_, true) => tr::profiles_hide(),
-            (_, false) => tr::profiles_show(),
-        };
-        (icon, label)
     }
 
     /// Text of the footer's server indicator: target, state and (connected) server version.
@@ -444,95 +378,6 @@ impl App {
             Conn::Connecting | Conn::Reconnecting => style::AMBER,
             Conn::Disconnected(_) => style::RED,
         }
-    }
-
-    /// Navigation rail (Hermes Desk's `NavRail`): 64 px, 44 px buttons 6 px apart (the server
-    /// indicator is in the app footer).
-    fn rail<'p>(&'p self, pc: &'p Pc) -> El<'p> {
-        let link = |icon: Icon, active: bool, msg: Message| {
-            let color = if active {
-                style::RAIL_ACTIVE_ICON
-            } else {
-                style::RAIL_ICON
-            };
-            button(container(icons::icon(icon, 22.0, color)).center(44))
-                .width(44)
-                .height(44)
-                .padding(0)
-                .style(style::rail_link(active))
-                .on_press(msg)
-        };
-        let tip = |content: El<'static>, label: String| -> El<'static> {
-            tooltip(
-                content,
-                container(text(label).size(14))
-                    .padding([5, 10])
-                    .style(style::rail_tip),
-            )
-            .position(tooltip::Position::Right)
-            .gap(8)
-            .boxed()
-        };
-        let mut top: Column<El<'_>> = Column::new().spacing(6).align_x(Alignment::Center);
-        for page in [
-            Page::Work,
-            Page::Configurations,
-            Page::Repos,
-            Page::Widgets,
-            Page::Agents,
-            Page::Settings,
-        ] {
-            let (icon, label) = self.rail_entry(pc, page);
-            let mut b: El<'static> = link(icon, pc.prefs.page == page, Message::Page(page)).boxed();
-            if matches!(page, Page::Work | Page::Agents | Page::Configurations | Page::Repos | Page::Widgets) {
-                b = mouse_area(b)
-                    .on_enter(Message::RailHover(page, true))
-                    .on_exit(Message::RailHover(page, false))
-                    .boxed();
-            }
-            // The active page also gets an accent bar on the rail's left edge, 11 px in from the
-            // button's top and bottom.
-            let bar: El<'_> = if pc.prefs.page == page {
-                container(
-                    container(space())
-                        .width(3)
-                        .height(22)
-                        .style(style::rail_accent),
-                )
-                .padding(iced::Padding {
-                    top: 11.0,
-                    ..iced::Padding::ZERO
-                })
-                .boxed()
-            } else {
-                space().boxed()
-            };
-            top = top.push(
-                stack![container(tip(b, label)).center_x(Fill), bar]
-                    .width(Fill)
-                    .boxed(),
-            );
-        }
-        let col = column![top.height(Fill), self.notice_bell()]
-        .spacing(6)
-        .width(Fill)
-        .align_x(Alignment::Center)
-        .padding(iced::Padding {
-            top: 12.0,
-            bottom: 12.0,
-            ..iced::Padding::ZERO
-        });
-        row![
-            container(col)
-                .width(RAIL_W - 1.0)
-                .height(Fill)
-                .style(style::bg(style::RAIL)),
-            container(space())
-                .width(1)
-                .height(Fill)
-                .style(style::bg(style::RAIL_BORDER)),
-        ]
-        .boxed()
     }
 
     // ------------------------------------------------------------------ sidebar
@@ -2012,7 +1857,7 @@ impl App {
     /// `space()` when it belongs to the other window.
     pub(crate) fn modal_layer<'p>(&'p self, pc: &'p Pc, detail_window: bool) -> El<'p> {
         match &self.modal {
-            Some(m) if self.modal_in_detail(pc) == detail_window => self.modal_view(m),
+            Some(m) if self.modal_in_detail(pc) == detail_window => self.modal_view(pc, m),
             _ => space().boxed(),
         }
     }
@@ -2688,7 +2533,7 @@ impl App {
             .collect()
     }
 
-    fn modal_view<'a>(&'a self, modal: &'a Modal) -> El<'a> {
+    fn modal_view<'a>(&'a self, pc: &'a Pc, modal: &'a Modal) -> El<'a> {
         let card = match modal {
             Modal::NewSession(f) => {
                 let providers = self.providers.iter().filter(|p| p.detection.usable).fold(
@@ -2932,7 +2777,7 @@ impl App {
             Modal::Handoff(f) => self.handoff_card(f),
             Modal::BulkDelete(f) => self.bulk_delete_card(f),
             Modal::ListDelete(f) => self.list_delete_card(f),
-            Modal::SelfUpdate => self.update_card(),
+            Modal::SelfUpdate => pc.update_card(),
             Modal::RestartOldServer(f) => self.old_server_card(f),
             Modal::WidgetRegister(f) => self.widget_register_card(f),
             Modal::Approval(f) => self.approval_card(f),
@@ -3139,4 +2984,138 @@ mod tests {
         // The session row's title relies on this exact length (see `fit_up_to_room`).
         assert_eq!(format!("{:?}", super::fit_up_to_room()), "Fluid(Max)");
     }
+}
+
+/// The navigation rail: the app's (its page and the notification bell), whichever server is shown.
+impl Pc {
+    // ------------------------------------------------------------------ rail
+
+    /// Icon and tooltip of a rail page button. On its own page the work button toggles the
+    /// session list: hovered it shows the collapse / expand icon, and its tooltip says so.
+    pub fn rail_entry(&self, page: Page) -> (Icon, String) {
+        let (icon, label) = match page {
+            Page::Work => (Icon::Messages, tr::nav_work()),
+            Page::Agents => (Icon::Robot, tr::nav_agents()),
+            Page::Configurations => (Icon::Stack2, tr::nav_configurations()),
+            Page::Repos => (Icon::GitBranch, tr::nav_repos()),
+            Page::Widgets => (Icon::Puzzle, tr::nav_widgets()),
+            Page::Settings => (Icon::Settings, tr::settings()),
+        };
+        // On its own page the work / agents / profiles / repos / widgets button shows or hides the
+        // list beside the rail.
+        if page != self.prefs.page
+            || !matches!(page, Page::Work | Page::Agents | Page::Configurations | Page::Repos | Page::Widgets)
+        {
+            return (icon, label);
+        }
+        let open = self.prefs.sessions_open;
+        let icon = match (self.rail_hover == Some(page), open) {
+            (false, _) => icon,
+            (true, true) => Icon::SidebarCollapse,
+            (true, false) => Icon::SidebarExpand,
+        };
+        let label = match (page, open) {
+            (Page::Work, true) => tr::sessions_hide(),
+            (Page::Work, false) => tr::sessions_show(),
+            (Page::Repos, true) => tr::repos_hide(),
+            (Page::Repos, false) => tr::repos_show(),
+            (Page::Widgets, true) => tr::widgets_hide(),
+            (Page::Widgets, false) => tr::widgets_show(),
+            (Page::Agents, true) => tr::agents_hide(),
+            (Page::Agents, false) => tr::agents_show(),
+            (_, true) => tr::profiles_hide(),
+            (_, false) => tr::profiles_show(),
+        };
+        (icon, label)
+    }
+
+    /// Navigation rail (Hermes Desk's `NavRail`): 64 px, 44 px buttons 6 px apart (the server
+    /// indicator is in the app footer).
+    pub(crate) fn rail(&self) -> El<'_> {
+        let link = |icon: Icon, active: bool, msg: Message| {
+            let color = if active {
+                style::RAIL_ACTIVE_ICON
+            } else {
+                style::RAIL_ICON
+            };
+            button(container(icons::icon(icon, 22.0, color)).center(44))
+                .width(44)
+                .height(44)
+                .padding(0)
+                .style(style::rail_link(active))
+                .on_press(msg)
+        };
+        let tip = |content: El<'static>, label: String| -> El<'static> {
+            tooltip(
+                content,
+                container(text(label).size(14))
+                    .padding([5, 10])
+                    .style(style::rail_tip),
+            )
+            .position(tooltip::Position::Right)
+            .gap(8)
+            .boxed()
+        };
+        let mut top: Column<El<'_>> = Column::new().spacing(6).align_x(Alignment::Center);
+        for page in [
+            Page::Work,
+            Page::Configurations,
+            Page::Repos,
+            Page::Widgets,
+            Page::Agents,
+            Page::Settings,
+        ] {
+            let (icon, label) = self.rail_entry(page);
+            let mut b: El<'static> = link(icon, self.prefs.page == page, Message::Page(page)).boxed();
+            if matches!(page, Page::Work | Page::Agents | Page::Configurations | Page::Repos | Page::Widgets) {
+                b = mouse_area(b)
+                    .on_enter(Message::RailHover(page, true))
+                    .on_exit(Message::RailHover(page, false))
+                    .boxed();
+            }
+            // The active page also gets an accent bar on the rail's left edge, 11 px in from the
+            // button's top and bottom.
+            let bar: El<'_> = if self.prefs.page == page {
+                container(
+                    container(space())
+                        .width(3)
+                        .height(22)
+                        .style(style::rail_accent),
+                )
+                .padding(iced::Padding {
+                    top: 11.0,
+                    ..iced::Padding::ZERO
+                })
+                .boxed()
+            } else {
+                space().boxed()
+            };
+            top = top.push(
+                stack![container(tip(b, label)).center_x(Fill), bar]
+                    .width(Fill)
+                    .boxed(),
+            );
+        }
+        let col = column![top.height(Fill), self.notice_bell()]
+        .spacing(6)
+        .width(Fill)
+        .align_x(Alignment::Center)
+        .padding(iced::Padding {
+            top: 12.0,
+            bottom: 12.0,
+            ..iced::Padding::ZERO
+        });
+        row![
+            container(col)
+                .width(RAIL_W - 1.0)
+                .height(Fill)
+                .style(style::bg(style::RAIL)),
+            container(space())
+                .width(1)
+                .height(Fill)
+                .style(style::bg(style::RAIL_BORDER)),
+        ]
+        .boxed()
+    }
+
 }

@@ -67,7 +67,7 @@ impl App {
                     Some(_) if !message.is_empty() => {
                         // Agent text, shown as is (user content, not translated); unread in the
                         // notification centre (it is meant for the user).
-                        self.notify(
+                        self.notify(pc, 
                             crate::notices::Notice::info(message)
                                 .session(session.clone())
                                 .open(Message::Select(session.clone()))

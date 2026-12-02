@@ -302,15 +302,15 @@ impl App {
             UpdateMsg::Apply => pc.update.apply(&pc.data_dir),
         };
         if let Err(e) = r {
-            self.update_start_failed(e);
+            self.update_start_failed(pc, e);
         }
         Task::none()
     }
 
     /// A run that could not start (or be applied): an error toast in the notification centre.
-    fn update_start_failed(&mut self, e: String) {
+    fn update_start_failed(&mut self, pc: &mut Pc, e: String) {
         use crate::notices::{Notice, NoticeKey, Text};
-        self.notify(
+        self.notify(pc, 
             Notice::error(Text::tr(move || tr::update_start_failed(&e)))
                 .key(NoticeKey::Update)
                 .toast(),
@@ -369,8 +369,9 @@ impl App {
     }
 
     /// The footer: Desk's thin status bar (server, the session's account usage, self-update).
-    pub(crate) fn app_footer<'a>(&'a self, pc: &'a Pc) -> El<'a> {
-        // Left: the server indicator (Desk's process dot + dim label); opens the settings page.
+    /// This server's part of the footer: its indicator (Desk's process dot + dim label; it
+    /// opens the settings page) and the selected session's account usage (`usage_ui.rs`).
+    pub(crate) fn footer_parts(&self) -> (El<'_>, Option<El<'_>>) {
         let server = button(
             row![
                 container(space().width(8).height(8)).style(style::dot(self.conn_color())),
@@ -382,15 +383,22 @@ impl App {
         .padding([0, 4])
         .style(style::icon)
         .on_press(Message::SettingsTab(crate::ui_state::SettingsTab::Server));
+        (server.boxed(), self.usage_chip())
+    }
+}
+
+impl Pc {
+    /// The footer: Desk's thin status bar under everything: the shown server's indicator and
+    /// usage ([`App::footer_parts`]), and the app's self-update control.
+    pub(crate) fn footer<'a>(&'a self, server: El<'a>, usage: Option<El<'a>>) -> El<'a> {
         let mut r = row![server, space().width(Fill)]
             .spacing(8)
             .align_y(Alignment::Center);
-        // The selected session's account usage (`usage_ui.rs`).
-        if let Some(chip) = self.usage_chip() {
+        if let Some(chip) = usage {
             r = r.push(chip);
         }
-        let s = pc.update.status.as_ref();
-        if pc.update.available {
+        let s = self.update.status.as_ref();
+        if self.update.available {
             let small = |i: Icon, c, msg: Option<Message>, label: String| {
                 tip(
                     button(icon(i, 12.0, c))

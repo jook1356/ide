@@ -416,7 +416,7 @@ impl App {
                     b.route_hint = route_hint;
                 }
                 if let Some(n) = crate::notice_view::load_error_notice(url, error) {
-                    self.notices.push(n);
+                    pc.notices.push(n);
                 }
             }
             WebEvent::Console { message, .. } if b.widget.is_some() => {

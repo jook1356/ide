@@ -9,7 +9,7 @@
 //! widget / preview requests are subscribed to once here and go to the `App` that owns the
 //! view. Window and keyboard events reach only the shown `App` (its foreground subscriptions).
 
-use iced::{Size, Subscription, Task, Widget as _, window};
+use iced::{Size, Subscription, Task, window};
 use meninx_web::{ViewId, WebRuntime, WebViewEvent};
 
 use crate::app::{App, Message, build_target};
@@ -63,24 +63,26 @@ pub enum ShellMsg {
     Ask(crate::askpass_ui::AskMsg),
     /// Read the self-update's status file (`self_update.rs`; while a run is going).
     UpdateTick,
+    /// Drop toasts whose time is over; turn the notice loaders.
+    Expire,
 }
 
-struct Slot {
-    serial: u64,
+pub(crate) struct Slot {
+    pub(crate) serial: u64,
     /// The list entry (`None` for Local, or the one server of `MENINX_REMOTE`).
     entry: Option<ServerEntry>,
-    app: App,
+    pub(crate) app: App,
     /// Its agent questions as last seen (`asking_toasts`).
     asking: usize,
 }
 
 pub struct Shell {
     /// The app's own state: one, whichever server is shown.
-    pc: Pc,
+    pub(crate) pc: Pc,
     /// Local first, then the list's order.
-    slots: Vec<Slot>,
+    pub(crate) slots: Vec<Slot>,
     /// The shown one.
-    cur: usize,
+    pub(crate) cur: usize,
     next_serial: u64,
     /// `MENINX_REMOTE`: that server alone; the list is not used.
     single: bool,
@@ -153,7 +155,7 @@ impl Shell {
             asking: 0,
         }
     }
-    fn index_of(&self, id: &str) -> Option<usize> {
+    pub(crate) fn index_of(&self, id: &str) -> Option<usize> {
         self.slots.iter().position(|s| s.app.server_id == id)
     }
 
@@ -171,6 +173,10 @@ impl Shell {
                 self.deliver(self.cur, Message::WindowOpened(Some(id)))
             }
             ShellMsg::Ask(m) => self.on_ask(m),
+            ShellMsg::Expire => {
+                self.pc.notices.expire(std::time::Instant::now());
+                Task::none()
+            }
             ShellMsg::UpdateTick => {
                 // This app's run swaps: it quits (the servers and their sessions stay).
                 if self.pc.update.tick(&self.pc.data_dir) {
@@ -198,6 +204,7 @@ impl Shell {
                 };
                 match &msg {
                     Message::Askpass(m) => return self.on_ask(m.clone()),
+                    Message::Notice(m) => return self.on_notice(m.clone()),
                     Message::PickServer(id) if !self.single => {
                         let close = self.deliver(k, Message::ServerMenu(false));
                         let Some(j) = self.index_of(id) else { return close };
@@ -254,12 +261,77 @@ impl Shell {
         }
     }
 
+    /// The notification centre (the app's): a notice's click and buttons go to the server it is
+    /// about (the app's own notices to the shown one); opening one shows that server.
+    fn on_notice(&mut self, m: crate::notice_view::NoticeMsg) -> Task<ShellMsg> {
+        use crate::notice_view::NoticeMsg;
+        let notices = &mut self.pc.notices;
+        let (target, msg, show) = match m {
+            NoticeMsg::Toggle => {
+                self.pc.notice_open = !self.pc.notice_open;
+                crate::script::log(&format!("notice list open: {}", self.pc.notice_open));
+                return Task::none();
+            }
+            NoticeMsg::Close => {
+                self.pc.notice_open = false;
+                return Task::none();
+            }
+            NoticeMsg::Open(id) => {
+                let Some(n) = notices.get(id) else { return Task::none() };
+                let (server, open) = (n.server.clone(), n.open.clone());
+                notices.mark_read(id);
+                notices.hide_toast(id);
+                let Some(msg) = open else { return Task::none() };
+                self.pc.notice_open = false;
+                (server, msg, true)
+            }
+            NoticeMsg::Action(id, i) => {
+                let Some(n) = notices.get(id) else { return Task::none() };
+                let Some(a) = n.actions.get(i) else { return Task::none() };
+                let (server, msg) = (n.server.clone(), a.msg.clone());
+                notices.mark_read(id);
+                notices.hide_toast(id);
+                (server, msg, false)
+            }
+            NoticeMsg::GoSession(id) => {
+                let Some(n) = notices.get(id) else { return Task::none() };
+                let Some(sid) = n.session.clone() else { return Task::none() };
+                let server = n.server.clone();
+                self.pc.notice_open = false;
+                (server, Message::GoSession(sid), true)
+            }
+            NoticeMsg::Read(id) => {
+                notices.mark_read(id);
+                return Task::none();
+            }
+            NoticeMsg::ReadAll => {
+                notices.mark_all_read();
+                return Task::none();
+            }
+            NoticeMsg::Dismiss(id) => {
+                notices.remove(id);
+                return Task::none();
+            }
+            NoticeMsg::ClearFinished => {
+                notices.clear_finished();
+                return Task::none();
+            }
+            NoticeMsg::HideToast(id) => {
+                notices.hide_toast(id);
+                return Task::none();
+            }
+        };
+        let k = target.and_then(|id| self.index_of(&id)).unwrap_or(self.cur);
+        let shown = if show { self.switch_to(k) } else { Task::none() };
+        Task::batch([shown, self.deliver(k, msg)])
+    }
+
     fn on_ask(&mut self, m: crate::askpass_ui::AskMsg) -> Task<ShellMsg> {
         self.pc.ask.update(m).map(ShellMsg::Ask)
     }
 
     /// The server names of connection `who` (`ssh <host>`), else `who` (a server being added).
-    fn server_of(&self, who: &str) -> String {
+    pub(crate) fn server_of(&self, who: &str) -> String {
         let names: Vec<String> = self
             .slots
             .iter()
@@ -285,6 +357,7 @@ impl Shell {
     /// shown server they name, refresh the servers' summaries.
     fn after_update(&mut self) -> Task<ShellMsg> {
         let mut tasks = Vec::new();
+        self.pc.sync_update_notice();
         self.pc.save_if_changed();
         if !self.single {
             if self.pc.prefs.servers != self.built {
@@ -310,9 +383,7 @@ impl Shell {
             let key = asking_key(&self.slots[i].app.server_id);
             if i == self.cur || now == 0 {
                 if before > 0 {
-                    for s in &mut self.slots {
-                        s.app.notices.remove_key(&key);
-                    }
+                    self.pc.notices.remove_key(None, &key);
                 }
                 continue;
             }
@@ -324,12 +395,13 @@ impl Shell {
                     .action(Text::tr(tr::server_asking_switch), Message::GoServer(id), ActionStyle::Primary)
                     .toast();
                 crate::script::log(&format!("server {} asks ({now}): toast", self.slots[i].app.server_id));
-                self.slots[self.cur].app.notify(notice);
+                self.pc.notices.push(notice);
             }
         }
     }
 
     fn mark_shown(&mut self) {
+        self.pc.shown = self.slots[self.cur].app.server_id.clone();
         for (i, s) in self.slots.iter_mut().enumerate() {
             s.app.shown = i == self.cur;
         }
@@ -340,7 +412,7 @@ impl Shell {
         if self.pc.servers != briefs {
             self.pc.servers = briefs;
             // No question any more: the next one starts bright.
-            if !self.pc.others_asking(&self.slots[self.cur].app.server_id) {
+            if !self.pc.others_asking() {
                 self.pc.blink_dim = false;
             }
         }
@@ -428,19 +500,6 @@ impl Shell {
         Task::batch(tasks)
     }
 
-    pub fn view(&self, window: window::Id) -> iced::Element<'_, ShellMsg> {
-        let s = &self.slots[self.cur];
-        let serial = s.serial;
-        let view = s.app.view_window(&self.pc, window).map(move |m| ShellMsg::App(serial, m));
-        // ssh's question over the app window (not the detail window).
-        if self.pc.win.id == Some(window)
-            && let Some(ask) = self.pc.ask.view(|who| self.server_of(who))
-        {
-            return iced::widget::stack![view, ask.map(ShellMsg::Ask)].boxed();
-        }
-        view.boxed()
-    }
-
     pub fn title(&self, window: window::Id) -> String {
         self.slots[self.cur].app.title(&self.pc, window)
     }
@@ -458,6 +517,13 @@ impl Shell {
         ];
         if self.pc.update.polling() {
             subs.push(iced::time::every(crate::self_update::POLL).map(|_| ShellMsg::UpdateTick));
+        }
+        if self.pc.notices.has_toast() {
+            subs.push(iced::time::every(std::time::Duration::from_millis(500)).map(|_| ShellMsg::Expire));
+        }
+        if self.pc.notices.running() > 0 {
+            // Turns the bell's and the list's loaders (`icons::spinner`).
+            subs.push(iced::time::every(crate::icons::SPIN_FRAME).map(|_| ShellMsg::Expire));
         }
         for (i, s) in self.slots.iter().enumerate() {
             subs.push(

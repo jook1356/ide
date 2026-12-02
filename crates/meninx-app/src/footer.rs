@@ -972,7 +972,7 @@ impl App {
                         f.sync = None;
                         if e.id != "disconnected" {
                             // History only (it repeats with every check): one per repo.
-                            self.notify(
+                            self.notify(pc, 
                                 crate::notices::Notice::warning(crate::notices::Text::tr(
                                     tr::notice_sync_status_failed,
                                 ))

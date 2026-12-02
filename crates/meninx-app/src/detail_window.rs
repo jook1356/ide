@@ -372,21 +372,11 @@ impl App {
         self.remember_detail_geometry(pc);
     }
 
-    /// The view of a window: the app window or the detail window.
-    pub fn view_window<'a>(&'a self, pc: &'a Pc, window: window::Id) -> El<'a> {
-        if Some(window) == pc.detail_win.id {
-            self.detail_window_view(pc)
-        } else if self.devtools_window_tab(window).is_some() {
-            self.devtools_window_view(window)
-        } else {
-            self.view(pc)
-        }
-    }
-
     /// The detail window: a title bar drawn by the app (Desk's region title bar: title, pin,
     /// 앱으로 합치기, then the caption buttons) above the detail pane of the selected session,
-    /// with resize grips along the edges while not maximised.
-    fn detail_window_view<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+    /// with resize grips along the edges while not maximised. `toasts`: the app's toasts about
+    /// the session it shows (`chrome.rs`).
+    pub(crate) fn detail_window_view<'p>(&'p self, pc: &'p Pc, toasts: El<'p>) -> El<'p> {
         let pinned = pc.prefs.detail_pinned;
         let pin = button(
             container(icons::icon(
@@ -447,7 +437,7 @@ impl App {
         // The item menu is placed in window coordinates: a layer over the whole window.
         let window = iced::widget::stack![
             content,
-            self.toast_layer(pc, true),
+            toasts,
             self.item_menu_layer(pc, true),
             self.modal_layer(pc, true)
         ]

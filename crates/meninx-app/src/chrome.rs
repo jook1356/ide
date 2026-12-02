@@ -1,0 +1,99 @@
+//! The app's windows as the shell draws them (`docs/multi-server.md`): the frame is the app's
+//! ([`Pc`]: title bar with the server tabs, rail, footer, notification centre and toasts, ssh's
+//! questions, the app's dialogs), the content is the shown server's ([`App`]: its page, its
+//! dialogs and menus). Every message goes to the shown server's `App`
+//! (`ShellMsg::App(serial, ..)`); the shell takes the app's own messages first (`shell.rs`).
+
+use iced::widget::{column, row, space, stack};
+use iced::{Element, Fill, Widget as _, window};
+
+use crate::app::{App, Message};
+use crate::notice_view::AppNotice;
+use crate::shell::{Shell, ShellMsg};
+
+type El<'a> = Element<'a, Message>;
+
+impl Shell {
+    pub fn view(&self, window: window::Id) -> Element<'_, ShellMsg> {
+        let s = &self.slots[self.cur];
+        let serial = s.serial;
+        let app = &s.app;
+        let el: El<'_> = if Some(window) == self.pc.detail_win.id {
+            let d = self.detail_shows();
+            let toasts = self.pc.toast_layer(d.as_ref().map(|(s, id)| (*s, id.as_str())), true);
+            app.detail_window_view(&self.pc, toasts)
+        } else if app.devtools_window_tab(window).is_some() {
+            app.devtools_window_view(window)
+        } else {
+            self.app_window(app)
+        };
+        let el: Element<'_, ShellMsg> = el.map(move |m| ShellMsg::App(serial, m)).boxed();
+        // ssh's question over the app window (not the detail window).
+        if self.pc.win.id == Some(window)
+            && let Some(ask) = self.pc.ask.view(|who| self.server_of(who))
+        {
+            return stack![el, ask.map(ShellMsg::Ask)].boxed();
+        }
+        el
+    }
+
+    /// The app window: the app's frame around the shown server's content.
+    fn app_window<'a>(&'a self, app: &'a App) -> El<'a> {
+        let pc = &self.pc;
+        let (server, usage) = app.footer_parts();
+        let base = column![
+            row![pc.rail(), app.content(pc)].height(Fill),
+            pc.footer(server, usage),
+        ]
+        .height(Fill);
+        let names = |n: &AppNotice| self.notice_session(n);
+        let d = self.detail_shows();
+        // Always a stack so opening / closing a dialog keeps the widget tree (terminal).
+        let mut root = stack![
+            base,
+            pc.toast_layer(d.as_ref().map(|(s, id)| (*s, id.as_str())), false),
+            pc.notice_layer(&names),
+            app.modal_layer(pc, false),
+        ]
+        .boxed();
+        // Frameless window (`frame.rs`): the title bar stays usable above dialogs.
+        if let Some(id) = pc.win.id {
+            let max = pc.win.maximized;
+            let bar = crate::frame::title_bar(id, crate::frame::APP_TITLE.into(), pc.server_button(), space().boxed(), max);
+            // Menus are placed in window coordinates: layers over the whole window.
+            let window = stack![
+                column![bar, root],
+                app.item_menu_layer(pc, false),
+                app.session_menu_layer(pc),
+                app.drag_ghost(),
+                app.side_menu_layer(pc),
+                pc.server_menu_layer(),
+            ]
+            .width(Fill)
+            .height(Fill);
+            root = crate::frame::with_grips(id, window.boxed(), max);
+        }
+        if app.script.is_some() {
+            meninx_web::testing::Injector::new(root).into()
+        } else {
+            root
+        }
+    }
+
+    /// The (server, session) the open detail window shows: its toasts go there.
+    fn detail_shows(&self) -> Option<(&str, String)> {
+        let app = &self.slots[self.cur].app;
+        self.pc.detail_win.id?;
+        Some((app.server_id.as_str(), app.shown_detail(&self.pc)?))
+    }
+
+    /// The name of the session a notice is about, from its server.
+    fn notice_session(&self, n: &AppNotice) -> Option<String> {
+        let sid = n.session.as_deref()?;
+        let app = match n.server.as_deref() {
+            Some(id) => &self.slots[self.index_of(id)?].app,
+            None => &self.slots[self.cur].app,
+        };
+        app.session_name(sid)
+    }
+}

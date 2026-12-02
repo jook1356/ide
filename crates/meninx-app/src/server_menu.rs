@@ -190,7 +190,7 @@ impl App {
             Message::PickServer(_) => pc.server_menu = false,
             Message::GoServer(id) => return Task::done(Message::PickServer(id)),
             // A late step after the questions ended stays bright.
-            Message::Blink => pc.blink_dim = !pc.blink_dim && self.others_asking(pc),
+            Message::Blink => pc.blink_dim = !pc.blink_dim && pc.others_asking(),
             Message::ServerRetry(id) => {
                 pc.server_menu = false;
                 if id == self.server_id {
@@ -366,281 +366,6 @@ impl App {
             _ => {}
         }
         Task::none()
-    }
-
-    // ------------------------------------------------------------------ title bar
-
-    /// The server tabs' width, when there are two servers or more and they fit the title bar
-    /// beside the brand, the window's buttons and some room to drag it by; else `None` (the
-    /// drop-down button).
-    fn tabs_w(&self, pc: &Pc) -> Option<f32> {
-        if pc.servers.len() < 2 {
-            return None;
-        }
-        let tabs: f32 = pc
-            .servers
-            .iter()
-            .map(|b| tab_w(b, b.id == self.server_id).ceil() + TAB_GAP)
-            .sum();
-        let w = tabs + TABS_MENU_W;
-        let room = pc.win.size.width - lead_x() - crate::frame::WINDOW_BUTTONS_W - TABS_DRAG_ROOM;
-        (w <= room).then_some(w)
-    }
-
-    /// The title bar's server control: tabs when the window is wide enough
-    /// ([`App::server_tabs`]), else the drop-down button.
-    pub(crate) fn server_button<'p>(&'p self, pc: &'p Pc) -> El<'p> {
-        if self.tabs_w(pc).is_some() {
-            self.server_tabs(pc)
-        } else {
-            self.server_dropdown(pc)
-        }
-    }
-
-    /// One tab per server (its connection dot, its name, and for the others a count badge),
-    /// then a button that opens the server menu (counts, retry, 서버 관리).
-    fn server_tabs<'p>(&'p self, pc: &'p Pc) -> El<'p> {
-        let mut r = row![].spacing(TAB_GAP).align_y(Alignment::Center);
-        for b in &pc.servers {
-            let shown = b.id == self.server_id;
-            let mut line = row![
-                text(DOT).size(9).color(state_color(b.state)),
-                text(b.name.as_str())
-                    .size(12)
-                    .color(if shown { style::TEXT } else { style::DIM })
-                    .font(if shown { style::bold() } else { iced::Font::default() })
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center);
-            let badge = tab_badge(b, shown);
-            if let Some((n, color)) = badge {
-                line = line.push(count_pill(n, self.blinked(pc, color)));
-            }
-            // A fixed width ([`tab_w`], the name in bold), the content centred in it.
-            let tab = button(container(line).center_x(Fill))
-                .width(tab_w(b, shown).ceil())
-                .padding([3, 8])
-                .style(style::row(shown))
-                .on_press_maybe((!shown).then(|| Message::PickServer(b.id.clone())))
-                .boxed();
-            r = r.push(if badge.is_some() {
-                let tip = if b.asking > 0 {
-                    tr::server_tab_asking_tip(b.asking as i64)
-                } else {
-                    tr::server_tab_badge_tip(b.waiting as i64, b.fresh as i64)
-                };
-                crate::view::tip(tab, tip)
-            } else {
-                tab
-            });
-        }
-        let menu = button(icons::icon(Icon::ChevronDown, 12.0, style::DIM))
-            .width(TABS_MENU_W)
-            .padding([5, 8])
-            .style(style::row(pc.server_menu))
-            .on_press(Message::ServerMenu(!pc.server_menu))
-            .boxed();
-        r.push(if pc.server_menu {
-            menu
-        } else {
-            crate::view::tip(menu, tr::server_menu_tip())
-        })
-        .boxed()
-    }
-
-    /// Another connected server has agent questions: its red badge blinks (`Message::Blink`).
-    pub(crate) fn others_asking(&self, pc: &Pc) -> bool {
-        pc.servers
-            .iter()
-            .any(|b| b.id != self.server_id && b.state == LinkState::Connected && b.asking > 0)
-    }
-
-    /// A badge colour as drawn now: the questions' red fades every other blink step.
-    fn blinked(&self, pc: &Pc, color: Color) -> Color {
-        if color == style::RED && pc.blink_dim {
-            Color { a: BLINK_DIM_ALPHA, ..color }
-        } else {
-            color
-        }
-    }
-
-    /// The drop-down button: the shown server's name and connection, and a count badge for
-    /// the other servers: red with their agent questions (blinking), else amber with the
-    /// sessions waiting for the user, else green with the new answers.
-    fn server_dropdown<'p>(&'p self, pc: &'p Pc) -> El<'p> {
-        let (asking, waiting, fresh) = pc
-            .servers
-            .iter()
-            .filter(|b| b.id != self.server_id && b.state == LinkState::Connected)
-            .fold((0, 0, 0), |(a, w, f), b| (a + b.asking, w + b.waiting, f + b.fresh));
-        let mut r = row![
-            text(DOT).size(9).color(self.conn_color()),
-            text(self.display_name())
-                .size(12)
-                .color(style::TEXT)
-                .wrapping(text::Wrapping::None),
-            icons::icon(Icon::ChevronDown, 12.0, style::DIM),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-        let badge = if asking > 0 {
-            Some((asking, style::RED))
-        } else if waiting > 0 {
-            Some((waiting, style::AMBER))
-        } else if fresh > 0 {
-            Some((fresh, style::GREEN))
-        } else {
-            None
-        };
-        if let Some((n, color)) = badge {
-            r = r.push(count_pill(n, self.blinked(pc, color)));
-        }
-        let b = button(r)
-            .padding([3, 8])
-            .style(style::row(pc.server_menu))
-            .on_press(Message::ServerMenu(!pc.server_menu))
-            .boxed();
-        if badge.is_some() && !pc.server_menu {
-            let tip = if asking > 0 {
-                tr::server_badge_asking_tip(asking as i64)
-            } else {
-                tr::server_badge_tip(waiting as i64, fresh as i64)
-            };
-            crate::view::tip(b, tip)
-        } else {
-            b
-        }
-    }
-
-    /// The open server menu, in window coordinates.
-    pub(crate) fn server_menu_layer<'p>(&'p self, pc: &'p Pc) -> El<'p> {
-        if !pc.server_menu {
-            return space().boxed();
-        }
-        let mut items: Vec<El<'_>> = Vec::new();
-        for b in &pc.servers {
-            let shown = b.id == self.server_id;
-            let connected = b.state == LinkState::Connected;
-            let status: El<'_> = match b.state {
-                LinkState::Connected if b.working + b.waiting + b.fresh > 0 => {
-                    // Only the non-zero counts; waiting in amber, new answers in green.
-                    let parts = [
-                        (b.working, tr::server_count_working(b.working as i64), style::DIM),
-                        (b.waiting, tr::server_count_waiting(b.waiting as i64), style::AMBER),
-                        (b.fresh, tr::server_count_fresh(b.fresh as i64), style::GREEN),
-                    ];
-                    let mut s = row![].spacing(4);
-                    for (i, (_, label, color)) in parts.into_iter().filter(|p| p.0 > 0).enumerate() {
-                        if i > 0 {
-                            s = s.push(text("·").size(11).color(style::FAINT));
-                        }
-                        s = s.push(text(label).size(11).color(color).wrapping(text::Wrapping::None));
-                    }
-                    s.boxed()
-                }
-                s => text(match s {
-                    LinkState::Connected => tr::conn_state_connected(),
-                    LinkState::Connecting => tr::conn_state_connecting(),
-                    LinkState::Lost => tr::conn_state_disconnected(),
-                    LinkState::Off => tr::server_state_off(),
-                })
-                .size(11)
-                .color(style::DIM)
-                .boxed(),
-            };
-            let mut line = row![
-                text(DOT).size(10).color(state_color(b.state)),
-                column![
-                    text(b.name.as_str())
-                        .size(13)
-                        .font(if shown { style::bold() } else { iced::Font::default() })
-                        .wrapping(text::Wrapping::None),
-                    status,
-                ]
-                .spacing(1)
-                .width(Fill),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-            // Chips on the right: agent questions (another server's: the shown one's dialog is
-            // open), waiting, then new answers (only the number beside a waiting chip).
-            if connected && !shown && b.asking > 0 {
-                line = line.push(chip(tr::server_count_asking(b.asking as i64), style::RED));
-            }
-            if connected && b.waiting > 0 {
-                line = line.push(chip(tr::server_count_waiting(b.waiting as i64), style::AMBER));
-            }
-            if connected && b.fresh > 0 {
-                let label = if b.waiting > 0 {
-                    b.fresh.to_string()
-                } else {
-                    tr::server_count_fresh(b.fresh as i64)
-                };
-                line = line.push(chip(label, style::GREEN));
-            }
-            if b.state == LinkState::Lost {
-                line = line.push(
-                    button(text(tr::conn_retry()).size(11))
-                        .padding([2, 8])
-                        .style(style::secondary)
-                        .on_press(Message::ServerRetry(b.id.clone()))
-                        .boxed(),
-                );
-            }
-            items.push(
-                button(line)
-                    .padding([5, 10])
-                    .width(Fill)
-                    .style(style::row(shown))
-                    .on_press(Message::PickServer(b.id.clone()))
-                    .boxed(),
-            );
-        }
-        items.push(
-            container(space())
-                .height(1)
-                .width(Fill)
-                .style(style::bg(style::BORDER))
-                .boxed(),
-        );
-        items.push(
-            button(text(tr::server_manage()).size(13))
-                .padding([6, 10])
-                .width(Fill)
-                .style(style::row(false))
-                .on_press(Message::ServerManage)
-                .boxed(),
-        );
-        let card = container(Column::with_children(items).spacing(1))
-            .padding(4)
-            .width(MENU_W)
-            .style(style::modal_card);
-        let backdrop = mouse_area(space().width(Fill).height(Fill))
-            .on_press(Message::ServerMenu(false))
-            .on_right_press(Message::ServerMenu(false));
-        // Under the drop-down button, or under the tabs' menu button: its left edge on the
-        // button's left edge, or (no room for that before the window's right edge) its right
-        // edge on the button's right edge.
-        let lead = lead_x();
-        let x = match self.tabs_w(pc) {
-            Some(w) => {
-                let (left, right) = (lead + w - TABS_MENU_W, lead + w);
-                if left + MENU_W <= pc.win.size.width - EDGE_GAP {
-                    left
-                } else {
-                    (right - MENU_W).max(EDGE_GAP)
-                }
-            }
-            None => lead,
-        };
-        stack![
-            backdrop,
-            pin(card).x(x).y(crate::frame::BAR_H).width(Fill).height(Fill)
-        ]
-        .width(Fill)
-        .height(Fill)
-        .boxed()
     }
 
     // ------------------------------------------------------------------ settings page
@@ -1034,6 +759,283 @@ impl App {
         );
         c.width(440).boxed()
     }
+}
+
+/// The title bar's server control and menu: the app's (`Pc::servers`), whichever server is shown.
+impl Pc {
+    /// The shown server's line of [`Pc::servers`].
+    fn shown_brief(&self) -> Option<&ServerBrief> {
+        self.servers.iter().find(|b| b.id == self.shown)
+    }
+
+    // ------------------------------------------------------------------ title bar
+
+    /// The server tabs' width, when there are two servers or more and they fit the title bar
+    /// beside the brand, the window's buttons and some room to drag it by; else `None` (the
+    /// drop-down button).
+    fn tabs_w(&self) -> Option<f32> {
+        if self.servers.len() < 2 {
+            return None;
+        }
+        let tabs: f32 = self
+            .servers
+            .iter()
+            .map(|b| tab_w(b, b.id == self.shown).ceil() + TAB_GAP)
+            .sum();
+        let w = tabs + TABS_MENU_W;
+        let room = self.win.size.width - lead_x() - crate::frame::WINDOW_BUTTONS_W - TABS_DRAG_ROOM;
+        (w <= room).then_some(w)
+    }
+
+    /// The title bar's server control: tabs when the window is wide enough
+    /// ([`Pc::server_tabs`]), else the drop-down button.
+    pub(crate) fn server_button(&self) -> El<'_> {
+        if self.tabs_w().is_some() {
+            self.server_tabs()
+        } else {
+            self.server_dropdown()
+        }
+    }
+
+    /// One tab per server (its connection dot, its name, and for the others a count badge),
+    /// then a button that opens the server menu (counts, retry, 서버 관리).
+    fn server_tabs(&self) -> El<'_> {
+        let mut r = row![].spacing(TAB_GAP).align_y(Alignment::Center);
+        for b in &self.servers {
+            let shown = b.id == self.shown;
+            let mut line = row![
+                text(DOT).size(9).color(state_color(b.state)),
+                text(b.name.as_str())
+                    .size(12)
+                    .color(if shown { style::TEXT } else { style::DIM })
+                    .font(if shown { style::bold() } else { iced::Font::default() })
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center);
+            let badge = tab_badge(b, shown);
+            if let Some((n, color)) = badge {
+                line = line.push(count_pill(n, self.blinked(color)));
+            }
+            // A fixed width ([`tab_w`], the name in bold), the content centred in it.
+            let tab = button(container(line).center_x(Fill))
+                .width(tab_w(b, shown).ceil())
+                .padding([3, 8])
+                .style(style::row(shown))
+                .on_press_maybe((!shown).then(|| Message::PickServer(b.id.clone())))
+                .boxed();
+            r = r.push(if badge.is_some() {
+                let tip = if b.asking > 0 {
+                    tr::server_tab_asking_tip(b.asking as i64)
+                } else {
+                    tr::server_tab_badge_tip(b.waiting as i64, b.fresh as i64)
+                };
+                crate::view::tip(tab, tip)
+            } else {
+                tab
+            });
+        }
+        let menu = button(icons::icon(Icon::ChevronDown, 12.0, style::DIM))
+            .width(TABS_MENU_W)
+            .padding([5, 8])
+            .style(style::row(self.server_menu))
+            .on_press(Message::ServerMenu(!self.server_menu))
+            .boxed();
+        r.push(if self.server_menu {
+            menu
+        } else {
+            crate::view::tip(menu, tr::server_menu_tip())
+        })
+        .boxed()
+    }
+
+    /// A badge colour as drawn now: the questions' red fades every other blink step.
+    fn blinked(&self, color: Color) -> Color {
+        if color == style::RED && self.blink_dim {
+            Color { a: BLINK_DIM_ALPHA, ..color }
+        } else {
+            color
+        }
+    }
+
+    /// The drop-down button: the shown server's name and connection, and a count badge for
+    /// the other servers: red with their agent questions (blinking), else amber with the
+    /// sessions waiting for the user, else green with the new answers.
+    fn server_dropdown(&self) -> El<'_> {
+        let (asking, waiting, fresh) = self
+            .servers
+            .iter()
+            .filter(|b| b.id != self.shown && b.state == LinkState::Connected)
+            .fold((0, 0, 0), |(a, w, f), b| (a + b.asking, w + b.waiting, f + b.fresh));
+        let mut r = row![
+            text(DOT).size(9).color(state_color(self.shown_brief().map_or(LinkState::Off, |b| b.state))),
+            text(self.shown_brief().map(|b| b.name.clone()).unwrap_or_default())
+                .size(12)
+                .color(style::TEXT)
+                .wrapping(text::Wrapping::None),
+            icons::icon(Icon::ChevronDown, 12.0, style::DIM),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        let badge = if asking > 0 {
+            Some((asking, style::RED))
+        } else if waiting > 0 {
+            Some((waiting, style::AMBER))
+        } else if fresh > 0 {
+            Some((fresh, style::GREEN))
+        } else {
+            None
+        };
+        if let Some((n, color)) = badge {
+            r = r.push(count_pill(n, self.blinked(color)));
+        }
+        let b = button(r)
+            .padding([3, 8])
+            .style(style::row(self.server_menu))
+            .on_press(Message::ServerMenu(!self.server_menu))
+            .boxed();
+        if badge.is_some() && !self.server_menu {
+            let tip = if asking > 0 {
+                tr::server_badge_asking_tip(asking as i64)
+            } else {
+                tr::server_badge_tip(waiting as i64, fresh as i64)
+            };
+            crate::view::tip(b, tip)
+        } else {
+            b
+        }
+    }
+
+    /// The open server menu, in window coordinates.
+    pub(crate) fn server_menu_layer(&self) -> El<'_> {
+        if !self.server_menu {
+            return space().boxed();
+        }
+        let mut items: Vec<El<'_>> = Vec::new();
+        for b in &self.servers {
+            let shown = b.id == self.shown;
+            let connected = b.state == LinkState::Connected;
+            let status: El<'_> = match b.state {
+                LinkState::Connected if b.working + b.waiting + b.fresh > 0 => {
+                    // Only the non-zero counts; waiting in amber, new answers in green.
+                    let parts = [
+                        (b.working, tr::server_count_working(b.working as i64), style::DIM),
+                        (b.waiting, tr::server_count_waiting(b.waiting as i64), style::AMBER),
+                        (b.fresh, tr::server_count_fresh(b.fresh as i64), style::GREEN),
+                    ];
+                    let mut s = row![].spacing(4);
+                    for (i, (_, label, color)) in parts.into_iter().filter(|p| p.0 > 0).enumerate() {
+                        if i > 0 {
+                            s = s.push(text("·").size(11).color(style::FAINT));
+                        }
+                        s = s.push(text(label).size(11).color(color).wrapping(text::Wrapping::None));
+                    }
+                    s.boxed()
+                }
+                s => text(match s {
+                    LinkState::Connected => tr::conn_state_connected(),
+                    LinkState::Connecting => tr::conn_state_connecting(),
+                    LinkState::Lost => tr::conn_state_disconnected(),
+                    LinkState::Off => tr::server_state_off(),
+                })
+                .size(11)
+                .color(style::DIM)
+                .boxed(),
+            };
+            let mut line = row![
+                text(DOT).size(10).color(state_color(b.state)),
+                column![
+                    text(b.name.as_str())
+                        .size(13)
+                        .font(if shown { style::bold() } else { iced::Font::default() })
+                        .wrapping(text::Wrapping::None),
+                    status,
+                ]
+                .spacing(1)
+                .width(Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            // Chips on the right: agent questions (another server's: the shown one's dialog is
+            // open), waiting, then new answers (only the number beside a waiting chip).
+            if connected && !shown && b.asking > 0 {
+                line = line.push(chip(tr::server_count_asking(b.asking as i64), style::RED));
+            }
+            if connected && b.waiting > 0 {
+                line = line.push(chip(tr::server_count_waiting(b.waiting as i64), style::AMBER));
+            }
+            if connected && b.fresh > 0 {
+                let label = if b.waiting > 0 {
+                    b.fresh.to_string()
+                } else {
+                    tr::server_count_fresh(b.fresh as i64)
+                };
+                line = line.push(chip(label, style::GREEN));
+            }
+            if b.state == LinkState::Lost {
+                line = line.push(
+                    button(text(tr::conn_retry()).size(11))
+                        .padding([2, 8])
+                        .style(style::secondary)
+                        .on_press(Message::ServerRetry(b.id.clone()))
+                        .boxed(),
+                );
+            }
+            items.push(
+                button(line)
+                    .padding([5, 10])
+                    .width(Fill)
+                    .style(style::row(shown))
+                    .on_press(Message::PickServer(b.id.clone()))
+                    .boxed(),
+            );
+        }
+        items.push(
+            container(space())
+                .height(1)
+                .width(Fill)
+                .style(style::bg(style::BORDER))
+                .boxed(),
+        );
+        items.push(
+            button(text(tr::server_manage()).size(13))
+                .padding([6, 10])
+                .width(Fill)
+                .style(style::row(false))
+                .on_press(Message::ServerManage)
+                .boxed(),
+        );
+        let card = container(Column::with_children(items).spacing(1))
+            .padding(4)
+            .width(MENU_W)
+            .style(style::modal_card);
+        let backdrop = mouse_area(space().width(Fill).height(Fill))
+            .on_press(Message::ServerMenu(false))
+            .on_right_press(Message::ServerMenu(false));
+        // Under the drop-down button, or under the tabs' menu button: its left edge on the
+        // button's left edge, or (no room for that before the window's right edge) its right
+        // edge on the button's right edge.
+        let lead = lead_x();
+        let x = match self.tabs_w() {
+            Some(w) => {
+                let (left, right) = (lead + w - TABS_MENU_W, lead + w);
+                if left + MENU_W <= self.win.size.width - EDGE_GAP {
+                    left
+                } else {
+                    (right - MENU_W).max(EDGE_GAP)
+                }
+            }
+            None => lead,
+        };
+        stack![
+            backdrop,
+            pin(card).x(x).y(crate::frame::BAR_H).width(Fill).height(Fill)
+        ]
+        .width(Fill)
+        .height(Fill)
+        .boxed()
+    }
+
 }
 
 /// The server dialog's state (`Modal::Server`).

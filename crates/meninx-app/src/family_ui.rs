@@ -292,7 +292,7 @@ impl App {
                 };
                 crate::script::log(&format!("merge result for {session}: {msg}"));
                 let owner = self.workspace_owner(&session);
-                self.notify(
+                self.notify(pc, 
                     Notice::new(tone, Text::tr(tr::merge_notice_title))
                         .body(msg)
                         .session(owner)

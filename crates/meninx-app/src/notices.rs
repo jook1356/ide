@@ -124,6 +124,9 @@ pub struct NoticeAction<M> {
 pub struct Notice<M> {
     pub id: u64,
     pub key: Option<NoticeKey>,
+    /// The server it is about (its id; `None`: the app's own, e.g. self-update). Keys are
+    /// per server: two servers' `Conn` notices are two notices.
+    pub server: Option<String>,
     pub tone: Tone,
     pub title: Text,
     pub body: Option<Text>,
@@ -148,6 +151,7 @@ impl<M> Notice<M> {
         Notice {
             id: 0,
             key: None,
+            server: None,
             tone,
             title: title.into(),
             body: None,
@@ -192,6 +196,17 @@ impl<M> Notice<M> {
     pub fn repo(mut self, repo: impl Into<String>) -> Self {
         self.repo = Some(repo.into());
         self
+    }
+
+    /// The server it is about (see [`Notice::server`]).
+    pub fn server(mut self, id: impl Into<String>) -> Self {
+        self.server = Some(id.into());
+        self
+    }
+
+    /// Same server and key.
+    fn is(&self, server: Option<&str>, key: &NoticeKey) -> bool {
+        self.server.as_deref() == server && self.key.as_ref() == Some(key)
     }
 
     pub fn key(mut self, key: NoticeKey) -> Self {
@@ -268,18 +283,18 @@ impl<M> Notices<M> {
         self.items.iter().find(|n| n.id == id)
     }
 
-    pub fn find_key(&self, key: &NoticeKey) -> Option<&Notice<M>> {
-        self.items.iter().find(|n| n.key.as_ref() == Some(key))
+    pub fn find_key(&self, server: Option<&str>, key: &NoticeKey) -> Option<&Notice<M>> {
+        self.items.iter().find(|n| n.is(server, key))
     }
 
-    /// Adds `n` at the top, or, when its key is listed, puts it in that notice's place (same
-    /// id, same position). Returns the id.
+    /// Adds `n` at the top, or, when its server and key are listed, puts it in that notice's
+    /// place (same id, same position). Returns the id.
     pub fn push(&mut self, mut n: Notice<M>) -> u64 {
         if n.toast {
             n.toast_until = Some(Instant::now() + n.tone.toast_for());
         }
         if let Some(key) = &n.key
-            && let Some(old) = self.items.iter_mut().find(|o| o.key.as_ref() == Some(key))
+            && let Some(old) = self.items.iter_mut().find(|o| o.is(n.server.as_deref(), key))
         {
             n.id = old.id;
             // A quiet update keeps an earlier toast up.
@@ -324,13 +339,14 @@ impl<M> Notices<M> {
         self.items.retain(|n| n.id != id);
     }
 
-    pub fn remove_key(&mut self, key: &NoticeKey) {
-        self.items.retain(|n| n.key.as_ref() != Some(key));
+    pub fn remove_key(&mut self, server: Option<&str>, key: &NoticeKey) {
+        self.items.retain(|n| !n.is(server, key));
     }
 
-    /// A deleted session: its notices go too.
-    pub fn forget_session(&mut self, sid: &str) {
-        self.items.retain(|n| n.session.as_deref() != Some(sid));
+    /// A deleted session of `server`: its notices go too.
+    pub fn forget_session(&mut self, server: Option<&str>, sid: &str) {
+        self.items
+            .retain(|n| !(n.server.as_deref() == server && n.session.as_deref() == Some(sid)));
     }
 
     pub fn mark_read(&mut self, id: u64) {
@@ -345,10 +361,10 @@ impl<M> Notices<M> {
         }
     }
 
-    /// The user looks at `sid`: notices with `key` about it are read.
-    pub fn mark_key_read(&mut self, key: &NoticeKey) {
+    /// The user looks at a session: notices of `server` with `key` about it are read.
+    pub fn mark_key_read(&mut self, server: Option<&str>, key: &NoticeKey) {
         for n in &mut self.items {
-            if n.key.as_ref() == Some(key) {
+            if n.is(server, key) {
                 n.read = true;
             }
         }
@@ -463,7 +479,7 @@ mod tests {
         s.push(N::info("a").session("s1"));
         s.push(N::info("b").session("s2"));
         s.push(N::info("c"));
-        s.forget_session("s1");
+        s.forget_session(None, "s1");
         let left: Vec<String> = s.iter().map(|n| n.title.get()).collect();
         assert_eq!(left, vec!["c", "b"]);
     }

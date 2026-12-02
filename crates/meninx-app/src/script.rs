@@ -2624,7 +2624,7 @@ fn step_p2(pc: &mut Pc, sc: &mut Script, app: &mut App, st: Step, el: Duration) 
         }
         Step::ExpectBanner(needle, ms) => {
             // Banner problems are notices now: any notice's title or text.
-            let b: Vec<String> = app
+            let b: Vec<String> = pc
                 .notices
                 .iter()
                 .map(|n| format!("{} {}", n.title.get(), n.body.as_ref().map(|t| t.get()).unwrap_or_default()))
@@ -3100,7 +3100,7 @@ fn step_p2(pc: &mut Pc, sc: &mut Script, app: &mut App, st: Step, el: Duration) 
         }
         Step::WaitToast(ms) => {
             let owner = sc.id(P2).map(|s| app.workspace_owner(&s));
-            let t = owner.and_then(|s| app.toast_text(&s));
+            let t = owner.and_then(|s| app.toast_text(pc, &s));
             wait!(t.is_some(), ms, format!("transient message {t:?}"))
         }
         Step::WaitExists(rel, want, ms) => {
@@ -3650,7 +3650,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut App) -> Task<Message> {
                 let back = sid
                     .as_ref()
                     .is_some_and(|s| !app.deleting.contains(s) && app.live(s).is_some());
-                let err = app
+                let err = pc
                     .notices
                     .iter()
                     .filter(|_| back)
@@ -3752,7 +3752,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut App) -> Task<Message> {
             }
             Step::ExpectWorkToggle(open, hovered) => {
                 use crate::icons::Icon;
-                let (icon, label) = app.rail_entry(pc, Page::Work);
+                let (icon, label) = pc.rail_entry(Page::Work);
                 let want_icon = match (hovered, open) {
                     (false, _) => Icon::Messages,
                     (true, true) => Icon::SidebarCollapse,
@@ -4018,11 +4018,9 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut App) -> Task<Message> {
                 if let Some(c) = app.client() {
                     tasks.push(Task::perform(
                         async move { c.create_account(provider, name).await },
-                        |r| {
-                            log(&format!("account created (no login): {r:?}"));
-                            Message::Expire
-                        },
-                    ));
+                        |r| log(&format!("account created (no login): {r:?}")),
+                    )
+                    .discard());
                 }
             }
             Step::ListAccountDir(provider, slug) => {

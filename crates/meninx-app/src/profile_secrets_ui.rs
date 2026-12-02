@@ -77,7 +77,7 @@ impl App {
         )
     }
 
-    pub(crate) fn on_profile_secrets(&mut self, m: SecretsMsg) -> Task<Message> {
+    pub(crate) fn on_profile_secrets(&mut self, pc: &mut Pc, m: SecretsMsg) -> Task<Message> {
         let slug = self.profile_shown().map(|p| p.slug.clone());
         let client = self.online();
         let st = &mut self.settings.secrets;
@@ -186,7 +186,7 @@ impl App {
                             Done::Imported(n) => tr::secret_imported(n),
                             Done::Deleted(n) => tr::secret_deleted(n),
                         };
-                        self.notify(Notice::success(Text::tr(msg)).toast());
+                        self.notify(pc, Notice::success(Text::tr(msg)).toast());
                     }
                     Err(e) => st.error = Some(i18n::proto_error(&e)),
                 }

@@ -25,10 +25,21 @@ pub struct Pc {
     pub update: crate::self_update::SelfUpdate,
     /// Every server for the title bar's menu (the shell refreshes it).
     pub servers: Vec<ServerBrief>,
+    /// The shown server's id (the shell keeps it).
+    pub shown: String,
+    /// The rail page button under the pointer (on its own page it shows the list toggle icon).
+    pub rail_hover: Option<crate::ui_state::Page>,
     /// The title bar's server menu is open.
     pub server_menu: bool,
     /// The other servers' question badge is in its faded blink step (`server_menu.rs`).
     pub blink_dim: bool,
+    /// The notification centre (`notices.rs`, `notice_view.rs`): one for the app, each notice
+    /// tagged with the server it is about.
+    pub notices: crate::notice_view::AppNotices,
+    /// The bell's list is open.
+    pub notice_open: bool,
+    /// What the self-update notice last showed (`notice_view.rs` `sync_update_notice`).
+    pub update_sig: Option<String>,
     /// ssh's questions of every server (`askpass_ui.rs`); the first is shown over the window.
     pub ask: crate::askpass_ui::AskpassUi,
     /// Terminal look (its font from `prefs.fonts.terminal`).
@@ -68,9 +79,14 @@ impl Pc {
             prefs,
             update,
             servers: Vec::new(),
+            shown: crate::ui_state::LOCAL_SERVER.to_owned(),
+            rail_hover: None,
             server_menu: false,
             blink_dim: false,
             ask: Default::default(),
+            notices: Default::default(),
+            notice_open: false,
+            update_sig: None,
             term_config: TermConfig::default(),
             font_pickers,
             boot_ui_font,
@@ -99,12 +115,12 @@ impl Pc {
         };
     }
 
-    /// A connected server other than `shown` asks the user (an approval, a widget's
+    /// A connected server other than the shown one asks the user (an approval, a widget's
     /// registration): the title bar's badge blinks.
-    pub fn others_asking(&self, shown: &str) -> bool {
+    pub fn others_asking(&self) -> bool {
         self.servers
             .iter()
-            .any(|b| b.id != shown && b.state == crate::shell::LinkState::Connected && b.asking > 0)
+            .any(|b| b.id != self.shown && b.state == crate::shell::LinkState::Connected && b.asking > 0)
     }
 
     /// The shown ssh question, if any (for the test script).

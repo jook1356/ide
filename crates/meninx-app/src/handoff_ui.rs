@@ -2,6 +2,7 @@
 //! agent / account / configuration), its running notice and the result of `Notify::Handoff`,
 //! and 인수인계 취소 from the row menu.
 
+use crate::pc::Pc;
 use iced::widget::{Column, button, column, row, scrollable, space, text};
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 use meninx_client::{HandoffMethod, HandoffResult, ProtoError, SessionInfo, SessionKind};
@@ -86,7 +87,7 @@ impl App {
             .is_some_and(|l| l.info.kind == SessionKind::Agent && l.info.handoff.is_none())
     }
 
-    pub(crate) fn on_handoff(&mut self, m: HandoffMsg) -> Task<Message> {
+    pub(crate) fn on_handoff(&mut self, pc: &mut Pc, m: HandoffMsg) -> Task<Message> {
         match m {
             HandoffMsg::Open(session) => {
                 if !self.connected() || !self.can_hand_off(&session) {
@@ -189,7 +190,7 @@ impl App {
                         l.info = info;
                     }
                     let name = self.session_name(&session).unwrap_or_else(|| session.clone());
-                    self.notify(
+                    self.notify(pc, 
                         Notice::info(Text::tr(tr::notice_handoff_running))
                             .body(name)
                             .session(session.clone())
@@ -228,7 +229,7 @@ impl App {
                             l.info = info;
                         }
                         let name = self.session_name(&session).unwrap_or_else(|| session.clone());
-                        self.notify(
+                        self.notify(pc, 
                             Notice::info(Text::tr(tr::notice_handoff_cancelled))
                                 .body(name)
                                 .session(session)
@@ -240,7 +241,7 @@ impl App {
                     }
                     Err(e) => {
                         crate::script::log(&format!("cancel handoff of {session} failed: {e:?}"));
-                        self.notify(
+                        self.notify(pc, 
                             Notice::error(Text::tr(tr::notice_handoff_cancel_failed))
                                 .body(i18n::proto_error(&e))
                                 .session(session)
@@ -255,7 +256,7 @@ impl App {
 
     /// `Notify::Handoff`: a session's handoff ended (started here or by another client). Its
     /// running notice, if any, becomes the result.
-    pub(crate) fn handoff_ended(&mut self, session: String, result: HandoffResult) -> Task<Message> {
+    pub(crate) fn handoff_ended(&mut self, pc: &mut Pc, session: String, result: HandoffResult) -> Task<Message> {
         crate::script::log(&format!("handoff of {session} ended: {result:?}"));
         if let Some(l) = self.live_mut(&session) {
             l.info.handoff = None;
@@ -274,7 +275,7 @@ impl App {
                 .task(TaskState::Failed)
                 .toast(),
         };
-        self.notify(n.session(session.clone()).key(notice_key(&session)));
+        self.notify(pc, n.session(session.clone()).key(notice_key(&session)));
         // The session's provider, account, configuration and conversation changed.
         self.refresh()
     }
