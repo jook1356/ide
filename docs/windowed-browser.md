@@ -78,13 +78,39 @@ Chrome on macOS and Linux.
   keeps it awake (`DevTools::awake`, CDP screenshots of a hidden tab) it stays shown with an
   empty region instead, so Chromium keeps painting (`document.visibilityState` stays
   `visible`).
-- **Keys**: a focused page gets keys from the OS. `meninx_web::set_app_shortcuts` lists the app's
-  window-wide shortcuts (Ctrl+P, Ctrl+Shift+F, F12, `main.rs`); `KeyboardHandler::on_pre_key_event`
-  matches them, moves the focus to the window the page is in (the app window or the detail window:
-  the browser window's parent as the OS has it, `Windowed::os_parent`) and posts the key message
-  there; iced's shortcut subscription takes keys of every window. A click on the app's UI moves
-  the keyboard focus back from a page (`WindowedHost::update` -> `reclaim_focus`, to the host's
-  own window). The OSR input forwarding (mouse, keys, IME) is skipped for windowed views.
+- **Keys**: a focused page gets keys from the OS. The app's window-wide shortcuts are one table,
+  `meninx-app/src/shortcuts.rs` `SHORTCUTS` (Ctrl+P, Ctrl+Shift+F, F12): iced's key subscription
+  matches key presses against it (`shortcuts::subscription`, every window) and the same entries go
+  to `meninx_web::set_app_shortcuts` at start (`shortcuts::register`), so a shortcut added there
+  works with a page focused too (a unit test checks each entry is matched and forwarded alike).
+  `KeyboardHandler::on_pre_key_event` matches them, moves the focus to the window the page is in
+  (the app window or the detail window: the browser window's parent as the OS has it,
+  `Windowed::os_parent`) and posts the key message there. Keys that belong to an open piece of UI
+  (Escape in a menu) are not in the table: that UI took the focus from the page. The OSR input
+  forwarding (mouse, keys, IME) is skipped for windowed views.
+- **Focus** (`meninx-web/src/activation.rs`): a page holding the keys makes iced see its window
+  as unfocused (`Unfocused`), so "is the app window the active one" is read from the OS instead:
+  `meninx_web::window_active` (the foreground window is it, or a window it owns that is not
+  another app window: a page's file chooser or pop-up). Both app windows are watched
+  (`watch_activation`, a subclass for `WM_ACTIVATE` / `WM_KILLFOCUS`; `activation_changes` tells
+  the app). `pc.win.active` (notices read when looking at the session, the attention request, the
+  client size) follows it; the detail window saves its placement when it becomes inactive, not
+  when one of its pages takes the keys. The terminal shows its focused cursor and reports focus
+  (mode 1004) from its own focus and the window's (`meninx-term` `sync_focus`), so a page with
+  the keys gives the terminal the hollow cursor and `ESC[O`, as a click on an off-screen page did.
+  When a page takes the keys (a click, `WebView::set_focus`; the window's `WM_KILLFOCUS` to a
+  child, also while another program is active, and CEF's `on_got_focus` as
+  `WebEvent::PageFocused`) the app's widgets give theirs up (`focusable::unfocus`). A click on the
+  app's UI moves the keys back from a page (`WindowedHost::update` -> `reclaim_focus`, to the
+  host's own window). Coming back to the app from the keyboard (Alt+Tab, `WA_ACTIVE`) gives the
+  keys back to the page that had them (`refocus_page`, posted to CEF's UI thread; Windows itself
+  would focus the app window); coming back by a click leaves it to the click. A windowed browser
+  asking for the focus on its own when it is created or navigates (`FocusHandler::on_set_focus`,
+  `NAVIGATION`) is refused unless the app gave the view the focus: an agent opening a tab does
+  not take the keys from the terminal (an off-screen page never did). Off Windows the app uses
+  iced's `Focused` / `Unfocused` as before.
+- **Mouse**: the mouse's back / forward buttons navigate the page's history (Chromium's own
+  handling; off-screen pages ignore them), Ctrl+wheel zooms the page.
 - **Shutdown**: closing a windowed browser waits for its parent window's thread; the shutdown
   wait answers sent messages (`answer_sent_messages`), else the app hung at exit. See Threads.
 
@@ -201,9 +227,13 @@ app window was completely behind the person's own windows). So the app script co
   own browser windows.
 - **Covered windows paint**: Chromium's native window occlusion tracking marks a browser whose
   top-level window is covered as hidden and stops painting it (the first composite of a covered
-  app showed a blank page). The app script starts CEF with `RuntimeSettings::paint_when_covered`
-  (`--disable-features=CalculateNativeWinOcclusion`; `main.rs` when `MENINX_APP_SCRIPT` is set).
-  Off in normal use, like Chrome.
+  app showed a blank page). With windowed browsers (and in the app script) the app starts CEF
+  with `RuntimeSettings::paint_when_covered` (`--disable-features=CalculateNativeWinOcclusion`,
+  `main.rs`): pages keep painting while the person works in another program, as off-screen pages
+  always did. That matters in normal use: agents read, drive and capture tabs then, and with
+  occlusion tracking a covered page is `document.visibilityState == "hidden"`, gets no animation
+  frames and a CDP screenshot of it took about 30 s (`windowed-input` with
+  `MENINX_BROWSER_OCCLUSION=1`, which keeps Chromium's tracking, to compare).
 - `MENINX_APP_SCRIPT_ONLY=windowed MENINX_BROWSER_WINDOWED=1` (`script_windowed.rs`) checks on
   composites (`w_*.png`): the page fills its widget's rectangle (±1 px), fixture colours at
   known points, the item menu / open-items pop-over / toast are holes showing the app's pixels,
@@ -226,6 +256,22 @@ app window was completely behind the person's own windows). So the app script co
   `script.log`), shown again in the reopened window; 앱으로 합치기 puts it back into the app
   window. The script ends by quitting with the page in the detail window (`QuitApp`, the app's
   own `ExitApp`); the run script reports how long the process took to end after `DONE`.
+- **Input** (`script_windowed_input.rs`, in `windowed` after its own checks and alone as
+  `MENINX_APP_SCRIPT_ONLY=windowed-input`; no OS input): the page takes the keys
+  (`WebView::set_focus`): the terminal loses its focus, `pc.win.active` stays what the OS says; a
+  keyboard activation (`WM_ACTIVATE` `WA_ACTIVE` sent to the app window, the activation itself
+  does not change) gives the keys back to the page, a click activation (`WA_CLICKACTIVE`) does
+  not; an injected click on the terminal takes the keys back from the page (the app window has the
+  OS focus, the terminal iced's); F12 in the page opens and closes its DevTools; the mouse's back
+  / forward buttons (`WM_XBUTTONDOWN` / `UP` posted to the page's input window) go back and
+  forward through `location.hash`; Ctrl+wheel (`WM_MOUSEWHEEL` with `MK_CONTROL` posted there)
+  zooms in and back (`devicePixelRatio`; skipped, logged, when another program's window is over
+  the page's middle: Chromium hands a wheel message to the window under its point); a file
+  dropped on the page, HTML5 drag and drop between two elements and a selection drag, through
+  DevTools (`Input.setInterceptDrags`, `Input.dispatchMouseEvent` for the drag start in the page,
+  `Input.dispatchDragEvent` for enter / over / drop: no OS drag); the page's window is an OLE drop
+  target (`OleDropTargetInterface`, drags from other programs); with a test window over the whole
+  app the page is `visible` and gets animation frames, and a CDP screenshot answers.
 - **Robust runs**: a run that starts minimized (seen once while the person was away) restores its
   own window (`window::minimize(id, false)`, no input), else every screenshot is 237x39; the
   app script's checks of things the shell applies (`app.json`, the language, the close dialog)
@@ -295,6 +341,20 @@ Windows 11, scale 150 %, the app window behind the person's own windows:
   the app: the screen copies it used before showed the person's own window in front of the app
   (three failed checks on the maintainer's PC).
 
+Stage 5 (focus and input), 2026-12-02, same PC, the app window behind the person's own windows
+(never the foreground window: no `Focused` / `Unfocused` from iced in these runs):
+
+- `windowed-input`: 65 checks pass (Ctrl+wheel posted and checked in one run, skipped in the
+  others: another program's window was over the page's middle); `windowed` (with it): 322 pass,
+  1 fails (the screen copy `ExpectRealCover`, as in stage 4); `windowed-detail`: 65 pass;
+- `widget` windowed: 46 checks pass in each of 3 runs (before the `Origin` fix 4 of 4 runs failed
+  7 checks with the 403);
+- the whole app script: windowed 544 passed, 5 failed (the 5 of stage 4), off-screen 545 / 4
+  (the same minus the repos page base refs, a timing check);
+- with `MENINX_BROWSER_OCCLUSION=1` (Chromium's occlusion tracking kept) the covered-app check
+  fails: the page is `hidden` with 0 animation frames;
+- `browser`: see Open, "DevTools crash".
+
 Overlay check, 2026-12-02, same PC (iced screenshots, no OS input):
 
 - `MENINX_APP_SCRIPT_ONLY=overlays`: 152 checks pass: item, session, Changes and server menus,
@@ -324,22 +384,32 @@ every event; a person uses the real mouse and keyboard, then presses Done), 2026
 - **DevTools**: still OSR views (docked) or iced windows; with windowed pages CEF's own DevTools
   window (`show_dev_tools`) could come back (it crashed next to accelerated OSR, not tested
   windowed).
-- **Covered app, paused pages**: with occlusion tracking on (normal use), a page stops painting
-  while other windows cover the app, like a covered Chrome window (seen in the app script before
-  `paint_when_covered`). Off-screen browsers never did that: check what it means for agents that
-  read or capture a tab while the person works in another program.
-- **Widget API after a reopen**: when an agent opens a widget whose tab is already open
-  (`MENINX_APP_SCRIPT_ONLY=widget`, "agent open / close"), the reloaded page's first API call
-  sometimes reaches the scheme handler with an empty frame URL and the widget API refuses it
-  (403, the frame-origin check in `widgets_ui.rs`; the script log names the refusal); seen in two
-  of three windowed runs of that step, never off-screen. Not fixed (the check is a security rule).
+- **Covered app**: done, pages keep painting (Testing, "Covered windows paint"). The cost is
+  Chromium's saving for a covered window (no frames while nobody sees it), which off-screen
+  browsers never had either.
+- **Widget API after a reopen**: fixed. When an agent opened a widget whose tab was already open
+  (`MENINX_APP_SCRIPT_ONLY=widget`, "agent open / close"), the reloaded page's API calls reached
+  the scheme handler from a new main frame whose URL CEF did not report yet (`frame.url()` and
+  the browser's main frame URL empty, no referrer), and the frame-origin check refused them (403;
+  4 of 4 windowed runs, 7 failed checks each). The check now takes the request's `Origin` header
+  when the frame has no URL yet (`SchemeRequest::requester_origin`; the browser sets that header,
+  a page cannot; an opaque `null` origin is refused); 3 of 3 runs then passed (46 checks).
+- **DevTools crash** (seen in stage 5, not caused by it as far as checked): the `browser` script
+  ends without `DONE` right after toggling the docked DevTools (`devtools Key`): an access
+  violation in `libcef.dll` at offset `0x2e2d32` (Windows' application log). It depends on the
+  build, not the run: one build crashed in 5 of 5 runs (windowed and off-screen), a rebuild of
+  the same source passed 5 of 5, the final build crashes windowed (2 of 2) and passes off-screen.
+  It crashes as well with the stage 5 focus handler switched off in the same binary, and the same
+  offset crashed a stage 6 (DevTools) build. Not yet run: the stage 4 build on that script on
+  this PC.
 - **Holes, limits**: a hole shows iced's pixels, so a card's shadow and a translucent overlay
   (the drag ghost's chip) sit on the app's background, not on the page. Layers are read from
   their layout's shape (see the rules above), which a widget drawing a background on a large or
   many-child box would defeat; the overlay check finds that for the overlays it opens (in the
   app window only; the detail window's item menu is checked by the `windowed` script).
-- **Focus**: while the page has the focus, iced sees its window as unfocused (`Unfocused`
-  event); check effects on the terminal cursor and notices (`pc.win.focused`).
+- **Focus**: done (How it works, Focus). Off-screen pages still ignore the mouse's back /
+  forward buttons (windowed ones navigate). The IME keeps working per page (the OS's, in the
+  page's window); the app's own IME state is iced's and only matters for the app's inputs.
 - **Threads**: done (see Threads). Holes now land a moment after iced drew the frame (posted,
   not waited for): a menu opened over the page can show under it for a few milliseconds; not
   seen in the captures. CEF's GPU process exits (`exit_code=-2147483645`) about three times per

@@ -46,8 +46,10 @@ so the page follows the pane:
   rail's hover list: `meninx_web::web_layer`; iced overlays through the host), the freeze under the
   detail window's dialogs (unsaved-file close, definition picker) and the focus reclaim are per
   window: a dialog of the app window does not freeze the page in the detail window.
-- **App shortcuts** pressed in the page (Ctrl+P, Ctrl+Shift+F, F12) are posted to the window the
-  page is in; the app's shortcut subscription takes keys of every window.
+- **App shortcuts** pressed in the page (the table in `shortcuts.rs`: Ctrl+P, Ctrl+Shift+F, F12)
+  are posted to the window the page is in; the app's shortcut subscription takes keys of every
+  window. The detail window's activation is read from the OS like the app window's
+  (`docs/windowed-browser.md`, Focus): a page taking the keys does not count as leaving it.
 - **Closing the detail window** (toggle, its close button, 앱으로 합치기, the script's reopen):
   `detail_window::close_detail` first moves the browser windows that are its children back to the
   app window, hidden (`meninx_web::release_windowed_pages`, posted; its future ends when CEF's UI
