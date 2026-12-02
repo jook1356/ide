@@ -2,6 +2,7 @@
 //! bar (drag, double-click to maximise, Windows 11-style caption buttons) and thin resize grips
 //! along its edges. Used by the app window and the detail window.
 
+use crate::pc::Pc;
 use std::sync::LazyLock;
 
 use iced::widget::{button, column, container, image, mouse_area, row, space, stack, svg, text};
@@ -143,7 +144,7 @@ pub fn with_icon(settings: window::Settings) -> window::Settings {
 }
 
 impl App {
-    pub(crate) fn on_frame(&mut self, id: window::Id, m: FrameMsg) -> Task<Message> {
+    pub(crate) fn on_frame(&mut self, pc: &mut Pc, id: window::Id, m: FrameMsg) -> Task<Message> {
         match m {
             FrameMsg::Drag => window::drag(id),
             FrameMsg::Resize(d) => window::drag_resize(id, d),
@@ -165,7 +166,7 @@ impl App {
                 self.window_minimized = now;
                 if now {
                     // Remembered as the app goes away (the owned window's own state changes next).
-                    self.remaximize_detail = self.ui.detail_pinned && self.detail_window_maximized;
+                    self.remaximize_detail = pc.prefs.detail_pinned && self.detail_window_maximized;
                     return Task::none();
                 }
                 match (std::mem::take(&mut self.remaximize_detail), self.detail_window) {

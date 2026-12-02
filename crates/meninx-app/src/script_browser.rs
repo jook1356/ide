@@ -7,6 +7,7 @@
 //! below and closed; docked ones must paint. Screenshots `browser_01_tab`,
 //! `browser_02_devtools_bottom`, `browser_03_devtools_right`. A child module of `script.rs`: it uses the script's helpers.
 
+use crate::pc::Pc;
 use super::*;
 use crate::browser_agent::{SCRIPT_REQUESTS, script_reply};
 use crate::devtools_ui::DevToolsMsg;
@@ -199,7 +200,7 @@ fn fill(args: &str) -> String {
     args.replace("$URL", &url).replace("$TAB", &tab)
 }
 
-pub(super) fn run(sc: &mut Script, app: &mut App, st: BStep, el: Duration) -> (bool, Task<Message>) {
+pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: BStep, el: Duration) -> (bool, Task<Message>) {
     let mut task = Task::none();
     let sid = sc.id(P2).unwrap_or_default();
     let next = match st {
@@ -214,7 +215,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: BStep, el: Duration) -> (b
         }
         BStep::Call(n, tool, args) => {
             let args = fill(args);
-            task = app.on_agent_request(SCRIPT_REQUESTS + n, sid.clone(), tool.into(), args);
+            task = app.on_agent_request(pc, SCRIPT_REQUESTS + n, sid.clone(), tool.into(), args);
             true
         }
         BStep::Expect(n, ok, needle, ms) => match script_reply(SCRIPT_REQUESTS + n) {
@@ -255,7 +256,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: BStep, el: Duration) -> (b
                     DtAct::Dock(d) => DevToolsMsg::Dock(id, d),
                     DtAct::Close => DevToolsMsg::Close(id),
                 };
-                task = app.on_devtools(m);
+                task = app.on_devtools(pc, m);
             }
             true
         }

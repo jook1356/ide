@@ -9,6 +9,7 @@
 //! `MENINX_REMOTE_COMMAND` for a test daemon with its own data dir), or against Local.
 //! A child module of `script.rs`: it uses the script's helpers.
 
+use crate::pc::Pc;
 use super::*;
 
 #[derive(Debug, Clone)]
@@ -100,15 +101,15 @@ fn print_command(app: &App, text: &str) -> String {
     }
 }
 
-pub(super) fn run(sc: &mut Script, app: &mut App, st: OStep, el: Duration) -> (bool, Task<Message>) {
+pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: OStep, el: Duration) -> (bool, Task<Message>) {
     use crate::uterm::UTermMsg;
     let mut task = Task::none();
     let next = match st {
         OStep::Open => {
             app.osc52_copies.clear();
             task = Task::batch([
-                app.update(Message::UTerm(UTermMsg::Scope(true))),
-                app.update(Message::UTerm(UTermMsg::Open(String::new(), None, false))),
+                app.update(pc, Message::UTerm(UTermMsg::Scope(true))),
+                app.update(pc, Message::UTerm(UTermMsg::Open(String::new(), None, false))),
             ]);
             true
         }
@@ -133,7 +134,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: OStep, el: Duration) -> (b
                 t.term.note_input();
             }
             log(&format!("print osc52 {text:?} in {id} (user input {user})"));
-            task = app.update(Message::TermInput(id, cmd.into_bytes()));
+            task = app.update(pc, Message::TermInput(id, cmd.into_bytes()));
             true
         }
         OStep::Expect(want, ms) => {
@@ -161,7 +162,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: OStep, el: Duration) -> (b
         OStep::SetSize(c, r) => {
             let id = TERM.lock().unwrap().clone();
             log(&format!("view size of {id}: {c}x{r}"));
-            task = app.update(Message::TermResize(id, c, r));
+            task = app.update(pc, Message::TermResize(id, c, r));
             true
         }
         OStep::OtherResize(c, r) => {
@@ -210,7 +211,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: OStep, el: Duration) -> (b
             if let Some(t) = app.global_uterms.iter().find(|t| t.info.id == id) {
                 t.term.note_input();
             }
-            task = app.update(Message::TermInput(id, cmd.as_bytes().to_vec()));
+            task = app.update(pc, Message::TermInput(id, cmd.as_bytes().to_vec()));
             true
         }
         OStep::ExpectText(needle, ms) => {
@@ -236,7 +237,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: OStep, el: Duration) -> (b
         OStep::Remove => {
             let id = TERM.lock().unwrap().clone();
             if !id.is_empty() {
-                task = app.update(Message::UTerm(UTermMsg::Remove(id)));
+                task = app.update(pc, Message::UTerm(UTermMsg::Remove(id)));
             }
             true
         }

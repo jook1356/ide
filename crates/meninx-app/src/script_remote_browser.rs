@@ -9,6 +9,7 @@
 //! `MENINX_REMOTE_COMMAND` for a test daemon with its own data dir; the server needs `python3`.
 //! A child module of `script.rs`: it uses the script's helpers.
 
+use crate::pc::Pc;
 use super::*;
 
 use meninx_client::browser_proxy::Route;
@@ -177,7 +178,7 @@ fn tab_url() -> String {
     format!("http://localhost:{}/", *PORT.lock().unwrap())
 }
 
-pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (bool, Task<Message>) {
+pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (bool, Task<Message>) {
     use crate::uterm::UTermMsg;
     let mut task = Task::none();
     let next = match st {
@@ -200,8 +201,8 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
         }
         RStep::OpenTerm => {
             task = Task::batch([
-                app.update(Message::UTerm(UTermMsg::Scope(true))),
-                app.update(Message::UTerm(UTermMsg::Open(String::new(), None, false))),
+                app.update(pc, Message::UTerm(UTermMsg::Scope(true))),
+                app.update(pc, Message::UTerm(UTermMsg::Open(String::new(), None, false))),
             ]);
             true
         }
@@ -224,7 +225,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
                 "mkdir -p /tmp/meninx-rbrowser && cd /tmp/meninx-rbrowser && printf '<!doctype html><title>SERVER</title>the server' > index.html && printf '<!doctype html><title>SERVER-CLI</title>opened by $BROWSER' > cli.html && (python3 -m http.server {port} --bind 127.0.0.1 &)\r"
             );
             log(&format!("the server serves `SERVER` on 127.0.0.1:{port}"));
-            task = app.update(Message::TermInput(id, cmd.into_bytes()));
+            task = app.update(pc, Message::TermInput(id, cmd.into_bytes()));
             true
         }
         RStep::ExpectText(want, ms) => {
@@ -247,7 +248,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
             // and create its view as showing it would.
             app.add_browser_tab_quietly("", true, url, None);
             if let Some(id) = app.global_browsers.last().map(|b| b.id) {
-                app.sync_browsers(Some(id));
+                app.sync_browsers(pc, Some(id));
             }
             true
         }
@@ -329,7 +330,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
             let id = TERM.lock().unwrap().clone();
             let cmd = format!("\"$BROWSER\" {}cli.html; echo OPEN_EXIT=$?\r", tab_url());
             log(&format!("run in the server's terminal: {}", cmd.trim_end()));
-            task = app.update(Message::TermInput(id, cmd.into_bytes()));
+            task = app.update(pc, Message::TermInput(id, cmd.into_bytes()));
             true
         }
         RStep::ExpectCliTab(ms) => {
@@ -338,7 +339,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
             // its view as showing it would.
             let id = app.global_browsers.iter().rev().find(|b| b.url_input == url).map(|b| b.id);
             if let Some(id) = id {
-                app.sync_browsers(Some(id));
+                app.sync_browsers(pc, Some(id));
             }
             let title = id
                 .and_then(|id| app.global_browsers.iter().find(|b| b.id == id))
@@ -391,10 +392,10 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
                 let id = l.info.id.as_str().to_owned();
                 *SESSION.lock().unwrap() = id.clone();
                 sc.check(true, &format!("session {id} of the server"));
-                app.ui.detail_collapsed = false;
+                pc.prefs.detail_collapsed = false;
                 // A wide detail pane, so the screenshots show the address field as used.
-                app.ui.split_ratio = 0.3;
-                task = app.update(Message::Select(id));
+                pc.prefs.split_ratio = 0.3;
+                task = app.update(pc, Message::Select(id));
                 true
             }
             None if el > Duration::from_millis(ms) => {
@@ -407,7 +408,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
             let url = url.map(str::to_owned).unwrap_or_else(tab_url);
             let sid = SESSION.lock().unwrap().clone();
             log(&format!("open {url} in a tab of session {sid}"));
-            task = app.open_browser(Some(sid), false, url);
+            task = app.open_browser(pc, Some(sid), false, url);
             true
         }
         RStep::ExpectSessionTitle(want, ms) => {
@@ -435,7 +436,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
             }
         }
         RStep::BannerRoute(host) => {
-            task = app.update(Message::Browser(crate::browser::BrowserMsg::Route {
+            task = app.update(pc, Message::Browser(crate::browser::BrowserMsg::Route {
                 host: host.to_owned(),
                 server: true,
             }));
@@ -450,12 +451,12 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
         }
         RStep::Popover(open) => {
             let id = newest_tab(app).map(|b| b.id);
-            task = app.update(Message::Browser(crate::browser::BrowserMsg::RouteMenu(id.filter(|_| open))));
+            task = app.update(pc, Message::Browser(crate::browser::BrowserMsg::RouteMenu(id.filter(|_| open))));
             true
         }
         RStep::SettingsOpen => {
             use crate::ui_state::{ServerEntry, ServerPref};
-            app.ui.servers.push(ServerEntry {
+            pc.prefs.servers.push(ServerEntry {
                 id: STAND_IN.into(),
                 name: "stand-in".into(),
                 pref: ServerPref::Exec {
@@ -466,11 +467,11 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
                 },
                 auto_connect: false,
             });
-            let mut tasks = vec![app.update(Message::ServerEdit(Some(STAND_IN.into())))];
-            tasks.push(app.update(Message::ServerFormBrowser));
+            let mut tasks = vec![app.update(pc, Message::ServerEdit(Some(STAND_IN.into())))];
+            tasks.push(app.update(pc, Message::ServerFormBrowser));
             for (input, ok) in [("Jenkins.Corp", true), ("*.corp", true), ("a b", false)] {
-                tasks.push(app.update(Message::ServerFormRouteInput(input.into())));
-                tasks.push(app.update(Message::ServerFormRouteAdd));
+                tasks.push(app.update(pc, Message::ServerFormRouteInput(input.into())));
+                tasks.push(app.update(pc, Message::ServerFormRouteAdd));
                 let (hosts, error) = match &app.modal {
                     Some(crate::app::Modal::Server(f)) => (f.routes.hosts.clone(), f.route_error.clone()),
                     _ => (Vec::new(), Some("no dialog".into())),
@@ -480,13 +481,13 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
                     &format!("settings: {input:?} {} ({hosts:?}, {error:?})", if ok { "added" } else { "refused" }),
                 );
             }
-            tasks.push(app.update(Message::ServerFormRouteAll(true)));
+            tasks.push(app.update(pc, Message::ServerFormRouteAll(true)));
             task = Task::batch(tasks);
             true
         }
         RStep::SettingsClose => {
-            task = app.update(Message::ServerEdit(None));
-            app.ui.servers.retain(|e| e.id != STAND_IN);
+            task = app.update(pc, Message::ServerEdit(None));
+            pc.prefs.servers.retain(|e| e.id != STAND_IN);
             true
         }
         RStep::SetRoutes => {
@@ -494,21 +495,21 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (b
                 all: false,
                 hosts: vec!["*.corp".into()],
             };
-            task = app.update(Message::SetBrowserRoutes(app.server_id.clone(), routes));
+            task = app.update(pc, Message::SetBrowserRoutes(app.server_id.clone(), routes));
             let routed = app.page_route("http://jenkins.corp/");
             sc.check(
                 matches!(routed, Some((_, Route::Server))) && app.remote_proxy_stats().is_some(),
                 &format!("routes saved from the settings apply to this server ({routed:?})"),
             );
-            let _ = app.update(Message::SetBrowserRoutes(app.server_id.clone(), Default::default()));
+            let _ = app.update(pc, Message::SetBrowserRoutes(app.server_id.clone(), Default::default()));
             true
         }
         RStep::Cleanup => {
             let id = TERM.lock().unwrap().clone();
             let stop = format!("pkill -f 'http.server {}'\r", *PORT.lock().unwrap());
             task = Task::batch([
-                app.update(Message::TermInput(id.clone(), stop.into_bytes())),
-                app.update(Message::UTerm(UTermMsg::Remove(id))),
+                app.update(pc, Message::TermInput(id.clone(), stop.into_bytes())),
+                app.update(pc, Message::UTerm(UTermMsg::Remove(id))),
             ]);
             true
         }

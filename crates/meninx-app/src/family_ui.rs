@@ -2,6 +2,7 @@
 //! a child into its parent / syncing a child from it (row menu, result toast), and the session
 //! list's tree order with folding.
 
+use crate::pc::Pc;
 use std::collections::HashMap;
 
 use iced::widget::{
@@ -130,7 +131,7 @@ impl App {
         out
     }
 
-    pub(crate) fn on_family(&mut self, m: FamilyMsg) -> Task<Message> {
+    pub(crate) fn on_family(&mut self, pc: &mut Pc, m: FamilyMsg) -> Task<Message> {
         match m {
             FamilyMsg::Open(parent) => {
                 if !self.connected() || !self.can_have_child(&parent) {
@@ -242,7 +243,7 @@ impl App {
                 )
             }
             FamilyMsg::Created(r) => match *r {
-                Ok((info, failures)) => self.on_created(Ok((info, failures, Vec::new()))),
+                Ok((info, failures)) => self.on_created(pc, Ok((info, failures, Vec::new()))),
                 Err(e) => {
                     if let Some(Modal::NewChild(f)) = &mut self.modal {
                         f.busy = false;

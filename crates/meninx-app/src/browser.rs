@@ -3,6 +3,7 @@
 //! PR links and by agents; 공용 ones belong to no session. And the 즐겨찾기 (bookmarks,
 //! `ui.json`, shared by every session), toggled with ☆ in a page's header.
 
+use crate::pc::Pc;
 use iced::widget::{container, image, text, text_input};
 use iced::{Alignment, Element, Fill, Size, Task, Widget as _};
 use meninx_web::{WebView, WebViewWidget};
@@ -201,10 +202,10 @@ impl App {
     }
 
     /// Create the view of the shown browser tab and hide every other tab.
-    pub(crate) fn sync_browsers(&mut self, shown: Option<u32>) {
+    pub(crate) fn sync_browsers(&mut self, pc: &mut Pc, shown: Option<u32>) {
         // Another server is shown: every tab of this one stays hidden (`shell.rs`).
         let shown = shown.filter(|_| self.shown);
-        let runtime = self.runtime.clone();
+        let runtime = pc.runtime.clone();
         // A remote server's tabs wait for its browser proxy (`remote_browser.rs`): created
         // now they would open on this PC's network.
         let context = self.web_context();
@@ -244,13 +245,14 @@ impl App {
     }
 
     /// Open a new browser tab and show it in the selected session's pane.
-    pub(crate) fn open_browser(&mut self, sid: Option<String>, global: bool, url: String) -> Task<Message> {
-        self.open_browser_tab(sid, global, url, None)
+    pub(crate) fn open_browser(&mut self, pc: &mut Pc, sid: Option<String>, global: bool, url: String) -> Task<Message> {
+        self.open_browser_tab(pc, sid, global, url, None)
     }
 
     /// Open a new browser tab (a widget's when `widget` is set).
     pub(crate) fn open_browser_tab(
         &mut self,
+        pc: &mut Pc,
         sid: Option<String>,
         global: bool,
         url: String,
@@ -274,14 +276,14 @@ impl App {
         }
         self.new_menu = false;
         self.rail_open = false;
-        self.ui.detail_collapsed = false;
-        let show = self.activate(&sid, ItemKey::Browser(id));
-        Task::batch([show, self.sync_detail()])
+        pc.prefs.detail_collapsed = false;
+        let show = self.activate(pc, &sid, ItemKey::Browser(id));
+        Task::batch([show, self.sync_detail(pc)])
     }
 
     /// Show `url` in a browser tab of `sid`'s folder: the tab that already shows it, else a new
     /// one (PR pages opened from the footer).
-    pub(crate) fn show_url(&mut self, sid: &str, url: &str) -> Task<Message> {
+    pub(crate) fn show_url(&mut self, pc: &mut Pc, sid: &str, url: &str) -> Task<Message> {
         let owner = self.workspace_owner(sid);
         let same = |b: &Browser| {
             b.widget.is_none()
@@ -294,16 +296,16 @@ impl App {
             .map(|b| b.id);
         match found {
             Some(id) => {
-                self.ui.detail_collapsed = false;
-                let show = self.activate(&owner, ItemKey::Browser(id));
-                Task::batch([show, self.sync_detail()])
+                pc.prefs.detail_collapsed = false;
+                let show = self.activate(pc, &owner, ItemKey::Browser(id));
+                Task::batch([show, self.sync_detail(pc)])
             }
-            None => self.open_browser(Some(owner), false, url.to_owned()),
+            None => self.open_browser(pc, Some(owner), false, url.to_owned()),
         }
     }
 
     /// Close a browser tab (its page goes); the widget it showed, if any.
-    pub(crate) fn close_browser(&mut self, id: u32) -> Option<crate::widgets_ui::WidgetTab> {
+    pub(crate) fn close_browser(&mut self, pc: &mut Pc, id: u32) -> Option<crate::widgets_ui::WidgetTab> {
         let take = |v: &mut Vec<Browser>| v.iter().position(|b| b.id == id).map(|i| v.remove(i));
         let gone = take(&mut self.global_browsers).or_else(|| {
             self.sessions
@@ -327,7 +329,7 @@ impl App {
                 l.detail.active = ItemKey::Nothing;
             }
         }
-        self.sync_web();
+        self.sync_web(pc);
         widget
     }
 
@@ -351,7 +353,7 @@ impl App {
     }
 
     /// A page event of a browser tab (`false`: not one of them).
-    pub(crate) fn browser_web_event(&mut self, ev: &meninx_web::WebViewEvent) {
+    pub(crate) fn browser_web_event(&mut self, pc: &mut Pc, ev: &meninx_web::WebViewEvent) {
         use meninx_web::WebEvent;
         let shown = self.shown_browser();
         // A remote server's tab: a page that failed from this PC may open through the server.
@@ -433,11 +435,11 @@ impl App {
                 .iter()
                 .find(|l| l.browsers.iter().any(|b| b.id == from))
                 .map(|l| l.info.id.clone());
-            let _ = self.open_browser(sid, global, url);
+            let _ = self.open_browser(pc, sid, global, url);
         }
     }
 
-    pub(crate) fn on_browser(&mut self, m: BrowserMsg) -> Task<Message> {
+    pub(crate) fn on_browser(&mut self, pc: &mut Pc, m: BrowserMsg) -> Task<Message> {
         match m {
             BrowserMsg::Open { global, url } => {
                 // Alt+click / Alt+Enter opens as 공용 whatever the switch says (Desk).
@@ -445,7 +447,7 @@ impl App {
                 let Some(url) = address_to_url(&url) else {
                     return Task::none();
                 };
-                self.open_browser(None, global, url)
+                self.open_browser(pc, None, global, url)
             }
             BrowserMsg::Address(v) => {
                 self.new_address = v;
@@ -454,10 +456,10 @@ impl App {
             BrowserMsg::AddressSubmit => {
                 let url = std::mem::take(&mut self.new_address);
                 let global = self.new_global;
-                self.on_browser(BrowserMsg::Open { global, url })
+                self.on_browser(pc, BrowserMsg::Open { global, url })
             }
             BrowserMsg::BookmarkToggle { url, title } => {
-                let b = &mut self.ui.bookmarks;
+                let b = &mut pc.prefs.bookmarks;
                 match b.iter().position(|x| x.url == url) {
                     Some(i) => {
                         b.remove(i);
@@ -471,13 +473,13 @@ impl App {
                 Task::none()
             }
             BrowserMsg::BookmarkRemove(url) => {
-                self.ui.bookmarks.retain(|b| b.url != url);
+                pc.prefs.bookmarks.retain(|b| b.url != url);
                 self.save_ui();
                 Task::none()
             }
             BrowserMsg::BookmarkEdit(url) => {
-                let title = self
-                    .ui
+                let title = pc
+                    .prefs
                     .bookmarks
                     .iter()
                     .find(|b| b.url == url)
@@ -494,7 +496,7 @@ impl App {
             }
             BrowserMsg::BookmarkEditDone => {
                 if let Some((url, title)) = self.bookmark_edit.take()
-                    && let Some(b) = self.ui.bookmarks.iter_mut().find(|b| b.url == url)
+                    && let Some(b) = pc.prefs.bookmarks.iter_mut().find(|b| b.url == url)
                     && !title.trim().is_empty()
                 {
                     b.title = title.trim().to_owned();
@@ -509,8 +511,8 @@ impl App {
     }
 
     /// ☆ / ★ of a page's header: the address in 즐겨찾기 or not.
-    pub(crate) fn bookmark_star<'a>(&self, url: &str, title: &str) -> El<'a> {
-        let on = self.ui.bookmarks.iter().any(|b| b.url == url);
+    pub(crate) fn bookmark_star<'a>(&self, pc: &Pc, url: &str, title: &str) -> El<'a> {
+        let on = pc.prefs.bookmarks.iter().any(|b| b.url == url);
         let (icon, color) = if on {
             (crate::icons::Icon::StarFilled, style::YELLOW)
         } else {
@@ -527,7 +529,7 @@ impl App {
     }
 
     /// The pane's header for a browser tab: back, forward, reload, the address, ☆.
-    pub(crate) fn browser_identity<'a>(&'a self, live: &'a Live, id: u32) -> El<'a> {
+    pub(crate) fn browser_identity<'a>(&'a self, pc: &'a Pc, live: &'a Live, id: u32) -> El<'a> {
         let Some(b) = self.browser(live, id) else {
             return container(text("")).boxed();
         };
@@ -582,7 +584,7 @@ impl App {
             svg_button(Icon::ArrowRight, style::DIM, b.can_forward.then_some(Message::WebForward), tr::web_forward()),
             svg_button(Icon::Refresh, style::DIM, Some(Message::WebReload), tr::web_reload()),
             field.boxed(),
-            self.bookmark_star(&b.url_input, &b.title),
+            self.bookmark_star(pc, &b.url_input, &b.title),
             self.devtools_buttons(b),
         ])
         .spacing(4)
@@ -591,15 +593,15 @@ impl App {
     }
 
     /// The pane's body for a browser tab.
-    pub(crate) fn browser_body<'a>(&'a self, live: &'a Live, id: u32) -> El<'a> {
+    pub(crate) fn browser_body<'a>(&'a self, pc: &'a Pc, live: &'a Live, id: u32) -> El<'a> {
         match self.browser(live, id) {
             Some(b @ Browser { view: Some(v), .. }) => {
-                let page = self.with_devtools(
+                let page = self.with_devtools(pc, 
                     b,
                     WebViewWidget::new(v)
                         .width(Fill)
                         .height(Fill)
-                        .dimmed(self.web_covered())
+                        .dimmed(self.web_covered(pc))
                         .boxed(),
                 );
                 // A remote server's tab whose page failed from this PC (`remote_browser.rs`).

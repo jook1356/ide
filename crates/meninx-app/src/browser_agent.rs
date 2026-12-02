@@ -4,6 +4,7 @@
 //! never as OS input. The daemon has checked the arguments and the user's approval of the site
 //! before a call gets here; the app refuses when the tab shows another site by now.
 
+use crate::pc::Pc;
 use std::time::Duration;
 
 use iced::{Size, Task};
@@ -39,17 +40,17 @@ fn tab_id(id: u32) -> String {
 
 impl App {
     /// A browser tool call or the daemon's site question (`meninx.browser.site`).
-    pub(crate) fn agent_browser(&mut self, request: u64, session: String, tool: String, args: Value) -> Task<Message> {
+    pub(crate) fn agent_browser(&mut self, pc: &mut Pc, request: u64, session: String, tool: String, args: Value) -> Task<Message> {
         crate::script::log(&format!("agent {session}: {tool} {args}"));
         let mut show = Task::none();
         let run: Result<Job, String> = match tool.as_str() {
             TOOL_LIST => Ok(Job::Done(self.browser_list(&session))),
-            TAB_SITE => self.browser_site(&session, &args).map(Job::Done),
-            TOOL_OPEN => self.browser_open(&session, &args).map(|(job, task)| {
+            TAB_SITE => self.browser_site(pc, &session, &args).map(Job::Done),
+            TOOL_OPEN => self.browser_open(pc, &session, &args).map(|(job, task)| {
                 show = task;
                 job
             }),
-            TOOL_READ | TOOL_ACT | TOOL_SCREENSHOT => self.browser_page(&session, &args).map(|dt| Job::Run(dt, tool.clone(), args.clone())),
+            TOOL_READ | TOOL_ACT | TOOL_SCREENSHOT => self.browser_page(pc, &session, &args).map(|dt| Job::Run(dt, tool.clone(), args.clone())),
             other => Err(format!("this Meninx window cannot carry out `{other}`")),
         };
         let Some(c) = self.online() else {
@@ -113,9 +114,9 @@ impl App {
     }
 
     /// The view of a tab of `session`, created when it has none yet (a tab never shown).
-    fn browser_view(&mut self, session: &str, tab: &str) -> Result<WebView, String> {
+    fn browser_view(&mut self, pc: &mut Pc, session: &str, tab: &str) -> Result<WebView, String> {
         let owner = self.workspace_owner(session);
-        let runtime = self.runtime.clone();
+        let runtime = pc.runtime.clone();
         // A remote server's tabs use its browser context (`remote_browser.rs`).
         let context = self
             .web_context()
@@ -154,23 +155,23 @@ impl App {
             }
         };
         // A new view starts shown: hide what is not on screen.
-        self.sync_web();
+        self.sync_web(pc);
         Ok(view)
     }
 
     /// `meninx.browser.site`: which site a tab shows.
-    fn browser_site(&mut self, session: &str, args: &Value) -> Result<String, String> {
+    fn browser_site(&mut self, pc: &mut Pc, session: &str, args: &Value) -> Result<String, String> {
         let tab = args.get("tab").and_then(Value::as_str).unwrap_or("");
-        let v = self.browser_view(session, tab)?;
+        let v = self.browser_view(pc, session, tab)?;
         let url = v.url();
         Ok(json!({"origin": origin(&url), "url": url, "title": v.title()}).to_string())
     }
 
     /// The page of a read / act / screenshot call, if it still shows the approved site
     /// (`navigate` goes elsewhere: its destination was approved).
-    fn browser_page(&mut self, session: &str, args: &Value) -> Result<DevTools, String> {
+    fn browser_page(&mut self, pc: &mut Pc, session: &str, args: &Value) -> Result<DevTools, String> {
         let tab = args.get("tab").and_then(Value::as_str).unwrap_or("");
-        let v = self.browser_view(session, tab)?;
+        let v = self.browser_view(pc, session, tab)?;
         let navigate = args.get("action").and_then(Value::as_str) == Some("navigate");
         let approved = args.get("origin").and_then(Value::as_str);
         let now = origin(&v.url());
@@ -181,7 +182,7 @@ impl App {
     }
 
     /// `meninx_browser_open`: a new tab of the session, shown in its detail area.
-    fn browser_open(&mut self, session: &str, args: &Value) -> Result<(Job, Task<Message>), String> {
+    fn browser_open(&mut self, pc: &mut Pc, session: &str, args: &Value) -> Result<(Job, Task<Message>), String> {
         let url = args.get("url").and_then(Value::as_str).unwrap_or("").to_owned();
         if url.is_empty() {
             return Err("`url` is required".into());
@@ -189,10 +190,10 @@ impl App {
         if self.live(session).is_none() {
             return Err("this session is not open in the Meninx window".into());
         }
-        let show = self.open_browser(Some(session.to_owned()), false, url);
+        let show = self.open_browser(pc, Some(session.to_owned()), false, url);
         let id = self.next_browser;
         let tab = tab_id(id);
-        let view = self.browser_view(session, &tab)?;
+        let view = self.browser_view(pc, session, &tab)?;
         Ok((Job::Open(view.devtools(), tab), show))
     }
 }

@@ -1,6 +1,7 @@
 //! The server list in one app (`docs/multi-server.md`): the title bar's server menu, the
 //! settings page's server list, and what an `App` does when the shell shows or hides it.
 
+use crate::pc::Pc;
 use iced::widget::{Column, button, column, container, mouse_area, pin, row, space, stack, text, text_input};
 use iced::{Alignment, Color, Element, Fill, Task, Widget as _};
 use meninx_client::AgentActivity;
@@ -161,13 +162,13 @@ impl App {
 
     /// Another server is shown: close menus, hide the web views, close the detail window
     /// (it stays detached in the UI state and reopens when this server is shown again).
-    pub fn suspend(&mut self) -> Task<Message> {
+    pub fn suspend(&mut self, pc: &mut Pc) -> Task<Message> {
         self.shown = false;
-        self.server_menu = false;
+        pc.server_menu = false;
         self.session_menu = None;
         self.item_menu = None;
         self.focused = false;
-        self.sync_browsers(None);
+        self.sync_browsers(pc, None);
         match self.detail_window.take() {
             Some(id) => {
                 self.detail_window_ready = false;
@@ -179,34 +180,34 @@ impl App {
 
     /// This server is shown again (after [`App::suspend`]): its web view, detail area and
     /// detail window.
-    pub fn resume(&mut self) -> Task<Message> {
+    pub fn resume(&mut self, pc: &mut Pc) -> Task<Message> {
         self.shown = true;
         let shown = self.shown_browser();
-        self.sync_browsers(shown);
+        self.sync_browsers(pc, shown);
         for l in &mut self.sessions {
             l.detail.stale = true;
         }
-        Task::batch([self.sync_detail(), self.sync_detail_window(), self.after_select()])
+        Task::batch([self.sync_detail(pc), self.sync_detail_window(pc), self.after_select(pc)])
     }
 
     /// Server menu and settings -> servers messages (the shell takes `PickServer` and
     /// `ServerRetry` for other servers first).
-    pub(crate) fn on_server_msg(&mut self, m: Message) -> Task<Message> {
+    pub(crate) fn on_server_msg(&mut self, pc: &mut Pc, m: Message) -> Task<Message> {
         match m {
-            Message::ServerMenu(open) => self.server_menu = open,
-            Message::PickServer(_) => self.server_menu = false,
+            Message::ServerMenu(open) => pc.server_menu = open,
+            Message::PickServer(_) => pc.server_menu = false,
             Message::GoServer(id) => return Task::done(Message::PickServer(id)),
             // A late step after the questions ended stays bright.
-            Message::Blink => self.blink_dim = !self.blink_dim && self.others_asking(),
+            Message::Blink => pc.blink_dim = !pc.blink_dim && self.others_asking(pc),
             Message::ServerRetry(id) => {
-                self.server_menu = false;
+                pc.server_menu = false;
                 if id == self.server_id {
-                    return self.update(Message::Retry);
+                    return self.update(pc, Message::Retry);
                 }
             }
             Message::ServerManage => {
-                self.server_menu = false;
-                return self.update(Message::SettingsTab(crate::ui_state::SettingsTab::Pc));
+                pc.server_menu = false;
+                return self.update(pc, Message::SettingsTab(crate::ui_state::SettingsTab::Pc));
             }
             Message::ServerEdit(None) => {
                 if matches!(self.modal, Some(Modal::Server(_))) {
@@ -216,7 +217,7 @@ impl App {
             Message::ServerEdit(Some(id)) => {
                 // Connection files may have changed since the start.
                 crate::connections::reload();
-                let entry = self.ui.servers.iter().find(|e| e.id == id);
+                let entry = pc.prefs.servers.iter().find(|e| e.id == id);
                 let mut f = ServerForm::new(id.clone(), entry);
                 // Its browser routes live in its own `App` / UI state file.
                 f.routes = if id == self.server_id {
@@ -224,7 +225,7 @@ impl App {
                 } else if id.is_empty() {
                     Default::default()
                 } else {
-                    crate::ui_state::UiState::load_from(&crate::ui_state::UiState::server_file(&self.data_dir, &id))
+                    crate::ui_state::ServerUi::load(&pc.data_dir, &id)
                         .browser_routes
                 };
                 f.browser = f.routes.all || !f.routes.hosts.is_empty();
@@ -233,14 +234,14 @@ impl App {
             }
             Message::ServerRemove(id) => {
                 crate::script::log(&format!("server list: remove {id}"));
-                self.ui.servers.retain(|e| e.id != id);
-                if self.ui.current_server == id {
-                    self.ui.current_server = LOCAL_SERVER.to_owned();
+                pc.prefs.servers.retain(|e| e.id != id);
+                if pc.prefs.current_server == id {
+                    pc.prefs.current_server = LOCAL_SERVER.to_owned();
                 }
                 self.save_ui();
             }
             Message::ServerAutoConnect(id, on) => {
-                if let Some(e) = self.ui.servers.iter_mut().find(|e| e.id == id) {
+                if let Some(e) = pc.prefs.servers.iter_mut().find(|e| e.id == id) {
                     e.auto_connect = on;
                 }
                 self.save_ui();
@@ -256,13 +257,13 @@ impl App {
                     }
                 }
             }
-            m => return self.on_server_form(m),
+            m => return self.on_server_form(pc, m),
         }
         Task::none()
     }
 
     /// The server dialog's own messages (it is open).
-    fn on_server_form(&mut self, m: Message) -> Task<Message> {
+    fn on_server_form(&mut self, pc: &mut Pc, m: Message) -> Task<Message> {
         let Some(Modal::Server(f)) = &mut self.modal else {
             return Task::none();
         };
@@ -349,14 +350,14 @@ impl App {
                 let (id, auto_connect) = (f.id.clone(), f.auto_connect);
                 crate::script::log(&format!("server list: {id:?} = {name} {pref:?}"));
                 if id.is_empty() {
-                    let id = new_server_id(&name, &self.ui.servers);
-                    self.ui.servers.push(ServerEntry {
+                    let id = new_server_id(&name, &pc.prefs.servers);
+                    pc.prefs.servers.push(ServerEntry {
                         id,
                         name,
                         pref,
                         auto_connect,
                     });
-                } else if let Some(e) = self.ui.servers.iter_mut().find(|e| e.id == id) {
+                } else if let Some(e) = pc.prefs.servers.iter_mut().find(|e| e.id == id) {
                     e.name = name;
                     e.pref = pref;
                     e.auto_connect = auto_connect;
@@ -380,12 +381,12 @@ impl App {
     /// The server tabs' width, when there are two servers or more and they fit the title bar
     /// beside the brand, the window's buttons and some room to drag it by; else `None` (the
     /// drop-down button).
-    fn tabs_w(&self) -> Option<f32> {
-        if self.servers_brief.len() < 2 {
+    fn tabs_w(&self, pc: &Pc) -> Option<f32> {
+        if pc.servers.len() < 2 {
             return None;
         }
-        let tabs: f32 = self
-            .servers_brief
+        let tabs: f32 = pc
+            .servers
             .iter()
             .map(|b| tab_w(b, b.id == self.server_id).ceil() + TAB_GAP)
             .sum();
@@ -396,19 +397,19 @@ impl App {
 
     /// The title bar's server control: tabs when the window is wide enough
     /// ([`App::server_tabs`]), else the drop-down button.
-    pub(crate) fn server_button(&self) -> El<'_> {
-        if self.tabs_w().is_some() {
-            self.server_tabs()
+    pub(crate) fn server_button<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+        if self.tabs_w(pc).is_some() {
+            self.server_tabs(pc)
         } else {
-            self.server_dropdown()
+            self.server_dropdown(pc)
         }
     }
 
     /// One tab per server (its connection dot, its name, and for the others a count badge),
     /// then a button that opens the server menu (counts, retry, 서버 관리).
-    fn server_tabs(&self) -> El<'_> {
+    fn server_tabs<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let mut r = row![].spacing(TAB_GAP).align_y(Alignment::Center);
-        for b in &self.servers_brief {
+        for b in &pc.servers {
             let shown = b.id == self.server_id;
             let mut line = row![
                 text(DOT).size(9).color(state_color(b.state)),
@@ -422,7 +423,7 @@ impl App {
             .align_y(Alignment::Center);
             let badge = tab_badge(b, shown);
             if let Some((n, color)) = badge {
-                line = line.push(count_pill(n, self.blinked(color)));
+                line = line.push(count_pill(n, self.blinked(pc, color)));
             }
             // A fixed width ([`tab_w`], the name in bold), the content centred in it.
             let tab = button(container(line).center_x(Fill))
@@ -445,10 +446,10 @@ impl App {
         let menu = button(icons::icon(Icon::ChevronDown, 12.0, style::DIM))
             .width(TABS_MENU_W)
             .padding([5, 8])
-            .style(style::row(self.server_menu))
-            .on_press(Message::ServerMenu(!self.server_menu))
+            .style(style::row(pc.server_menu))
+            .on_press(Message::ServerMenu(!pc.server_menu))
             .boxed();
-        r.push(if self.server_menu {
+        r.push(if pc.server_menu {
             menu
         } else {
             crate::view::tip(menu, tr::server_menu_tip())
@@ -457,15 +458,15 @@ impl App {
     }
 
     /// Another connected server has agent questions: its red badge blinks (`Message::Blink`).
-    pub(crate) fn others_asking(&self) -> bool {
-        self.servers_brief
+    pub(crate) fn others_asking(&self, pc: &Pc) -> bool {
+        pc.servers
             .iter()
             .any(|b| b.id != self.server_id && b.state == LinkState::Connected && b.asking > 0)
     }
 
     /// A badge colour as drawn now: the questions' red fades every other blink step.
-    fn blinked(&self, color: Color) -> Color {
-        if color == style::RED && self.blink_dim {
+    fn blinked(&self, pc: &Pc, color: Color) -> Color {
+        if color == style::RED && pc.blink_dim {
             Color { a: BLINK_DIM_ALPHA, ..color }
         } else {
             color
@@ -475,9 +476,9 @@ impl App {
     /// The drop-down button: the shown server's name and connection, and a count badge for
     /// the other servers: red with their agent questions (blinking), else amber with the
     /// sessions waiting for the user, else green with the new answers.
-    fn server_dropdown(&self) -> El<'_> {
-        let (asking, waiting, fresh) = self
-            .servers_brief
+    fn server_dropdown<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+        let (asking, waiting, fresh) = pc
+            .servers
             .iter()
             .filter(|b| b.id != self.server_id && b.state == LinkState::Connected)
             .fold((0, 0, 0), |(a, w, f), b| (a + b.asking, w + b.waiting, f + b.fresh));
@@ -501,14 +502,14 @@ impl App {
             None
         };
         if let Some((n, color)) = badge {
-            r = r.push(count_pill(n, self.blinked(color)));
+            r = r.push(count_pill(n, self.blinked(pc, color)));
         }
         let b = button(r)
             .padding([3, 8])
-            .style(style::row(self.server_menu))
-            .on_press(Message::ServerMenu(!self.server_menu))
+            .style(style::row(pc.server_menu))
+            .on_press(Message::ServerMenu(!pc.server_menu))
             .boxed();
-        if badge.is_some() && !self.server_menu {
+        if badge.is_some() && !pc.server_menu {
             let tip = if asking > 0 {
                 tr::server_badge_asking_tip(asking as i64)
             } else {
@@ -521,12 +522,12 @@ impl App {
     }
 
     /// The open server menu, in window coordinates.
-    pub(crate) fn server_menu_layer(&self) -> El<'_> {
-        if !self.server_menu {
+    pub(crate) fn server_menu_layer<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+        if !pc.server_menu {
             return space().boxed();
         }
         let mut items: Vec<El<'_>> = Vec::new();
-        for b in &self.servers_brief {
+        for b in &pc.servers {
             let shown = b.id == self.server_id;
             let connected = b.state == LinkState::Connected;
             let status: El<'_> = match b.state {
@@ -630,7 +631,7 @@ impl App {
         // button's left edge, or (no room for that before the window's right edge) its right
         // edge on the button's right edge.
         let lead = lead_x();
-        let x = match self.tabs_w() {
+        let x = match self.tabs_w(pc) {
             Some(w) => {
                 let (left, right) = (lead + w - TABS_MENU_W, lead + w);
                 if left + MENU_W <= self.window_size.width - EDGE_GAP {
@@ -654,14 +655,14 @@ impl App {
 
     /// Settings -> server: Local, then the SSH servers (auto-connect, edit, remove), and the
     /// add / edit form.
-    pub(crate) fn server_list<'a>(&'a self) -> El<'a> {
+    pub(crate) fn server_list<'a>(&'a self, pc: &'a Pc) -> El<'a> {
         let state_of = |id: &str| {
-            self.servers_brief
+            pc.servers
                 .iter()
                 .find(|b| b.id == id)
                 .map_or(LinkState::Off, |b| b.state)
         };
-        let outdated = |id: &str| self.servers_brief.iter().any(|b| b.id == id && b.outdated);
+        let outdated = |id: &str| pc.servers.iter().any(|b| b.id == id && b.outdated);
         let entry_row = |id: &str, name: String, detail: String, actions: El<'static>| -> El<'_> {
             // Another build's server: the row says so (and offers 서버 재시작, `stop`).
             let (detail, color) = if outdated(id) {
@@ -723,7 +724,7 @@ impl App {
                 )
                 .boxed();
         }
-        for e in &self.ui.servers {
+        for e in &pc.prefs.servers {
             let detail = crate::connections::describe(&e.pref);
             let actions = row![
                 button(text(tr::server_auto_connect()).size(12))

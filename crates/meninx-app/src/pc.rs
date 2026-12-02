@@ -1,0 +1,104 @@
+//! The app's own state (`docs/multi-server.md`): what this PC's app has once, whichever server
+//! is shown. [`crate::shell::Shell`] owns the one [`Pc`]; every server's [`crate::app::App`] gets it
+//! as context (`App::update(&mut pc, ..)`, `App::view(&pc)`), so no server keeps a copy.
+//!
+//! - [`PcPrefs`]: the remembered part (`<data>/app.json`), saved by the shell after a change.
+//! - The rest lives while the app runs: self-update, the servers' summaries for the title bar,
+//!   ssh's questions, the fonts in effect.
+
+use std::path::PathBuf;
+
+use meninx_term::TermConfig;
+use meninx_web::WebRuntime;
+
+use crate::shell::ServerBrief;
+use crate::ui_state::PcPrefs;
+
+pub struct Pc {
+    pub data_dir: PathBuf,
+    pub runtime: WebRuntime,
+    pub prefs: PcPrefs,
+    /// `prefs` as last written to `app.json`.
+    saved: PcPrefs,
+    /// Meninx 빌드 후 재시작 (`self_update.rs`): one run per PC.
+    pub update: crate::self_update::SelfUpdate,
+    /// Every server for the title bar's menu (the shell refreshes it).
+    pub servers: Vec<ServerBrief>,
+    /// The title bar's server menu is open.
+    pub server_menu: bool,
+    /// The other servers' question badge is in its faded blink step (`server_menu.rs`).
+    pub blink_dim: bool,
+    /// ssh's questions of every server (`askpass_ui.rs`); the first is shown over the window.
+    pub ask: crate::askpass_ui::AskpassUi,
+    /// Terminal look (its font from `prefs.fonts.terminal`).
+    pub term_config: TermConfig,
+    /// Settings page: the font pickers (UI, code, terminal), listing the installed families.
+    pub font_pickers: [iced::widget::combo_box::State<String>; 3],
+    /// The UI font in effect (read at start; a change applies after a restart).
+    pub boot_ui_font: String,
+}
+
+impl Pc {
+    /// The app's state from `app.json` (or an older `ui.json`), with the language and fonts
+    /// applied.
+    pub fn load(data_dir: PathBuf, runtime: WebRuntime) -> Self {
+        let mut prefs = PcPrefs::load(&data_dir);
+        meninx_i18n::apply(prefs.language);
+        meninx_views::theme::set_code_font(&prefs.fonts.code);
+        let (fonts, mono_fonts) = crate::app::installed_font_families();
+        // A proportional terminal font saved before the picker offered only monospaced ones
+        // falls back to the default.
+        if !mono_fonts.contains(&prefs.fonts.terminal) {
+            prefs.fonts.terminal.clear();
+        }
+        let font_pickers = [fonts.clone(), fonts, mono_fonts].map(iced::widget::combo_box::State::new);
+        let boot_ui_font = prefs.fonts.ui.clone();
+        let update = crate::self_update::SelfUpdate::load(&data_dir);
+        let mut pc = Self {
+            data_dir,
+            runtime,
+            saved: prefs.clone(),
+            prefs,
+            update,
+            servers: Vec::new(),
+            server_menu: false,
+            blink_dim: false,
+            ask: Default::default(),
+            term_config: TermConfig::default(),
+            font_pickers,
+            boot_ui_font,
+        };
+        pc.apply_terminal_font();
+        pc
+    }
+
+    /// Write `app.json` when the prefs changed since the last write.
+    pub fn save_if_changed(&mut self) {
+        if self.prefs != self.saved {
+            self.prefs.save(&self.data_dir);
+            self.saved = self.prefs.clone();
+        }
+    }
+
+    /// The terminal font of `prefs` in [`Pc::term_config`] (blank = the default).
+    pub fn apply_terminal_font(&mut self) {
+        self.term_config.font_family = if self.prefs.fonts.terminal.is_empty() {
+            TermConfig::default().font_family
+        } else {
+            self.prefs.fonts.terminal.clone()
+        };
+    }
+
+    /// A connected server other than `shown` asks the user (an approval, a widget's
+    /// registration): the title bar's badge blinks.
+    pub fn others_asking(&self, shown: &str) -> bool {
+        self.servers
+            .iter()
+            .any(|b| b.id != shown && b.state == crate::shell::LinkState::Connected && b.asking > 0)
+    }
+
+    /// The shown ssh question, if any (for the test script).
+    pub fn askpass(&self) -> Option<crate::askpass_ui::AskBrief> {
+        self.ask.brief()
+    }
+}

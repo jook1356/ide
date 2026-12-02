@@ -4,6 +4,7 @@
 //! itself recorded as a new change). Also the notice when a session changed a profile
 //! (`Notify::ConfigurationEdited`).
 
+use crate::pc::Pc;
 use iced::widget::{Column, button, column, container, row, space, text};
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 
@@ -43,12 +44,12 @@ pub struct HistoryState {
 impl App {
     /// Read the shown profile's history again, and its secret names (only while the profiles
     /// page is open).
-    pub(crate) fn load_profile_history(&self) -> Task<Message> {
-        Task::batch([self.load_history_only(), self.load_profile_secrets()])
+    pub(crate) fn load_profile_history(&self, pc: &Pc) -> Task<Message> {
+        Task::batch([self.load_history_only(pc), self.load_profile_secrets(pc)])
     }
 
-    fn load_history_only(&self) -> Task<Message> {
-        if self.ui.page != crate::ui_state::Page::Configurations {
+    fn load_history_only(&self, pc: &Pc) -> Task<Message> {
+        if pc.prefs.page != crate::ui_state::Page::Configurations {
             return Task::none();
         }
         let (Some(c), Some(slug)) = (self.online(), self.profile_shown().map(|p| p.slug.clone()))
@@ -64,7 +65,7 @@ impl App {
         )
     }
 
-    pub(crate) fn on_profile_history(&mut self, m: HistoryMsg) -> Task<Message> {
+    pub(crate) fn on_profile_history(&mut self, pc: &mut Pc, m: HistoryMsg) -> Task<Message> {
         let h = &mut self.settings.history;
         match m {
             HistoryMsg::Loaded(slug, r) => {
@@ -106,7 +107,7 @@ impl App {
                         );
                     }
                 }
-                Task::batch([self.refresh(), self.load_profile_history()])
+                Task::batch([self.refresh(), self.load_profile_history(pc)])
             }
         }
     }
@@ -115,6 +116,7 @@ impl App {
     /// `ConfigurationsChanged` that comes with it).
     pub(crate) fn profile_edited_notice(
         &mut self,
+        pc: &mut Pc,
         name: String,
         session_title: String,
         summary: String,
@@ -133,7 +135,7 @@ impl App {
                 .toast()
         };
         self.notify(notice);
-        self.load_profile_history()
+        self.load_profile_history(pc)
     }
 
     /// The "변경 이력" section's body for profile `slug`.

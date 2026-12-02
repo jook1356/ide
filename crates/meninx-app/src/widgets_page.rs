@@ -1,6 +1,7 @@
 //! The 위젯 page (Hermes Desk's 모드 page: `ModsNavList` + `ModDetail`). Widgets are registered once and every session can
 //! open them; their `scope` decides where the data lives and so how they group here.
 
+use crate::pc::Pc;
 use iced::widget::{Column, button, column, container, row, scrollable, space, text};
 use iced::{Alignment, Element, Fill, Widget as _};
 use meninx_client::WidgetInfo;
@@ -58,18 +59,18 @@ impl App {
     }
 
     /// The 위젯 page: the list beside the rail (hidden with the rail button) and the picked widget.
-    pub(crate) fn widgets_page(&self) -> El<'_> {
-        let page = self.widget_view();
-        if !self.ui.sessions_open {
+    pub(crate) fn widgets_page<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+        let page = self.widget_view(pc);
+        if !pc.prefs.sessions_open {
             return page;
         }
-        row![self.widget_list(), self.list_handle(), page]
+        row![self.widget_list(pc), self.list_handle(), page]
             .height(Fill)
             .boxed()
     }
 
     /// Desk's `ModsNavList`: the widgets grouped by data scope.
-    fn widget_list(&self) -> El<'_> {
+    fn widget_list<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let head = row![
             text(tr::nav_widgets()).size(13).font(style::bold()),
             space().width(Fill),
@@ -139,14 +140,14 @@ impl App {
         }
         let bar = editing.then(|| self.list_edit_bar(ListKind::Widgets));
         container(column![head, bar, scrollable(list).height(Fill)].spacing(10).padding(10))
-            .width(self.list_w())
+            .width(self.list_w(pc))
             .height(Fill)
             .style(style::bg(style::SIDEBAR))
             .boxed()
     }
 
     /// Desk's `ModDetail`: what the picked widget is, where it is open, open / close / delete.
-    fn widget_view(&self) -> El<'_> {
+    fn widget_view<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let online = self.connected();
         let selected = self
             .widgets
@@ -171,7 +172,7 @@ impl App {
                 tr::widgets_pick()
             };
             c = c.push(text(hint).size(13).color(style::DIM).boxed());
-            return self.page_frame(c);
+            return self.page_frame(pc, c);
         };
         let open_here = self.widget_open_here(w);
         let toggle = button(
@@ -269,7 +270,7 @@ impl App {
         .spacing(10);
         info = info.push(line(tr::widget_label_open_in(), self.widget_open_in(w)));
         c = c.push(card(info.boxed()));
-        self.page_frame(c)
+        self.page_frame(pc, c)
     }
 
     /// The tools and features a widget declared, each with 차단 / 허용 (the user's block policy,
@@ -353,8 +354,8 @@ fn open_dot<'a>(open: bool) -> El<'a> {
 
 impl App {
     /// A page's content column, centred and scrollable like the repos page.
-    pub(crate) fn page_frame<'a>(&self, c: Column<El<'a>>) -> El<'a> {
-        let avail = self.window_size.width - self.left_w();
+    pub(crate) fn page_frame<'a>(&self, pc: &Pc, c: Column<El<'a>>) -> El<'a> {
+        let avail = self.window_size.width - self.left_w(pc);
         let width = (avail - 64.0).clamp(320.0, 896.0);
         container(scrollable(container(c.width(width)).center_x(Fill).padding([32, 0])))
             .width(Fill)

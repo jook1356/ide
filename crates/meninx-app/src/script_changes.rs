@@ -7,6 +7,7 @@
 //!
 //! A child module of `script.rs` (`mod changes`): it uses the script's private helpers.
 
+use crate::pc::Pc;
 use std::sync::Mutex;
 
 use meninx_client::{StashAction, SwitchMode};
@@ -327,7 +328,7 @@ fn stash_matches(e: &meninx_client::StashEntry, memo: &str) -> bool {
 }
 
 /// `(advance, task)` of a [`CStep`].
-pub(super) fn run(
+pub(super) fn run(pc: &mut Pc, 
     sc: &mut Script,
     app: &mut App,
     st: CStep,
@@ -349,9 +350,9 @@ pub(super) fn run(
             }
         }};
     }
-    let send = |app: &mut App, m: ActMsg| {
+    let mut send = |app: &mut App, m: ActMsg| {
         log(&format!("acts <- {m:?}"));
-        app.update(Message::Detail(sid.clone(), DetailMsg::Acts(m)))
+        app.update(pc, Message::Detail(sid.clone(), DetailMsg::Acts(m)))
     };
     let next = match st {
         CStep::Fixture => {

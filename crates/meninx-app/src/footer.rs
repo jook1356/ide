@@ -11,6 +11,7 @@
 //! `prompt.*`, `session.send_prompt`, `git.branch_refresh_*`). The view is in
 //! `footer_view.rs`. See `docs/changes-actions.md` for the Desk control -> call table.
 
+use crate::pc::Pc;
 use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -921,9 +922,9 @@ impl App {
     }
 
     /// Open `url` in a browser tab of the session (Desk opens PR pages in the OS browser).
-    pub fn footer_open_url(&mut self, sid: &str, url: &str) -> Task<Message> {
+    pub fn footer_open_url(&mut self, pc: &mut Pc, sid: &str, url: &str) -> Task<Message> {
         crate::script::log(&format!("footer: open {url}"));
-        self.show_url(sid, url)
+        self.show_url(pc, sid, url)
     }
 
     /// The footer timer: periodic fetch of the shown repo, PR job polling.
@@ -943,9 +944,9 @@ impl App {
         iced::time::every(every).map(|_| Message::Footer(String::new(), FooterMsg::Tick))
     }
 
-    pub fn on_footer(&mut self, sid: String, m: FooterMsg) -> Task<Message> {
+    pub fn on_footer(&mut self, pc: &mut Pc, sid: String, m: FooterMsg) -> Task<Message> {
         if matches!(m, FooterMsg::Tick) {
-            return self.footer_tick();
+            return self.footer_tick(pc);
         }
         let sid = sid.as_str();
         if self.live(sid).is_none() {
@@ -1123,7 +1124,7 @@ impl App {
                     .and_then(RepoFooter::open_pr)
                     .map(|p| p.url.clone());
                 match url {
-                    Some(u) => self.footer_open_url(sid, &u),
+                    Some(u) => self.footer_open_url(pc, sid, &u),
                     None => Task::none(),
                 }
             }
@@ -1299,7 +1300,7 @@ impl App {
             FooterMsg::OpenPr => self.footer_open_pr(sid, &repo_now, true),
             FooterMsg::OpenLeftover => self.footer_open_pr(sid, &repo_now, false),
             FooterMsg::OpenContinue => self.footer_open_continue(sid, &repo_now),
-            FooterMsg::JobAction(repo, a) => self.footer_job_action(sid, &repo, a),
+            FooterMsg::JobAction(repo, a) => self.footer_job_action(pc, sid, &repo, a),
             FooterMsg::JobDismiss(repo) => {
                 if let Some(f) = self.footer_mut(sid, &repo)
                     && f.job.as_ref().is_some_and(|j| !j.running())
@@ -1308,12 +1309,12 @@ impl App {
                 }
                 Task::none()
             }
-            FooterMsg::Job(repo, jgen, ev) => self.footer_job_event(sid, &repo, jgen, ev),
+            FooterMsg::Job(repo, jgen, ev) => self.footer_job_event(pc, sid, &repo, jgen, ev),
             m @ (FooterMsg::RecheckCommits(_)
             | FooterMsg::RecheckFiles(_)
             | FooterMsg::RecheckMerge(_)
             | FooterMsg::RecheckResolve
-            | FooterMsg::RecheckCancel) => self.footer_recheck_msg(sid, m),
+            | FooterMsg::RecheckCancel) => self.footer_recheck_msg(pc, sid, m),
             m @ (FooterMsg::ContinueInfo(_)
             | FooterMsg::ContinueName(_)
             | FooterMsg::ContinuePick(_)
@@ -1323,7 +1324,7 @@ impl App {
             | FooterMsg::ContinueChecked(..)
             | FooterMsg::ContinueRun
             | FooterMsg::ContinueDone(..)) => self.footer_continue_msg(sid, m),
-            m => self.footer_pr_msg(sid, m),
+            m => self.footer_pr_msg(pc, sid, m),
         }
     }
 
@@ -1369,10 +1370,10 @@ impl App {
         )
     }
 
-    fn footer_tick(&mut self) -> Task<Message> {
+    fn footer_tick(&mut self, pc: &mut Pc) -> Task<Message> {
         let mut tasks = Vec::new();
         // Periodic fetch of the shown repo (Desk: every 5 minutes while shown).
-        if let Some(sid) = self.shown_detail()
+        if let Some(sid) = self.shown_detail(pc)
             && let Some(repo) = self.footer_repo(&sid)
             && self.detail(&sid).is_some_and(|d| shown_on(d.side))
             && self
@@ -1565,7 +1566,7 @@ impl App {
         Task::batch(tasks)
     }
 
-    fn footer_pr_msg(&mut self, sid: &str, m: FooterMsg) -> Task<Message> {
+    fn footer_pr_msg(&mut self, pc: &mut Pc, sid: &str, m: FooterMsg) -> Task<Message> {
         let Some(f) = self.pr_form() else {
             return Task::none();
         };
@@ -1719,7 +1720,7 @@ impl App {
                 let url = f.existing.as_ref().map(|e| e.url.clone());
                 self.modal = None;
                 match url {
-                    Some(u) => self.footer_open_url(sid, &u),
+                    Some(u) => self.footer_open_url(pc, sid, &u),
                     None => Task::none(),
                 }
             }
@@ -2054,7 +2055,7 @@ impl App {
         }
     }
 
-    fn footer_job_action(&mut self, sid: &str, repo: &str, a: JobAction) -> Task<Message> {
+    fn footer_job_action(&mut self, pc: &mut Pc, sid: &str, repo: &str, a: JobAction) -> Task<Message> {
         let name = self.footer_repo_name(sid, repo);
         let Some(j) = self.job_mut(sid, repo) else {
             return Task::none();
@@ -2099,12 +2100,13 @@ impl App {
                 self.job_verify(sid, repo)
             }
             JobAction::Recheck => self.footer_open_recheck(sid, repo),
-            JobAction::Open(url) => self.footer_open_url(sid, &url),
+            JobAction::Open(url) => self.footer_open_url(pc, sid, &url),
         }
     }
 
     fn footer_job_event(
         &mut self,
+        pc: &mut Pc,
         sid: &str,
         repo: &str,
         jgen: u64,
@@ -2298,7 +2300,7 @@ impl App {
                         Task::none()
                     }
                     PrResultKind::Created | PrResultKind::Exists => {
-                        let open = self.footer_open_url(sid, &res.url);
+                        let open = self.footer_open_url(pc, sid, &res.url);
                         if let (Some((method, delete)), PrResultKind::Created, Some(n)) =
                             (merge, res.kind, res.number)
                         {
@@ -2527,7 +2529,7 @@ impl App {
         Task::none()
     }
 
-    fn footer_recheck_msg(&mut self, sid: &str, m: FooterMsg) -> Task<Message> {
+    fn footer_recheck_msg(&mut self, pc: &mut Pc, sid: &str, m: FooterMsg) -> Task<Message> {
         let Some(FooterModal::Recheck(f)) = self.footer_modal() else {
             return Task::none();
         };
@@ -2538,7 +2540,7 @@ impl App {
             FooterMsg::RecheckCancel => {
                 let repo = f.repo.clone();
                 self.modal = None;
-                return self.footer_job_action(sid, &repo, JobAction::Cancel);
+                return self.footer_job_action(pc, sid, &repo, JobAction::Cancel);
             }
             FooterMsg::RecheckResolve => {
                 let f = f.clone();

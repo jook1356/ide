@@ -3,6 +3,7 @@
 //! imported from an env file on the server's machine, and a delete with an inline confirm.
 //! Changes apply at once (`secret.*`), not with the page's 저장.
 
+use crate::pc::Pc;
 use iced::widget::{Column, button, column, row, space, text, text_input};
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 
@@ -59,8 +60,8 @@ pub struct SecretsState {
 
 impl App {
     /// Read the shown profile's secret names again (only while the profiles page is open).
-    pub(crate) fn load_profile_secrets(&self) -> Task<Message> {
-        if self.ui.page != crate::ui_state::Page::Configurations {
+    pub(crate) fn load_profile_secrets(&self, pc: &Pc) -> Task<Message> {
+        if pc.prefs.page != crate::ui_state::Page::Configurations {
             return Task::none();
         }
         let (Some(c), Some(slug)) = (self.online(), self.profile_shown().map(|p| p.slug.clone()))

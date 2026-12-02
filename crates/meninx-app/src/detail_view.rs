@@ -2,6 +2,7 @@
 //! collapse), the shown item, and the side panel (Changes / History / Explore; Explore's search
 //! on top).
 
+use crate::pc::Pc;
 use iced::widget::{
     Column, button, checkbox, column, container, hover, mouse_area, popover, row, scrollable,
     space, stack,
@@ -186,14 +187,14 @@ pub(crate) fn item_icon<'a>(app: &App, live: &Live, key: &ItemKey) -> El<'a> {
 }
 
 impl App {
-    pub fn detail_area(&self) -> El<'_> {
+    pub fn detail_area<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         // Hidden or in its own window: no room taken (the session header's toggle shows it).
-        if !self.detail_in_app() {
+        if !self.detail_in_app(pc) {
             return space().width(0).boxed();
         }
-        let portion = 1000u16.saturating_sub((self.ui.split_ratio * 1000.0).round() as u16);
+        let portion = 1000u16.saturating_sub((pc.prefs.split_ratio * 1000.0).round() as u16);
         let body: El<'_> = match self.shown_live() {
-            Some(live) => self.pane(live, false),
+            Some(live) => self.pane(pc, live, false),
             None => column![
                 container(
                     row![
@@ -218,10 +219,10 @@ impl App {
     }
 
     /// The side panel right of the detail pane (fixed width, outside the split).
-    pub fn side_area(&self) -> El<'_> {
+    pub fn side_area<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         match self.shown_live() {
-            Some(live) if !self.ui.detail_collapsed => {
-                row![self.side_handle(), self.side_panel(live)].boxed()
+            Some(live) if !pc.prefs.detail_collapsed => {
+                row![self.side_handle(), self.side_panel(pc, live)].boxed()
             }
             _ => space().width(0).boxed(),
         }
@@ -255,7 +256,7 @@ impl App {
     /// The detail pane of a session: in the app window (`in_window` false: with the hide and
     /// "새 창으로 분리" buttons) or in the detail window (neither: the window's own close button
     /// hides it).
-    pub(crate) fn pane<'a>(&'a self, live: &'a Live, in_window: bool) -> El<'a> {
+    pub(crate) fn pane<'a>(&'a self, pc: &'a Pc, live: &'a Live, in_window: bool) -> El<'a> {
         let d = &live.detail;
         let sid = live.info.id.clone();
         // Another session's terminal is the folder's active item: show nothing instead.
@@ -266,7 +267,7 @@ impl App {
         };
         let identity: El<'a> = match &active {
             ItemKey::Terminal(id) => self.uterm_identity(live, id),
-            ItemKey::Browser(id) => self.browser_identity(live, *id),
+            ItemKey::Browser(id) => self.browser_identity(pc, live, *id),
             ItemKey::Nothing => space().width(Fill).boxed(),
             key => {
                 let (title, folder) = item_names(key, live);
@@ -307,14 +308,14 @@ impl App {
             }
         };
         // In the detail window's tabs mode 열린 항목 is the tab list beside the body instead.
-        let rail = self.rail_shown(in_window);
+        let rail = self.rail_shown(pc, in_window);
         let mut header_row = row![container(identity).width(Fill)]
             .spacing(6)
             .align_y(Alignment::Center);
         if !rail {
             header_row = header_row
                 .push(vline_short())
-                .push(self.open_items_button(live, in_window));
+                .push(self.open_items_button(pc, live, in_window));
         }
         if !in_window {
             header_row = header_row
@@ -334,9 +335,9 @@ impl App {
         .style(style::bg(style::HEADER));
 
         let body: El<'a> = if let ItemKey::Browser(id) = &active {
-            self.browser_body(live, *id)
+            self.browser_body(pc, live, *id)
         } else if let ItemKey::Terminal(id) = &active {
-            self.uterm_body(live, id)
+            self.uterm_body(pc, live, id)
         } else {
             // Nothing (also the fallback above) shows the empty pane.
             let item = if active == d.active { d.active_item() } else { None };
@@ -363,7 +364,7 @@ impl App {
         let layers = vec![body];
         let body = stack(layers).width(Fill).height(Fill).boxed();
         let body = if rail {
-            self.with_rail(live, body)
+            self.with_rail(pc, live, body)
         } else {
             body
         };
@@ -406,7 +407,7 @@ impl App {
 
     /// "Open items": every item of the session, grouped like Hermes Desk's list. In the detail
     /// window the list ends with Desk's "세로 탭으로 보기" (back to the tab list).
-    fn open_items_button<'a>(&'a self, live: &'a Live, in_window: bool) -> El<'a> {
+    fn open_items_button<'a>(&'a self, pc: &'a Pc, live: &'a Live, in_window: bool) -> El<'a> {
         let d = &live.detail;
         let total = d.items.len();
         let trigger = button(
@@ -574,7 +575,7 @@ impl App {
                     list = list.push(self.item_row(live, r.boxed(), &k));
                 }
             }
-            list = list.push(container(self.new_item_button(live, true, true)).padding([4, 0]).boxed());
+            list = list.push(container(self.new_item_button(pc, live, true, true)).padding([4, 0]).boxed());
             if total <= 1 {
                 list = list.push(
                     container(text(tr::open_items_none()).size(12).color(style::DIM))
@@ -629,7 +630,7 @@ impl App {
 
     // ------------------------------------------------------------------ side panel
 
-    fn side_panel<'a>(&'a self, live: &'a Live) -> El<'a> {
+    fn side_panel<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
         let d = &live.detail;
         let sid = live.info.id.clone();
         // `badge`: the count badge's text and its tooltip.
@@ -699,16 +700,16 @@ impl App {
         .style(style::bg(style::SIDEBAR));
         let content: El<'a> = match d.side {
             _ if live.info.repos.is_empty() => column![
-                self.repo_selector(live),
+                self.repo_selector(pc, live),
                 message_body(tr::no_repos_in_session(), false),
             ]
             .boxed(),
             // Checkboxes, stash, discard, reveal: `changes_view.rs`.
-            SideTab::Changes => column![self.repo_selector(live), self.changes_tab(live)].boxed(),
-            SideTab::History => column![self.repo_selector(live), self.history_list(live)].boxed(),
+            SideTab::Changes => column![self.repo_selector(pc, live), self.changes_tab(live)].boxed(),
+            SideTab::History => column![self.repo_selector(pc, live), self.history_list(live)].boxed(),
             SideTab::Explore => column![
-                self.repo_selector(live),
-                self.explore_search_input(live),
+                self.repo_selector(pc, live),
+                self.explore_search_input(pc, live),
                 match &d.tree_error {
                     _ if d.search.active() => self.explore_results(live),
                     Some(e) => message_body(e.clone(), true),
@@ -728,7 +729,7 @@ impl App {
         let scripts: El<'a> = if live.info.repos.is_empty() {
             space().height(0).boxed()
         } else {
-            self.scripts_section(live)
+            self.scripts_section(pc, live)
         };
         container(column![
             tabs,
@@ -737,7 +738,7 @@ impl App {
             self.footer_section(live),
             scripts,
         ])
-            .width(self.side_w())
+            .width(self.side_w(pc))
             .height(Fill)
             .style(style::bg(style::SIDEBAR))
             .boxed()
@@ -745,7 +746,7 @@ impl App {
 
     /// Hermes Desk's Changes-panel header (`BranchSelect`): `repo / branch` of the shown repo,
     /// a dropdown of the session's repos, and the session's repo settings (⚙: attach / detach).
-    fn repo_selector<'a>(&'a self, live: &'a Live) -> El<'a> {
+    fn repo_selector<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
         let sid = live.info.id.clone();
         // Desk's `repo / branch` button and popover (repos, branches): `changes_view.rs`.
         let picker: El<'a> = if live.info.repos.is_empty() {
@@ -757,7 +758,7 @@ impl App {
             .align_y(Alignment::Center)
             .boxed()
         } else {
-            self.repo_branch_picker(live)
+            self.repo_branch_picker(pc, live)
         };
         container(
             row![
@@ -782,7 +783,7 @@ impl App {
     /// Hermes Desk's Explore 파일 찾기 input: a search icon on the left, the text search's
     /// case / word / regex toggles on the right (where Desk has its settings button).
     /// Desk's 파일 찾기 설정 (gear in the search box): gitignore 파일 숨기기.
-    fn explore_settings_button(&self) -> El<'_> {
+    fn explore_settings_button<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let open = self.explore_settings;
         let trigger = tip(
             button(
@@ -798,7 +799,7 @@ impl App {
         );
         let popup = open.then(|| {
             container(tip(
-                checkbox(self.ui.explore_hide_ignored)
+                checkbox(pc.prefs.explore_hide_ignored)
                     .label(tr::explore_hide_ignored())
                     .on_toggle(Message::ExploreHideIgnored)
                     .size(14)
@@ -816,7 +817,7 @@ impl App {
             .boxed()
     }
 
-    fn explore_search_input<'a>(&'a self, live: &'a Live) -> El<'a> {
+    fn explore_search_input<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
         let s = &live.detail.search;
         let sid = live.info.id.clone();
         let m = |x: DetailMsg| Message::Detail(sid.clone(), x);
@@ -878,7 +879,7 @@ impl App {
                     tr::search_word()
                 ),
                 toggle(".*", s.regex, m(DetailMsg::SearchRegex), tr::search_regex()),
-                self.explore_settings_button(),
+                self.explore_settings_button(pc),
             ]
             .spacing(1)
             .align_y(Alignment::Center),

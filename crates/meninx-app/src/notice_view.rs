@@ -1,6 +1,7 @@
 //! Notification centre UI (Hermes Desk's `NoticeCenter.tsx`): the rail's bell with the unread
 //! count, the list it opens, and the toasts. The store is `notices.rs`; docs/notifications.md.
 
+use crate::pc::Pc;
 use std::time::{Instant, UNIX_EPOCH};
 
 use iced::widget::{Column, button, column, container, mouse_area, opaque, row, scrollable, space, stack, text, tooltip};
@@ -166,7 +167,7 @@ impl App {
 
     /// Notices that follow other state: each session's PR job and PR status error (footer.rs),
     /// and the self-update result. A notice changes only when what it shows changes.
-    pub(crate) fn sync_state_notices(&mut self) {
+    pub(crate) fn sync_state_notices(&mut self, pc: &mut Pc) {
         use crate::footer::{FooterMsg, JobAction};
         let mut want: Vec<(NoticeKey, String, Option<AppNotice>)> = Vec::new();
         for l in &self.sessions {
@@ -244,12 +245,12 @@ impl App {
                 }
             }
         }
-        if let Some((sig, n, run)) = self.update_notice() {
+        if let Some((sig, n, run)) = App::update_notice(pc) {
             if self.notice_sigs.get(&NoticeKey::Update) != Some(&sig)
                 && let Some(run) = run
             {
                 // A run's result is shown once (not again at the next start).
-                self.ui.update_seen = Some(run);
+                pc.prefs.update_seen = Some(run);
                 self.save_ui();
             }
             want.push((NoticeKey::Update, sig, Some(n.key(NoticeKey::Update))));
@@ -274,8 +275,8 @@ impl App {
     }
 
     /// The user looks at session `sid` (selected on the work page of the focused window).
-    fn seeing(&self, sid: &str) -> bool {
-        self.focused && self.on_work_page() && self.selected.as_deref() == Some(sid)
+    fn seeing(&self, pc: &Pc, sid: &str) -> bool {
+        self.focused && self.on_work_page(pc) && self.selected.as_deref() == Some(sid)
     }
 
     /// Flashes the app's taskbar button while the window is not focused (an agent notice).
@@ -305,12 +306,13 @@ impl App {
     /// or finished its answer while the user looks elsewhere.
     pub(crate) fn activity_notice(
         &mut self,
+        pc: &mut Pc,
         sid: &str,
         was: meninx_client::AgentActivity,
         now: meninx_client::AgentActivity,
     ) -> iced::Task<Message> {
         use meninx_client::AgentActivity as A;
-        if self.seeing(sid) || was == now {
+        if self.seeing(pc, sid) || was == now {
             return iced::Task::none();
         }
         match (was, now) {
@@ -341,8 +343,8 @@ impl App {
     }
 
     /// The terminal of `sid` rang its bell (BEL) while the user looks elsewhere.
-    pub(crate) fn bell_notice(&mut self, sid: &str) -> iced::Task<Message> {
-        if self.live(sid).is_none() || self.seeing(sid) {
+    pub(crate) fn bell_notice(&mut self, pc: &mut Pc, sid: &str) -> iced::Task<Message> {
+        if self.live(sid).is_none() || self.seeing(pc, sid) {
             return iced::Task::none();
         }
         self.notify(
@@ -662,9 +664,9 @@ impl App {
 
     /// Toasts of window `detail` (the detail window: notices of the session it shows; the
     /// app window: the rest), bottom right.
-    pub(crate) fn toast_layer(&self, detail: bool) -> El<'_> {
+    pub(crate) fn toast_layer<'p>(&'p self, pc: &'p Pc, detail: bool) -> El<'p> {
         let now = Instant::now();
-        let in_detail = self.detail_window.and(self.shown_detail());
+        let in_detail = self.detail_window.and(self.shown_detail(pc));
         let mine = |n: &&AppNotice| {
             let here = n.session.is_some() && n.session == in_detail;
             here == detail
@@ -728,7 +730,7 @@ impl App {
             .boxed()
     }
 
-    pub(crate) fn on_notice(&mut self, m: NoticeMsg) -> iced::Task<Message> {
+    pub(crate) fn on_notice(&mut self, pc: &mut Pc, m: NoticeMsg) -> iced::Task<Message> {
         match m {
             NoticeMsg::Toggle => {
                 self.notice_open = !self.notice_open;
@@ -744,7 +746,7 @@ impl App {
                 self.notices.mark_read(id);
                 self.notices.hide_toast(id);
                 self.notice_open = false;
-                return self.update(msg);
+                return self.update(pc, msg);
             }
             NoticeMsg::Action(id, i) => {
                 let Some(a) = self.notices.get(id).and_then(|n| n.actions.get(i).cloned()) else {
@@ -752,11 +754,11 @@ impl App {
                 };
                 self.notices.mark_read(id);
                 self.notices.hide_toast(id);
-                return self.update(a.msg);
+                return self.update(pc, a.msg);
             }
             NoticeMsg::GoSession(sid) => {
                 self.notice_open = false;
-                return self.go_session(sid);
+                return self.go_session(pc, sid);
             }
             NoticeMsg::Read(id) => self.notices.mark_read(id),
             NoticeMsg::ReadAll => self.notices.mark_all_read(),
@@ -768,16 +770,16 @@ impl App {
     }
 
     /// Shows the work page with `sid` selected.
-    pub(crate) fn go_session(&mut self, sid: String) -> iced::Task<Message> {
+    pub(crate) fn go_session(&mut self, pc: &mut Pc, sid: String) -> iced::Task<Message> {
         if self.live(&sid).is_none() {
             return iced::Task::none();
         }
-        let page = if self.ui.page == crate::ui_state::Page::Work {
+        let page = if pc.prefs.page == crate::ui_state::Page::Work {
             iced::Task::none()
         } else {
-            self.update(Message::Page(crate::ui_state::Page::Work))
+            self.update(pc, Message::Page(crate::ui_state::Page::Work))
         };
-        page.chain(self.update(Message::Select(sid)))
+        page.chain(self.update(pc, Message::Select(sid)))
     }
 
     /// The user looks at `sid`: its attention notices are read.

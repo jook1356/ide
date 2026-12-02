@@ -38,6 +38,7 @@ mod family_ui;
 mod handoff_ui;
 mod self_update;
 mod old_server;
+mod pc;
 mod approvals_ui;
 mod auto_answers_ui;
 mod widgets_page;
@@ -125,7 +126,7 @@ fn main() -> anyhow::Result<()> {
     };
 
     // The UI font (Settings) is iced's default font, fixed for the run.
-    meninx_views::theme::init_ui_font(&ui_state::UiState::load(&data).fonts.ui);
+    meninx_views::theme::init_ui_font(&ui_state::PcPrefs::load(&data).fonts.ui);
     let rt = runtime.clone();
     let boot_data = data.clone();
     // A daemon (several windows): the app window is opened by `App::boot`, the detail area's

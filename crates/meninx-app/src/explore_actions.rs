@@ -9,6 +9,7 @@
 //!   in from their paths (a local server only); else the remembered entries are moved (cut,
 //!   then forgotten) or copied (`fs.copy`, a taken name gets ` copy`).
 
+use crate::pc::Pc;
 use std::path::PathBuf;
 
 use iced::Task;
@@ -58,7 +59,7 @@ impl App {
     }
 
     /// Explore's menu / drag events beyond create and rename.
-    pub(crate) fn on_explore_event(&mut self, sid: &str, repo: &str, ev: TreeEvent) -> Task<Message> {
+    pub(crate) fn on_explore_event(&mut self, pc: &mut Pc, sid: &str, repo: &str, ev: TreeEvent) -> Task<Message> {
         let abs = |this: &Self, rels: &[String]| -> Vec<String> {
             rels.iter()
                 .filter_map(|r| this.explore_abs(sid, repo, r))
@@ -72,7 +73,7 @@ impl App {
                 self.file_drag = (!list.is_empty()).then(|| (sid.to_owned(), list));
                 Task::none()
             }
-            TreeEvent::DragEnd => self.end_file_drag(),
+            TreeEvent::DragEnd => self.end_file_drag(pc),
             TreeEvent::Move { paths, to_dir } => {
                 // A move inside the tree is not a drop into the input box.
                 self.file_drag = None;
@@ -81,11 +82,11 @@ impl App {
                 self.explore_move(sid, repo, paths, &to_dir)
             }
             TreeEvent::Attach(paths) => {
-                let dest = self.attach_dest(sid);
+                let dest = self.attach_dest(pc, sid);
                 let list = abs(self, &paths);
                 Task::batch(
                     list.into_iter()
-                        .map(|p| self.deliver(sid, &p, dest))
+                        .map(|p| self.deliver(pc, sid, &p, dest))
                         .collect::<Vec<_>>(),
                 )
             }

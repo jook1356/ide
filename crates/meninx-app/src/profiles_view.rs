@@ -5,6 +5,7 @@
 //! 되돌리기 in its title row. Skills and secrets apply at once (`skills_ui.rs`,
 //! `profile_secrets_ui.rs`); the rest waits for 저장.
 
+use crate::pc::Pc;
 use iced::widget::{
     Column, button, checkbox, column, container, row, scrollable, space, text, text_editor,
     text_input,
@@ -24,18 +25,18 @@ type El<'a> = Element<'a, Message>;
 
 impl App {
     /// The page layer of the profiles page: the list (when shown), then the profile.
-    pub(crate) fn profiles_page(&self) -> El<'_> {
-        let page = self.profile_view();
-        if !self.ui.sessions_open {
+    pub(crate) fn profiles_page<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+        let page = self.profile_view(pc);
+        if !pc.prefs.sessions_open {
             return page;
         }
-        row![self.profile_list(), self.list_handle(), page,]
+        row![self.profile_list(pc), self.list_handle(), page,]
         .height(Fill)
         .boxed()
     }
 
     /// Desk's `AgentList`: title and hide button, "프로필 추가", one row per profile.
-    fn profile_list(&self) -> El<'_> {
+    fn profile_list<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let online = self.connected();
         let shown = self.profile_shown().map(|c| c.slug.as_str());
         let head = row![
@@ -115,7 +116,7 @@ impl App {
                 .spacing(10)
                 .padding(10),
         )
-        .width(self.list_w())
+        .width(self.list_w(pc))
         .height(Fill)
         .style(style::bg(style::SIDEBAR))
         .boxed()
@@ -123,10 +124,10 @@ impl App {
 
     /// The picked profile: title row (name, 저장 안 됨, 삭제 / 되돌리기 / 저장), then one card per
     /// section.
-    fn profile_view(&self) -> El<'_> {
+    fn profile_view<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let f = &self.settings;
         let online = self.connected();
-        let avail = self.window_size.width - self.left_w();
+        let avail = self.window_size.width - self.left_w(pc);
         let width = (avail - 64.0).clamp(320.0, 896.0);
         let mut c = Column::<El<'_>>::new().spacing(16);
         match (self.profile_shown(), &f.cfg_edit) {

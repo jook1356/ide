@@ -5,6 +5,7 @@
 //! chip sent as its title, id and folder (an agent reads it with `meninx_read_session`). Desk's 마스터
 //! 세션에 첨부 is left out (no master session).
 
+use crate::pc::Pc;
 use iced::widget::{Column, button, container, mouse_area, pin, space, stack, text};
 use iced::{Element, Fill, Point, Task, Widget as _};
 
@@ -48,7 +49,7 @@ pub fn with_menu<'a>(row: El<'a>, sid: &str) -> El<'a> {
 }
 
 impl App {
-    pub(crate) fn on_session_act(&mut self, act: SessionAct) -> Task<Message> {
+    pub(crate) fn on_session_act(&mut self, pc: &mut Pc, act: SessionAct) -> Task<Message> {
         let Some(m) = self.session_menu.take() else {
             return Task::none();
         };
@@ -72,7 +73,7 @@ impl App {
                 let label = if title.is_empty() { m.session.as_str() } else { title };
                 let label = crate::composer::ref_label(label);
                 let text = session_ref(&live.info.title, &m.session, &root);
-                self.deliver_ref(&target, &label, &text)
+                self.deliver_ref(pc, &target, &label, &text)
             }
             SessionAct::CopyFolder => {
                 toast(self, crate::notices::Tone::Success, crate::notices::Text::tr(tr::session_copied_folder));

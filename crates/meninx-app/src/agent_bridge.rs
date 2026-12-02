@@ -3,6 +3,7 @@
 //! first app to answer (`agent.reply`) wins. Tools the app does not know are refused, so an
 //! older app next to a newer server fails the call instead of leaving the agent waiting.
 
+use crate::pc::Pc;
 use iced::Task;
 use meninx_client::{AGENT_TOOL_PREVIEW, AGENT_TOOL_SHOW_MESSAGE, AGENT_TOOL_WIDGET, APPROVAL_REQUEST};
 
@@ -11,6 +12,7 @@ use crate::app::{App, Message};
 impl App {
     pub(crate) fn on_agent_request(
         &mut self,
+        pc: &mut Pc,
         request: u64,
         session: String,
         tool: String,
@@ -23,22 +25,22 @@ impl App {
         }
         if tool == meninx_proto::browser::TAB_SITE || meninx_proto::browser::TOOLS.contains(&tool.as_str()) {
             // Answered when done (`browser_agent.rs`).
-            return self.agent_browser(request, session, tool, args);
+            return self.agent_browser(pc, request, session, tool, args);
         }
         if tool == AGENT_TOOL_WIDGET {
             // Answered when done (after fetching the widget's info).
-            return self.agent_widget(request, session, &args);
+            return self.agent_widget(pc, request, session, &args);
         }
         if tool == AGENT_TOOL_PREVIEW {
             // Opens or reloads the preview tab (`previews_ui.rs`).
-            return self.agent_preview(request, session, &args);
+            return self.agent_preview(pc, request, session, &args);
         }
         let result: Result<String, String> = match tool.as_str() {
             meninx_proto::browser::OPEN_URL => {
                 // A program in a terminal of the server opened a browser (`$BROWSER`,
                 // `remote_browser.rs`).
                 let url = args.get("url").and_then(|u| u.as_str()).unwrap_or("").to_owned();
-                let (r, task) = self.open_url_from_terminal(&session, url);
+                let (r, task) = self.open_url_from_terminal(pc, &session, url);
                 let Some(c) = self.online() else {
                     return task;
                 };

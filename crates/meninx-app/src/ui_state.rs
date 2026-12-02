@@ -1,7 +1,9 @@
-//! UI state remembered across restarts (`<data dir>/ui.json`): selected session, split ratio,
-//! detail collapsed, active configuration, per-session web URL, last repo folder, UI language,
-//! which server to use (local / SSH), the UI / code / terminal fonts, what closing the window does, each session's open
-//! detail items, the page chosen in the navigation rail and whether the session list is open.
+//! UI state remembered across restarts, in two parts (`docs/multi-server.md`):
+//! - [`PcPrefs`] (`<data>/app.json`): what this PC's app keeps once for every server: language,
+//!   fonts, the server list, closing behaviour and the layout of the window and the detail window.
+//! - [`ServerUi`] (`<data>/servers/<id>/ui.json`): what the app keeps per server: its selected
+//!   session and configuration, its session list's folds, its sessions' open detail items, its
+//!   terminals' defaults and its browser routes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -101,7 +103,7 @@ pub enum SettingsTab {
     Pc,
 }
 
-/// Id of Local in [`UiState::current_server`] (never an entry's id).
+/// Id of Local in [`PcPrefs::current_server`] (never an entry's id).
 pub const LOCAL_SERVER: &str = "local";
 
 /// A server of the list besides Local (`docs/multi-server.md`).
@@ -196,23 +198,19 @@ where
     Ok(serde_json::from_value(v).unwrap_or_default())
 }
 
+/// What this PC's app keeps for every server (`<data>/app.json`; held once by [`crate::pc::Pc`]):
+/// language, fonts, the server list, closing behaviour, the layout of the window and of the
+/// detail window. Older versions kept these fields in `<data>/ui.json` beside Local's own
+/// state: a missing `app.json` is read from there once ([`PcPrefs::load`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct UiState {
-    /// Selected session id.
-    pub selected: Option<String>,
-    /// Configuration whose sessions the sidebar shows (`profile` in older files: profiles
-    /// were migrated to configurations with the same slug).
-    #[serde(alias = "profile")]
-    pub configuration: Option<String>,
+pub struct PcPrefs {
     /// Centre share of the centre+detail width (0..1).
     pub split_ratio: f32,
     /// Detail area collapsed to a thin strip.
     pub detail_collapsed: bool,
     /// The input box under agent terminals (`composer.rs`).
     pub composer_open: bool,
-    /// Last repository folder used in the new-session dialog.
-    pub last_repo: Option<String>,
     /// UI language (`"system"` or a language code); missing in older files = system.
     pub language: LanguagePref,
     /// Closing the window: ask / keep sessions running / stop them and the server.
@@ -229,9 +227,6 @@ pub struct UiState {
     /// Fonts picked in Settings.
     #[serde(deserialize_with = "lenient")]
     pub fonts: FontPrefs,
-    /// Open detail items per session id.
-    #[serde(deserialize_with = "lenient")]
-    pub detail: BTreeMap<String, DetailUi>,
     /// Page shown next to the navigation rail.
     #[serde(deserialize_with = "lenient")]
     pub page: Page,
@@ -245,16 +240,6 @@ pub struct UiState {
     /// Session list sort criteria (empty = server order).
     #[serde(deserialize_with = "lenient")]
     pub session_sort: Vec<SortCriterion>,
-    /// Folded groups of the session list: configuration slugs, or [`LOGIN_GROUP`].
-    #[serde(deserialize_with = "lenient")]
-    pub folded_groups: BTreeSet<String>,
-    /// Session list groups whose 보관함 (archived sessions) is unfolded; same keys as
-    /// `folded_groups`, "" for the single block of one configuration.
-    #[serde(deserialize_with = "lenient")]
-    pub archive_open: BTreeSet<String>,
-    /// Parent sessions whose children are folded in the session list.
-    #[serde(deserialize_with = "lenient")]
-    pub folded_families: BTreeSet<String>,
     /// The self-update run whose result was already shown (`self_update.rs`).
     pub update_seen: Option<String>,
     /// The detail area lives in a window of its own (Hermes Desk's `region-detached:detail`):
@@ -281,29 +266,59 @@ pub struct UiState {
     /// `scripts-collapsed` / `scripts-height`).
     pub scripts_collapsed: bool,
     pub scripts_height: f32,
+    /// Explore's 파일 찾기 leaves gitignored files and folders out (Desk's
+    /// `explore-search-hide-ignored`, on by default).
+    pub explore_hide_ignored: bool,
+    /// Browser 즐겨찾기, shared by every session and server (Desk's `browser-bookmarks.json`).
+    #[serde(deserialize_with = "lenient")]
+    pub bookmarks: Vec<Bookmark>,
+    /// Where a browser tab's 개발자 도구 open, and their share of the pane when docked.
+    #[serde(deserialize_with = "lenient")]
+    pub devtools: DevToolsPrefs,
+}
+
+/// What the app keeps for one server (`<data>/servers/<id>/ui.json`, Local's id is `local`;
+/// held by that server's [`crate::app::App`]): its selection and lists, the open detail items of
+/// its sessions, its terminals' defaults and its browser routes.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerUi {
+    /// Selected session id.
+    pub selected: Option<String>,
+    /// Configuration whose sessions the sidebar shows (`profile` in older files: profiles
+    /// were migrated to configurations with the same slug).
+    #[serde(alias = "profile")]
+    pub configuration: Option<String>,
+    /// Last repository folder used in the new-session dialog.
+    pub last_repo: Option<String>,
+    /// Open detail items per session id.
+    #[serde(deserialize_with = "lenient")]
+    pub detail: BTreeMap<String, DetailUi>,
+    /// Folded groups of the session list: configuration slugs, or [`LOGIN_GROUP`].
+    #[serde(deserialize_with = "lenient")]
+    pub folded_groups: BTreeSet<String>,
+    /// Session list groups whose 보관함 (archived sessions) is unfolded; same keys as
+    /// `folded_groups`, "" for the single block of one configuration.
+    #[serde(deserialize_with = "lenient")]
+    pub archive_open: BTreeSet<String>,
+    /// Parent sessions whose children are folded in the session list.
+    #[serde(deserialize_with = "lenient")]
+    pub folded_families: BTreeSet<String>,
     /// The 스크립트 section's 즐겨찾기 per repo: script file (its path in the repo) → script
     /// names.
     #[serde(deserialize_with = "lenient")]
     pub script_favorites: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
-    /// Explore's 파일 찾기 leaves gitignored files and folders out (Desk's
-    /// `explore-search-hide-ignored`, on by default).
-    pub explore_hide_ignored: bool,
     /// Default shell of new terminals (☆ in "+ 새로 열기"; `None` = the server's first), and the
     /// last 공용 start folders.
     pub default_shell: Option<String>,
     #[serde(deserialize_with = "lenient")]
     pub recent_term_dirs: Vec<String>,
-    /// Browser 즐겨찾기, shared by every session (Desk's `browser-bookmarks.json`).
-    #[serde(deserialize_with = "lenient")]
-    pub bookmarks: Vec<Bookmark>,
-    /// Per server: which hosts this server's browser tabs reach through the server
+    /// Which hosts this server's browser tabs reach through the server
     /// (`docs/remote-browser.md`; loopback always does). Unused for Local.
     #[serde(deserialize_with = "lenient")]
     pub browser_routes: BrowserRoutes,
-    /// Where a browser tab's 개발자 도구 open, and their share of the pane when docked.
-    #[serde(deserialize_with = "lenient")]
-    pub devtools: DevToolsPrefs,
 }
+
 
 /// Where a browser tab's DevTools open (the last place used) and their size when docked.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -420,33 +435,27 @@ pub struct WindowGeom {
     pub maximized: bool,
 }
 
-/// Key of the login-terminal group in [`UiState::folded_groups`] (not a valid slug).
+
+/// Key of the login-terminal group in [`ServerUi::folded_groups`] (not a valid slug).
 pub const LOGIN_GROUP: &str = ":login";
 
-impl Default for UiState {
+impl Default for PcPrefs {
     fn default() -> Self {
         Self {
-            selected: None,
-            configuration: None,
             split_ratio: DEFAULT_SPLIT,
             detail_collapsed: false,
             composer_open: true,
-            last_repo: None,
             language: LanguagePref::System,
             on_close: CloseAction::Ask,
             server: ServerPref::Local,
             servers: Vec::new(),
             current_server: LOCAL_SERVER.to_owned(),
             fonts: FontPrefs::default(),
-            detail: BTreeMap::new(),
             page: Page::Work,
             settings_tab: SettingsTab::Server,
             sessions_open: true,
             sessions_all: false,
             session_sort: Vec::new(),
-            folded_groups: BTreeSet::new(),
-            archive_open: BTreeSet::new(),
-            folded_families: BTreeSet::new(),
             update_seen: None,
             detail_detached: false,
             detail_pinned: false,
@@ -456,53 +465,72 @@ impl Default for UiState {
             list_width: crate::app::SIDEBAR_W,
             scripts_collapsed: false,
             scripts_height: crate::scripts_view::DEFAULT_H,
-            script_favorites: BTreeMap::new(),
             explore_hide_ignored: true,
             bookmarks: Vec::new(),
-            browser_routes: BrowserRoutes::default(),
             devtools: DevToolsPrefs::default(),
-            default_shell: None,
-            recent_term_dirs: Vec::new(),
         }
     }
 }
 
-impl UiState {
+/// `<data>/ui.json`: before the split, Local's state and the PC's fields in one file. Read
+/// only when a new file is missing (the file is left as it is).
+fn legacy_file(data_dir: &Path) -> PathBuf {
+    data_dir.join("ui.json")
+}
+
+/// Read a JSON state file: `None` when missing; the defaults when unreadable (logged).
+fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Option<T> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+        tracing::warn!("ignoring invalid {}: {e}", path.display());
+        T::default()
+    }))
+}
+
+/// Write a JSON state file atomically (temp file + rename). Errors are logged, not fatal.
+fn write_json<T: Serialize>(value: &T, path: &Path) {
+    let tmp = path.with_extension("json.tmp");
+    let result = serde_json::to_vec_pretty(value)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(&tmp, bytes)?;
+            std::fs::rename(&tmp, path)
+        });
+    if let Err(e) = result {
+        tracing::warn!("saving {}: {e}", path.display());
+    }
+}
+
+impl PcPrefs {
     pub fn file(data_dir: &Path) -> PathBuf {
-        data_dir.join("ui.json")
+        data_dir.join("app.json")
     }
 
-    /// The UI state file of server `id`: Local's is `ui.json` (also the record of the globals),
-    /// another server's `servers/<id>/ui.json`.
-    pub fn server_file(data_dir: &Path, id: &str) -> PathBuf {
-        if id == LOCAL_SERVER {
-            Self::file(data_dir)
-        } else {
-            data_dir.join("servers").join(id).join("ui.json")
-        }
-    }
-
-    /// Load `ui.json`; a missing or unreadable file gives the defaults (logged).
+    /// Load `app.json` (else the PC's fields of an older `ui.json`); missing or unreadable
+    /// gives the defaults.
     pub fn load(data_dir: &Path) -> Self {
         Self::load_from(&Self::file(data_dir))
+            .or_else(|| Self::load_from(&legacy_file(data_dir)))
+            .unwrap_or_default()
     }
 
-    /// Load a UI state file (see [`UiState::load`]).
-    pub fn load_from(path: &Path) -> Self {
-        let mut state: UiState = match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-                tracing::warn!("ignoring invalid {}: {e}", path.display());
-                UiState::default()
-            }),
-            Err(_) => UiState::default(),
-        };
-        if !state.split_ratio.is_finite() {
-            state.split_ratio = DEFAULT_SPLIT;
+    /// Load a file (`None` when missing), normalised.
+    fn load_from(path: &Path) -> Option<Self> {
+        let mut p: PcPrefs = read_json(path)?;
+        if !p.split_ratio.is_finite() {
+            p.split_ratio = DEFAULT_SPLIT;
         }
-        state.split_ratio = state.split_ratio.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1);
-        state.session_sort = crate::session_sort::normalized(&state.session_sort);
-        state.migrate_servers();
-        state
+        p.split_ratio = p.split_ratio.clamp(SPLIT_RANGE.0, SPLIT_RANGE.1);
+        p.session_sort = crate::session_sort::normalized(&p.session_sort);
+        p.migrate_servers();
+        Some(p)
+    }
+
+    pub fn save(&self, data_dir: &Path) {
+        write_json(self, &Self::file(data_dir));
     }
 
     /// The one server of an older file becomes the list's entry, shown; entries that are
@@ -541,75 +569,39 @@ impl UiState {
             self.current_server = LOCAL_SERVER.to_owned();
         }
     }
+}
 
-    /// Write a UI state file atomically (temp file + rename). Errors are logged, not fatal.
+impl ServerUi {
+    /// The UI state file of server `id` (Local's id is [`LOCAL_SERVER`]).
+    pub fn file(data_dir: &Path, id: &str) -> PathBuf {
+        data_dir.join("servers").join(id).join("ui.json")
+    }
+
+    /// Load server `id`'s file; Local's falls back to an older `ui.json`. Missing or
+    /// unreadable gives the defaults.
+    pub fn load(data_dir: &Path, id: &str) -> Self {
+        read_json(&Self::file(data_dir, id))
+            .or_else(|| (id == LOCAL_SERVER).then(|| read_json(&legacy_file(data_dir))).flatten())
+            .unwrap_or_default()
+    }
+
     pub fn save_to(&self, path: &Path) {
-        let tmp = path.with_extension("json.tmp");
-        let result = serde_json::to_vec_pretty(self)
-            .map_err(std::io::Error::other)
-            .and_then(|bytes| {
-                if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir)?;
-                }
-                std::fs::write(&tmp, bytes)?;
-                std::fs::rename(&tmp, path)
-            });
-        if let Err(e) = result {
-            tracing::warn!("saving {}: {e}", path.display());
-        }
+        write_json(self, path);
     }
 }
-
-/// The PC-wide fields: every server's `App` has the same values (the shell copies a change
-/// to the others, `shell.rs`). The rest is per server: `selected`, `configuration`,
-/// `last_repo`, `detail`, `folded_groups`, `archive_open`, `folded_families`,
-/// `default_shell`, `recent_term_dirs`, `script_favorites` (and the old `server`).
-macro_rules! globals {
-    ($($f:ident),* $(,)?) => {
-        impl UiState {
-            /// Copy the PC-wide fields from `o`.
-            pub fn copy_globals(&mut self, o: &UiState) {
-                $(self.$f = o.$f.clone();)*
-            }
-
-            /// The PC-wide fields are the same as `o`'s.
-            pub fn globals_eq(&self, o: &UiState) -> bool {
-                true $(&& self.$f == o.$f)*
-            }
-        }
-    };
-}
-
-globals!(
-    split_ratio,
-    detail_collapsed,
-    composer_open,
-    language,
-    on_close,
-    fonts,
-    page,
-    settings_tab,
-    sessions_open,
-    sessions_all,
-    session_sort,
-    update_seen,
-    detail_detached,
-    detail_pinned,
-    detail_window,
-    detail_rail,
-    side_width,
-    list_width,
-    scripts_collapsed,
-    scripts_height,
-    explore_hide_ignored,
-    bookmarks,
-    servers,
-    current_server,
-);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let base = std::env::var_os("MENINX_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("meninx-app-ui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        base
+    }
 
     #[test]
     fn servers() {
@@ -629,7 +621,7 @@ mod tests {
         assert_eq!(new_server_id("a", &[e("a"), e("a-2")]), "a-3");
 
         // An older single server becomes the shown entry.
-        let mut s: UiState =
+        let mut s: PcPrefs =
             serde_json::from_str(r#"{"server": {"kind": "ssh", "host": "me@h", "command": "x"}}"#)
                 .unwrap();
         s.migrate_servers();
@@ -652,7 +644,7 @@ mod tests {
         assert_eq!(json["servers"][0]["kind"], "ssh");
 
         // Bad entries are dropped; an unknown current server is Local.
-        let mut s: UiState = serde_json::from_str(
+        let mut s: PcPrefs = serde_json::from_str(
             r#"{"servers": [{"id": "a", "name": "A", "kind": "ssh", "host": "h"},
                             {"id": "a", "name": "again", "kind": "ssh", "host": "h2"},
                             {"id": "local", "name": "L", "kind": "ssh", "host": "h3"},
@@ -669,7 +661,7 @@ mod tests {
         // default command; another command stays.
         let v1 = meninx_client::remote_install::WINDOWS_SERVER_COMMAND_V1;
         let v2 = meninx_client::remote_install::WINDOWS_SERVER_COMMAND;
-        let mut s: UiState = serde_json::from_value(serde_json::json!({"servers": [
+        let mut s: PcPrefs = serde_json::from_value(serde_json::json!({"servers": [
             {"id": "a", "name": "A", "kind": "ssh", "host": "h", "command": v1},
             {"id": "b", "name": "B", "kind": "exec", "via": "tailscale", "host": "h", "command": v2},
             {"id": "c", "name": "C", "kind": "ssh", "host": "h", "command": "x"}]}))
@@ -687,35 +679,15 @@ mod tests {
         let json = serde_json::to_value(&s).unwrap();
         assert_eq!(json["servers"][0]["windows"], true);
         assert!(json["servers"][2].get("windows").is_none());
-
-        // Globals copy over; per-server fields stay.
-        let mut a = UiState {
-            selected: Some("x".into()),
-            ..UiState::default()
-        };
-        let b = UiState {
-            selected: Some("y".into()),
-            list_width: 333.0,
-            servers: vec![e("q")],
-            ..UiState::default()
-        };
-        assert!(!a.globals_eq(&b));
-        a.copy_globals(&b);
-        assert!(a.globals_eq(&b));
-        assert_eq!((a.selected.as_deref(), a.list_width), (Some("x"), 333.0));
     }
 
     #[test]
     fn round_trip_and_defaults() {
-        let base = std::env::var_os("MENINX_TEST_TMP")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join(format!("meninx-app-ui-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        assert_eq!(UiState::load(&base), UiState::default());
+        let base = scratch("rt");
+        assert_eq!(PcPrefs::load(&base), PcPrefs::default());
+        assert_eq!(ServerUi::load(&base, LOCAL_SERVER), ServerUi::default());
 
-        let mut s = UiState {
-            selected: Some("abc".into()),
+        let p = PcPrefs {
             split_ratio: 0.42,
             detail_collapsed: true,
             language: LanguagePref::Fixed(meninx_i18n::Lang::Ko),
@@ -728,7 +700,6 @@ mod tests {
                 key: crate::session_sort::SortKey::Updated,
                 dir: crate::session_sort::SortDir::Desc,
             }],
-            folded_groups: [LOGIN_GROUP.to_owned()].into(),
             detail_detached: true,
             detail_pinned: true,
             detail_window: Some(WindowGeom {
@@ -757,6 +728,14 @@ mod tests {
             },
             ..Default::default()
         };
+        p.save(&base);
+        assert_eq!(PcPrefs::load(&base), p);
+
+        let mut s = ServerUi {
+            selected: Some("abc".into()),
+            folded_groups: [LOGIN_GROUP.to_owned()].into(),
+            ..Default::default()
+        };
         s.detail.insert(
             "abc".into(),
             DetailUi {
@@ -765,69 +744,76 @@ mod tests {
                 side: "search".into(),
             },
         );
-        s.save_to(&UiState::file(&base));
-        assert_eq!(UiState::load(&base), s);
+        s.save_to(&ServerUi::file(&base, LOCAL_SERVER));
+        assert_eq!(ServerUi::load(&base, LOCAL_SERVER), s);
+        // Each server has its own file.
+        assert_eq!(ServerUi::load(&base, "devbox"), ServerUi::default());
 
         // Partial / older files fill in defaults; out-of-range ratios are clamped.
-        std::fs::write(UiState::file(&base), r#"{"split_ratio": 5.0}"#).unwrap();
-        let l = UiState::load(&base);
+        let file = PcPrefs::file(&base);
+        std::fs::write(&file, r#"{"split_ratio": 5.0}"#).unwrap();
+        let l = PcPrefs::load(&base);
         assert_eq!(l.split_ratio, SPLIT_RANGE.1);
         assert!(!l.detail_collapsed);
         assert_eq!((l.page, l.sessions_open), (Page::Work, true));
         assert_eq!(l.language, LanguagePref::System);
-        std::fs::write(
-            UiState::file(&base),
-            r#"{"language": "xx", "split_ratio": 0.5}"#,
-        )
-        .unwrap();
-        let l = UiState::load(&base);
+        std::fs::write(&file, r#"{"language": "xx", "split_ratio": 0.5}"#).unwrap();
+        let l = PcPrefs::load(&base);
         assert_eq!((l.language, l.split_ratio), (LanguagePref::System, 0.5));
-        std::fs::write(UiState::file(&base), r#"{"language": "en"}"#).unwrap();
-        assert_eq!(
-            UiState::load(&base).language,
-            LanguagePref::Fixed(meninx_i18n::Lang::En)
-        );
+        std::fs::write(&file, r#"{"language": "en"}"#).unwrap();
+        assert_eq!(PcPrefs::load(&base).language, LanguagePref::Fixed(meninx_i18n::Lang::En));
 
         // Invalid values of the new fields fall back to their defaults only.
         std::fs::write(
-            UiState::file(&base),
+            &file,
             r#"{"on_close": "explode", "server": {"kind": "ftp"}, "page": "nowhere", "split_ratio": 0.5}"#,
         )
         .unwrap();
-        let l = UiState::load(&base);
+        let l = PcPrefs::load(&base);
         assert_eq!(
             (l.on_close, l.servers.is_empty(), l.page, l.split_ratio),
             (CloseAction::Ask, true, Page::Work, 0.5)
         );
-        std::fs::write(
-            UiState::file(&base),
-            r#"{"page": "settings", "sessions_open": false}"#,
-        )
-        .unwrap();
-        let l = UiState::load(&base);
-        assert_eq!((l.page, l.sessions_open), (Page::Settings, false));
         // A broken window geometry is dropped; the detached / pin flags stay.
         std::fs::write(
-            UiState::file(&base),
+            &file,
             r#"{"detail_detached": true, "detail_pinned": true, "detail_window": {"x": "a"}}"#,
         )
         .unwrap();
-        let l = UiState::load(&base);
-        assert_eq!(
-            (l.detail_detached, l.detail_pinned, l.detail_window),
-            (true, true, None)
-        );
-        std::fs::write(
-            UiState::file(&base),
-            r#"{"on_close": "stop", "server": {"kind": "ssh", "host": "h"}}"#,
-        )
-        .unwrap();
-        let l = UiState::load(&base);
+        let l = PcPrefs::load(&base);
+        assert_eq!((l.detail_detached, l.detail_pinned, l.detail_window), (true, true, None));
+        std::fs::write(&file, r#"{"on_close": "stop", "server": {"kind": "ssh", "host": "h"}}"#).unwrap();
+        let l = PcPrefs::load(&base);
         assert_eq!(l.on_close, CloseAction::Stop);
         assert_eq!((l.servers.len(), l.current_server.as_str()), (1, "h"));
 
-        std::fs::write(UiState::file(&base), "not json").unwrap();
-        assert_eq!(UiState::load(&base), UiState::default());
+        std::fs::write(&file, "not json").unwrap();
+        assert_eq!(PcPrefs::load(&base), PcPrefs::default());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn older_ui_json_is_split() {
+        // Before the split `<data>/ui.json` held Local's state and the PC's fields: both new
+        // files are read from it while missing, and it is left as it is.
+        let base = scratch("legacy");
+        std::fs::create_dir_all(&base).unwrap();
+        let old = r#"{"selected": "s1", "profile": "dev", "split_ratio": 0.3, "page": "repos",
+                      "folded_groups": [":login"], "servers": [{"id": "a", "name": "A", "kind": "ssh", "host": "h"}],
+                      "current_server": "a", "bookmarks": [{"url": "u", "title": "t"}]}"#;
+        std::fs::write(base.join("ui.json"), old).unwrap();
+        let p = PcPrefs::load(&base);
+        assert_eq!((p.split_ratio, p.page, p.current_server.as_str()), (0.3, Page::Repos, "a"));
+        assert_eq!((p.servers.len(), p.bookmarks.len()), (1, 1));
+        let s = ServerUi::load(&base, LOCAL_SERVER);
+        assert_eq!((s.selected.as_deref(), s.configuration.as_deref()), (Some("s1"), Some("dev")));
+        assert!(s.folded_groups.contains(LOGIN_GROUP));
+        // Another server never reads Local's old file.
+        assert_eq!(ServerUi::load(&base, "a"), ServerUi::default());
+        // Once written, the new files win.
+        PcPrefs { split_ratio: 0.7, ..p }.save(&base);
+        assert_eq!(PcPrefs::load(&base).split_ratio, 0.7);
+        assert_eq!(std::fs::read_to_string(base.join("ui.json")).unwrap(), old);
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -21,6 +21,7 @@
 //! text) and has one Korean pass that screenshots the main screen and the dialogs. It ends by
 //! stopping the server (settings page -> stop server), so no daemon is left running.
 
+use crate::pc::Pc;
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -2175,7 +2176,7 @@ fn p2_file<'a>(sc: &Script, app: &'a App, path: &str) -> Option<&'a crate::detai
 }
 
 /// Phase 2 steps: `(advance, task)`.
-fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Task<Message>) {
+fn step_p2(pc: &mut Pc, sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Task<Message>) {
     let timeout = |ms: u64| el > Duration::from_millis(ms);
     let sid = sc.id(P2).unwrap_or_default();
     let mut task = Task::none();
@@ -2254,7 +2255,7 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
                 }
                 Walk::Open(p) => {
                     log(&format!("picker: open {p:?}"));
-                    task = app.update(Message::PickGo(Some(p)));
+                    task = app.update(pc, Message::PickGo(Some(p)));
                     false
                 }
                 Walk::Stuck(at) => {
@@ -2283,8 +2284,8 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
             if let Some(i) = i {
                 // Like a click, then an arrow-key no-op that scrolls the row into view.
                 task = Task::batch([
-                    app.update(Message::PickHighlight(i)),
-                    app.update(Message::PickMove(0)),
+                    app.update(pc, Message::PickHighlight(i)),
+                    app.update(pc, Message::PickMove(0)),
                 ]);
             }
             true
@@ -2296,7 +2297,7 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
                 .map(|r| r.path.clone())
                 .unwrap_or_default();
             log(&format!("phase 2 terminal: cd {wt}"));
-            task = app.update(Message::TermInput(
+            task = app.update(pc, Message::TermInput(
                 sid,
                 format!("cd /d \"{wt}\"\r").into_bytes(),
             ));
@@ -2315,13 +2316,13 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
                 .iter()
                 .filter_map(|r| registered(sc, app, *r))
                 .collect();
-            let mut ts = vec![app.update(Message::CfgEdit(slug.into()))];
+            let mut ts = vec![app.update(pc, Message::CfgEdit(slug.into()))];
             // `None` (= all) becomes an explicit list: uncheck everything, check both.
             for r in app.repos.iter().map(|r| r.id.clone()).collect::<Vec<_>>() {
-                ts.push(app.update(Message::CfgDefaultRepo(r, false)));
+                ts.push(app.update(pc, Message::CfgDefaultRepo(r, false)));
             }
             for id in &ids {
-                ts.push(app.update(Message::CfgDefaultRepo(id.clone(), true)));
+                ts.push(app.update(pc, Message::CfgDefaultRepo(id.clone(), true)));
             }
             let got = app
                 .settings
@@ -2395,7 +2396,7 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
         Step::PickRepo(r) => {
             match registered(sc, app, r) {
                 Some(id) => {
-                    task = app.update(Message::Detail(sid, DetailMsg::PickRepo(id)));
+                    task = app.update(pc, Message::Detail(sid, DetailMsg::PickRepo(id)));
                 }
                 None => sc.check(false, &format!("{r:?} is not registered")),
             }
@@ -2436,8 +2437,8 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
         Step::DetachRepo2 => {
             let id = registered(sc, app, Repo::Second).unwrap_or_default();
             task = Task::batch([
-                app.update(Message::SessionRepos(sid)),
-                app.update(Message::SessionRepoDetach(id)),
+                app.update(pc, Message::SessionRepos(sid)),
+                app.update(pc, Message::SessionRepoDetach(id)),
             ]);
             true
         }
@@ -2446,8 +2447,8 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
             let open = matches!(app.modal, Some(Modal::SessionRepos(_)));
             sc.check(open, "session repos dialog stays open after a detach");
             task = Task::batch([
-                app.update(Message::SessionRepoAdd(id, true)),
-                app.update(Message::SessionReposSave),
+                app.update(pc, Message::SessionRepoAdd(id, true)),
+                app.update(pc, Message::SessionReposSave),
             ]);
             true
         }
@@ -2553,7 +2554,7 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
         }
         Step::SelectRepo(r) => {
             match registered(sc, app, r) {
-                Some(id) => task = app.update(Message::RepoSelect(id)),
+                Some(id) => task = app.update(pc, Message::RepoSelect(id)),
                 None => sc.check(false, &format!("{r:?} is not registered")),
             }
             true
@@ -2616,8 +2617,8 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
         Step::SessionBaseP2(b) => {
             let id = registered(sc, app, Repo::Test).unwrap_or_default();
             task = Task::batch([
-                app.update(Message::SessionRepos(sid.clone())),
-                app.update(Message::SessionRepoBase(id, b.into())),
+                app.update(pc, Message::SessionRepos(sid.clone())),
+                app.update(pc, Message::SessionRepoBase(id, b.into())),
             ]);
             true
         }
@@ -2642,12 +2643,12 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
         Step::D(m) => {
             let m = qmsg(sc, app, m);
             log(&format!("detail <- {m:?}"));
-            task = app.update(Message::Detail(sid, m));
+            task = app.update(pc, Message::Detail(sid, m));
             true
         }
         Step::App(m) => {
             log(&format!("app <- {m:?}"));
-            task = app.update(m);
+            task = app.update(pc, m);
             true
         }
         Step::SnapTo(id, y) => {
@@ -2660,18 +2661,18 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
         }
         Step::TreeReveal(p) => {
             let q = qp(sc, app, p);
-            task = app.tree_reveal(&sid, &q);
+            task = app.tree_reveal(pc, &sid, &q);
             true
         }
         Step::TreeKey(k) => {
-            task = app.update(Message::Detail(
+            task = app.update(pc, Message::Detail(
                 sid,
                 DetailMsg::Tree(TreeMessage::Key(Key::Named(k), Modifiers::empty())),
             ));
             true
         }
         Step::TreeCtrl(c) => {
-            task = app.update(Message::Detail(
+            task = app.update(pc, Message::Detail(
                 sid,
                 DetailMsg::Tree(TreeMessage::Key(Key::Character(c.into()), Modifiers::CTRL)),
             ));
@@ -2679,8 +2680,8 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
         }
         Step::TreeDrag(from, onto) => {
             let (qf, qo) = (qp(sc, app, from), qp(sc, app, onto));
-            let t1 = app.tree_reveal(&sid, &qf);
-            let t2 = app.tree_reveal(&sid, &qo);
+            let t1 = app.tree_reveal(pc, &sid, &qf);
+            let t2 = app.tree_reveal(pc, &sid, &qo);
             let rows = p2_detail(sc, app).map(|d| (d.tree.row_of(from), d.tree.row_of(onto)));
             // The rows appear once the tree has listed their folders.
             let Some((Some(a), Some(b))) = rows else {
@@ -2688,16 +2689,16 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
                 return (done, Task::batch([t1, t2]));
             };
             let m = |x| Message::Detail(sid.clone(), DetailMsg::Tree(x));
-            let t3 = app.update(m(TreeMessage::DragStart(a)));
-            let t4 = app.update(m(TreeMessage::DragOver(b)));
-            let t5 = app.update(m(TreeMessage::DragEnd));
+            let t3 = app.update(pc, m(TreeMessage::DragStart(a)));
+            let t4 = app.update(pc, m(TreeMessage::DragOver(b)));
+            let t5 = app.update(pc, m(TreeMessage::DragEnd));
             task = Task::batch([t1, t2, t3, t4, t5]);
             true
         }
         Step::TreeMenu(path) => {
             let m = |x| Message::Detail(sid.clone(), DetailMsg::Tree(x));
             let Some(path) = path else {
-                task = app.update(m(TreeMessage::Menu(meninx_views::MenuAction::Close)));
+                task = app.update(pc, m(TreeMessage::Menu(meninx_views::MenuAction::Close)));
                 return (true, task);
             };
             let row = p2_detail(sc, app).and_then(|d| d.tree.row_of(path));
@@ -2705,21 +2706,21 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
                 sc.check(false, &format!("menu on {path}: no row"));
                 return (true, task);
             };
-            let t1 = app.update(m(TreeMessage::Context(row)));
-            let t2 = app.update(m(TreeMessage::ContextAt(iced::Point::new(120.0, 160.0))));
+            let t1 = app.update(pc, m(TreeMessage::Context(row)));
+            let t2 = app.update(pc, m(TreeMessage::ContextAt(iced::Point::new(120.0, 160.0))));
             task = Task::batch([t1, t2]);
             true
         }
         Step::TreeRename(from, to) => {
             let q = qp(sc, app, from);
-            let t1 = app.tree_reveal(&sid, &q);
+            let t1 = app.tree_reveal(pc, &sid, &q);
             let m = |x| Message::Detail(sid.clone(), DetailMsg::Tree(x));
-            let t2 = app.update(m(TreeMessage::Key(
+            let t2 = app.update(pc, m(TreeMessage::Key(
                 Key::Named(Named::F2),
                 Modifiers::empty(),
             )));
-            let t3 = app.update(m(TreeMessage::EditInput(to.into())));
-            let t4 = app.update(m(TreeMessage::EditSubmit));
+            let t3 = app.update(pc, m(TreeMessage::EditInput(to.into())));
+            let t4 = app.update(pc, m(TreeMessage::EditSubmit));
             task = Task::batch([t1, t2, t3, t4]);
             true
         }
@@ -2757,7 +2758,7 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
                     Edit::Insert(c)
                 };
                 let q = qp(sc, app, path);
-                ts.push(app.update(Message::Detail(
+                ts.push(app.update(pc, Message::Detail(
                     sid.clone(),
                     DetailMsg::Code(q, CodeMessage::Action(Action::Edit(edit))),
                 )));
@@ -2796,7 +2797,7 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
                         .and_then(|f| f.view.as_mut())
                         .map(|v| v.go_to::<Message>(l, c))
                         .unwrap_or_else(Task::none);
-                    let t2 = app.update(Message::Detail(
+                    let t2 = app.update(pc, Message::Detail(
                         sid,
                         DetailMsg::Code(q, CodeMessage::CtrlClick),
                     ));
@@ -2808,7 +2809,7 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
         }
         Step::Code(path, m) => {
             let q = qp(sc, app, path);
-            task = app.update(Message::Detail(sid, DetailMsg::Code(q, m)));
+            task = app.update(pc, Message::Detail(sid, DetailMsg::Code(q, m)));
             true
         }
         Step::ExpectDirty(path, want) => {
@@ -2903,7 +2904,7 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
             match sha {
                 Some(sha) => {
                     if !p2_detail(sc, app).is_some_and(|d| d.history.expanded.contains(&sha)) {
-                        task = app.update(Message::Detail(sid, DetailMsg::ToggleCommit(sha)));
+                        task = app.update(pc, Message::Detail(sid, DetailMsg::ToggleCommit(sha)));
                     }
                 }
                 None => sc.check(false, &format!("History has no commit {subject:?}")),
@@ -2934,7 +2935,7 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
                 .map(|c| c.sha.clone());
             match sha {
                 Some(sha) => {
-                    task = app.update(Message::Detail(
+                    task = app.update(pc, Message::Detail(
                         sid,
                         DetailMsg::OpenCommit(sha, path.map(str::to_owned)),
                     ))
@@ -2960,7 +2961,7 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
                 && adds.iter().any(|l| l == added);
             if ok {
                 let key = active.as_ref().and_then(ItemKey::encode).unwrap_or_default();
-                let saved = crate::ui_state::UiState::load(&app.data_dir);
+                let saved = crate::ui_state::ServerUi::load(&pc.data_dir, &app.server_id);
                 let open = saved.detail.get(&sid).map(|d| d.open.clone());
                 sc.check(
                     open.as_ref().is_some_and(|o| o.contains(&key)),
@@ -3002,7 +3003,7 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
                 .and_then(|d| d.changes.entries(g).iter().position(|e| e.path == path));
             match i {
                 Some(i) => {
-                    task = app.update(Message::Detail(
+                    task = app.update(pc, Message::Detail(
                         sid,
                         DetailMsg::Changes(ChangesMessage::Open(g, i)),
                     ))
@@ -3067,7 +3068,7 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
             match hit {
                 Some(h) => {
                     log(&format!("open search hit {}:{}:{}", h.path, h.line, h.col));
-                    task = app.update(Message::Detail(
+                    task = app.update(pc, Message::Detail(
                         sid,
                         DetailMsg::OpenAt(crate::detail::qualify(&h.repo, &h.path), h.line, h.col),
                     ));
@@ -3113,7 +3114,7 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
                 Some(p) => format!("file:{}", qp(sc, app, p)),
                 None => key.to_owned(),
             };
-            let saved = crate::ui_state::UiState::load(&app.data_dir);
+            let saved = crate::ui_state::ServerUi::load(&pc.data_dir, &app.server_id);
             let open = saved.detail.get(&sid).map(|d| d.open.clone());
             sc.check(
                 open.as_ref().is_some_and(|o| o.contains(&key)),
@@ -3133,7 +3134,7 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
         }
         Step::WriteP2(s) => {
             log(&format!("type into the phase 2 terminal: {s:?}"));
-            task = app.update(Message::TermInput(sid, s.as_bytes().to_vec()));
+            task = app.update(pc, Message::TermInput(sid, s.as_bytes().to_vec()));
             true
         }
         _ => true,
@@ -3142,11 +3143,11 @@ fn step_p2(sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Tas
 }
 
 /// Called on every `Message::Tick` while the script runs.
-pub fn tick(app: &mut App) -> Task<Message> {
+pub fn tick(pc: &mut Pc, app: &mut App) -> Task<Message> {
     let Some(mut script) = app.script.take() else {
         return Task::none();
     };
-    let task = step(&mut script, app);
+    let task = step(pc, &mut script, app);
     if app.script.is_none() {
         app.script = Some(script);
     }
@@ -3155,12 +3156,12 @@ pub fn tick(app: &mut App) -> Task<Message> {
 
 /// Mean luma of the detail pane (between the divider and the side panel, below the header and
 /// right of the centred modal card) of a screenshot.
-fn detail_luma(app: &App, shot: &window::Screenshot) -> f32 {
+fn detail_luma(pc: &Pc, app: &App, shot: &window::Screenshot) -> f32 {
     let (w, h) = (shot.size.width as usize, shot.size.height as usize);
     let scale = shot.size.width as f32 / app.window_size.width.max(1.0);
     let lw = app.window_size.width;
-    let pane_l = app.left_w() + app.ui.split_ratio * app.split_avail() + crate::app::DIVIDER_W;
-    let pane_r = lw - app.side_w() - crate::app::DIVIDER_W - 8.0;
+    let pane_l = app.left_w(pc) + pc.prefs.split_ratio * app.split_avail(pc) + crate::app::DIVIDER_W;
+    let pane_r = lw - app.side_w(pc) - crate::app::DIVIDER_W - 8.0;
     let left = pane_l.max(lw / 2.0 + 270.0);
     let px = |x: f32| ((x * scale) as usize).min(w);
     let (mut x0, x1) = (px(left), px(pane_r));
@@ -3182,8 +3183,8 @@ fn detail_luma(app: &App, shot: &window::Screenshot) -> f32 {
     if n == 0 { 0.0 } else { (sum / n as f64) as f32 }
 }
 
-pub fn save_shot(app: &mut App, name: &str, shot: &window::Screenshot) {
-    let luma = detail_luma(app, shot);
+pub fn save_shot(pc: &mut Pc, app: &mut App, name: &str, shot: &window::Screenshot) {
+    let luma = detail_luma(pc, app, shot);
     let Some(script) = app.script.as_mut() else {
         return;
     };
@@ -3216,7 +3217,7 @@ fn visible(app: &App, id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
+fn step(pc: &mut Pc, sc: &mut Script, app: &mut App) -> Task<Message> {
     if sc.waiting_shot || sc.done {
         return Task::none();
     }
@@ -3260,25 +3261,25 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 provider,
                 title,
             } => {
-                tasks.push(app.update(Message::OpenNew));
+                tasks.push(app.update(pc, Message::OpenNew));
                 // Only this repo checked (like unchecking the other defaults).
                 let want = registered(sc, app, repo);
                 sc.check(want.is_some(), &format!("{repo:?} is registered for the dialog"));
                 for id in app.repos.iter().map(|r| r.id.clone()).collect::<Vec<_>>() {
                     let on = Some(&id) == want.as_ref();
-                    tasks.push(app.update(Message::NewRepoChecked(id, on)));
+                    tasks.push(app.update(pc, Message::NewRepoChecked(id, on)));
                 }
-                tasks.push(app.update(Message::NewProvider(provider.into())));
-                tasks.push(app.update(Message::NewTitle(title.into())));
+                tasks.push(app.update(pc, Message::NewProvider(provider.into())));
+                tasks.push(app.update(pc, Message::NewTitle(title.into())));
                 // Desk: 기준 브랜치 최신화 is on when the dialog opens. These sessions start
                 // from the local base (fixture commits are local only); base_branches() turns
                 // it back on.
                 let on = matches!(&app.modal, Some(Modal::NewSession(f)) if f.refresh_base);
                 sc.check(on, "기준 브랜치 최신화 is on when the dialog opens");
-                tasks.push(app.update(Message::NewRefreshBase(false)));
+                tasks.push(app.update(pc, Message::NewRefreshBase(false)));
             }
             Step::NewConfiguration(slug) => {
-                tasks.push(app.update(Message::NewConfiguration(slug.into())));
+                tasks.push(app.update(pc, Message::NewConfiguration(slug.into())));
                 let picked =
                     matches!(&app.modal, Some(Modal::NewSession(f)) if f.configuration == slug);
                 sc.check(
@@ -3286,7 +3287,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                     &format!("new-session dialog uses configuration {slug:?}"),
                 );
             }
-            Step::Submit => tasks.push(app.update(Message::NewSubmit)),
+            Step::Submit => tasks.push(app.update(pc, Message::NewSubmit)),
             Step::WaitCreated(ms) => {
                 let open = matches!(app.modal, Some(Modal::NewSession(_)));
                 if !open {
@@ -3303,14 +3304,14 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 {
                     let e = e.clone();
                     sc.check(false, &format!("session creation failed: {e}"));
-                    tasks.push(app.update(Message::CloseModal));
+                    tasks.push(app.update(pc, Message::CloseModal));
                 } else if timeout(ms) {
                     sc.check(false, "timeout waiting for session creation");
                 } else {
                     next = false;
                 }
             }
-            Step::CloseModal => tasks.push(app.update(Message::CloseModal)),
+            Step::CloseModal => tasks.push(app.update(pc, Message::CloseModal)),
             Step::WaitText(i, needle, ms) => {
                 let Some(sid) = sc.id(i) else {
                     sc.check(false, &format!("no session #{i}"));
@@ -3338,12 +3339,12 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                     log(&format!("compose into #{i}: {s:?}"));
                     let shown = app
                         .live(&sid)
-                        .is_some_and(|l| app.composer_shown(l) && l.state.is_alive());
+                        .is_some_and(|l| app.composer_shown(pc, l) && l.state.is_alive());
                     sc.check(shown, &format!("session #{i} shows the input box"));
                     if let Some(l) = app.live_mut(&sid) {
                         l.composer.set_text(s);
                     }
-                    tasks.push(app.update(Message::Composer(
+                    tasks.push(app.update(pc, Message::Composer(
                         crate::composer::ComposerMsg::Send(sid.clone()),
                     )));
                     let cleared = app
@@ -3359,7 +3360,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                         rgba: iced::advanced::graphics::core::Bytes::from(vec![200u8; 4 * 2 * 4]),
                         size: iced::Size::new(4, 2),
                     };
-                    tasks.push(app.update(Message::Composer(
+                    tasks.push(app.update(pc, Message::Composer(
                         crate::composer::ComposerMsg::PasteImage(
                             sid,
                             crate::composer::Dest::Composer,
@@ -3372,7 +3373,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 if sc.id(i).is_some() {
                     let path = sc.repo.join(rel);
                     log(&format!("drop {} on the window", path.display()));
-                    tasks.push(app.update(Message::FileDropped(path)));
+                    tasks.push(app.update(pc, Message::FileDropped(path)));
                 }
             }
             Step::WaitComposer(i, needle, ms) => {
@@ -3406,26 +3407,26 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                     log(&format!("draft into #{i}: {} line(s)", s.lines().count()));
                     // As typed: select all, paste the text (the box follows the cursor).
                     let edit = |a| Message::Composer(crate::composer::ComposerMsg::Edit(sid.clone(), a));
-                    tasks.push(app.update(edit(Action::SelectAll)));
+                    tasks.push(app.update(pc, edit(Action::SelectAll)));
                     let a = if s.is_empty() {
                         Action::Edit(Edit::Delete)
                     } else {
                         Action::Edit(Edit::Paste(Arc::new(s.to_owned())))
                     };
-                    tasks.push(app.update(edit(a)));
-                    tasks.push(app.update(edit(Action::Move(Motion::DocumentEnd))));
+                    tasks.push(app.update(pc, edit(a)));
+                    tasks.push(app.update(pc, edit(Action::Move(Motion::DocumentEnd))));
                 }
             }
             Step::Write(i, s) => {
                 if let Some(sid) = sc.id(i) {
                     log(&format!("type into #{i}: {s:?}"));
-                    tasks.push(app.update(Message::TermInput(sid, s.as_bytes().to_vec())));
+                    tasks.push(app.update(pc, Message::TermInput(sid, s.as_bytes().to_vec())));
                 }
             }
             Step::Select(i) => {
                 if let Some(sid) = sc.id(i) {
                     log(&format!("select session #{i} ({sid})"));
-                    tasks.push(app.update(Message::Select(sid)));
+                    tasks.push(app.update(pc, Message::Select(sid)));
                 }
             }
             Step::ExpectSelected(i) => {
@@ -3458,7 +3459,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 ));
                 // Opened like a footer link: in a browser tab.
                 if let Some(sid) = app.selected.clone() {
-                    tasks.push(app.footer_open_url(&sid, &url));
+                    tasks.push(app.footer_open_url(pc, &sid, &url));
                 }
             }
             Step::WaitWebTitle(needle, ms) => {
@@ -3481,11 +3482,11 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
             }
             Step::SetSplit(r) => {
                 // Same path as dragging the divider: press, move, release.
-                let x = app.left_w() + r * app.split_avail();
-                tasks.push(app.update(Message::DividerPressed));
-                tasks.push(app.update(Message::DragMoved(iced::Point::new(x, 300.0))));
-                tasks.push(app.update(Message::DragEnd));
-                log(&format!("split ratio now {:.3}", app.ui.split_ratio));
+                let x = app.left_w(pc) + r * app.split_avail(pc);
+                tasks.push(app.update(pc, Message::DividerPressed));
+                tasks.push(app.update(pc, Message::DragMoved(iced::Point::new(x, 300.0))));
+                tasks.push(app.update(pc, Message::DragEnd));
+                log(&format!("split ratio now {:.3}", pc.prefs.split_ratio));
             }
             Step::Shot(name) => {
                 if let Some(w) = app.window {
@@ -3539,7 +3540,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                     "close the app (drop client + state); session #0 shows {ttl} reply line(s) so far"
                 ));
                 sc.check(ttl < 6, "ping still running when the app closes");
-                tasks.push(app.close_for_reopen());
+                tasks.push(app.close_for_reopen(pc));
             }
             Step::ReopenApp => {
                 log("reopen the app (new client, state from ui.json + server)");
@@ -3564,8 +3565,8 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                     &format!("selected session restored: {:?}", app.selected),
                 );
                 sc.check(
-                    (app.ui.split_ratio - 0.55).abs() < 0.01,
-                    &format!("split ratio restored: {:.3}", app.ui.split_ratio),
+                    (pc.prefs.split_ratio - 0.55).abs() < 0.01,
+                    &format!("split ratio restored: {:.3}", pc.prefs.split_ratio),
                 );
             }
             Step::TransportOffline => {
@@ -3605,7 +3606,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
             }
             Step::Start(i) => {
                 if let Some(sid) = sc.id(i) {
-                    tasks.push(app.update(Message::Start(sid)));
+                    tasks.push(app.update(pc, Message::Start(sid)));
                 }
             }
             Step::WaitRunning(i, ms) => {
@@ -3621,7 +3622,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
             Step::Stop(i) => {
                 if let Some(sid) = sc.id(i) {
                     log(&format!("stop session #{i}"));
-                    tasks.push(app.update(Message::Stop(sid)));
+                    tasks.push(app.update(pc, Message::Stop(sid)));
                 }
             }
             Step::WaitStopped(i, ms) => {
@@ -3636,11 +3637,11 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
             }
             Step::AskDelete(i) => {
                 if let Some(sid) = sc.id(i) {
-                    tasks.push(app.update(Message::AskDelete(sid)));
-                    tasks.push(app.update(Message::DeleteWorktree(true)));
+                    tasks.push(app.update(pc, Message::AskDelete(sid)));
+                    tasks.push(app.update(pc, Message::DeleteWorktree(true)));
                 }
             }
-            Step::ConfirmDelete => tasks.push(app.update(Message::DeleteConfirm)),
+            Step::ConfirmDelete => tasks.push(app.update(pc, Message::DeleteConfirm)),
             Step::WaitDeleted(i, ms) => {
                 let sid = sc.id(i);
                 let gone = sid.as_ref().is_some_and(|s| app.live(s).is_none());
@@ -3703,16 +3704,16 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 }
             }
             Step::GoPage(p) => {
-                if app.ui.page != p {
-                    tasks.push(app.update(Message::Page(p)));
+                if pc.prefs.page != p {
+                    tasks.push(app.update(pc, Message::Page(p)));
                 }
             }
             Step::ExpectPage(p) => {
-                sc.check(app.ui.page == p, &format!("page {:?} shown", app.ui.page));
+                sc.check(pc.prefs.page == p, &format!("page {:?} shown", pc.prefs.page));
             }
             Step::ExpectSidebar(want) => {
                 let got: Vec<(String, Vec<String>)> = app
-                    .sidebar_groups()
+                    .sidebar_groups(pc)
                     .into_iter()
                     .map(|(k, _, v)| (k, v.iter().map(|l| l.info.title.clone()).collect()))
                     .collect();
@@ -3725,22 +3726,22 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
             Step::ExpectSessionsOpen(open) => {
                 let left = crate::app::RAIL_W
                     + if open {
-                        app.list_w() + crate::app::DIVIDER_W
+                        app.list_w(pc) + crate::app::DIVIDER_W
                     } else {
                         0.0
                     };
                 sc.check(
-                    app.ui.sessions_open == open && (app.left_w() - left).abs() < 0.5,
+                    pc.prefs.sessions_open == open && (app.left_w(pc) - left).abs() < 0.5,
                     &format!(
                         "session list open={} (terminal starts at x={}, terminal + detail {:.0} px)",
-                        app.ui.sessions_open,
-                        app.left_w(),
-                        app.split_avail()
+                        pc.prefs.sessions_open,
+                        app.left_w(pc),
+                        app.split_avail(pc)
                     ),
                 );
             }
             Step::ExpectSavedRail(p, open) => {
-                let s = crate::ui_state::UiState::load(&app.data_dir);
+                let s = crate::ui_state::PcPrefs::load(&pc.data_dir);
                 sc.check(
                     s.page == p && s.sessions_open == open,
                     &format!(
@@ -3751,7 +3752,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
             }
             Step::ExpectWorkToggle(open, hovered) => {
                 use crate::icons::Icon;
-                let (icon, label) = app.rail_entry(Page::Work);
+                let (icon, label) = app.rail_entry(pc, Page::Work);
                 let want_icon = match (hovered, open) {
                     (false, _) => Icon::Messages,
                     (true, true) => Icon::SidebarCollapse,
@@ -3780,8 +3781,8 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 let p = sc.repo_path(r).display().to_string();
                 log(&format!("repos page: register {p:?}"));
                 app.settings.repos_error = None;
-                tasks.push(app.update(Message::RepoInput(p)));
-                tasks.push(app.update(Message::RepoAdd));
+                tasks.push(app.update(pc, Message::RepoInput(p)));
+                tasks.push(app.update(pc, Message::RepoAdd));
             }
             Step::WaitRepoRegistered(r, ms) => {
                 let id = registered(sc, app, r);
@@ -3825,9 +3826,9 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
             Step::Unregister(r) => match registered(sc, app, r) {
                 Some(id) => {
                     app.settings.repos_error = None;
-                    tasks.push(app.update(Message::RepoSelect(id.clone())));
-                    tasks.push(app.update(Message::RepoConfirm(true)));
-                    tasks.push(app.update(Message::RepoUnregister(id)));
+                    tasks.push(app.update(pc, Message::RepoSelect(id.clone())));
+                    tasks.push(app.update(pc, Message::RepoConfirm(true)));
+                    tasks.push(app.update(pc, Message::RepoUnregister(id)));
                 }
                 None => sc.check(false, &format!("{r:?} is not registered")),
             },
@@ -3853,8 +3854,8 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 );
             }
             Step::CfgCreate(name) => {
-                tasks.push(app.update(Message::CfgName(name.into())));
-                tasks.push(app.update(Message::CfgAdd));
+                tasks.push(app.update(pc, Message::CfgName(name.into())));
+                tasks.push(app.update(pc, Message::CfgAdd));
             }
             Step::WaitConfig(slug, exists, ms) => {
                 let listed = app.configs.iter().any(|c| c.slug == slug);
@@ -3869,33 +3870,33 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
             Step::CfgFill(slug) => {
                 use crate::skills_ui::SkillMsg;
                 use iced::widget::text_editor::{Action, Edit};
-                tasks.push(app.update(Message::CfgEdit(slug.into())));
+                tasks.push(app.update(pc, Message::CfgEdit(slug.into())));
                 for c in "Be brief.\nUse the test repo.".chars() {
                     let edit = if c == '\n' {
                         Edit::Enter
                     } else {
                         Edit::Insert(c)
                     };
-                    tasks.push(app.update(Message::CfgInstructions(Action::Edit(edit))));
+                    tasks.push(app.update(pc, Message::CfgInstructions(Action::Edit(edit))));
                 }
-                tasks.push(app.update(Message::Skill(SkillMsg::NewOpen(true))));
-                tasks.push(app.update(Message::Skill(SkillMsg::NewName("Lint rules".into()))));
-                tasks.push(app.update(Message::Skill(SkillMsg::NewDescription(
+                tasks.push(app.update(pc, Message::Skill(SkillMsg::NewOpen(true))));
+                tasks.push(app.update(pc, Message::Skill(SkillMsg::NewName("Lint rules".into()))));
+                tasks.push(app.update(pc, Message::Skill(SkillMsg::NewDescription(
                     "Lints the test repo.".into(),
                 ))));
-                tasks.push(app.update(Message::Skill(SkillMsg::NewCreate)));
-                tasks.push(app.update(Message::CfgMcpAdd));
+                tasks.push(app.update(pc, Message::Skill(SkillMsg::NewCreate)));
+                tasks.push(app.update(pc, Message::CfgMcpAdd));
                 for (field, v) in [
                     (McpField::Name, "docs"),
                     (McpField::Command, "node"),
                     (McpField::Args, "server.js --port 3"),
                     (McpField::Env, "TOKEN=abc"),
                 ] {
-                    tasks.push(app.update(Message::CfgMcp(0, field, v.into())));
+                    tasks.push(app.update(pc, Message::CfgMcp(0, field, v.into())));
                 }
                 log("configuration editor filled");
             }
-            Step::CfgSave => tasks.push(app.update(Message::CfgSave)),
+            Step::CfgSave => tasks.push(app.update(pc, Message::CfgSave)),
             Step::WaitConfigSaved(slug, ms) => {
                 let c = app.configs.iter().find(|c| c.slug == slug);
                 let ok = c.is_some_and(|c| {
@@ -3917,11 +3918,11 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                     next = false;
                 }
             }
-            Step::CfgDelete(slug) => tasks.push(app.update(Message::CfgDelete(slug.into()))),
+            Step::CfgDelete(slug) => tasks.push(app.update(pc, Message::CfgDelete(slug.into()))),
             Step::AcctAdd(provider, name) => {
-                tasks.push(app.update(Message::AgentSelect(provider.into())));
-                tasks.push(app.update(Message::AcctName(name.into())));
-                tasks.push(app.update(Message::AcctAdd));
+                tasks.push(app.update(pc, Message::AgentSelect(provider.into())));
+                tasks.push(app.update(pc, Message::AcctName(name.into())));
+                tasks.push(app.update(pc, Message::AcctAdd));
             }
             Step::WaitLogin(ms) => {
                 let login = app
@@ -3930,7 +3931,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                     .map(|l| l.info.id.clone());
                 if let Some(id) = login {
                     sc.check(
-                        app.modal.is_none() && app.ui.page == Page::Work,
+                        app.modal.is_none() && pc.prefs.page == Page::Work,
                         &format!("login terminal {id} opened and selected on the work page"),
                     );
                     sc.ids.push(id);
@@ -3970,9 +3971,9 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 }
             }
             Step::AcctRename(provider, slug, name) => {
-                tasks.push(app.update(Message::AcctStartRename(provider.into(), slug.into())));
-                tasks.push(app.update(Message::AcctRenameInput(name.into())));
-                tasks.push(app.update(Message::AcctRenameCommit));
+                tasks.push(app.update(pc, Message::AcctStartRename(provider.into(), slug.into())));
+                tasks.push(app.update(pc, Message::AcctRenameInput(name.into())));
+                tasks.push(app.update(pc, Message::AcctRenameCommit));
             }
             Step::WaitAccountName(provider, slug, name, ms) => {
                 let ok = app
@@ -3991,7 +3992,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 }
             }
             Step::AcctStatus(provider, slug) => {
-                tasks.push(app.update(Message::AcctStatus(provider.into(), Some(slug.into()))));
+                tasks.push(app.update(pc, Message::AcctStatus(provider.into(), Some(slug.into()))));
             }
             Step::WaitAccountStatus(provider, slug, ms) => {
                 let st = app
@@ -4011,7 +4012,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 }
             }
             Step::AcctDelete(provider, slug) => {
-                tasks.push(app.update(Message::AcctDelete(provider.into(), slug.into())));
+                tasks.push(app.update(pc, Message::AcctDelete(provider.into(), slug.into())));
             }
             Step::AcctCreateQuiet(provider, name) => {
                 if let Some(c) = app.client() {
@@ -4055,7 +4056,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 });
                 sc.check(!leftover, "no claude/node process left after stopping");
             }
-            Step::SetLang(pref) => tasks.push(app.update(Message::SetLanguage(pref))),
+            Step::SetLang(pref) => tasks.push(app.update(pc, Message::SetLanguage(pref))),
             Step::ExpectLang(lang, new_session) => {
                 let now = meninx_i18n::current();
                 let shown = tr::new_session();
@@ -4065,7 +4066,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 );
             }
             Step::ExpectSavedLang(pref) => {
-                let saved = crate::ui_state::UiState::load(&app.data_dir).language;
+                let saved = crate::ui_state::PcPrefs::load(&pc.data_dir).language;
                 sc.check(saved == pref, &format!("ui.json language {saved:?}"));
             }
             Step::MarkDaemon => {
@@ -4086,9 +4087,9 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
             }
             Step::AskStopServer => {
                 let id = app.server_id.clone();
-                tasks.push(app.update(Message::AskStopServer(id)));
+                tasks.push(app.update(pc, Message::AskStopServer(id)));
             }
-            Step::ConfirmStopServer => tasks.push(app.update(Message::StopServerConfirm)),
+            Step::ConfirmStopServer => tasks.push(app.update(pc, Message::StopServerConfirm)),
             Step::WaitDaemonGone(ms) => {
                 let pid_file = sc.data.join("meninx-server.pid").exists();
                 let alive = match (pid_file, sc.daemon_pid) {
@@ -4116,11 +4117,11 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 }
             }
             Step::SettingsServer(via, host) => {
-                tasks.push(app.update(Message::ServerEdit(Some(String::new()))));
-                tasks.push(app.update(Message::ServerFormVia(via.into())));
-                tasks.push(app.update(Message::SettingsSshHost(host.into())));
+                tasks.push(app.update(pc, Message::ServerEdit(Some(String::new()))));
+                tasks.push(app.update(pc, Message::ServerFormVia(via.into())));
+                tasks.push(app.update(pc, Message::SettingsSshHost(host.into())));
             }
-            Step::ApplyServer => tasks.push(app.update(Message::SettingsApplyServer)),
+            Step::ApplyServer => tasks.push(app.update(pc, Message::SettingsApplyServer)),
             Step::WaitServerTest(kind, ms) => {
                 use crate::server_menu::ServerTest as T;
                 let test = match &app.modal {
@@ -4150,13 +4151,13 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 };
                 match test {
                     Some(T::Missing { .. } | T::Differs { incompatible: false, .. }) => {
-                        tasks.push(app.update(Message::ServerInstall));
+                        tasks.push(app.update(pc, Message::ServerInstall));
                     }
                     t => sc.check(false, &format!("not installing (would restart or nothing to do): {t:?}")),
                 }
             }
             Step::WaitServerUp(id, ms) => {
-                let state = app.servers_brief.iter().find(|b| b.id == id).map(|b| b.state);
+                let state = pc.servers.iter().find(|b| b.id == id).map(|b| b.state);
                 if state == Some(crate::shell::LinkState::Connected) {
                     sc.check(true, &format!("server {id} connected"));
                 } else if timeout(ms) {
@@ -4194,14 +4195,15 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 };
                 log(&format!("askpass <- {what}"));
                 if matches!(m, A::Submit | A::Cancel) {
-                    sc.ask_answered = app.askpass.as_ref().map(|b| b.id);
+                    sc.ask_answered = pc.askpass().as_ref().map(|b| b.id);
                 }
                 // Through the shell, which owns the dialog.
                 tasks.push(Task::done(Message::Askpass(m)));
             }
             Step::WaitAskpass(kind, who, ms) => {
                 // The answered one lingers until the shell has run the answer.
-                let shown = app.askpass.as_ref().filter(|b| Some(b.id) != sc.ask_answered);
+                let shown = pc.askpass();
+                let shown = shown.as_ref().filter(|b| Some(b.id) != sc.ask_answered);
                 match shown {
                     Some(b) if b.kind == kind && b.who.contains(who) => {
                         let first = b.text.lines().next().unwrap_or_default();
@@ -4221,7 +4223,7 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                     }
                 }
             }
-            Step::ExpectNoAskpass(ms) => match app.askpass.as_ref().filter(|b| Some(b.id) != sc.ask_answered) {
+            Step::ExpectNoAskpass(ms) => match pc.askpass().as_ref().filter(|b| Some(b.id) != sc.ask_answered) {
                 Some(b) => {
                     let m = format!("askpass shown: {} from {}: {:?}", b.kind, b.who, b.text);
                     sc.check(false, &m);
@@ -4239,11 +4241,11 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
             }
             Step::ShowServer(id) => tasks.push(Task::done(Message::PickServer(id.into()))),
             Step::ExpectShown(id) => {
-                let shown = &app.ui.current_server;
+                let shown = &pc.prefs.current_server;
                 sc.check(shown == id, &format!("shown server {shown:?}"));
             }
             Step::WaitServerDown(id, ms) => {
-                let state = app.servers_brief.iter().find(|b| b.id == id).map(|b| b.state);
+                let state = pc.servers.iter().find(|b| b.id == id).map(|b| b.state);
                 let down = matches!(
                     state,
                     Some(crate::shell::LinkState::Lost | crate::shell::LinkState::Off)
@@ -4257,27 +4259,27 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
                 }
             }
             Step::ExpectSavedServers(n) => {
-                let saved = crate::ui_state::UiState::load(&app.data_dir).servers;
+                let saved = crate::ui_state::PcPrefs::load(&pc.data_dir).servers;
                 sc.check(saved.len() == n, &format!("ui.json servers {saved:?}"));
             }
             Step::ExpectFooter(needle) => {
                 let l = app.server_label();
                 sc.check(l.contains(needle), &format!("footer server label {l:?}"));
             }
-            Step::CloseWindow => tasks.push(app.update(Message::CloseRequested)),
+            Step::CloseWindow => tasks.push(app.update(pc, Message::CloseRequested)),
             Step::ExpectCloseDialog => {
                 sc.check(
                     matches!(app.modal, Some(Modal::Close(_))),
                     "close dialog shown (local server, session running)",
                 );
             }
-            Step::CloseRemember(v) => tasks.push(app.update(Message::CloseRemember(v))),
-            Step::CloseStop => tasks.push(app.update(Message::CloseStop)),
+            Step::CloseRemember(v) => tasks.push(app.update(pc, Message::CloseRemember(v))),
+            Step::CloseStop => tasks.push(app.update(pc, Message::CloseStop)),
             Step::ExpectSavedOnClose(a) => {
-                let saved = crate::ui_state::UiState::load(&app.data_dir).on_close;
+                let saved = crate::ui_state::PcPrefs::load(&pc.data_dir).on_close;
                 sc.check(saved == a, &format!("ui.json on_close {saved:?}"));
             }
-            Step::Retry => tasks.push(app.update(Message::Retry)),
+            Step::Retry => tasks.push(app.update(pc, Message::Retry)),
             st @ (Step::WaitPickStart(_)
             | Step::PickWalk(..)
             | Step::PickHighlightRepo
@@ -4349,52 +4351,52 @@ fn step(sc: &mut Script, app: &mut App) -> Task<Message> {
             | Step::WaitCommitFiles(..)
             | Step::OpenCommitP2(..)
             | Step::WaitCommitDiff(..)) => {
-                let (n, t) = step_p2(sc, app, st, el);
+                let (n, t) = step_p2(pc, sc, app, st, el);
                 next = n;
                 tasks.push(t);
             }
             Step::Chg(x) => {
-                let (n, t) = changes::run(sc, app, x, el);
+                let (n, t) = changes::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }
             Step::Foot(x) => {
-                let (n, t) = footer_steps::run(sc, app, x, el);
+                let (n, t) = footer_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }
             Step::Pop(x) => {
-                let (n, t) = detail_window_steps::run(sc, app, x, el);
+                let (n, t) = detail_window_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }
             Step::Widget(x) => {
-                let (n, t) = widget_steps::run(sc, app, x, el);
+                let (n, t) = widget_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }
             Step::Preview(x) => {
-                let (n, t) = preview_steps::run(sc, app, x, el);
+                let (n, t) = preview_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }
             Step::Browser(x) => {
-                let (n, t) = browser_steps::run(sc, app, x, el);
+                let (n, t) = browser_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }
             Step::Osc52(x) => {
-                let (n, t) = osc52_steps::run(sc, app, x, el);
+                let (n, t) = osc52_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }
             Step::RBrowser(x) => {
-                let (n, t) = rbrowser_steps::run(sc, app, x, el);
+                let (n, t) = rbrowser_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }
             Step::NewRepos(x) => {
-                let (n, t) = new_repos_steps::run(sc, app, x, el);
+                let (n, t) = new_repos_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }

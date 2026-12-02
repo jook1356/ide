@@ -3,6 +3,7 @@
 //! buttons and the right-click menu, the stash section), the `repo / branch` picker, the History
 //! commit menu, the reveal button of commit file rows and the dialogs.
 
+use crate::pc::Pc;
 use iced::widget::{
     Column, Row, button, column, container, hover, mouse_area, popover, row, scrollable,
     space, text, text_input,
@@ -662,7 +663,7 @@ impl App {
 
     /// Desk's `BranchSelect` button: `repo / branch`; the popover lists the session's repos and
     /// the repo's branches (local, remote), with 새 브랜치 and a search box.
-    pub fn repo_branch_picker<'a>(&'a self, live: &'a Live) -> El<'a> {
+    pub fn repo_branch_picker<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
         let d = &live.detail;
         let a = &d.acts;
         let sid = live.info.id.as_str();
@@ -738,7 +739,7 @@ impl App {
             .boxed(),
             title,
         );
-        let popup = a.branch.open.then(|| self.branch_popup(live));
+        let popup = a.branch.open.then(|| self.branch_popup(pc, live));
         popover(btn, popup)
             .position(iced::widget::popover::Position::Bottom)
             .gap(4)
@@ -746,7 +747,7 @@ impl App {
             .boxed()
     }
 
-    fn branch_popup<'a>(&'a self, live: &'a Live) -> El<'a> {
+    fn branch_popup<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
         let d = &live.detail;
         let a = &d.acts;
         let sid = live.info.id.as_str();
@@ -949,7 +950,7 @@ impl App {
                 240.0
             ),
         ])
-        .width(self.side_w() - 16.0)
+        .width(self.side_w(pc) - 16.0)
         .style(style::modal_card)
         .boxed()
     }
@@ -973,7 +974,7 @@ impl App {
 
     /// The open Changes-row or commit menu, drawn at the pointer over the app window
     /// (`space()` when none is open).
-    pub fn side_menu_layer(&self) -> El<'_> {
+    pub fn side_menu_layer<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let Some(live) = self.shown_live() else {
             return space().boxed();
         };
@@ -1043,7 +1044,7 @@ impl App {
         };
         // Where the row was right-clicked; scripted menus open beside the side panel.
         let at = self.side_menu_at.unwrap_or(Point::new(
-            self.window_size.width - self.side_w(),
+            self.window_size.width - self.side_w(pc),
             120.0,
         ));
         let h = rows * 30.0 + 12.0;

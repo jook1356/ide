@@ -6,6 +6,7 @@
 //! Markdown file is rendered; `close` closes the tab. Screenshots `preview_*` (Korean
 //! `ko_preview_*`). A child module of `script.rs`: it uses the script's helpers.
 
+use crate::pc::Pc;
 use super::*;
 use crate::previews_ui::console_lines;
 
@@ -146,7 +147,7 @@ fn tabs(app: &App, sid: &str, id: Option<&str>) -> (usize, bool) {
     (all.len(), id.is_none_or(|id| all.iter().any(|p| p.id == id)))
 }
 
-pub(super) fn run(sc: &mut Script, app: &mut App, st: PStep, el: Duration) -> (bool, Task<Message>) {
+pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: PStep, el: Duration) -> (bool, Task<Message>) {
     let timeout = |ms: u64| el > Duration::from_millis(ms);
     let mut task = Task::none();
     macro_rules! wait {
@@ -166,7 +167,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: PStep, el: Duration) -> (b
     let next = match st {
         PStep::WriteFixture => {
             let root = app.live(&sid).map(|l| PathBuf::from(&l.info.root)).unwrap_or_default();
-            let dir = app.data_dir.join("sessions").join(&sid).join("previews");
+            let dir = pc.data_dir.join("sessions").join(&sid).join("previews");
             let notes = root.join("PREVIEW-notes.md");
             let r = (|| -> std::io::Result<()> {
                 std::fs::create_dir_all(root.join("preview-assets"))?;
@@ -201,7 +202,7 @@ pub(super) fn run(sc: &mut Script, app: &mut App, st: PStep, el: Duration) -> (b
                 "url": crate::previews_ui::preview_url(&sid, id),
             });
             // As the server hands it over (the reply goes to an unknown request: ignored).
-            task = app.on_agent_request(u64::MAX, sid.clone(), "meninx_preview".into(), args.to_string());
+            task = app.on_agent_request(pc, u64::MAX, sid.clone(), "meninx_preview".into(), args.to_string());
             true
         }
         PStep::WaitTabs(n, id, ms) => {

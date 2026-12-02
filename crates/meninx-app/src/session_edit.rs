@@ -4,6 +4,7 @@
 //! checks all and acts on the checked sessions: 고정 / 고정 해제 / 보관 / 보관 해제 under "…",
 //! 삭제 (one dialog for all of them) and 완료.
 
+use crate::pc::Pc;
 use std::collections::BTreeSet;
 
 use iced::widget::{Column, button, checkbox, column, container, popover, row, space, text};
@@ -108,16 +109,16 @@ pub fn tri_state<'a>(ids: impl Iterator<Item = &'a str>, checked: &BTreeSet<Stri
 
 impl App {
     /// Every session the list shows (in filter), archived ones included.
-    fn edit_listed(&self) -> Vec<&Live> {
-        self.sidebar_groups()
+    fn edit_listed(&self, pc: &Pc) -> Vec<&Live> {
+        self.sidebar_groups(pc)
             .into_iter()
             .flat_map(|(_, _, v)| v)
             .collect()
     }
 
     /// The listed sessions that are checked.
-    fn edit_picked(&self) -> Vec<&Live> {
-        self.edit_listed()
+    fn edit_picked(&self, pc: &Pc) -> Vec<&Live> {
+        self.edit_listed(pc)
             .into_iter()
             .filter(|l| self.session_edit.checked.contains(&l.info.id))
             .collect()
@@ -125,9 +126,9 @@ impl App {
 
     /// What check-all checks: the listed sessions, leaving out the archived ones of a folded
     /// 보관함 (they can't be seen; Desk's `shelved`).
-    pub(crate) fn edit_checkable(&self) -> Vec<String> {
+    pub(crate) fn edit_checkable(&self, pc: &Pc) -> Vec<String> {
         let mut out = Vec::new();
-        for (key, _, members) in self.sidebar_groups() {
+        for (key, _, members) in self.sidebar_groups(pc) {
             let open = self.ui.archive_open.contains(&key);
             out.extend(
                 members
@@ -170,7 +171,7 @@ impl App {
         d
     }
 
-    pub(crate) fn on_session_edit(&mut self, m: EditMsg) -> Task<Message> {
+    pub(crate) fn on_session_edit(&mut self, pc: &mut Pc, m: EditMsg) -> Task<Message> {
         let e = &mut self.session_edit;
         match m {
             EditMsg::Toggle => {
@@ -195,7 +196,7 @@ impl App {
             }
             EditMsg::Check(ids, on) => set_checked(&mut e.checked, ids, on),
             EditMsg::CheckAll(on) => {
-                let ids = self.edit_checkable();
+                let ids = self.edit_checkable(pc);
                 let e = &mut self.session_edit;
                 e.checked.clear();
                 if on {
@@ -206,7 +207,7 @@ impl App {
             EditMsg::Pin(pinned) => {
                 self.session_edit.menu = false;
                 let ids: Vec<String> = self
-                    .edit_picked()
+                    .edit_picked(pc)
                     .into_iter()
                     .filter(|l| !l.info.archived)
                     .map(|l| l.info.id.clone())
@@ -216,7 +217,7 @@ impl App {
             EditMsg::Archive(archived) => {
                 self.session_edit.menu = false;
                 let ids: Vec<String> = self
-                    .edit_picked()
+                    .edit_picked(pc)
                     .into_iter()
                     .filter(|l| l.info.archived != archived)
                     .map(|l| l.info.id.clone())
@@ -230,7 +231,7 @@ impl App {
                     return Task::none();
                 }
                 let picked: Vec<String> =
-                    self.edit_picked().iter().map(|l| l.info.id.clone()).collect();
+                    self.edit_picked(pc).iter().map(|l| l.info.id.clone()).collect();
                 if picked.is_empty() {
                     return Task::none();
                 }
@@ -252,7 +253,7 @@ impl App {
                 // Children first (`delete_order`), in the background like a single delete.
                 let (ids, remove) = (f.ids.clone(), f.remove_worktree);
                 self.modal = None;
-                return self.start_delete(ids, remove);
+                return self.start_delete(pc, ids, remove);
             }
         }
         Task::none()
@@ -273,9 +274,9 @@ impl App {
     }
 
     /// The bar above the list in edit mode (Desk's `SessionEditBar`).
-    pub(crate) fn edit_bar(&self) -> El<'_> {
-        let picked = self.edit_picked();
-        let checkable = self.edit_checkable();
+    pub(crate) fn edit_bar<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+        let picked = self.edit_picked(pc);
+        let checkable = self.edit_checkable(pc);
         let all = tri_state(checkable.iter().map(String::as_str), &self.session_edit.checked);
         let all_box = tip(
             check_box(all, em(EditMsg::CheckAll(all != Some(true)))),

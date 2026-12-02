@@ -5,6 +5,7 @@
 //! a draggable top edge; folded or not and its height are kept in `ui.json` (Desk's
 //! `scripts-collapsed` / `scripts-height`).
 
+use crate::pc::Pc;
 use std::collections::HashMap;
 
 use iced::widget::{
@@ -227,14 +228,14 @@ impl App {
         }
     }
 
-    pub(crate) fn on_scripts(&mut self, sid: &str, m: ScriptsMsg) -> Task<Message> {
+    pub(crate) fn on_scripts(&mut self, pc: &mut Pc, sid: &str, m: ScriptsMsg) -> Task<Message> {
         if let ScriptsMsg::ToggleSection = m {
-            self.ui.scripts_collapsed = !self.ui.scripts_collapsed;
+            pc.prefs.scripts_collapsed = !pc.prefs.scripts_collapsed;
             self.save_ui();
             return Task::none();
         }
         if let ScriptsMsg::ResizePressed = m {
-            self.scripts_drag = Some((None, self.ui.scripts_height));
+            self.scripts_drag = Some((None, pc.prefs.scripts_height));
             return Task::none();
         }
         if let ScriptsMsg::ToggleFavorite { file, name } = m {
@@ -316,7 +317,7 @@ impl App {
                 let tsid = self.term_session(sid);
                 let live = self.live(&tsid);
                 if let Some(id) = live.and_then(|l| running(l, &repo, &folder, &command)) {
-                    return self.on_detail(sid.to_owned(), DetailMsg::Activate(ItemKey::Terminal(id)));
+                    return self.on_detail(pc, sid.to_owned(), DetailMsg::Activate(ItemKey::Terminal(id)));
                 }
                 let Some(c) = self.online() else {
                     return Task::none();
@@ -349,22 +350,22 @@ impl App {
     }
 
     /// The section's height while its top edge is dragged (`y`: the pointer).
-    pub(crate) fn scripts_drag_to(&mut self, y: f32) {
+    pub(crate) fn scripts_drag_to(&mut self, pc: &mut Pc, y: f32) {
         let Some((start, h)) = self.scripts_drag else {
             return;
         };
         match start {
             None => self.scripts_drag = Some((Some(y), h)),
-            Some(y0) => self.ui.scripts_height = (h + y0 - y).round().clamp(MIN_H, MAX_H),
+            Some(y0) => pc.prefs.scripts_height = (h + y0 - y).round().clamp(MIN_H, MAX_H),
         }
     }
 
     /// The section under the Changes list: its top edge, header, and when open the tree.
-    pub fn scripts_section<'a>(&'a self, live: &'a Live) -> El<'a> {
+    pub fn scripts_section<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
         let d = &live.detail;
         let s = &d.scripts;
         let sid = live.info.id.as_str();
-        let collapsed = self.ui.scripts_collapsed;
+        let collapsed = pc.prefs.scripts_collapsed;
         let groups: Option<&[ScriptGroup]> = match &s.list {
             Some((r, Ok(g))) if *r == d.repo => Some(g),
             _ => None,
@@ -703,7 +704,7 @@ impl App {
             );
         }
         col.push(scrollable(list).height(Fill).boxed())
-            .height(Length::Fixed(self.ui.scripts_height.clamp(MIN_H, MAX_H)))
+            .height(Length::Fixed(pc.prefs.scripts_height.clamp(MIN_H, MAX_H)))
             .boxed()
     }
 

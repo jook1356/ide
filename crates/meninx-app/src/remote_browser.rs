@@ -4,6 +4,7 @@
 //! it, so `localhost` in those tabs is the server's. The address badge (A) shows and changes
 //! where the page's host goes.
 
+use crate::pc::Pc;
 use std::sync::Arc;
 
 use iced::widget::{Column, button, column, container, row, text};
@@ -64,10 +65,10 @@ impl App {
     }
 
     /// The proxy started (or not): make the context and create the views that waited.
-    pub(crate) fn on_remote_net(&mut self, r: Result<Arc<BrowserProxy>, String>) -> Task<Message> {
+    pub(crate) fn on_remote_net(&mut self, pc: &mut Pc, r: Result<Arc<BrowserProxy>, String>) -> Task<Message> {
         let name = format!("server-{}", self.server_id);
         let made = r.and_then(|proxy| {
-            BrowserContext::new(&self.runtime, &name, Proxy::Socks5(proxy.addr()))
+            BrowserContext::new(&pc.runtime, &name, Proxy::Socks5(proxy.addr()))
                 .map(|context| (proxy, context))
                 .map_err(|e| format!("{e:#}"))
         });
@@ -84,7 +85,7 @@ impl App {
             }
         };
         let shown = self.shown_browser();
-        self.sync_browsers(shown);
+        self.sync_browsers(pc, shown);
         Task::none()
     }
 
@@ -126,7 +127,7 @@ impl App {
     /// A remote server's window opens it in a tab of the session (or 공용 for ""), so a
     /// login's `localhost` callback reaches the server; a window on the server's own machine
     /// declines (the helper then uses the desktop's browser).
-    pub(crate) fn open_url_from_terminal(&mut self, session: &str, url: String) -> (Result<String, String>, Task<Message>) {
+    pub(crate) fn open_url_from_terminal(&mut self, pc: &mut Pc, session: &str, url: String) -> (Result<String, String>, Task<Message>) {
         if self.target.local {
             return (Err("this Meninx window runs on the same machine: use its browser".into()), Task::none());
         }
@@ -136,13 +137,13 @@ impl App {
         crate::script::log(&format!("open url from a terminal of {session:?}: {url}"));
         let task = if session.is_empty() || self.live(session).is_none() {
             if self.selected.is_some() {
-                self.open_browser(None, true, url)
+                self.open_browser(pc, None, true, url)
             } else {
                 self.add_browser_tab_quietly("", true, url, None);
                 Task::none()
             }
         } else {
-            self.open_browser(Some(session.to_owned()), false, url)
+            self.open_browser(pc, Some(session.to_owned()), false, url)
         };
         (Ok("opened in Meninx".into()), task)
     }

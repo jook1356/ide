@@ -5,11 +5,12 @@
 //! back after a restart, 앱으로 합치기 puts the area back. English `pop_*` and Korean `ko_pop_*`
 //! screenshots of both windows. A child module of `script.rs`: it uses the script's helpers.
 
+use crate::pc::Pc;
 use std::sync::Mutex;
 
 use super::*;
 use crate::detail_window::WinMsg;
-use crate::ui_state::UiState;
+use crate::ui_state::PcPrefs;
 
 /// Terminal columns of the selected session at [`PStep::MarkCols`].
 static COLS: Mutex<u16> = Mutex::new(0);
@@ -268,7 +269,7 @@ fn web_rgb(app: &App, shot: &window::Screenshot) -> (f32, f32, f32) {
     ((r / n) as f32, (g / n) as f32, (b / n) as f32)
 }
 
-pub(super) fn run(
+pub(super) fn run(pc: &mut Pc, 
     sc: &mut Script,
     app: &mut App,
     st: PStep,
@@ -293,7 +294,7 @@ pub(super) fn run(
         PStep::Open(path) => {
             let sid = sc.id(P2).unwrap_or_default();
             let q = qp(sc, app, path);
-            task = app.update(Message::Detail(sid, DetailMsg::OpenAt(q, 1, 1)));
+            task = app.update(pc, Message::Detail(sid, DetailMsg::OpenAt(q, 1, 1)));
             true
         }
         PStep::WaitWindow(open, ms) => {
@@ -311,7 +312,7 @@ pub(super) fn run(
             )
         }
         PStep::ExpectSaved(detached, collapsed, pinned) => {
-            let ui = UiState::load(&sc.data);
+            let ui = PcPrefs::load(&sc.data);
             let got = (ui.detail_detached, ui.detail_collapsed, ui.detail_pinned);
             sc.check(
                 got == (detached, collapsed, pinned),
@@ -321,8 +322,8 @@ pub(super) fn run(
         }
         PStep::ExpectInApp(v) => {
             sc.check(
-                app.detail_in_app() == v,
-                &format!("detail pane in the app window: {}", app.detail_in_app()),
+                app.detail_in_app(pc) == v,
+                &format!("detail pane in the app window: {}", app.detail_in_app(pc)),
             );
             true
         }
@@ -375,7 +376,7 @@ pub(super) fn run(
         }
         PStep::CloseButton => {
             if let Some(id) = app.detail_window {
-                task = app.update(Message::WindowCloseRequest(id));
+                task = app.update(pc, Message::WindowCloseRequest(id));
             }
             true
         }
@@ -426,13 +427,13 @@ pub(super) fn run(
                 ms,
                 format!(
                     "detail window at {pos:?} size {s:?} (saved {:?})",
-                    app.ui.detail_window
+                    pc.prefs.detail_window
                 )
             )
         }
         PStep::CloseApp => {
             log("close the app (drop client + state; the detail window closes with it)");
-            task = app.close_for_reopen();
+            task = app.close_for_reopen(pc);
             true
         }
         PStep::ReopenApp => {
