@@ -90,6 +90,17 @@ pub(super) enum WStep {
     /// Under a dialog: the first tab's window is hidden and the composite shows its dimmed
     /// snapshot (dark red tiles, not a blank pane).
     CheckFrozen(&'static str),
+    /// The first tab's browser window is a child of the detail window (`true`) or of the app
+    /// window (`false`) as the OS has it, and shown (`Some(true)`), hidden (`Some(false)`) or
+    /// either; its browser is alive.
+    WaitParent(bool, Option<bool>, u64),
+    /// A dialog the detail window shows (the definition picker, `Modal::DefPicker`).
+    DetailDialog,
+    /// Log where the first tab's browser window is (no check).
+    LogPage(&'static str),
+    /// Quit like the app's own quit (`Message::ExitApp`): the detail window's pages move back
+    /// to the app window first, then the app exits (the script ends with it).
+    QuitApp,
 }
 
 const FIXTURE: &str = r#"<!doctype html><meta charset="utf-8"><title>windowed fixture</title>
@@ -166,10 +177,160 @@ fn shutdown() -> Vec<Step> {
 pub(super) fn steps_only() -> Vec<Step> {
     let mut s = startup();
     s.extend(steps());
+    s.extend(detail_steps());
     // Every overlay over the windowed page is cut out of it (`script_overlays.rs`).
     s.extend(super::overlay_steps::steps());
-    s.extend(shutdown());
+    s.extend(quit_with_detail());
     s
+}
+
+/// `MENINX_APP_SCRIPT_ONLY=windowed-detail`: startup, the fixture tab, the detail window
+/// checks and quitting with the detail window open.
+pub(super) fn steps_detail_only() -> Vec<Step> {
+    use BStep::{Call, Expect, SaveTab};
+    use Step::{FillNew, MarkP2, Submit, WaitCreated, WaitText};
+    use WStep::*;
+    let t = 20_000;
+    let mut s = startup();
+    s.extend([
+        FillNew { repo: Repo::Test, provider: "shell", title: "windowed" },
+        Submit,
+        WaitCreated(90_000),
+        MarkP2,
+        WaitText(P2, ">", 15_000),
+        w(WriteFixture(false)),
+        b(Call(1, "meninx_browser_open", r#"{"url":"$URL"}"#)),
+        b(Expect(1, true, "\"tab\":\"tab-", t)),
+        b(SaveTab(1)),
+        w(WaitWindowed(t)),
+        w(WaitPainted(3.0, 3.0, GREEN, t)),
+        // As the windowed checks leave it: the tab's DevTools docked (F12 in the app window).
+        w(LogPage("before F12 in the app window")),
+        w(PostF12),
+        w(LogPage("after F12 in the app window")),
+        b(BStep::WaitDevTools(Some(crate::ui_state::DevToolsDock::Bottom), t)),
+    ]);
+    s.extend(detail_steps());
+    s.extend(quit_with_detail());
+    s
+}
+
+/// The first tab in the detail window (`docs/detail-window.md`, windowed browsers): its browser
+/// window moves under the detail window and back (`SetParent` on CEF's UI thread), the item menu
+/// is cut out of it there, the detail window's dialog freezes it, F12 in it reaches the app,
+/// closing the detail window moves it back to the app window first (the browser survives),
+/// 앱으로 합치기 brings it back. Ends as it started: attached, the first tab shown.
+fn detail_steps() -> Vec<Step> {
+    use super::detail_window_steps::PStep;
+    use crate::detail_window::WinMsg;
+    use Step::{App as A, Log, Shot, Wait};
+    use WStep::*;
+    let t = 20_000;
+    let pop = Step::Pop;
+    let win = |m: WinMsg| A(Message::DetailWindow(m));
+    vec![
+        Log("--- windowed browser in the detail window: 새 창으로 분리, holes, freeze, close, merge"),
+        w(LogPage("before the pop-out")),
+        win(WinMsg::Popout),
+        pop(PStep::WaitWindow(true, 10_000)),
+        w(WaitParent(true, Some(true), t)),
+        Wait(1_500),
+        pop(PStep::Shot("w_20_detail_window")),
+        Wait(200),
+        w(ExpectPages(1)),
+        w(ExpectPlaced),
+        w(ExpectHoles(false)),
+        w(ExpectPageColor(3.0, 3.0, GREEN)),
+        w(ExpectPageColor(40.0, 110.0, RED)),
+        w(CheckLive("20_detail_window")),
+        // F12 pressed in the page (posted to its input window) reaches the app through the
+        // detail window, its parent now: the tab's docked DevTools (opened before) close.
+        w(LogPage("before F12 in the detail window")),
+        w(PostF12),
+        w(LogPage("after F12 in the detail window")),
+        b(BStep::WaitDevTools(None, t)),
+        // The app window shows no page any more.
+        Shot("w_21_app_without_page"),
+        w(ExpectPages(0)),
+        // The item menu in the detail window: cut out of the page there, not in the app window.
+        w(ItemMenuAt(300.0, 220.0)),
+        Wait(500),
+        pop(PStep::Shot("w_22_detail_item_menu")),
+        Wait(200),
+        w(ExpectHoles(true)),
+        w(ExpectHoleAt(320.0, 235.0)),
+        w(CloseItemMenu),
+        Wait(400),
+        pop(PStep::Shot("w_23_detail_menu_closed")),
+        Wait(200),
+        w(ExpectHoles(false)),
+        // A dialog of the detail window: the page freezes into its dimmed snapshot there.
+        w(DetailDialog),
+        Wait(800),
+        pop(PStep::Shot("w_24_detail_dialog")),
+        Wait(200),
+        w(ExpectPages(0)),
+        w(CheckFrozen("24_detail_dialog")),
+        w(CloseModal),
+        Wait(800),
+        pop(PStep::Shot("w_25_detail_dialog_closed")),
+        Wait(200),
+        w(ExpectPages(1)),
+        w(CheckLive("25_detail_dialog_closed")),
+        // Closing the detail window (detail toggle): the page goes back to the app window,
+        // hidden, its browser alive; showing the window again puts it back there.
+        Log("--- close the detail window with the page in it"),
+        A(Message::ToggleDetail),
+        pop(PStep::WaitWindow(false, 5_000)),
+        w(WaitParent(false, Some(false), t)),
+        Wait(500),
+        Shot("w_26_detail_closed"),
+        w(ExpectPages(0)),
+        A(Message::ToggleDetail),
+        pop(PStep::WaitWindow(true, 10_000)),
+        w(WaitParent(true, Some(true), t)),
+        Wait(1_500),
+        pop(PStep::Shot("w_27_detail_reopened")),
+        Wait(200),
+        w(ExpectPages(1)),
+        w(ExpectPlaced),
+        w(ExpectPageColor(40.0, 110.0, RED)),
+        // 앱으로 합치기: back into the app window.
+        Log("--- 앱으로 합치기 with the page"),
+        win(WinMsg::Merge),
+        pop(PStep::WaitWindow(false, 5_000)),
+        w(WaitParent(false, Some(true), t)),
+        Wait(1_000),
+        Shot("w_28_merged"),
+        w(ExpectPages(1)),
+        w(ExpectPlaced),
+        w(ExpectPageColor(3.0, 3.0, GREEN)),
+        w(CheckLive("28_merged")),
+    ]
+}
+
+/// Quit the app with the page in the detail window (`docs/detail-window.md`, Quitting): its
+/// browser window moves back to the app window before the windows close, and the app exits
+/// (the run script checks the process ends in time). The server is stopped first, from the
+/// settings page; the page stays open in the detail window until then.
+fn quit_with_detail() -> Vec<Step> {
+    use super::detail_window_steps::PStep;
+    use crate::detail_window::WinMsg;
+    use Step::{App as A, AskStopServer, ConfirmStopServer, GoPage, Log, WaitDaemonGone, WaitDisconnected};
+    use WStep::*;
+    vec![
+        Log("--- quit with the page in the detail window"),
+        A(Message::DetailWindow(WinMsg::Popout)),
+        Step::Pop(PStep::WaitWindow(true, 10_000)),
+        w(WaitParent(true, Some(true), 20_000)),
+        GoPage(Page::Settings),
+        AskStopServer,
+        ConfirmStopServer,
+        WaitDisconnected(15_000),
+        WaitDaemonGone(10_000),
+        w(LogPage("after the server stop")),
+        w(QuitApp),
+    ]
 }
 
 fn w(x: WStep) -> Step {
@@ -353,8 +514,9 @@ fn near(a: [u8; 3], b: [u8; 3], tol: i32) -> bool {
 }
 
 /// Physical pixels per logical pixel of the last screenshot.
-fn shot_scale(pc: &Pc, sc: &Script) -> f32 {
-    sc.last_shot.as_ref().map_or(1.0, |(_, s)| s.size.width as f32 / pc.win.size.width.max(1.0))
+fn shot_scale(_pc: &Pc, sc: &Script) -> f32 {
+    // The screenshot's own scale: it may be of the detail window.
+    sc.last_shot.as_ref().map_or(1.0, |(_, s)| s.scale_factor)
 }
 
 /// The one shown composited page of the last screenshot.
@@ -762,9 +924,62 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
             check_windows(sc, app, name, true);
             true
         }
+        WStep::WaitParent(detail, shown, ms) => {
+            let want = if detail { pc.detail_win.hwnd } else { pc.win.hwnd };
+            let view = first_tab().and_then(|id| app.browser_view_of(id));
+            let st = view.as_ref().and_then(meninx_web::windowed_state);
+            let alive = view.as_ref().is_some_and(|v| v.is_created());
+            let ok = alive
+                && want.is_some()
+                && st.as_ref().is_some_and(|s| Some(s.parent) == want && shown.is_none_or(|v| s.visible == v));
+            let what = if detail { "detail" } else { "app" };
+            if ok {
+                sc.check(true, &format!("the first tab's window is in the {what} window (shown {shown:?}): {st:?}"));
+                true
+            } else if el > Duration::from_millis(ms) {
+                sc.check(
+                    false,
+                    &format!("timeout: the first tab's window in the {what} window {want:?} (shown {shown:?}, alive {alive}): {st:?}"),
+                );
+                true
+            } else {
+                false
+            }
+        }
+        WStep::DetailDialog => {
+            app.modal = Some(crate::app::Modal::DefPicker(crate::app::DefPickerForm {
+                session: sid.clone(),
+                repo: String::new(),
+                name: "windowed".into(),
+                targets: Vec::new(),
+            }));
+            log("definition picker opened (a dialog of the detail window)");
+            true
+        }
+        WStep::LogPage(what) => {
+            let st = first_tab().and_then(|id| app.browser_view_of(id)).and_then(|v| meninx_web::windowed_state(&v));
+            log(&format!(
+                "{what}: first tab window {st:?} (app window {:?}, detail window {:?})",
+                pc.win.hwnd, pc.detail_win.hwnd
+            ));
+            log(&format!("{what}: (active, focus) window {:?}", meninx_web::testing::focus_state()));
+            true
+        }
+        WStep::QuitApp => {
+            log("quit the app with the detail window open");
+            // The script ends here (`exit_app` cannot see it: the running step holds it).
+            sc.finished = true;
+            sc.done = true;
+            log(&format!("DONE: {} passed, {} failed", sc.pass, sc.fail));
+            task = app.update(pc, Message::ExitApp);
+            true
+        }
         WStep::PostF12 => {
             let view = app.shown_browser().and_then(|id| app.browser_view_of(id));
             let posted = view.is_some_and(|v| {
+                // Off first: `set_focus` does nothing when the view counts as focused already, and
+                // hiding or moving its window (pop-out) took the OS focus without telling it.
+                v.set_focus(false);
                 v.set_focus(true);
                 meninx_web::testing::post_key_to_windowed_page(&v, 0x7B)
             });
