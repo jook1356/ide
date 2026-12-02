@@ -84,7 +84,10 @@ Chrome on macOS and Linux.
 
 With `MENINX_BROWSER_WINDOWED=1` and a windowed page shown, `script_overlays.rs` turns on the
 probe colour (`meninx_web::set_probe_color`: the page's widget paints magenta in iced, under the
-browser window), opens each menu layer, pop-over, the drag ghost, a toast, the notification
+browser window, drawn in a layer of its own: iced draws a shader, here a stale snapshot, over
+quads of the same layer), closes the tab's docked DevTools, opens each menu layer, pop-over
+(open items, DevTools `▾`, the Changes branch picker, the session sort), the drag ghost, a
+toast, the notification
 centre and the server menu (the last two with the session list hidden and the page widened to
 the left, so they reach it), and pins the cursor (inside the app, `hover_pin`; no OS input) on
 50 points along the rows above the page for their tooltips. After each it takes iced's screenshot
@@ -110,6 +113,17 @@ Automated (`MENINX_APP_SCRIPT_ONLY=windowed MENINX_BROWSER_WINDOWED=1`, real-win
 - the whole `MENINX_APP_SCRIPT_ONLY=browser` script (49 checks: tools, hidden-tab capture,
   DevTools docking) passes windowed and off-screen;
 - the app exits cleanly (it hung before the shutdown fix).
+
+Overlay check, 2026-12-02, same PC (iced screenshots, no OS input):
+
+- `MENINX_APP_SCRIPT_ONLY=overlays`: 152 checks pass: item, session, Changes and server menus,
+  the drag ghost, a toast, the notification centre, the open items / DevTools `▾` / branch / sort
+  pop-overs, 50 hover points (11 of them showed a tooltip over the page); no UI pixel over the
+  page outside a hole, no hole more than 16 px past its UI;
+- with the overlay wrapping (`WindowedHost::overlay`) and the layer marking (`over_page`) taken
+  out for a run, 20 checks fail: every menu, pop-over and layer that reaches the page and the 11
+  tooltips;
+- `MENINX_APP_SCRIPT_ONLY=windowed` (its checks, then the overlay check): 163 pass.
 
 Manual (`MENINX_APP_SCRIPT_ONLY=windowed-manual`: the page `script_windowed_manual.html` logs
 every event; a person uses the real mouse and keyboard, then presses Done), 2026-12-02, same PC:
@@ -146,8 +160,13 @@ every event; a person uses the real mouse and keyboard, then presses Done), 2026
 - **Threads**: `SetWindowRgn` / `PrintWindow` wait for CEF's UI thread (sent messages). No
   deadlock was seen; a CEF callback that blocks on an app lock while the app waits for it would
   deadlock.
-- **Plan ②** (an extra transparent top window drawing only iced's overlays) only if holes are not
-  enough (e.g. translucent or animated overlays over the page).
+- **Plan ②** (an extra transparent top window drawing only iced's overlays): not needed so far.
+  Everything the app draws over a page is rectangular and opaque enough as a hole; what holes
+  cannot show is the page *under* translucent pixels (a card's shadow, the drag ghost's 30 %
+  chip, rounded card corners): there the app's background shows instead. No overlay animates
+  its size (the holes are taken every frame anyway). Plan ② is worth it only if translucent UI
+  over a live page becomes a requirement (a glass panel, a live page under a dialog instead of
+  the frozen snapshot).
 
 ## Other systems (not started)
 
