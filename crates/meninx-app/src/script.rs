@@ -4137,14 +4137,21 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             Step::ExpectLang(lang, new_session) => {
                 let now = meninx_i18n::current();
                 let shown = tr::new_session();
-                sc.check(
-                    now == lang && shown == new_session,
-                    &format!("UI language {} shows {shown:?}", now.code()),
-                );
+                let ok = now == lang && shown == new_session;
+                // The shell applies `SetLanguage` (a message it gets back): wait for it.
+                if ok || timeout(3000) {
+                    sc.check(ok, &format!("UI language {} shows {shown:?}", now.code()));
+                } else {
+                    next = false;
+                }
             }
             Step::ExpectSavedLang(pref) => {
                 let saved = saved_prefs(pc).language;
-                sc.check(saved == pref, &format!("ui.json language {saved:?}"));
+                if saved == pref || timeout(3000) {
+                    sc.check(saved == pref, &format!("ui.json language {saved:?}"));
+                } else {
+                    next = false;
+                }
             }
             Step::MarkDaemon => {
                 let pid = std::fs::read_to_string(sc.data.join("meninx-server.pid"))
@@ -4337,7 +4344,11 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             }
             Step::ExpectSavedServers(n) => {
                 let saved = saved_prefs(pc).servers;
-                sc.check(saved.len() == n, &format!("ui.json servers {saved:?}"));
+                if saved.len() == n || timeout(3000) {
+                    sc.check(saved.len() == n, &format!("ui.json servers {saved:?}"));
+                } else {
+                    next = false;
+                }
             }
             Step::ExpectFooter(needle) => {
                 let l = app.server_label();
@@ -4345,16 +4356,23 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             }
             Step::CloseWindow => tasks.push(app.update(pc, Message::CloseRequested)),
             Step::ExpectCloseDialog => {
-                sc.check(
-                    matches!(pc.modal, Some(crate::pc_dialogs::PcModal::Close(_))),
-                    "close dialog shown (local server, session running)",
-                );
+                // The shell opens it (`CloseRequested` comes back to it): wait for it.
+                let shown = matches!(pc.modal, Some(crate::pc_dialogs::PcModal::Close(_)));
+                if shown || timeout(3000) {
+                    sc.check(shown, "close dialog shown (local server, session running)");
+                } else {
+                    next = false;
+                }
             }
             Step::CloseRemember(v) => tasks.push(app.update(pc, Message::CloseRemember(v))),
             Step::CloseStop => tasks.push(app.update(pc, Message::CloseStop)),
             Step::ExpectSavedOnClose(a) => {
                 let saved = saved_prefs(pc).on_close;
-                sc.check(saved == a, &format!("ui.json on_close {saved:?}"));
+                if saved == a || timeout(3000) {
+                    sc.check(saved == a, &format!("ui.json on_close {saved:?}"));
+                } else {
+                    next = false;
+                }
             }
             Step::Retry => tasks.push(app.update(pc, Message::Retry)),
             st @ (Step::WaitPickStart(_)
