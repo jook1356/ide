@@ -51,6 +51,8 @@ pub(super) enum Ov {
     SortMenu,
     /// The Changes panel's branch pop-over (an iced overlay).
     Branch,
+    /// The DevTools `▾` menu of the item header (an iced overlay).
+    DevToolsMenu,
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +71,8 @@ pub(super) enum OStep {
     Check(&'static str, bool),
     /// At least one tooltip of the hover sweep reached the page.
     ExpectTooltips,
+    /// Close the shown tab's docked DevTools (the page gets the pane's whole height).
+    CloseDevTools,
     /// `true`: the session list hidden, so the page starts near the window's left edge (with
     /// [`Step::SetSplit`]) and the menus opening there reach it; `false`: shown again.
     Wide(bool),
@@ -121,11 +125,11 @@ pub(super) fn steps_only() -> Vec<Step> {
 pub(super) fn steps() -> Vec<Step> {
     use OStep::*;
     use Step::{Log, Shot, Wait};
-    let mut s = vec![Log("--- overlays over a windowed page: every one is cut out of the browser window"), o(Probe(true)), Wait(500)];
+    let mut s = vec![Log("--- overlays over a windowed page: every one is cut out of the browser window"), o(CloseDevTools), o(Probe(true)), Wait(700)];
     // Nothing open: no UI over the page, no hole.
     s.extend([Shot("ov_00_page"), o(Check("ov_00_page", false))]);
     // `true`: it must reach the page in this layout (else the check proves nothing).
-    let each: [(Ov, &'static str, bool); 10] = [
+    let each: [(Ov, &'static str, bool); 11] = [
         (Ov::ItemMenu, "ov_01_item_menu", true),
         (Ov::SessionMenu, "ov_02_session_menu", true),
         (Ov::SideMenu, "ov_03_side_menu", true),
@@ -133,6 +137,7 @@ pub(super) fn steps() -> Vec<Step> {
         (Ov::OpenItems, "ov_05_open_items", true),
         (Ov::Toast, "ov_06_toast", true),
         (Ov::Branch, "ov_07_branch", true),
+        (Ov::DevToolsMenu, "ov_07b_devtools_menu", true),
         (Ov::SortMenu, "ov_08_sort_menu", false),
         (Ov::Notices, "ov_09_notices", false),
         (Ov::ServerMenu, "ov_10_server_menu", false),
@@ -194,6 +199,11 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: OStep, 
         OStep::Wide(on) => {
             pc.prefs.sessions_open = !on;
             log(&format!("session list open: {}", pc.prefs.sessions_open));
+        }
+        OStep::CloseDevTools => {
+            if let Some(id) = app.shown_browser() {
+                task = app.update(pc, Message::DevTools(crate::devtools_ui::DevToolsMsg::Close(id)));
+            }
         }
         OStep::ExpectTooltips => {
             let n = TIPS_REACHED.load(Relaxed);
@@ -262,6 +272,10 @@ fn open(pc: &mut Pc, app: &mut ServerApp, sid: &str, ov: Ov, at: Point, on: bool
             }
         }
         Ov::SortMenu => app.update(pc, if on { Message::ToggleSortMenu } else { Message::CloseSortMenu }),
+        Ov::DevToolsMenu => {
+            let m = on.then(|| app.shown_browser()).flatten();
+            app.update(pc, Message::DevTools(crate::devtools_ui::DevToolsMsg::Menu(m)))
+        }
         Ov::Branch => {
             let open = app.live_mut(sid).is_some_and(|l| l.detail.acts.branch.open);
             if open != on {
