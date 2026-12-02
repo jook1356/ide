@@ -63,7 +63,7 @@ pub use scheme::{
     Responder, SchemeHandler, SchemeRequest, SchemeResponse, origin_of, register_custom_schemes,
     set_scheme_handler,
 };
-pub use runtime::{RuntimeSettings, WebRuntime, initialize, maybe_run_subprocess};
+pub use runtime::{RuntimeSettings, WebRuntime, initialize, live_browsers, maybe_run_subprocess};
 #[cfg(target_os = "macos")]
 pub use runtime::run_mac_helper;
 pub use view::{FrameDump, RenderStats, ViewOptions, WebView};

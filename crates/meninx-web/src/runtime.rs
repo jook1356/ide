@@ -25,6 +25,12 @@ static INITIALIZED: AtomicBool = AtomicBool::new(false);
 /// Number of live CEF browsers (incremented in `on_after_created`, decremented in `on_before_close`).
 pub(crate) static LIVE_BROWSERS: AtomicUsize = AtomicUsize::new(0);
 
+/// How many CEF browsers exist now (pages, DevTools, and ones CEF made for views closed before
+/// that, until CEF closed them). Tests: nothing is left behind.
+pub fn live_browsers() -> usize {
+    LIVE_BROWSERS.load(Ordering::SeqCst)
+}
+
 #[derive(Clone)]
 struct MeninxApp;
 
