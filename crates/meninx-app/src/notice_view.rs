@@ -582,15 +582,15 @@ impl Pc {
             }
             scrollable(list).height(Fill).boxed()
         };
-        crate::browser::over_web(container(column![
+        container(column![
             head,
             container(space()).height(1).width(Fill).style(style::bg(style::BORDER)),
             body
         ])
         .width(PANEL_W)
         .height(iced::Length::Fill.max(PANEL_H))
-        .style(style::modal_card))
-        .into()
+        .style(style::modal_card)
+        .boxed()
     }
 
     fn notice_item<'a>(&'a self, n: &'a AppNotice, names: &dyn Fn(&AppNotice) -> Option<String>) -> El<'a> {
@@ -749,12 +749,10 @@ impl Pc {
         } else {
             NoticeMsg::HideToast(n.id)
         };
-        crate::browser::over_web(
-            mouse_area(card)
-                .on_press(nm(msg))
-                .interaction(iced::mouse::Interaction::Pointer),
-        )
-        .into()
+        mouse_area(card)
+            .on_press(nm(msg))
+            .interaction(iced::mouse::Interaction::Pointer)
+            .boxed()
     }
 
     /// The self-update run as a notice (`self_update.rs` `update_notice`): it changes only when

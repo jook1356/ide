@@ -447,7 +447,7 @@ impl ServerApp {
         let backdrop = mouse_area(space().width(Fill).height(Fill))
             .on_press(Message::ItemMenu(None))
             .on_right_press(Message::ItemMenu(None));
-        stack![backdrop, pin(crate::browser::over_web(card)).x(x).y(y).width(Fill).height(Fill)]
+        stack![backdrop, pin(card).x(x).y(y).width(Fill).height(Fill)]
             .width(Fill)
             .height(Fill)
             .boxed()
