@@ -211,13 +211,16 @@ Automated (`MENINX_APP_SCRIPT_ONLY=windowed MENINX_BROWSER_WINDOWED=1`, composit
 Windows 11, scale 150 %, the app window behind the person's own windows:
 
 - the windowed script: 56 checks, three runs in a row, all pass (composite equal with a window
-  over the app and with the app partly off screen);
+  over the app and with the app partly off screen); after stages 1 and 3 were merged in (the
+  overlay check and the stress checks run in it): 214 checks, three runs in a row, all pass;
 - the whole app script (English + `ko_*`) with `MENINX_BROWSER_WINDOWED=1`: 538 passed, 11
   failed; every one of the 11 also fails off-screen in the same build (a browser tab is not
   restored after the app reopens and not drawn in the detail window: 4 + 2; the footer hidden
   on History / Changes: 2; one file-open timeout; the Markdown preview's inline script blocked
   by its CSP; the repos page base refs). The widget re-open race (Open) failed 7 checks in one
-  of the two complete full windowed runs;
+  of the two complete full windowed runs. After merging stages 1 and 3: windowed 536 / 13,
+  off-screen 538 / 11, the same 11 plus `settings error shown` and one stash timeout, which also
+  failed off-screen in an earlier run (timing, not the windowed browser);
 - `osc52`, `servers`, `secrets`, `newrepos`, `browser` (49) with `MENINX_BROWSER_WINDOWED=1`:
   all pass;
 
