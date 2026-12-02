@@ -272,6 +272,7 @@ async fn agent_connection_tools_and_app_round_trip() {
             "meninx_show_message",
             "meninx_list_related_sessions",
             "meninx_create_child_session",
+            "meninx_group_sessions",
             "meninx_send_to_session",
             "meninx_read_session",
             "meninx_sent_messages",

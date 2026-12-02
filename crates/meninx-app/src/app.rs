@@ -525,6 +525,8 @@ pub enum Modal {
     AddProfile,
     /// 하위 세션 만들기 (`family_ui.rs`).
     NewChild(crate::family_ui::ChildForm),
+    /// 부모 세션으로 묶기 (`family_ui.rs`).
+    Group(crate::family_ui::GroupForm),
     /// 세션 인수인계 (`handoff_ui.rs`).
     Handoff(crate::handoff_ui::HandoffForm),
     /// The session list's edit mode: delete the checked sessions (`session_edit.rs`).
@@ -2911,6 +2913,7 @@ impl App {
                     Some(Modal::Close(f)) => f.busy,
                     Some(Modal::SessionRepos(f)) => f.busy,
                     Some(Modal::NewChild(f)) => f.busy,
+                    Some(Modal::Group(f)) => f.busy,
                     Some(Modal::Handoff(f)) => f.busy,
                     Some(Modal::ListDelete(f)) => f.busy,
                     Some(Modal::Changes(f)) => f.busy,

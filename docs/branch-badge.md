@@ -4,6 +4,9 @@ The badge on each session row (변경 없음, 커밋 필요, 푸시 필요 / 게
 커밋 보유, PR 머지됨, 부모에 머지됨, 머지됨; 확인 중 before the first check, 조회 실패 when it
 failed) started as Hermes Desk's `SessionBranchBadge`. The server computes and keeps it.
 
+A shared child (`docs/session-family.md`) has none: it works in its parent's worktrees, so the
+parent's badge already shows their state, and the server does not check it.
+
 ## Rule: git decides what is merged
 
 A session's work is merged where **git** says it is: a target contains it by ancestry

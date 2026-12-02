@@ -790,6 +790,12 @@ child-agent-hint = 처음엔 부모 세션의 에이전트, 계정, 프로필이
 child-create = 만들기
 child-merge = 부모에 합치기
 child-sync = 부모 변경 가져오기
+group-menu = 부모 세션으로 묶기
+group-dialog-title = 새 부모 세션으로 묶기
+group-dialog-body = 고른 세션들이 새 부모 세션의 분리 하위 세션이 돼요. 폴더, 브랜치, 대화는 그대로예요. 부모는 이 세션들 레포의 워크트리를 공통 기준 브랜치에서 새로 만들고, 나중에 하위 세션의 작업을 합쳐요.
+group-sessions-label = 묶을 세션 (최상위 세션만)
+group-agent-hint = 처음엔 처음 고른 세션의 에이전트, 계정, 프로필이 골라져 있어요.
+group-create = 세션 { $count }개 묶기
 handoff-menu = 세션 인수인계
 handoff-cancel-menu = 인수인계 취소
 handoff-dialog-title = “{ $title }” 세션 인수인계
@@ -932,6 +938,10 @@ err-approval-not-found = 이미 없는 권한이에요.
 err-session-has-children = 하위 세션이 { $count }개 있어요. 먼저 삭제하세요.
 err-repo-used-by-children = 하위 세션 { $count }개가 “{ $name }” 레포에서 작업하고 있어요.
 err-shared-child-repos = 공유 하위 세션은 부모의 레포를 써요. 부모 세션에서 바꾸세요.
+err-group-no-sessions = 묶을 세션을 고르세요.
+err-group-parents-differ = 부모가 같은 세션끼리만 묶을 수 있어요.
+err-group-shared-child = “{ $title }” 세션은 부모 폴더를 같이 써서 다른 부모로 옮길 수 없어요.
+err-group-bases-differ = “{ $name }” 레포의 기준 브랜치가 세션마다 달라요 ({ $bases }). 기준 브랜치가 같은 세션끼리 묶으세요.
 
 ## Base branches, 기준 브랜치 최신화, git init of a plain folder (Hermes Desk)
 base-mode-fixed = 고정 브랜치
@@ -1563,6 +1573,8 @@ approval-browser-act = “{ $who }” 세션의 에이전트가 Meninx 브라우
 approval-browser-read = “{ $who }” 세션의 에이전트가 Meninx 브라우저에서 사이트 { $whom } 페이지를 읽으려고 해요(글, 콘솔, 스크린샷).
 approval-cap-browser-act = 브라우저에서 사이트 조작
 approval-cap-browser-read = 브라우저에서 사이트 읽기
+approval-group = “{ $who }” 세션의 에이전트가 “{ $whom }” 세션을 새 부모 세션 아래로 묶으려고 해요.
+approval-cap-group = 새 부모 세션으로 묶기
 
 ## SSH 질문 (askpass: docs/ssh-askpass.md)
 askpass-title-secret = SSH 로그인

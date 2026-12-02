@@ -58,6 +58,7 @@ pub use meninx_proto::AGENT_TOOL_PREVIEW as TOOL_PREVIEW;
 /// Session family tools (`docs/session-family.md`), answered by the daemon.
 pub const TOOL_LIST_RELATED: &str = "meninx_list_related_sessions";
 pub const TOOL_CREATE_CHILD: &str = "meninx_create_child_session";
+pub const TOOL_GROUP: &str = "meninx_group_sessions";
 pub const TOOL_SEND: &str = "meninx_send_to_session";
 pub const TOOL_MERGE_CHILD: &str = "meninx_merge_child";
 pub const TOOL_SYNC_PARENT: &str = "meninx_sync_from_parent";
@@ -84,6 +85,7 @@ pub fn is_family_tool(tool: &str) -> bool {
     [
         TOOL_LIST_RELATED,
         TOOL_CREATE_CHILD,
+        TOOL_GROUP,
         TOOL_SEND,
         TOOL_MERGE_CHILD,
         TOOL_SYNC_PARENT,
@@ -923,6 +925,24 @@ fn core_tools() -> Vec<AgentTool> {
                           of registered repositories (default: none)."
                 .into(),
             input_schema: r#"{"type":"object","properties":{"title":{"type":"string"},"shared":{"type":"boolean"},"repos":{"type":"array","items":{"type":"string"},"description":"Repository names of this session."},"prompt":{"type":"string","description":"The child's first task."},"agent":{"type":"string","description":"Provider id; default: this session's."},"account":{"type":"string","description":"Account of that agent; default: this session's (same agent) or its first account."},"profile":{"type":"string","description":"Profile (configuration) name; default: this session's."}},"additionalProperties":false}"#
+                .into(),
+        },
+        AgentTool {
+            name: TOOL_GROUP.into(),
+            description: "Put top-level sessions (sessions without a parent) under a new parent \
+                          session, when the user asks to group them. `sessions`: their ids or \
+                          exact titles; include this session's own id to put it there too. The \
+                          new parent gets its own worktrees of every repository of the \
+                          sessions, started at their common base branch (they must have the \
+                          same base per repository); the sessions keep their folders, branches \
+                          and conversations and become its separate children, measured \
+                          against its branches, so it can merge them (meninx_merge_child). It \
+                          runs this session's agent unless `agent`, `account` or `profile` say \
+                          otherwise; `prompt` is its first task. Sessions other than this one \
+                          need the user's approval. Sessions with grandchildren cannot be \
+                          grouped (families go at most two levels below the first session)."
+                .into(),
+            input_schema: r#"{"type":"object","properties":{"sessions":{"type":"array","minItems":1,"items":{"type":"string"},"description":"Session ids or exact titles of top-level sessions."},"title":{"type":"string","description":"The new parent's title; default: the sessions' titles joined."},"prompt":{"type":"string","description":"The new parent's first task."},"agent":{"type":"string","description":"Provider id; default: this session's."},"account":{"type":"string","description":"Account of that agent; default: this session's (same agent) or its first account."},"profile":{"type":"string","description":"Profile (configuration) name; default: this session's."}},"required":["sessions"],"additionalProperties":false}"#
                 .into(),
         },
         AgentTool {

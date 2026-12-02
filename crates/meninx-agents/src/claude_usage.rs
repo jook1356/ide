@@ -1,6 +1,10 @@
 //! Claude Code's usage (`docs/usage.md`): a subscription login asks the same endpoint as the
 //! CLI's `/usage` with the login's OAuth token (read only; an expired token is left to the CLI
 //! to renew), an API-key login sums the token counts of the transcripts of the last day.
+//!
+//! The plan's name is the account profile's `planDisplayName` the CLI keeps in `.claude.json`
+//! (`Ultra`); the credentials' `subscriptionType` (`max` for Max and Ultra alike) only stands in
+//! when there is none. Plans without a 5-hour limit (Ultra) answer `five_hour: null`.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -15,9 +19,13 @@ use crate::usage::{
 const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 
-/// Usage of the login in config home `home`; `config_dir` is the `CLAUDE_CONFIG_DIR` the CLI runs
-/// with (`None`: the default `~/.claude`), which names its macOS keychain item.
-pub(crate) fn usage(home: &Path, config_dir: Option<&str>) -> Usage {
+/// Usage of the login in config home `home`, whose `.claude.json` is `config_file` (beside, not
+/// inside, the default `~/.claude`); `config_dir` is the `CLAUDE_CONFIG_DIR` the CLI runs with
+/// (`None`: the default `~/.claude`), which names its macOS keychain item.
+pub(crate) fn usage(home: &Path, config_file: &Path, config_dir: Option<&str>) -> Usage {
+    let account = std::fs::read_to_string(config_file)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
     let file = std::fs::read_to_string(home.join(".credentials.json"))
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
@@ -31,7 +39,7 @@ pub(crate) fn usage(home: &Path, config_dir: Option<&str>) -> Usage {
     let oauth = creds.as_ref().and_then(|v| v.get("claudeAiOauth"));
     let Some(oauth) = oauth else {
         // No subscription login: an API key keeps its transcripts' token counts.
-        if has_api_key(home) {
+        if account.as_ref().is_some_and(has_api_key) {
             return Usage {
                 tokens: Some(transcript_tokens(home, TOKEN_HOURS)),
                 as_of: now_secs(),
@@ -45,9 +53,10 @@ pub(crate) fn usage(home: &Path, config_dir: Option<&str>) -> Usage {
             UsageProblem::LoggedOut
         });
     };
-    let plan = oauth
-        .get("subscriptionType")
-        .and_then(Value::as_str)
+    let plan = account
+        .as_ref()
+        .and_then(plan_display_name)
+        .or_else(|| oauth.get("subscriptionType").and_then(Value::as_str))
         .map(String::from);
     let expired = oauth
         .get("expiresAt")
@@ -178,16 +187,44 @@ pub(crate) fn parse_windows(body: &Value) -> Vec<UsageWindow> {
             })
         })
         .collect();
+    // A model family's own weekly limit in the newer `limits` list (`{"kind": "weekly_scoped",
+    // "percent": 1, "resets_at": .., "scope": {"model": {"display_name": "Fable"}}}`), unless
+    // a key above already gave it.
+    for l in body.get("limits").and_then(Value::as_array).into_iter().flatten() {
+        if l.get("kind").and_then(Value::as_str) != Some("weekly_scoped") {
+            continue;
+        }
+        let Some(model) = l.pointer("/scope/model/display_name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(used) = l.get("percent").and_then(f64_of) else { continue };
+        if out.iter().any(|w| w.model.as_deref().is_some_and(|m| m.eq_ignore_ascii_case(model))) {
+            continue;
+        }
+        out.push(UsageWindow {
+            minutes: WEEK,
+            model: Some(model.to_owned()),
+            used_percent: used.clamp(0.0, 100.0) as f32,
+            resets_at: l.get("resets_at").and_then(Value::as_str).and_then(parse_rfc3339),
+        });
+    }
     sort_windows(&mut out);
     out
 }
 
-/// An API key login (`primaryApiKey` in the home's `.claude.json`; only its presence is read).
-fn has_api_key(home: &Path) -> bool {
-    std::fs::read_to_string(home.join(".claude.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .is_some_and(|v| v.get("primaryApiKey").and_then(Value::as_str).is_some_and(|k| !k.is_empty()))
+/// An API key login (`primaryApiKey` in `.claude.json`; only its presence is read).
+fn has_api_key(account: &Value) -> bool {
+    account.get("primaryApiKey").and_then(Value::as_str).is_some_and(|k| !k.is_empty())
+}
+
+/// The plan's name in the account profile the CLI keeps (`oauthAccount.planDisplayName`:
+/// `Ultra`, `Max`, ...).
+pub(crate) fn plan_display_name(account: &Value) -> Option<&str> {
+    account
+        .pointer("/oauthAccount/planDisplayName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
 }
 
 /// Token counts of the assistant messages of the last `hours` in the home's transcripts
@@ -279,6 +316,43 @@ mod tests {
     }
 
     #[test]
+    fn ultra_has_no_five_hour_window_and_a_models_weekly_one() {
+        // An Ultra login's answer (trimmed): no 5-hour limit, a model's weekly limit in `limits`.
+        let body = serde_json::json!({
+            "five_hour": null,
+            "seven_day": {"utilization": 6, "resets_at": "2026-12-03T13:59:59.543439+00:00"},
+            "seven_day_opus": null,
+            "limits": [
+                {"kind": "weekly_all", "group": "weekly", "percent": 6, "scope": null,
+                 "resets_at": "2026-12-03T13:59:59.543439+00:00"},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 1,
+                 "resets_at": "2026-12-03T13:59:59.543576+00:00",
+                 "scope": {"model": {"id": null, "display_name": "Fable"}, "surface": null}},
+            ],
+        });
+        let w = parse_windows(&body);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert_eq!((w[0].minutes, w[0].model.as_deref(), w[0].used_percent), (WEEK, None, 6.0));
+        assert_eq!((w[1].model.as_deref(), w[1].used_percent), (Some("Fable"), 1.0));
+        assert!(w[1].resets_at.is_some());
+        // A model the old keys already gave is not listed twice.
+        let both = serde_json::json!({
+            "seven_day_opus": {"utilization": 48.0, "resets_at": null},
+            "limits": [{"kind": "weekly_scoped", "percent": 48,
+                        "scope": {"model": {"display_name": "Opus"}}}],
+        });
+        assert_eq!(parse_windows(&both).len(), 1);
+    }
+
+    #[test]
+    fn plan_name_from_the_account_profile() {
+        let ultra = serde_json::json!({"oauthAccount": {"planDisplayName": "Ultra"}});
+        assert_eq!(plan_display_name(&ultra), Some("Ultra"));
+        assert_eq!(plan_display_name(&serde_json::json!({"oauthAccount": {"planDisplayName": " "}})), None);
+        assert_eq!(plan_display_name(&serde_json::json!({})), None);
+    }
+
+    #[test]
     fn transcript_tokens_count_each_message_once() {
         let line = |id: &str, at: &str, out: u64| {
             serde_json::json!({
@@ -308,7 +382,8 @@ mod tests {
         // A scratch `CLAUDE_CONFIG_DIR`: on macOS its keychain item does not exist (never the
         // user's real login).
         let cfg = dir.display().to_string();
-        let u = usage(&dir, Some(&cfg));
+        let file = dir.join(".claude.json");
+        let u = usage(&dir, &file, Some(&cfg));
         if !cfg!(target_os = "macos") {
             assert_eq!(u.problem, Some(UsageProblem::LoggedOut));
         }
@@ -317,8 +392,12 @@ mod tests {
             r#"{"claudeAiOauth":{"accessToken":"x","expiresAt":1000,"subscriptionType":"max"}}"#,
         )
         .unwrap();
-        let u = usage(&dir, Some(&cfg));
+        let u = usage(&dir, &file, Some(&cfg));
         assert_eq!(u.problem, Some(UsageProblem::Expired));
         assert_eq!(u.plan.as_deref(), Some("max"));
+        // The profile's plan name wins over `subscriptionType` (`max` for Ultra too).
+        std::fs::write(&file, r#"{"oauthAccount":{"planDisplayName":"Ultra"}}"#).unwrap();
+        let u = usage(&dir, &file, Some(&cfg));
+        assert_eq!(u.plan.as_deref(), Some("Ultra"));
     }
 }

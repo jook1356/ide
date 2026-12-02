@@ -50,6 +50,37 @@ its own worktrees branched from the parent's, and the parent merges them back.
   once the base does, however it was merged (`docs/branch-badge.md`). A squash is not a merge
   for git, so it leaves 커밋 보유. A shared child shows its parent's state (same branch).
 
+## Grouping under a new parent
+
+`session.group` / `meninx_group_sessions` (`meninx-core` `family::group_sessions`): put existing
+sessions under a **new** parent session. Nothing of theirs moves: session folders are side by
+side under `workspaces/`, so their folders, branches and conversations stay; only `parent`, the
+worktrees' `base` and `Session::bases` change.
+
+- The sessions must have the **same parent** (`group-parents-differ`), be workspace sessions
+  (`family-needs-workspace`) and not shared children (`group-shared-child`: they live in their
+  parent's folder). Duplicates are dropped; none at all is `group-no-sessions`.
+- **None (top-level sessions)**: the new parent is a root with a worktree of every repository of
+  the sessions, started at their common base (`workspace::group_start`: origin's branch when the
+  local one is missing or only behind it, else the local one; no fetch). The sessions must have
+  one base per repository (`group-bases-differ`). Each session's worktree of that repo is then
+  measured against the new parent's branch, as a separate child's is.
+- **One parent P**: the new parent goes in between, as a separate child of P with P's repos the
+  sessions use (`create_child`); the sessions are measured against its branches.
+- Depth: the new parent and every session's subtree must stay within two levels below the root
+  (`family-too-deep`): a top-level session with grandchildren cannot be grouped.
+- A worktree that cannot be made undoes the whole group (the new folder, worktrees and
+  branches are removed; nothing else changed).
+- Their shared children follow them (same worktrees, new bases). Guidance files of the
+  sessions, their shared children, the new parent and the old parent are written again.
+- Merging and syncing are plain merges of the branches, so the new parent merges a session
+  branched from an older base like any child.
+- **Exposed**: the app and the bridge tool's description offer only top-level sessions for now
+  (the middle case is in the core and the server, reachable through `session.group`).
+  The bridge tool takes ids or exact titles; it groups the calling session at once and asks the
+  user for every other session (`session.group`, `docs/approvals.md`). The new parent runs the
+  caller's agent unless `agent` / `account` / `profile` say otherwise; `prompt` is its first task.
+
 ## Agent bridge tools
 
 A bot's related sessions are every other agent session, and a bot's worker also has its bot
@@ -59,6 +90,7 @@ A bot's related sessions are every other agent session, and a bot's worker also 
 |---|---|---|
 | `meninx_list_related_sessions` | any | parent, siblings, children: id, title, mode, activity, repos / branches |
 | `meninx_create_child_session` | depth allows | `{title?, shared?, repos?, prompt?, agent?, account?, profile?}`: create, start, send the first prompt. `agent`: a provider id or name (default: the caller's); `account`: an account slug or name of it, `default` = the CLI's own login (default: the caller's for the same provider, else that provider's first account); `profile`: a configuration slug or name (default: the caller's) |
+| `meninx_group_sessions` | any | `{sessions, title?, prompt?, agent?, account?, profile?}`: top-level sessions (ids or exact titles) under a new parent (above); other sessions than the caller are asked |
 | `meninx_send_to_session` | related | `{session, message, mode?}`, prefixed with the sender. `queue` (default): at once when the target is idle, else when its turn ends. `steer`: typed in now, also during its turn (providers that steer: Claude Code, Codex (a)). `interrupt`: the provider's interrupt keys (Esc), then queued. `steer` / `interrupt` of a busy target ask the user (`docs/approvals.md`); of an idle one they act like `queue`. A target waiting to be resumed after a server restart (`SessionInfo::resume_on_open`, `docs/agent-providers.md`) is started by the message (`session.wake` audit record) and gets it queued until its CLI is ready; so is a stopped child of the sender; another target that is not running stays an error |
 | `meninx_sent_messages` | any | `{action: list / cancel, id?}`: this session's messages still waiting (id, target, text), or drop one |
 | `meninx_read_session` | related | `{session, limit?}`: the last N entries (default 30, at most 200) of its stored conversation: user prompts, answers, tool calls and results (shortened). Claude Code: `<config home>/projects/*/<conversation>.jsonl` (subagent and meta records left out); Codex: `<CODEX_HOME>/sessions/**/rollout-*-<thread>.jsonl` (`response_item` records; Codex's own context and reasoning left out; a start placeholder is resolved as a resume does); other CLIs: not supported yet |
@@ -99,6 +131,7 @@ family tools); checks every 0.5 s.
 - Row menu: 하위 세션 만들기 (title; agent, account and profile, the parent's at first, as in
   the new-session dialog; 분리 / 공유; the parent's repos for 분리). The parent's agent is sent
   as no `agent`.
+- 부모 세션으로 묶기: the list's edit mode (… menu, the checked top-level sessions; not the row menu: grouping is picking several) opens the dialog: title, the new parent's agent (the first session's at first), and the top-level sessions to group (checkboxes).
 - Errors above appear as the usual banner.
 - **The detail area is per folder**: the sessions of one folder (a parent and its shared
   children) share one detail area — open items (files, diffs, commits), browser tabs, the web
@@ -115,6 +148,7 @@ family tools); checks every 0.5 s.
 | Request | Payload |
 |---|---|
 | `session.create_child` | `{parent, shared, repos, title, start, cols, rows}` -> `SessionCreated` |
+| `session.group` | `{sessions, title, agent, start, cols, rows}` -> `SessionCreated` (the new parent) |
 | `session.merge_child` | `{id (child), squash}` -> `Merges([{repo, name, result}])` |
 | `session.sync_parent` | `{id (child)}` -> `Merges` |
 

@@ -884,6 +884,15 @@ child-agent-hint = Starts with the parent session’s agent, account and profile
 child-create = Create
 child-merge = Merge into the parent
 child-sync = Get the parent’s changes
+group-menu = Group under a new parent
+group-dialog-title = Group under a new parent session
+group-dialog-body = The selected sessions become separate child sessions of a new parent. They keep their folders, branches and conversations; the parent gets its own worktrees of their repositories, started at their common base branch, and merges their work.
+group-sessions-label = Sessions (top-level only)
+group-agent-hint = Starts with the first selected session’s agent, account and profile.
+group-create = { $count ->
+    [one] Group 1 session
+   *[other] Group { $count } sessions
+}
 handoff-menu = Hand off session
 handoff-cancel-menu = Cancel handoff
 handoff-dialog-title = Hand off “{ $title }”
@@ -1059,6 +1068,10 @@ err-repo-used-by-children = { $count ->
    *[other] { $count } child sessions work in
 } repository “{ $name }”.
 err-shared-child-repos = A shared child session uses its parent's repositories: change them in the parent.
+err-group-no-sessions = Select the sessions to group.
+err-group-parents-differ = Only sessions with the same parent can be grouped.
+err-group-shared-child = “{ $title }” shares its parent’s folder: it cannot move to another parent.
+err-group-bases-differ = The sessions have different base branches in “{ $name }” ({ $bases }): group sessions with the same base.
 
 ## Base branches, 기준 브랜치 최신화, git init of a plain folder (Hermes Desk)
 base-mode-fixed = Fixed branch
@@ -1811,6 +1824,8 @@ approval-browser-act = The agent of “{ $who }” wants to use the site { $whom
 approval-browser-read = The agent of “{ $who }” wants to read the site { $whom } in the Meninx browser (its text, console or a screenshot).
 approval-cap-browser-act = use the site in the browser
 approval-cap-browser-read = read the site in the browser
+approval-group = The agent of “{ $who }” wants to put “{ $whom }” under a new parent session.
+approval-cap-group = group under a new parent
 
 ## SSH questions (askpass: docs/ssh-askpass.md)
 askpass-title-secret = SSH sign-in

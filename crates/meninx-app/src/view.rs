@@ -1045,7 +1045,8 @@ impl App {
         // Desk's order: the branch badge (변경 없음, 커밋 있음, ...) first, never wrapped; the
         // phase and the text take what is left (cut with …).
         let mut sub = Row::<El<'a>>::new().spacing(4).align_y(Alignment::Center);
-        if let Some(b) = self.branch_badge(s.branch.as_ref(), !s.repos.is_empty()) {
+        // A shared child works in its parent's worktrees: its badge would repeat the parent's.
+        if let Some(b) = self.branch_badge(s.branch.as_ref(), !s.repos.is_empty() && !s.shared) {
             sub = sub.push(b);
         }
         if let Some((label, color)) = phase {
@@ -3021,6 +3022,7 @@ impl App {
             Modal::SkillEdit(f) => self.skill_modal_card(f),
             Modal::AddProfile => self.add_profile_card(),
             Modal::NewChild(f) => self.child_card(f),
+            Modal::Group(f) => self.group_card(f),
             Modal::Handoff(f) => self.handoff_card(f),
             Modal::BulkDelete(f) => self.bulk_delete_card(f),
             Modal::ListDelete(f) => self.list_delete_card(f),
