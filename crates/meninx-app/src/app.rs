@@ -4716,12 +4716,10 @@ impl ServerApp {
         pc.save_if_changed();
         pc.prefs = crate::ui_state::PcPrefs::load(&pc.data_dir);
         // The detail window closes with the app (it stays detached in `ui.json`).
-        let detail_window = pc
-            .detail_win
-            .id
-            .take()
-            .map(|id| crate::detail_window::save_placement(id).chain(window::close(id)));
+        let closing = pc.detail_win.id;
+        let detail_window = closing.map(|id| crate::detail_window::close_detail(pc, id));
         pc.detail_win = Default::default();
+        pc.detail_win.closing = closing;
         self.link = None;
         let script = self.script.take();
         let shown = self.shown;

@@ -224,6 +224,15 @@ pub fn capture_window_on_screen(parent: isize) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
+/// Test / diagnostics (Windows): `(active window, focus window)` of the calling thread's input
+/// state as HWNDs (0: none); `None` elsewhere.
+pub fn focus_state() -> Option<(isize, isize)> {
+    #[cfg(windows)]
+    return Some(crate::windowed_win::focus_state());
+    #[cfg(not(windows))]
+    None
+}
+
 /// Windowed browsers: posts a key press of virtual key `vk` to the page's own input window, as
 /// if the OS delivered it there (the app-shortcut path of `KeyboardHandler::on_pre_key_event`).
 /// A message to the app's own window, never OS input. `false` when there is no such window.
