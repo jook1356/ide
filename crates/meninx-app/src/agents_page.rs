@@ -10,7 +10,7 @@ use meninx_client::{
     AccountInfo, AccountState, IntegrationAction as A, IntegrationInfo, IntegrationState as S, ProviderInfo,
 };
 
-use crate::app::{App, LoginKey, Message};
+use crate::app::{ServerApp, LoginKey, Message};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::style;
@@ -51,7 +51,7 @@ impl Readiness {
     }
 }
 
-impl App {
+impl ServerApp {
     /// The agents the page lists: providers with a login, accounts or an integration (not the
     /// plain shell).
     pub(crate) fn agents(&self) -> impl Iterator<Item = &ProviderInfo> {

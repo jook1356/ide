@@ -16,7 +16,7 @@ use iced::Task;
 use meninx_client::ProtoError;
 use meninx_views::TreeEvent;
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::detail::{DetailMsg, FsOp, file_name, join, msg};
 use crate::i18n::{self, tr};
 
@@ -32,7 +32,7 @@ pub struct ExploreClip {
     pub cut: bool,
 }
 
-impl App {
+impl ServerApp {
     /// The absolute server path of `rel` in repo `repo` of session `sid` (its worktree).
     pub(crate) fn explore_abs(&self, sid: &str, repo: &str, rel: &str) -> Option<String> {
         let base = self

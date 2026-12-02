@@ -1,13 +1,13 @@
 //! The app's windows as the shell draws them (`docs/multi-server.md`): the frame is the app's
 //! ([`Pc`]: title bar with the server tabs, rail, footer, notification centre and toasts, ssh's
-//! questions, the app's dialogs), the content is the shown server's ([`App`]: its page, its
-//! dialogs and menus). Every message goes to the shown server's `App`
-//! (`ShellMsg::App(serial, ..)`); the shell takes the app's own messages first (`shell.rs`).
+//! questions, the app's dialogs), the content is the shown server's ([`ServerApp`]: its page, its
+//! dialogs and menus). Every message goes to the shown server's `ServerApp`
+//! (`ShellMsg::Server(serial, ..)`); the shell takes the app's own messages first (`shell.rs`).
 
 use iced::widget::{column, row, space, stack};
 use iced::{Element, Fill, Widget as _, window};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::notice_view::AppNotice;
 use crate::shell::{Shell, ShellMsg};
 
@@ -27,7 +27,7 @@ impl Shell {
         } else {
             self.app_window(app)
         };
-        let el: Element<'_, ShellMsg> = el.map(move |m| ShellMsg::App(serial, m)).boxed();
+        let el: Element<'_, ShellMsg> = el.map(move |m| ShellMsg::Server(serial, m)).boxed();
         // ssh's question over the app window (not the detail window).
         if self.pc.win.id == Some(window)
             && let Some(ask) = self.pc.ask.view(|who| self.server_of(who))
@@ -38,7 +38,7 @@ impl Shell {
     }
 
     /// The app window: the app's frame around the shown server's content.
-    fn app_window<'a>(&'a self, app: &'a App) -> El<'a> {
+    fn app_window<'a>(&'a self, app: &'a ServerApp) -> El<'a> {
         let pc = &self.pc;
         let (server, usage) = app.footer_parts();
         let base = column![

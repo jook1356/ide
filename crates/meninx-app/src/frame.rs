@@ -11,7 +11,7 @@ use iced::{
     window,
 };
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::i18n::tr;
 use crate::style;
 use crate::view::tip;
@@ -143,7 +143,7 @@ pub fn with_icon(settings: window::Settings) -> window::Settings {
     window::Settings { icon, ..settings }
 }
 
-impl App {
+impl ServerApp {
     pub(crate) fn on_frame(&mut self, pc: &mut Pc, id: window::Id, m: FrameMsg) -> Task<Message> {
         match m {
             FrameMsg::Drag => window::drag(id),

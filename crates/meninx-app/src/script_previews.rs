@@ -136,7 +136,7 @@ fn steps() -> Vec<Step> {
 }
 
 /// Open preview tabs of the session and whether one shows `id`.
-fn tabs(app: &App, sid: &str, id: Option<&str>) -> (usize, bool) {
+fn tabs(app: &ServerApp, sid: &str, id: Option<&str>) -> (usize, bool) {
     let all: Vec<&crate::previews_ui::PreviewTab> = app
         .sessions
         .iter()
@@ -147,7 +147,7 @@ fn tabs(app: &App, sid: &str, id: Option<&str>) -> (usize, bool) {
     (all.len(), id.is_none_or(|id| all.iter().any(|p| p.id == id)))
 }
 
-pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: PStep, el: Duration) -> (bool, Task<Message>) {
+pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, el: Duration) -> (bool, Task<Message>) {
     let timeout = |ms: u64| el > Duration::from_millis(ms);
     let mut task = Task::none();
     macro_rules! wait {

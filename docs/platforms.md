@@ -18,7 +18,7 @@ page lists what each piece does there and what is still open.
 | CEF frames (fallback) | software `on_paint` | same | same |
 | Title bar (`frame.rs`) | frameless, drawn caption buttons, snap layout | native traffic lights over a transparent, full-size title bar; the app leaves 78 px for them and draws no caption buttons or grips | frameless, drawn caption buttons, grips |
 | Detail window pin | owned window (`set_window_owner`) | child window (`set_window_owner`, `addChildWindow:ordered:`) | always on top |
-| Detail window place (`ui.json`) | restored rectangle in physical px + DPI + maximised (`meninx_web::window_placement` / `place_window`), clamped onto a monitor | logical px from `Moved` / resize | same as macOS |
+| Detail window place (`app.json`) | restored rectangle in physical px + DPI + maximised (`meninx_web::window_placement` / `place_window`), clamped onto a monitor | logical px from `Moved` / resize | same as macOS |
 | Web key codes (`native_key_code`) | scan code (`MapVirtualKeyW`) | `kVK_*` from the physical key | X11 keycode (evdev + 8) |
 | Shortcuts in web views | Ctrl | Ctrl or Cmd | Ctrl |
 | App icon (`frame::with_icon`, `build.rs`) | window icon from `assets/meninx.png` + `meninx.ico` embedded in the exe (`winresource`) | window icon ignored by winit; needs `.icns` in the bundle | window icon on X11 only (Wayland: `.desktop` file + icon theme) |
@@ -393,7 +393,7 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   `x86_64-apple-darwin`); CEF ships per-architecture frameworks.
 - [ ] **Data dir.** `directories::ProjectDirs::from("dev", "meninx", "meninx")` →
   `~/Library/Application Support/dev.meninx.meninx`. Checked in code (2026-12-01): the app's
-  `main.rs` `data_dir` (`ui.json`, `servers/<id>/ui.json`, the CEF profile `web/cef/` with
+  `main.rs` `data_dir` (`app.json`, `servers/<id>/ui.json`, the CEF profile `web/cef/` with
   `cef.log`, `self-update/`, `connections/`) and the server's `meninx_core::Paths::from_env`
   (`meninx-server.pid`, `meninx-server.sock`, `logs/`, sessions, accounts) use the same names; the
   app reaches the daemon only through `meninx-server --stdio` (which resolves the same dir) and

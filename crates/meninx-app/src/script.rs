@@ -35,7 +35,7 @@ use iced::{Task, window};
 use meninx_i18n::{Lang, LanguagePref, tr};
 use meninx_views::{ChangeGroup, ChangesMessage, CodeMessage, DiffMode, DiffViewMessage, TreeMessage};
 
-use crate::app::{ALL_CONFIGURATIONS, App, Conn, McpField, Message, Modal, RunState, SortChange};
+use crate::app::{ALL_CONFIGURATIONS, ServerApp, Conn, McpField, Message, Modal, RunState, SortChange};
 use crate::detail::{DetailMsg, FileBar, Item, ItemKey, SideTab};
 use crate::list_edit::{ListEditMsg, ListKind};
 use crate::session_sort::SortKey;
@@ -257,7 +257,7 @@ enum Step {
     ApplyServer,
     /// Show this server (through the shell, like the title bar's menu).
     ShowServer(&'static str),
-    /// The shown server is this one (`current_server`, shared by every server's `App`).
+    /// The shown server is this one (`current_server`, shared by every server's `ServerApp`).
     ExpectShown(&'static str),
     /// Wait until the server menu shows this server not connected (lost or off).
     WaitServerDown(&'static str, u64),
@@ -1980,7 +1980,7 @@ fn command(program: &str) -> Command {
 }
 
 /// Log the summary once (also called when the app exits through the close dialog).
-pub fn finish(app: &mut App) {
+pub fn finish(app: &mut ServerApp) {
     if let Some(sc) = app.script.as_mut()
         && !sc.finished
     {
@@ -2102,7 +2102,7 @@ fn path_under(path: &str, dir: &str) -> bool {
 }
 
 /// Id of a registered test repo.
-fn registered(sc: &Script, app: &App, r: Repo) -> Option<String> {
+fn registered(sc: &Script, app: &ServerApp, r: Repo) -> Option<String> {
     let p = sc.repo_path(r);
     app.repos
         .iter()
@@ -2126,7 +2126,7 @@ fn ensure_repo2(repo: &Path) -> Result<(), String> {
 }
 
 /// A phase 2 path as an item path: qualified with the session's shown repo.
-fn qp(sc: &Script, app: &App, path: &str) -> String {
+fn qp(sc: &Script, app: &ServerApp, path: &str) -> String {
     if !crate::detail::split_q(path).0.is_empty() {
         return path.to_owned();
     }
@@ -2134,13 +2134,13 @@ fn qp(sc: &Script, app: &App, path: &str) -> String {
     crate::detail::qualify(&repo, path)
 }
 
-fn qk(sc: &Script, app: &App, key: ItemKey) -> ItemKey {
+fn qk(sc: &Script, app: &ServerApp, key: ItemKey) -> ItemKey {
     let repo = p2_detail(sc, app).map(|d| d.repo.clone());
     key.clone().qualified(repo.as_deref()).unwrap_or(key)
 }
 
 /// A detail message of the script with its plain paths qualified.
-fn qmsg(sc: &Script, app: &App, m: DetailMsg) -> DetailMsg {
+fn qmsg(sc: &Script, app: &ServerApp, m: DetailMsg) -> DetailMsg {
     match m {
         DetailMsg::Activate(k) => DetailMsg::Activate(qk(sc, app, k)),
         DetailMsg::Close(k) => DetailMsg::Close(qk(sc, app, k)),
@@ -2156,7 +2156,7 @@ fn qmsg(sc: &Script, app: &App, m: DetailMsg) -> DetailMsg {
 }
 
 /// The phase 2 session's worktree of its shown repo.
-fn p2_worktree(sc: &Script, app: &App) -> PathBuf {
+fn p2_worktree(sc: &Script, app: &ServerApp) -> PathBuf {
     let repo = p2_detail(sc, app).map(|d| d.repo.clone()).unwrap_or_default();
     sc.id(P2)
         .and_then(|s| app.live(&s))
@@ -2166,17 +2166,17 @@ fn p2_worktree(sc: &Script, app: &App) -> PathBuf {
 }
 
 /// The phase 2 session's detail area.
-fn p2_detail<'a>(sc: &Script, app: &'a App) -> Option<&'a crate::detail::Detail> {
+fn p2_detail<'a>(sc: &Script, app: &'a ServerApp) -> Option<&'a crate::detail::Detail> {
     sc.id(P2).and_then(|s| app.detail(&s))
 }
 
-fn p2_file<'a>(sc: &Script, app: &'a App, path: &str) -> Option<&'a crate::detail::FileItem> {
+fn p2_file<'a>(sc: &Script, app: &'a ServerApp, path: &str) -> Option<&'a crate::detail::FileItem> {
     let q = qp(sc, app, path);
     p2_detail(sc, app).and_then(|d| d.file(&q))
 }
 
 /// Phase 2 steps: `(advance, task)`.
-fn step_p2(pc: &mut Pc, sc: &mut Script, app: &mut App, st: Step, el: Duration) -> (bool, Task<Message>) {
+fn step_p2(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: Step, el: Duration) -> (bool, Task<Message>) {
     let timeout = |ms: u64| el > Duration::from_millis(ms);
     let sid = sc.id(P2).unwrap_or_default();
     let mut task = Task::none();
@@ -3143,7 +3143,7 @@ fn step_p2(pc: &mut Pc, sc: &mut Script, app: &mut App, st: Step, el: Duration) 
 }
 
 /// Called on every `Message::Tick` while the script runs.
-pub fn tick(pc: &mut Pc, app: &mut App) -> Task<Message> {
+pub fn tick(pc: &mut Pc, app: &mut ServerApp) -> Task<Message> {
     let Some(mut script) = app.script.take() else {
         return Task::none();
     };
@@ -3156,7 +3156,7 @@ pub fn tick(pc: &mut Pc, app: &mut App) -> Task<Message> {
 
 /// Mean luma of the detail pane (between the divider and the side panel, below the header and
 /// right of the centred modal card) of a screenshot.
-fn detail_luma(pc: &Pc, app: &App, shot: &window::Screenshot) -> f32 {
+fn detail_luma(pc: &Pc, app: &ServerApp, shot: &window::Screenshot) -> f32 {
     let (w, h) = (shot.size.width as usize, shot.size.height as usize);
     let scale = shot.size.width as f32 / pc.win.size.width.max(1.0);
     let lw = pc.win.size.width;
@@ -3183,7 +3183,7 @@ fn detail_luma(pc: &Pc, app: &App, shot: &window::Screenshot) -> f32 {
     if n == 0 { 0.0 } else { (sum / n as f64) as f32 }
 }
 
-pub fn save_shot(pc: &mut Pc, app: &mut App, name: &str, shot: &window::Screenshot) {
+pub fn save_shot(pc: &mut Pc, app: &mut ServerApp, name: &str, shot: &window::Screenshot) {
     let luma = detail_luma(pc, app, shot);
     let Some(script) = app.script.as_mut() else {
         return;
@@ -3211,13 +3211,13 @@ pub fn save_shot(pc: &mut Pc, app: &mut App, name: &str, shot: &window::Screensh
     script.waiting_shot = false;
 }
 
-fn visible(app: &App, id: &str) -> Vec<String> {
+fn visible(app: &ServerApp, id: &str) -> Vec<String> {
     app.live(id)
         .map(|l| l.term.visible_text())
         .unwrap_or_default()
 }
 
-fn step(pc: &mut Pc, sc: &mut Script, app: &mut App) -> Task<Message> {
+fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
     if sc.waiting_shot || sc.done {
         return Task::none();
     }

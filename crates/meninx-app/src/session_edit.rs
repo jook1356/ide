@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use iced::widget::{Column, button, checkbox, column, container, popover, row, space, text};
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 
-use crate::app::{App, Live, Message, Modal};
+use crate::app::{ServerApp, Live, Message, Modal};
 use crate::changes_view::check_box;
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
@@ -107,7 +107,7 @@ pub fn tri_state<'a>(ids: impl Iterator<Item = &'a str>, checked: &BTreeSet<Stri
     }
 }
 
-impl App {
+impl ServerApp {
     /// Every session the list shows (in filter), archived ones included.
     fn edit_listed(&self, pc: &Pc) -> Vec<&Live> {
         self.sidebar_groups(pc)

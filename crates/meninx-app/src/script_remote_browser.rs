@@ -159,7 +159,7 @@ fn serve_pc() -> u16 {
     port
 }
 
-fn term_text(app: &App) -> String {
+fn term_text(app: &ServerApp) -> String {
     let id = TERM.lock().unwrap().clone();
     app.global_uterms
         .iter()
@@ -169,7 +169,7 @@ fn term_text(app: &App) -> String {
 }
 
 /// The newest browser tab of the script's session.
-fn newest_tab(app: &App) -> Option<&crate::browser::Browser> {
+fn newest_tab(app: &ServerApp) -> Option<&crate::browser::Browser> {
     let sid = SESSION.lock().unwrap().clone();
     app.live(&sid).and_then(|l| l.browsers.last())
 }
@@ -178,7 +178,7 @@ fn tab_url() -> String {
     format!("http://localhost:{}/", *PORT.lock().unwrap())
 }
 
-pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: RStep, el: Duration) -> (bool, Task<Message>) {
+pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: RStep, el: Duration) -> (bool, Task<Message>) {
     use crate::uterm::UTermMsg;
     let mut task = Task::none();
     let next = match st {

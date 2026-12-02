@@ -1,10 +1,12 @@
-//! App state, messages and update logic.
+//! One server's state ([`ServerApp`]: its connection, sessions, pages and dialogs), the
+//! messages and their update logic. The app's own state is [`crate::pc::Pc`]; the shell
+//! (`shell.rs`) owns one `Pc` and one `ServerApp` per server.
 //!
 //! The app is a client of `meninx-server`: providers, accounts, configurations, sessions,
 //! worktrees and terminals live on the
 //! server and are reached through [`meninx_client::Client`] (RPC + notifications + terminal
-//! streams). Only UI state (`ui.json`: selection, split, language, web URLs, ...) and the CEF web
-//! views are local.
+//! streams). Only UI state (`servers/<id>/ui.json`: this server's selection, folds, browser
+//! routes, ...; the app's own is `app.json`, `pc.rs`) and the CEF web views are local.
 
 use crate::notices::{Notice, NoticeKey, TaskState, Text};
 use std::path::PathBuf;
@@ -683,7 +685,7 @@ type Lists = (
 pub enum Message {
     /// Client event of link generation `.0`.
     Client(u64, ClientEvent),
-    /// Lists of link generation `.0`, request `.1` of [`App::refresh`].
+    /// Lists of link generation `.0`, request `.1` of [`ServerApp::refresh`].
     Lists(u64, u64, Result<Lists, ProtoError>),
     Attached(u64, String, Result<(), ProtoError>),
     TermInput(String, Vec<u8>),
@@ -705,7 +707,7 @@ pub enum Message {
     AskDelete(String),
     DeleteWorktree(bool),
     DeleteConfirm,
-    /// Background deletion over (`App::start_delete`): its notice key and per session
+    /// Background deletion over (`ServerApp::start_delete`): its notice key and per session
     /// (id, name, result).
     DeleteDone(String, Vec<(String, String, Result<(), ProtoError>)>),
 
@@ -786,10 +788,10 @@ pub enum Message {
     /// Settings -> servers: the stop dialog for this server id (the shown server's or another's).
     AskStopServer(String),
     StopServerConfirm,
-    /// Stop this server: the shell hands it to that server's `App`, which asks its daemon.
+    /// Stop this server: the shell hands it to that server's `ServerApp`, which asks its daemon.
     ShutdownServer(String),
-    /// Server `id` was stopped (or not): its `App` disconnects; the shell also tells the shown
-    /// `App`, whose dialog waits for it.
+    /// Server `id` was stopped (or not): its `ServerApp` disconnects; the shell also tells the shown
+    /// `ServerApp`, whose dialog waits for it.
     ServerStopped(String, Result<(), ProtoError>),
     /// Reconnect now (or start a new client after the server was stopped).
     Retry,
@@ -797,7 +799,7 @@ pub enum Message {
     ServerMenu(bool),
     /// Show server `id` (the shell switches; `shell.rs`).
     PickServer(String),
-    /// Show server `id` from inside the `App` (a notice's button, which `update` runs in place):
+    /// Show server `id` from inside the `ServerApp` (a notice's button, which `update` runs in place):
     /// sent on as a `PickServer` task so the shell sees it.
     GoServer(String),
     /// A blink step of the other servers' question badge (only while one asks and this
@@ -822,7 +824,7 @@ pub enum Message {
     ServerFormRouteAdd,
     ServerFormRouteRemove(usize),
     ServerFormRouteAll(bool),
-    /// Apply browser routes to server `id`'s `App` (the shell hands it to that `App`).
+    /// Apply browser routes to server `id`'s `ServerApp` (the shell hands it to that `ServerApp`).
     SetBrowserRoutes(String, crate::ui_state::BrowserRoutes),
     /// The server dialog's 연결 테스트, 설치 / 업데이트, and the result of check `n`.
     ServerTest,
@@ -1147,7 +1149,9 @@ pub fn build_target(pref: &ServerPref, remote_override: Option<&str>) -> Target 
     }
 }
 
-pub struct App {
+/// One server as the app shows it: its connection, sessions, pages, menus and dialogs, and its UI
+/// state (`ServerUi`). Everything it shows or does gets the app's state ([`Pc`]) as a parameter.
+pub struct ServerApp {
     /// This server's id in the list (`ui_state::LOCAL_SERVER` for Local) and its name.
     pub server_id: String,
     pub server_name: String,
@@ -1157,13 +1161,13 @@ pub struct App {
     pub(crate) remote_net: crate::remote_browser::RemoteNet,
     /// The route badge's popover is open for this browser tab.
     pub(crate) route_menu: Option<u32>,
-    /// This server is the shown one (another server's `App` keeps no detail window).
+    /// This server is the shown one (another server's `ServerApp` keeps no detail window).
     pub shown: bool,
     pub target: Target,
     pub link: Option<Link>,
     /// Incremented per new [`Link`]; results of older links are ignored.
     pub link_gen: u64,
-    /// The last list request sent ([`App::refresh`]) and the newest one applied: refreshes
+    /// The last list request sent ([`ServerApp::refresh`]) and the newest one applied: refreshes
     /// overlap (each `SessionsChanged` starts one) and their answers may arrive out of order,
     /// so an older answer must not replace a newer list (a just-created session would vanish
     /// from the list until the next change).
@@ -1283,8 +1287,8 @@ pub struct App {
     pub list_edit: crate::list_edit::ListEdit,
 }
 
-impl App {
-    /// The `App` of one server (`shell.rs` keeps one per server): Local's runs the test script
+impl ServerApp {
+    /// The `ServerApp` of one server (`shell.rs` keeps one per server): Local's runs the test script
     /// (`MENINX_APP_SCRIPT`); connected now unless `connect` is false.
     pub fn start(pc: &Pc, server: (String, String), target: Target, connect: bool) -> Self {
         let mut app = Self::load(pc, server, target);
@@ -1299,7 +1303,7 @@ impl App {
         app
     }
 
-    /// App state of server `(id, name)` from its UI state file (no connection yet).
+    /// The state of server `(id, name)` from its UI state file (no connection yet).
     pub fn load(pc: &Pc, server: (String, String), target: Target) -> Self {
         let (server_id, server_name) = server;
         let ui_file = ServerUi::file(&pc.data_dir, &server_id);
@@ -3947,7 +3951,7 @@ impl App {
                     pc.win.size = size;
                     return Task::batch([
                         crate::frame::query_maximized(id),
-                        App::query_minimized(id),
+                        ServerApp::query_minimized(id),
                     ]);
                 }
                 Task::none()
@@ -4087,7 +4091,7 @@ impl App {
                 }
                 Task::none()
             }
-            // The app's (`pc_dialogs.rs`): the shell takes these before they reach an `App`; sent
+            // The app's (`pc_dialogs.rs`): the shell takes these before they reach a `ServerApp`; sent
             // here directly (the test script), they go on to it.
             Message::Askpass(_) => Task::none(),
             Message::ServerMenu(_)
@@ -4678,7 +4682,7 @@ impl App {
     }
 
     /// Simulates closing the app (test script): drop the client and every piece of state; the
-    /// server keeps the sessions running. [`App::connect`] then acts like reopening it.
+    /// server keeps the sessions running. [`ServerApp::connect`] then acts like reopening it.
     pub fn close_for_reopen(&mut self, pc: &mut Pc) -> Task<Message> {
         self.save_ui();
         // Like a new start: the PC's prefs are read back too.
@@ -4694,7 +4698,7 @@ impl App {
         self.link = None;
         let script = self.script.take();
         let shown = self.shown;
-        *self = App::load(pc, (self.server_id.clone(), self.server_name.clone()), self.target.clone());
+        *self = ServerApp::load(pc, (self.server_id.clone(), self.server_name.clone()), self.target.clone());
         self.shown = shown;
         self.script = script;
         self.conn = Conn::Disconnected(tr::conn_closed());

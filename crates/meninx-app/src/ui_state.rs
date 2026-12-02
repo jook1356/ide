@@ -278,7 +278,7 @@ pub struct PcPrefs {
 }
 
 /// What the app keeps for one server (`<data>/servers/<id>/ui.json`, Local's id is `local`;
-/// held by that server's [`crate::app::App`]): its selection and lists, the open detail items of
+/// held by that server's [`crate::app::ServerApp`]): its selection and lists, the open detail items of
 /// its sessions, its terminals' defaults and its browser routes.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]

@@ -15,7 +15,7 @@ use iced::{
 };
 use meninx_web::{ViewOptions, WebView, WebViewWidget};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::browser::Browser;
 use crate::i18n::tr;
 use crate::icons::Icon;
@@ -61,7 +61,7 @@ pub enum DevToolsMsg {
     SplitPressed(u32),
 }
 
-impl App {
+impl ServerApp {
     pub(crate) fn on_devtools(&mut self, pc: &mut Pc, m: DevToolsMsg) -> Task<Message> {
         match m {
             DevToolsMsg::Toggle(id) => self.toggle_devtools(pc, id),

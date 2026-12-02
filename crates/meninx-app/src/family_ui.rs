@@ -11,7 +11,7 @@ use iced::widget::{
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 use meninx_client::{MergeResult, ProtoError, RepoMerge};
 
-use crate::app::{App, Choice, Live, Message, Modal};
+use crate::app::{ServerApp, Choice, Live, Message, Modal};
 use crate::i18n::{self, tr};
 use crate::style;
 
@@ -65,7 +65,7 @@ fn fm(m: FamilyMsg) -> Message {
     Message::Family(m)
 }
 
-impl App {
+impl ServerApp {
     /// Levels above `id` (0 = a root).
     pub(crate) fn family_depth(&self, id: &str) -> usize {
         let mut n = 0;
@@ -482,7 +482,7 @@ impl App {
     }
 }
 
-/// What [`App::agent_fields`] sends: the picked provider id, account slug (empty = the CLI's
+/// What [`ServerApp::agent_fields`] sends: the picked provider id, account slug (empty = the CLI's
 /// default login) and configuration slug.
 #[derive(Clone, Copy)]
 pub(crate) struct AgentFieldMsgs {

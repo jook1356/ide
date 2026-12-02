@@ -10,7 +10,7 @@ use iced::{Alignment, Element, Fill, Task, Widget as _};
 
 use meninx_client::{ConfigurationChange, ConfigurationInfo, ProtoError};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::i18n::{self, tr};
 use crate::notices::{Notice, Text};
 use crate::style;
@@ -41,7 +41,7 @@ pub struct HistoryState {
     pub busy: bool,
 }
 
-impl App {
+impl ServerApp {
     /// Read the shown profile's history again, and its secret names (only while the profiles
     /// page is open).
     pub(crate) fn load_profile_history(&self, pc: &Pc) -> Task<Message> {

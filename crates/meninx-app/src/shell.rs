@@ -1,18 +1,18 @@
 //! Several servers in one window (`docs/multi-server.md`): the app's own state ([`Pc`], one)
-//! and one [`App`] per server (Local first, then the list of `app.json`), all connected (unless
+//! and one [`ServerApp`] per server (Local first, then the list of `app.json`), all connected (unless
 //! auto-connect is off), one shown.
 //!
-//! Every `App` message is tagged with its `App`'s serial, so replies reach the `App` that asked
-//! also after a switch, and a rebuilt `App` (new serial) ignores the old one's. Each `App` gets the
+//! Every `ServerApp` message is tagged with its `ServerApp`'s serial, so replies reach the `ServerApp` that asked
+//! also after a switch, and a rebuilt `ServerApp` (new serial) ignores the old one's. Each `ServerApp` gets the
 //! [`Pc`] as context in `update` / `view`: what the app has once (its prefs, self-update, ssh's
 //! questions, the servers' summaries) is never copied into a server. Web view events and
-//! widget / preview requests are subscribed to once here and go to the `App` that owns the
-//! view. Window and keyboard events reach only the shown `App` (its foreground subscriptions).
+//! widget / preview requests are subscribed to once here and go to the `ServerApp` that owns the
+//! view. Window and keyboard events reach only the shown `ServerApp` (its foreground subscriptions).
 
 use iced::{Size, Subscription, Task, window};
 use meninx_web::{ViewId, WebRuntime, WebViewEvent};
 
-use crate::app::{App, Message, build_target};
+use crate::app::{ServerApp, Message, build_target};
 use crate::i18n::tr;
 use crate::notices::{ActionStyle, Notice, NoticeKey, Text};
 use crate::old_server::OldServerMsg;
@@ -44,7 +44,7 @@ pub struct ServerBrief {
     pub working: usize,
     pub waiting: usize,
     pub fresh: usize,
-    /// Agent questions of this server not answered yet (`App::approvals_asking`): their dialog
+    /// Agent questions of this server not answered yet (`ServerApp::approvals_asking`): their dialog
     /// shows only while this server is shown, so the other tabs and a toast tell the user.
     pub asking: usize,
     /// The running server is from another Meninx build: its row offers 서버 재시작.
@@ -53,8 +53,8 @@ pub struct ServerBrief {
 
 #[derive(Debug, Clone)]
 pub enum ShellMsg {
-    /// A message of the `App` with this serial.
-    App(u64, Message),
+    /// A message of the `ServerApp` with this serial.
+    Server(u64, Message),
     Web(WebViewEvent),
     /// A widget or preview page's request (`Message::Widget` / `Message::Preview`).
     Routed(Message),
@@ -73,7 +73,7 @@ pub(crate) struct Slot {
     pub(crate) serial: u64,
     /// The list entry (`None` for Local, or the one server of `MENINX_REMOTE`).
     entry: Option<ServerEntry>,
-    pub(crate) app: App,
+    pub(crate) app: ServerApp,
     /// Its agent questions as last seen (`asking_toasts`).
     asking: usize,
 }
@@ -138,7 +138,7 @@ impl Shell {
         shell.mark_shown();
         shell.refresh_briefs();
         // The app window (a daemon opens none by itself, frameless like the detail window);
-        // closing it is handled by the shown `App`.
+        // closing it is handled by the shown `ServerApp`.
         let (_, open) = window::open(crate::frame::frameless(window::Settings {
             size: Size::new(1440.0, 880.0),
             min_size: Some(Size::new(640.0, 400.0)),
@@ -149,7 +149,7 @@ impl Shell {
     }
 
     fn new_slot(&mut self, entry: Option<ServerEntry>, server: (String, String), target: crate::app::Target, connect: bool) -> Slot {
-        let app = App::start(&self.pc, server, target, connect);
+        let app = ServerApp::start(&self.pc, server, target, connect);
         self.next_serial += 1;
         Slot {
             serial: self.next_serial,
@@ -201,7 +201,7 @@ impl Shell {
                 let k = view.map_or(self.cur, |v| self.owner(v));
                 self.deliver(k, msg)
             }
-            ShellMsg::App(serial, msg) => {
+            ShellMsg::Server(serial, msg) => {
                 // A rebuilt or removed server's late reply.
                 let Some(k) = self.slots.iter().position(|s| s.serial == serial) else {
                     return Task::none();
@@ -209,16 +209,16 @@ impl Shell {
                 match &msg {
                     Message::Askpass(m) => return self.on_ask(m.clone()),
                     Message::Notice(m) => return self.on_notice(m.clone()),
-                    // Settings -> servers: restart another (outdated) server in its `App`.
+                    // Settings -> servers: restart another (outdated) server in its `ServerApp`.
                     Message::OldServer(OldServerMsg::Restart(id)) if *id != self.slots[k].app.server_id => {
                         return self.restart_old(k, id.clone());
                     }
-                    // A server's stop: its `App` (disconnect) and the app's dialog.
+                    // A server's stop: its `ServerApp` (disconnect) and the app's dialog.
                     Message::ServerStopped(id, r) => {
                         let dialog = self.on_server_stopped(id, r);
                         return Task::batch([self.deliver(k, msg), dialog]);
                     }
-                    // The shown `App`'s stop / restart dialog waits for another server's result.
+                    // The shown `ServerApp`'s stop / restart dialog waits for another server's result.
                     Message::OldServer(OldServerMsg::Stopped(..)) if k != self.cur => {
                         let here = self.deliver(k, msg.clone());
                         return Task::batch([here, self.deliver(self.cur, msg)]);
@@ -317,7 +317,7 @@ impl Shell {
         }
     }
 
-    /// Run `msg` in `App` `k`, then share what it changed (globals, the list, the shown one).
+    /// Run `msg` in `ServerApp` `k`, then share what it changed (globals, the list, the shown one).
     /// An app message from the shell's own task; another goes to the shown server.
     fn pc_msg(&mut self, m: Message) -> Task<ShellMsg> {
         match self.on_pc_msg(m) {
@@ -328,7 +328,7 @@ impl Shell {
 
     pub(crate) fn deliver(&mut self, k: usize, msg: Message) -> Task<ShellMsg> {
         let serial = self.slots[k].serial;
-        let task = self.slots[k].app.update(&mut self.pc, msg).map(move |m| ShellMsg::App(serial, m));
+        let task = self.slots[k].app.update(&mut self.pc, msg).map(move |m| ShellMsg::Server(serial, m));
         let after = self.after_update();
         Task::batch([task, after])
     }
@@ -354,7 +354,7 @@ impl Shell {
     }
 
     /// A server that is not shown asks the user (an approval, a widget's registration): its
-    /// dialog waits until it is shown, so the shown `App` gets a toast with 전환. The toast goes
+    /// dialog waits until it is shown, so the shown `ServerApp` gets a toast with 전환. The toast goes
     /// when the questions are answered or that server is shown.
     fn asking_toasts(&mut self) {
         for i in 0..self.slots.len() {
@@ -398,7 +398,7 @@ impl Shell {
         }
     }
 
-    /// Show `App` `k`: the old one hides its views; the windows stay (they are the PC's) and now
+    /// Show `ServerApp` `k`: the old one hides its views; the windows stay (they are the PC's) and now
     /// show the new one, which is connected if it was not.
     pub(crate) fn switch_to(&mut self, k: usize) -> Task<ShellMsg> {
         if k == self.cur || k >= self.slots.len() {
@@ -411,7 +411,7 @@ impl Shell {
         if to.link.is_none() && to.target.transport.is_ok() {
             to.connect();
         }
-        let shown = to.resume(&mut self.pc).map(move |m| ShellMsg::App(sk, m));
+        let shown = to.resume(&mut self.pc).map(move |m| ShellMsg::Server(sk, m));
         self.cur = k;
         self.mark_shown();
         if !self.single {
@@ -424,7 +424,7 @@ impl Shell {
         shown
     }
 
-    /// Follow the server list: start `App`s for new entries, rebuild changed ones, drop
+    /// Follow the server list: start `ServerApp`s for new entries, rebuild changed ones, drop
     /// removed ones (their sessions keep running on their servers), keep the list's order.
     fn reconcile(&mut self) -> Task<ShellMsg> {
         if self.single {
@@ -453,7 +453,7 @@ impl Shell {
                     self.slots.push(s);
                 }
                 found => {
-                    // New, or another host / command: a new `App` (the old one is dropped,
+                    // New, or another host / command: a new `ServerApp` (the old one is dropped,
                     // which disconnects it).
                     let was = found.map(|p| old.remove(p));
                     let shown = e.id == cur_id;
@@ -467,7 +467,7 @@ impl Shell {
                     self.slots.push(s);
                     if shown {
                         let app = &mut self.slots.last_mut().expect("pushed").app;
-                        tasks.push(app.resume(&mut self.pc).map(move |m| ShellMsg::App(serial, m)));
+                        tasks.push(app.resume(&mut self.pc).map(move |m| ShellMsg::Server(serial, m)));
                     }
                 }
             }
@@ -522,7 +522,7 @@ impl Shell {
                 s.app
                     .subscription(&self.pc, i == self.cur)
                     .with(s.serial)
-                    .map(|(serial, m)| ShellMsg::App(serial, m)),
+                    .map(|(serial, m)| ShellMsg::Server(serial, m)),
             );
         }
         Subscription::batch(subs)

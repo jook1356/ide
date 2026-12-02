@@ -313,7 +313,7 @@ fn steps() -> Vec<Step> {
     v
 }
 
-fn sha_of(sc: &Script, app: &App, subject: &str) -> Option<String> {
+fn sha_of(sc: &Script, app: &ServerApp, subject: &str) -> Option<String> {
     p2_detail(sc, app)
         .and_then(|d| d.history.commits.iter().find(|c| c.subject == subject))
         .map(|c| c.sha.clone())
@@ -330,7 +330,7 @@ fn stash_matches(e: &meninx_client::StashEntry, memo: &str) -> bool {
 /// `(advance, task)` of a [`CStep`].
 pub(super) fn run(pc: &mut Pc, 
     sc: &mut Script,
-    app: &mut App,
+    app: &mut ServerApp,
     st: CStep,
     el: Duration,
 ) -> (bool, Task<Message>) {
@@ -350,7 +350,7 @@ pub(super) fn run(pc: &mut Pc,
             }
         }};
     }
-    let mut send = |app: &mut App, m: ActMsg| {
+    let mut send = |app: &mut ServerApp, m: ActMsg| {
         log(&format!("acts <- {m:?}"));
         app.update(pc, Message::Detail(sid.clone(), DetailMsg::Acts(m)))
     };

@@ -29,7 +29,7 @@ use iced::widget::{button, container, operation, row, text};
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 use meninx_views::editor::{CodeEditor, Content, Match};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::style;
@@ -469,7 +469,7 @@ impl Composer {
     }
 }
 
-impl App {
+impl ServerApp {
     pub(crate) fn on_composer(&mut self, pc: &mut Pc, m: ComposerMsg) -> Task<Message> {
         match m {
             ComposerMsg::Edit(sid, a) => {

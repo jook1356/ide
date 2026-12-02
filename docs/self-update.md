@@ -17,7 +17,7 @@ builds are removed when no process uses them.
 |---|---|---|
 | Script | `scripts/meninx-update.ps1` (Windows), `scripts/meninx-update.sh` (Linux / macOS, POSIX sh) | pull, build, wait for the restart, swap, start, health wait, roll back |
 | Script test | `scripts/meninx-update-test.sh` | the `.sh`'s phases with a fake repository, build and app (also run by CI) |
-| App | `crates/meninx-app/src/self_update.rs` | availability, confirm dialog, start the script, poll the status file, quit on `swapping`, confirm `done` at startup, the footer |
+| App | `crates/meninx-app/src/self_update.rs` | availability, confirm dialog, start the script, poll the status file, quit on `swapping`, confirm `done` at startup, the footer. One run for the app (`Pc::update`), whichever server is shown: the shell polls the status file and quits (`shell.rs`), the dialog is the app's (`pc_dialogs.rs`) |
 
 ## Availability
 

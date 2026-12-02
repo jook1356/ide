@@ -1,7 +1,7 @@
 //! The app's own dialogs and the title bar's server menu (`docs/multi-server.md`): what they
 //! do concerns the app or a server picked in them, not the shown one, so they are [`Pc`]'s and
 //! the shell handles their messages ([`Shell::on_pc_msg`]); a server's part of the work (stop
-//! it, retry, its browser routes) goes to that server's `App`.
+//! it, retry, its browser routes) goes to that server's `ServerApp`.
 //!
 //! - 빌드 후 재시작 (self-update) confirmation (`self_update.rs`);
 //! - closing the window while Local's sessions run (keep them or stop Local);
@@ -32,7 +32,7 @@ pub enum PcModal {
     /// The window is closed while Local's sessions run.
     Close(CloseForm),
     /// Add (`id` empty) or edit a server.
-    Server(ServerForm),
+    Server(Box<ServerForm>),
     /// Stop a connected server.
     StopServer(StopServerForm),
 }
@@ -49,7 +49,8 @@ impl PcModal {
 
 impl Shell {
     /// The app's messages (its dialogs, the server menu, self-update, the window's close):
-    /// handled here; any other comes back to go to an `App`.
+    /// handled here; any other comes back to go to a `ServerApp`.
+    #[allow(clippy::result_large_err, reason = "the message comes back as it was, to go to a server")]
     pub(crate) fn on_pc_msg(&mut self, m: Message) -> Result<Task<ShellMsg>, Message> {
         let pc = &mut self.pc;
         match m {
@@ -124,7 +125,7 @@ impl Shell {
             | Message::ServerInstall
             | Message::SettingsApplyServer) => return Ok(pc.on_server_form(m).map(ShellMsg::Pc)),
             Message::SetBrowserRoutes(id, routes) => return Ok(self.set_routes(id, routes)),
-            // Settings -> 이 PC: stop a server (its `App` has the client).
+            // Settings -> 이 PC: stop a server (its `ServerApp` has the client).
             Message::AskStopServer(id) => {
                 if let Some(b) = pc.servers.iter().find(|b| b.id == id && b.state == LinkState::Connected) {
                     pc.modal = Some(PcModal::StopServer(StopServerForm {
@@ -188,7 +189,7 @@ impl Shell {
         Ok(Task::none())
     }
 
-    /// A server's stop finished (`Message::ServerStopped`, from its `App`): the stop dialog or
+    /// A server's stop finished (`Message::ServerStopped`, from its `ServerApp`): the stop dialog or
     /// the closing window's.
     pub(crate) fn on_server_stopped(&mut self, id: &str, r: &Result<(), meninx_client::ProtoError>) -> Task<ShellMsg> {
         match &mut self.pc.modal {
@@ -215,7 +216,7 @@ impl Shell {
         Task::none()
     }
 
-    /// Stop server `id` in its `App`: the reply is `Message::ServerStopped`.
+    /// Stop server `id` in its `ServerApp`: the reply is `Message::ServerStopped`.
     fn shutdown(&mut self, id: String) -> Task<ShellMsg> {
         match self.index_of(&id) {
             Some(k) => self.deliver(k, Message::ShutdownServer(id)),
@@ -273,14 +274,14 @@ impl Shell {
         self.shutdown(LOCAL_SERVER.to_owned())
     }
 
-    /// Quit: the shown `App` saves and closes the windows (`App::exit_app`).
+    /// Quit: the shown `ServerApp` saves and closes the windows (`ServerApp::exit_app`).
     fn exit(&mut self) -> Task<ShellMsg> {
         self.deliver(self.cur, Message::ExitApp)
     }
 
     /// The server dialog for `id` (`""`: a new one).
     fn open_server_form(&mut self, id: String) -> Task<ShellMsg> {
-        // Its browser routes are the server's (its `App`'s UI state).
+        // Its browser routes are the server's (its `ServerApp`'s UI state).
         let routes = match self.index_of(&id) {
             _ if id.is_empty() => Default::default(),
             Some(k) => self.slots[k].app.ui.browser_routes.clone(),
@@ -290,7 +291,7 @@ impl Shell {
         iced::widget::operation::focus(crate::app::SSH_HOST_ID)
     }
 
-    /// Another server's browser routes (the server dialog saved them): its `App` keeps them.
+    /// Another server's browser routes (the server dialog saved them): its `ServerApp` keeps them.
     fn set_routes(&mut self, id: String, routes: crate::ui_state::BrowserRoutes) -> Task<ShellMsg> {
         if let Some(k) = self.index_of(&id) {
             return self.deliver(k, Message::SetBrowserRoutes(id, routes));
@@ -302,7 +303,7 @@ impl Shell {
         Task::none()
     }
 
-    /// The restart of an outdated server (settings -> 이 PC) runs in that server's `App`.
+    /// The restart of an outdated server (settings -> 이 PC) runs in that server's `ServerApp`.
     pub(crate) fn restart_old(&mut self, k: usize, id: String) -> Task<ShellMsg> {
         match self.index_of(&id) {
             Some(j) => self.deliver(j, Message::OldServer(OldServerMsg::Restart(id))),
@@ -406,7 +407,7 @@ impl Pc {
         let mut f = ServerForm::new(id, entry);
         f.browser = routes.all || !routes.hosts.is_empty();
         f.routes = routes;
-        self.modal = Some(PcModal::Server(f));
+        self.modal = Some(PcModal::Server(Box::new(f)));
     }
 
     /// The server dialog's own messages (it is open). Its tasks' messages (the check's result,

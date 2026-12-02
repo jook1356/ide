@@ -7,7 +7,7 @@ use iced::widget::{Column, button, column, row, scrollable, space, text};
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 use meninx_client::{HandoffMethod, HandoffResult, ProtoError, SessionInfo, SessionKind};
 
-use crate::app::{App, Message, Modal};
+use crate::app::{ServerApp, Message, Modal};
 use crate::family_ui::AgentFieldMsgs;
 use crate::i18n::{self, tr};
 use crate::notices::{Notice, NoticeKey, TaskState, Text};
@@ -80,7 +80,7 @@ fn notice_key(session: &str) -> NoticeKey {
     NoticeKey::Other(format!("handoff:{session}"))
 }
 
-impl App {
+impl ServerApp {
     /// Can `id` be handed off now (an agent session without a running handoff)?
     pub(crate) fn can_hand_off(&self, id: &str) -> bool {
         self.live(id)

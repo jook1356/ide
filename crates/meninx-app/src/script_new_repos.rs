@@ -136,7 +136,7 @@ fn steps() -> Vec<Step> {
 }
 
 /// Ids of the scratch repos, by index (`None` where one is not registered).
-fn ids(sc: &Script, app: &App, which: &[u8]) -> Vec<Option<String>> {
+fn ids(sc: &Script, app: &ServerApp, which: &[u8]) -> Vec<Option<String>> {
     which.iter().map(|&i| registered(sc, app, Repo::Many(i))).collect()
 }
 
@@ -155,7 +155,7 @@ fn make_repos(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: NStep, el: Duration) -> (bool, Task<Message>) {
+pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: NStep, el: Duration) -> (bool, Task<Message>) {
     let timeout = |ms: u64| el > Duration::from_millis(ms);
     let mut task = Task::none();
     let next = match st {

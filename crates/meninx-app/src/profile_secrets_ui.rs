@@ -9,7 +9,7 @@ use iced::{Alignment, Element, Fill, Task, Widget as _};
 
 use meninx_client::ProtoError;
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::i18n::{self, tr};
 use crate::notices::{Notice, Text};
 use crate::style;
@@ -58,7 +58,7 @@ pub struct SecretsState {
     pub error: Option<String>,
 }
 
-impl App {
+impl ServerApp {
     /// Read the shown profile's secret names again (only while the profiles page is open).
     pub(crate) fn load_profile_secrets(&self, pc: &Pc) -> Task<Message> {
         if pc.prefs.page != crate::ui_state::Page::Configurations {

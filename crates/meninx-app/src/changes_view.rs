@@ -12,7 +12,7 @@ use iced::{Alignment, Color, Element, Fill, Length, Padding, Point, Widget as _}
 use meninx_client::{ChangeKind, CommitInfo, StashAction, SwitchMode};
 use meninx_views::{ChangeEntry, ChangeGroup, icons as file_icons};
 
-use crate::app::{App, Live, Message};
+use crate::app::{ServerApp, Live, Message};
 use crate::changes_actions::{
     ActMsg, BRANCH_QUERY_ID, ChangesActs, ChangesModal, CommitKind, MAX_ROWS, MODAL_INPUT_ID,
     ModalKind, STASH_MEMO_ID, branch_rows, session_of, stash_title,
@@ -233,7 +233,7 @@ fn busy_label(busy: bool, label: String) -> String {
     if busy { format!("{label}…") } else { label }
 }
 
-impl App {
+impl ServerApp {
     // ------------------------------------------------------------------ Changes tab
 
     /// The Changes tab under the picker: the head line, the rows and the stash section.

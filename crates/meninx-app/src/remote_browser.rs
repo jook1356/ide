@@ -1,5 +1,5 @@
 //! Browser tabs of another machine's sessions (`docs/remote-browser.md`): a remote server's
-//! `App` runs a `BrowserProxy` (SOCKS5 on this PC, routing by the server's `browser_routes`)
+//! `ServerApp` runs a `BrowserProxy` (SOCKS5 on this PC, routing by the server's `browser_routes`)
 //! and creates its web views in a `BrowserContext` of its own that sends every request to
 //! it, so `localhost` in those tabs is the server's. The address badge (A) shows and changes
 //! where the page's host goes.
@@ -12,7 +12,7 @@ use iced::{Alignment, Element, Task, Widget as _};
 use meninx_client::browser_proxy::{BrowserProxy, Route, is_loopback};
 use meninx_web::{BrowserContext, Proxy};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::browser::{Browser, BrowserMsg};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
@@ -24,7 +24,7 @@ const ROUTE_ICON: f32 = 15.0;
 
 type El<'a> = Element<'a, Message>;
 
-/// The browser network of this `App`'s server.
+/// The browser network of this `ServerApp`'s server.
 #[derive(Default)]
 pub enum RemoteNet {
     /// Local, an older server without `net-connect`, or not connected yet: views use the
@@ -41,9 +41,9 @@ pub enum RemoteNet {
     Failed,
 }
 
-impl App {
+impl ServerApp {
     /// After connecting: start the proxy of a remote server that offers `net.connect`. The
-    /// proxy follows the client across reconnects, so it starts once per `App`.
+    /// proxy follows the client across reconnects, so it starts once per `ServerApp`.
     pub(crate) fn start_remote_net(&mut self) -> Task<Message> {
         if self.target.local || !matches!(self.remote_net, RemoteNet::Off | RemoteNet::Failed) {
             return Task::none();

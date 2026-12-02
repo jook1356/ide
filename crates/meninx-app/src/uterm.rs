@@ -10,7 +10,7 @@ use iced::{Alignment, Color, Element, Fill, Task, Widget as _};
 use meninx_client::{Elevation, PortInfo, ProtoError, SessionState, ShellInfo, TermChunk, UserTerm};
 use meninx_term::{TermModel, TerminalView};
 
-use crate::app::{App, Live, Message};
+use crate::app::{ServerApp, Live, Message};
 use crate::detail::ItemKey;
 use crate::i18n::{self, tr};
 use crate::icons::Icon;
@@ -86,7 +86,7 @@ impl Live {
     }
 }
 
-impl App {
+impl ServerApp {
     /// A terminal by id: `live`'s, the session its id names (`<session>:t<n>`, the detail
     /// area of a folder shows its sessions' terminals) or a 공용 one.
     pub fn find_uterm<'a>(&'a self, live: &'a Live, id: &str) -> Option<&'a UTermView> {
@@ -858,7 +858,7 @@ impl std::fmt::Display for DirChoice {
     }
 }
 
-impl App {
+impl ServerApp {
     fn load_shells(&self) -> Task<Message> {
         if self.shells.is_some() {
             return Task::none();

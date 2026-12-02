@@ -6,7 +6,7 @@ use iced::widget::{Column, button, column, container, row, scrollable, space, te
 use iced::{Alignment, Element, Fill, Widget as _};
 use meninx_client::WidgetInfo;
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::i18n::tr;
 use crate::list_edit::ListKind;
 use crate::icons::{self, Icon};
@@ -39,7 +39,7 @@ fn groups() -> [(&'static str, String); 3] {
     ]
 }
 
-impl App {
+impl ServerApp {
     /// The widget is open in the selected session (its 공용 tab for a global one).
     fn widget_open_here(&self, w: &WidgetInfo) -> bool {
         self.selected
@@ -352,7 +352,7 @@ fn open_dot<'a>(open: bool) -> El<'a> {
         .boxed()
 }
 
-impl App {
+impl ServerApp {
     /// A page's content column, centred and scrollable like the repos page.
     pub(crate) fn page_frame<'a>(&self, pc: &Pc, c: Column<El<'a>>) -> El<'a> {
         let avail = pc.win.size.width - self.left_w(pc);

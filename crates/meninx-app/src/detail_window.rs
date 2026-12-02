@@ -2,7 +2,7 @@
 //! `lib/regionWindows.ts`, `components/RegionPortal.tsx`; see `docs/detail-window.md`).
 //!
 //! - "새 창으로 분리" (detail header) detaches the area: it is drawn into a second iced window
-//!   (same `App` state, same widgets; it always shows the selected session's detail) and the
+//!   (same `ServerApp` state, same widgets; it always shows the selected session's detail) and the
 //!   terminal takes its room in the app window. The side panel (Changes / History / Explore)
 //!   stays in the app window, like Desk's Changes panel.
 //! - Detached is remembered (`ui.json`), also while the window is hidden: the detail toggle and
@@ -22,7 +22,7 @@ use crate::pc::Pc;
 use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Element, Fill, Point, Size, Task, Widget as _, window};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::frame;
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
@@ -86,7 +86,7 @@ fn saved_placement(g: Option<WindowGeom>) -> Option<meninx_web::Placement> {
     })
 }
 
-impl App {
+impl ServerApp {
     /// The detail pane is drawn in the app window (shown and not detached).
     pub fn detail_in_app(&self, pc: &Pc) -> bool {
         !pc.prefs.detail_collapsed && !pc.prefs.detail_detached

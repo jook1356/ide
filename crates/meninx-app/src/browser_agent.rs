@@ -12,7 +12,7 @@ use meninx_proto::browser::{TAB_SITE, TOOL_ACT, TOOL_LIST, TOOL_OPEN, TOOL_READ,
 use meninx_web::{DevTools, WebView};
 use serde_json::{Value, json};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 
 /// Browser tabs: `tab-<id>`.
 const TAB_PREFIX: &str = "tab-";
@@ -38,7 +38,7 @@ fn tab_id(id: u32) -> String {
     format!("{TAB_PREFIX}{id}")
 }
 
-impl App {
+impl ServerApp {
     /// A browser tool call or the daemon's site question (`meninx.browser.site`).
     pub(crate) fn agent_browser(&mut self, pc: &mut Pc, request: u64, session: String, tool: String, args: Value) -> Task<Message> {
         crate::script::log(&format!("agent {session}: {tool} {args}"));

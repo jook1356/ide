@@ -12,7 +12,7 @@ Code: `meninx-web/src/inspector.rs` (the front end's socket and its bridge to th
 ## Using them
 
 - `{ }` in a tab's header, or **F12** while the tab is shown: open / close. They open where they
-  were used last (`ui.json` `devtools.dock`: `bottom` (default), `right`, `window`).
+  were used last (`app.json` `devtools.dock`: `bottom` (default), `right`, `window`).
 - `▾` beside `{ }`: 아래에 붙이기 / 오른쪽에 붙이기 / 별도 창으로 열기 / 개발자 도구 닫기.
 - Docked ones have a strip on top with the same places (⬓ ◨ ⧉) and ✕. The line between page and
   DevTools drags their size; their share of the pane is kept per place (`devtools.bottom`,

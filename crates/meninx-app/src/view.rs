@@ -14,7 +14,7 @@ use meninx_client::BrowseEntry;
 use meninx_term::TerminalView;
 
 use crate::app::{
-    ALL_CONFIGURATIONS, App, Choice, Conn, DIVIDER_W, Live, Message,
+    ALL_CONFIGURATIONS, ServerApp, Choice, Conn, DIVIDER_W, Live, Message,
     Modal, NEW_TITLE_ID, NewForm, PICK_LIST_ID, PICK_PATH_ID, PickRootForm, QuickForm, RAIL_W,
     RunState, SessionReposForm, SettingsForm, SortChange,
     TERM_ID,
@@ -39,7 +39,7 @@ const I_RESTART: &str = "↻";
 const I_DOT: &str = "●";
 
 /// Icon and colour of a provider (from the server's provider list).
-pub fn provider_glyph(app: &App, id: &str) -> (String, Color) {
+pub fn provider_glyph(app: &ServerApp, id: &str) -> (String, Color) {
     match app.provider(id) {
         Some(p) => (
             p.glyph.clone(),
@@ -314,7 +314,7 @@ pub(crate) fn error_box<'a>(e: &'a str) -> El<'a> {
         .boxed()
 }
 
-impl App {
+impl ServerApp {
     /// This server's part of the app window: the work page, or the page picked in the rail over
     /// it. The frame around it (title bar, rail, footer, notices) is the app's (`chrome.rs`).
     pub fn content<'p>(&'p self, pc: &'p Pc) -> El<'p> {
@@ -1826,7 +1826,7 @@ impl App {
     }
 
     /// A modal covers the window: the web view shows a dimmed, frozen snapshot (see
-    /// [`App::detail`]).
+    /// [`ServerApp::detail`]).
     pub fn web_covered(&self, pc: &Pc) -> bool {
         // In the detail window only its own dialogs cover it.
         if pc.prefs.detail_detached {
@@ -2729,14 +2729,6 @@ impl App {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn fit_up_to_room_is_fluid_max() {
-        // The session row's title relies on this exact length (see `fit_up_to_room`).
-        assert_eq!(format!("{:?}", super::fit_up_to_room()), "Fluid(Max)");
-    }
-}
 
 /// The navigation rail: the app's (its page and the notification bell), whichever server is shown.
 impl Pc {
@@ -2870,4 +2862,13 @@ impl Pc {
         .boxed()
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fit_up_to_room_is_fluid_max() {
+        // The session row's title relies on this exact length (see `fit_up_to_room`).
+        assert_eq!(format!("{:?}", super::fit_up_to_room()), "Fluid(Max)");
+    }
 }

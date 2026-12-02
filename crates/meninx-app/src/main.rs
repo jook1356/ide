@@ -132,8 +132,8 @@ fn main() -> anyhow::Result<()> {
     meninx_views::theme::init_ui_font(&ui_state::PcPrefs::load(&data).fonts.ui);
     let rt = runtime.clone();
     let boot_data = data.clone();
-    // A daemon (several windows): the app window is opened by `App::boot`, the detail area's
-    // own window by `detail_window.rs`. Closing the app window ends the daemon (`App::exit_app`).
+    // A daemon (several windows): the app window is opened by `ServerApp::boot`, the detail area's
+    // own window by `detail_window.rs`. Closing the app window ends the daemon (`ServerApp::exit_app`).
     let result = iced::daemon(
         move || shell::Shell::boot(boot_data.clone(), rt.clone(), remote.clone()),
         shell::Shell::update,

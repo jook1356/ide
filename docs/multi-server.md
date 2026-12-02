@@ -1,8 +1,9 @@
 # Several servers in one app
 
-Status: in progress (2026-11-28). Code: `meninx-app/src/shell.rs` (one `App` per server),
-`ui_state.rs` (`servers`, globals), the title bar's server menu (`server_menu.rs`), the settings
-page's server list. Earlier the app had one server (Local or one SSH host) and switching
+Status: in progress (2026-12-02). Code: `meninx-app/src/shell.rs` (the app's `Pc` and one
+`ServerApp` per server), `pc.rs` (the app's state), `chrome.rs` (the window's frame),
+`pc_dialogs.rs` / `pc_settings.rs` (the app's dialogs, settings -> 이 PC), `ui_state.rs`
+(`PcPrefs`, `ServerUi`), the title bar's server menu (`server_menu.rs`). Earlier the app had one server (Local or one SSH host) and switching
 reloaded the whole app (`close_for_reopen`).
 
 ## What lives where
@@ -18,36 +19,48 @@ another server is a later addition.
 
 ## Model
 
-- **Server list** (`ui.json` `servers`): Local (always, first, not stored) and SSH entries
+- **Server list** (`app.json` `servers`): Local (always, first, not stored) and SSH entries
   `{id, name, kind: "ssh", host, command, auto_connect}` or `{..., kind: "exec", via, host, command}`
   (another connection: Tailscale SSH, WSL, Docker or a file's, `docs/connections.md`). `current_server` = the shown one's id
   (`local` = Local). An old `server: {kind: "ssh", ...}` becomes one entry, shown.
   `MENINX_REMOTE=ssh:<host>` replaces the list with that server alone (tests, scripts).
-- **One `App` per server** (`shell.rs` `Shell`): the existing `App` is already per server
-  (switching used to rebuild it), so each server gets its own: connection, sessions, lists,
-  terminals, browser tabs, notices, detail state. The shell holds them, shows the current one
+- **The app and its servers** (`shell.rs` `Shell`): the shell owns the app's state once
+  (`pc.rs` `Pc`: preferences, windows, drags, the server list's summaries, the notification
+  centre, the self-update run, ssh's questions, the app's dialogs) and one `ServerApp` per
+  server: its connection, sessions, lists, terminals, browser tabs, detail state and its own
+  dialogs. A `ServerApp` gets the `Pc` as a parameter (`update(pc, message)`, `content(pc)`) and
+  keeps no copy of it. The shell holds them, shows the current one
   and keeps the others connected in the background (`auto_connect`, default on; a server with
   it off connects when it is picked). Switching is instant (terminals already attached) and a
   background server's events keep arriving.
-- **Routing**: each `App` has a serial; its tasks and subscriptions are tagged with it
-  (`Shell::App(serial, message)`), so a reply always reaches the `App` that asked, also after a
-  switch, and a rebuilt `App` (new serial) ignores the old one's replies. CEF events and the
+- **Routing**: each `ServerApp` has a serial; its tasks and subscriptions are tagged with it
+  (`ShellMsg::Server(serial, message)`), so a reply always reaches the `ServerApp` that asked, also after a
+  switch, and a rebuilt `ServerApp` (new serial) ignores the old one's replies. CEF events and the
   `meninx-widget://` / `meninx-preview://` requests are subscribed to once by the shell and go
-  to the `App` that owns the web view (`App::owns_view`), else the current one. Window and
-  keyboard events go to the current `App`; window resizes to all.
-- **UI state**: Local's `App` keeps `<data>/ui.json`; another server's keeps
-  `<data>/servers/<id>/ui.json`. Per-server fields: selected session, active configuration,
-  last repo folder, per-session detail items, folded groups / families / archives, default
-  shell, recent terminal folders. All other fields are **globals** (`UiState::GLOBALS`): the
-  shell copies a change from the current `App` to the others and Local's `ui.json` is their
-  record.
-- **Switching** (`Shell::switch_to`): the old `App` hands its open detail window to the new
-  one (`App::hand_detail_window`: the window stays open and shows the new server's items, like
-  a session switch; a window still opening is closed and the new one opens its own), the new
-  one gets the window id, size and focus, opens the detail window if detached and none was
-  handed over, and is connected if it was not. Its selected session is the one last shown there.
-- **Closing the window**: as before for Local's sessions (ask / keep / stop); when another
-  server is shown and Local's sessions run, Local is shown first so the question is visible.
+  to the `ServerApp` that owns the web view (`ServerApp::owns_view`), else the current one. Window and
+  keyboard events go to the current `ServerApp`; window resizes to all.
+- **UI state**: the app's in `<data>/app.json` (`ui_state.rs` `PcPrefs`: language, fonts,
+  layout sizes and folds, the page and settings tab, the detail window's place, bookmarks, the
+  server list, ...), each server's in `<data>/servers/<id>/ui.json` (`ServerUi`, Local's id
+  `local`: selected session, active configuration, last repo folder, per-session detail items,
+  folded groups / families / archives, script favourites, default shell, recent terminal
+  folders, browser routes). An older `<data>/ui.json` is read once into both when they are
+  missing (and left as it was).
+- **Window frame** (`chrome.rs`): the shell draws each window: the title bar (server tabs /
+  menu), rail, footer, toasts, notification centre, ssh's questions and the app's dialogs from
+  `Pc`, around the shown server's page, dialogs and menus (`ServerApp::content`). Messages from
+  the frame go through the shown `ServerApp`'s serial; the shell takes the app's own
+  (`Shell::on_pc_msg`) before any `ServerApp` sees them.
+- **Notices**: one notification centre, the app's (`Pc::notices`, `docs/notifications.md`): each
+  notice names the server it is about (shown in the list with two servers or more); opening it,
+  its session chip or its buttons go to that server, showing it first.
+- **Switching** (`Shell::switch_to`): the windows are the app's (`Pc::win`, `Pc::detail_win`),
+  so nothing is handed over: the old `ServerApp` hides its menus and web views
+  (`ServerApp::suspend`), the new one shows its items in the same windows (`resume`; the detail
+  window like a session switch) and is connected if it was not. Its selected session is the one last shown there.
+- **Closing the window** (`pc_dialogs.rs`): the app's dialog asks about Local's running
+  sessions (ask / keep / stop) whichever server is shown; 모두 종료 stops Local through its
+  `ServerApp`.
   Remote servers' sessions keep running anyway.
 
 ## UI
@@ -59,25 +72,25 @@ another server is a later addition.
   settings page). A count badge on the button for the other connected servers: red with the
   agent questions waiting there (approvals, widget registrations), else amber with the
   sessions waiting for the user, else green with the new answers ("9+" over nine; the tooltip
-  gives the questions, else both other counts). A new answer clears when its session is opened (`App::new_answers`).
+  gives the questions, else both other counts). A new answer clears when its session is opened (`ServerApp::new_answers`).
   With two servers or more and a window wide enough (the tabs leave
   160 px of the bar to drag by; widths measured from the names), the button becomes **tabs**: one per server with its dot and
   name (the shown one bold), the others with the same count badge for their own sessions, and a
   chevron after them that opens the same menu (its left edge on the chevron's, or its right edge
   on the chevron's when the window has no room on the right). A narrower window goes
   back to the drop-down.
-- **Settings tabs** (`UiState::settings_tab`, PC-wide): **서버: <name>** (left, the default) holds
+- **Settings tabs** (`PcPrefs::settings_tab`): **서버: <name>** (left, the default) holds
   what the shown server's daemon keeps: its connection status, 자동 응답 (`docs/auto-answers.md`)
   and 권한 with 승인 대기 시간 (`docs/approvals.md`); switching servers in the title bar shows the
-  other server's values. **이 PC** holds what this PC's app keeps in `ui.json` for every server
-  (the PC-wide `UiState` fields, copied to every server's `App` by `shell.rs`): language, fonts,
-  the server list and closing behaviour. 서버 관리 opens 이 PC, the footer's server indicator the
+  other server's values. **이 PC** holds the app's own settings (`app.json`, drawn from `Pc` by `pc_settings.rs`;
+  its messages are the shell's): language, fonts, the server list and closing behaviour. 서버 관리 opens 이 PC, the footer's server indicator the
   server tab.
 - **Settings -> 이 PC -> 서버**: the list (Local first, then SSH servers): auto-connect, edit, remove, and
   서버 추가. Adding and editing open a dialog: the connection (`docs/connections.md`), its target and a
   name with hints, the server command
-  under 고급 (empty by default: the host's newest server, for Linux or Windows hosts as the check found; `docs/remote-install.md`), auto-connect, 연결 테스트 (a throwaway client: the server version or why not). A change rebuilds that server's `App`
-  (its sessions keep running on the server).
+  under 고급 (empty by default: the host's newest server, for Linux or Windows hosts as the check found; `docs/remote-install.md`), auto-connect, 연결 테스트 (a throwaway client: the server version or why not). The dialog is the app's
+  (`Pc::modal`); a change rebuilds that server's `ServerApp` (its sessions keep running on the
+  server), its browser routes go to that server's `ServerApp`.
 - Approvals stay per server: their dialog shows over the asking server only (`docs/approvals.md`).
   A question of another server gives its tab the red count (blinking: bright / faded every
   600 ms, `Message::Blink`, a timer only while the window shows a server and another asks)
@@ -116,12 +129,11 @@ server's.
   Older servers: tabs on this PC's network, as before.
 - **실행 중인 서버** (ports of the session's terminals): opened in the server's tabs once its
   browser proxy runs; for an older server listed but not opened, with a hint about a port forward.
-- **Focus**: the window's focus is shared with every server's `App` (only the shown one hears
-  it), so a background server's agent notice flashes the taskbar while the window is unfocused.
+- **Focus**: the window's focus is the app's (`Pc::win`), so a background server's agent notice
+  flashes the taskbar while the window is unfocused.
 
 ## Later
 
-- One session list with every server's sessions (grouped by server): the per-server `App`s
+- One session list with every server's sessions (grouped by server): the per-server `ServerApp`s
   stay; the list draws all of them.
-- Background notices in the current server's bell (now: the menu's counts and dot).
 - Copy a profile to another server; a widget cache for remote servers.

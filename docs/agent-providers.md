@@ -234,7 +234,7 @@ running when the server went away (`Session::autostart`).
   CLI at once was too heavy): `SessionInfo::resume_on_open` (the mark, while no process runs)
   tells the app, which sends `session.start` when the user opens such a session (selects it,
   or it is the shown session when the list loads; once per session until it runs,
-  `App::resume_on_open`). A failed `session.start` of a marked session clears the mark.
+  `ServerApp::resume_on_open`). A failed `session.start` of a marked session clears the mark.
   `meninx_send_to_session` to a marked session wakes it the same way (`docs/session-family.md`).
 - Claude: `resume_conversation` checks for the transcript first: `--resume` with an unknown id
   ends the CLI. Ids from hooks are used only if they are UUIDs.
@@ -276,7 +276,7 @@ Runs when the server opens a user's data (`meninx_core::migrate_profiles`), befo
   relative (`profiles/default/claude`), so a moved data dir keeps working;
 - a fresh data dir gets one empty configuration `default` and no accounts (a session without an
   account uses the CLI's default login);
-- the app's `ui.json` `profile` key is read as the sidebar's configuration (`#[serde(alias)]`).
+- a server's `ui.json` `profile` key is read as the sidebar's configuration (`#[serde(alias)]`).
 
 ## Protocol (PROTO_VERSION 3, see repos-and-workspaces.md for repos/sessions)
 | Method | Result |
@@ -292,7 +292,7 @@ Notifications `AccountsChanged`, `ConfigurationsChanged` replace `ProfilesChange
 capabilities `providers`, `accounts`, `configurations` replace `profiles`.
 
 ## UI (minimal, to be redesigned)
-- Agents page (navigation rail -> 에이전트, robot icon; `agents_page.rs`; was the 계정 page, `ui.json`'s
+- Agents page (navigation rail -> 에이전트, robot icon; `agents_page.rs`; was the 계정 page, `app.json`'s
   `"accounts"` page still opens it): the agent list sits beside the rail like the profiles list
   (same `sessions_open` toggle). It lists the providers with a login, accounts or an integration
   (not the shell): installed ones first, then a 설치 안 됨 group, each row with glyph, name,

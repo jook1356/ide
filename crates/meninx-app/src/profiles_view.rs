@@ -14,7 +14,7 @@ use iced::{Alignment, Element, Fill, Widget as _};
 
 use meninx_client::Support;
 
-use crate::app::{App, CONFIG_NAME_ID, ConfigEdit, McpField, Message};
+use crate::app::{ServerApp, CONFIG_NAME_ID, ConfigEdit, McpField, Message};
 use crate::i18n::{self, tr};
 use crate::list_edit::ListKind;
 use crate::icons::{self, Icon};
@@ -23,7 +23,7 @@ use crate::view::{card, error_box, svg_button, tip};
 
 type El<'a> = Element<'a, Message>;
 
-impl App {
+impl ServerApp {
     /// The page layer of the profiles page: the list (when shown), then the profile.
     pub(crate) fn profiles_page<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let page = self.profile_view(pc);

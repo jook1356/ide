@@ -245,7 +245,7 @@ impl Pc {
             entry_row(LOCAL_SERVER, tr::conn_local(), tr::server_local_detail(), stop(LOCAL_SERVER).boxed()),
         ]
         .spacing(8);
-        // `MENINX_REMOTE` replaces the list (its one `App` is not Local): nothing to edit.
+        // `MENINX_REMOTE` replaces the list (its one `ServerApp` is not Local): nothing to edit.
         if let Some(remote) = &self.env_remote {
             return c
                 .push(

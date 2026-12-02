@@ -6,8 +6,14 @@ and opens the list, and a notice can also pop up as a toast.
 
 - Store: `crates/meninx-app/src/notices.rs`. It has no widgets and is generic over the app's
   `Message`, so it can be unit-tested.
-- UI: `crates/meninx-app/src/notice_view.rs`. This covers the bell, the list panel, the toasts and
-  the producers that mirror other state.
+- UI: `crates/meninx-app/src/notice_view.rs`. This covers the bell, the list panel, the toasts
+  (`impl Pc`) and the producers that mirror a server's state (`impl ServerApp`).
+- One centre for the app (`Pc::notices`, `docs/multi-server.md`), whichever server is shown. A
+  server's notices carry its id (`ServerApp::notify` sets `server`); the app's own (self-update,
+  another server's agent questions) have none. Keys are per server: two servers' `Conn` notices
+  are two notices. With two servers or more the list names each notice's server. The shell
+  handles the centre's messages (`Shell::on_notice`): a click, a button or the session chip goes
+  to the notice's server, which is shown first (except for a button).
 
 ## Model
 
@@ -17,7 +23,7 @@ A `Notice` has these parts:
 |---|---|
 | `tone` | `Info`, `Success`, `Warning` or `Error` (`footer.rs` re-exports it as its PR job tone) |
 | `title`, `body` | `Text`, either `Plain` (user data, git or server output) or `Tr` (a closure that calls `tr::*` each time the notice is drawn, so a language switch re-translates it) |
-| `session`, `repo` | What the notice is about: a session chip in the list (clicking it shows that session) and the repository name |
+| `server`, `session`, `repo` | What the notice is about: the server (its id; `None` = the app's own), a session chip in the list (clicking it shows that session) and the repository name |
 | `key` | `NoticeKey`: a notice that follows one piece of work. Pushing again with the same key replaces the notice in place, keeping its id and position. |
 | `read` | Counted by the bell while unread. `quiet()` pushes the notice already read, as history only. |
 | `task` | `Running`, `Done` or `Failed`. While any notice is running, the bell shows a turning loader and the list header shows "N running". **Clear** keeps running notices. |
@@ -32,13 +38,13 @@ only; buttons are messages, which mean nothing after a restart.
 
 | Source | How | Tone, read state, toast |
 |---|---|---|
-| Detail-pane toasts (Changes, History, Explore, footer sync / merge / close, item and session menus, user terminals, attachments, go to definition, file operations) | `Detail::toast(tone, text)` puts the toast in an outbox. `App::update` moves it to the centre after each message (`take_detail_toasts`) with the session as the notice's session. | Success and info are toasts and history only (read). Warnings and errors are toasts and unread. |
+| Detail-pane toasts (Changes, History, Explore, footer sync / merge / close, item and session menus, user terminals, attachments, go to definition, file operations) | `Detail::toast(tone, text)` puts the toast in an outbox. `ServerApp::update` moves it to the centre after each message (`take_detail_toasts`) with the session as the notice's session. | Success and info are toasts and history only (read). Warnings and errors are toasts and unread. |
 | Agent `meninx_show_message` | `agent_bridge.rs` | Info, unread, toast. Clicking selects the session. |
-| Lists refresh failed, pin / archive failed, some worktrees not created, base branches changed by a rule, family merge / sync result | Former sidebar banner (`App::banner` is gone) | Error / info / mixed (a merge with conflicts is a warning, one with a failure is an error) |
+| Lists refresh failed, pin / archive failed, some worktrees not created, base branches changed by a rule, family merge / sync result | Former sidebar banner (`ServerApp::banner` is gone) | Error / info / mixed (a merge with conflicts is a warning, one with a failure is an error) |
 | PR job (`RepoFooter::job`) | `sync_state_notices`, key `PrJob{session, repo}`. It changes only when the job's tone, title, text, buttons or running state change. | Progress (running, info) is quiet. Results, and questions to the user (recheck, conflict), are unread and pop up when the title changes. The job's buttons send `FooterMsg::JobAction`. The footer card stays. |
 | `RepoFooter::pr_error` (never shown before) | key `PrInfo{session, repo}`. Removed when the PR status works again. | Warning, quiet |
 | `git.sync_status` failure (only logged before) | key `Other("sync:<session>:<repo>")` | Warning, quiet |
-| Session delete (one session, or the list's edit mode) | `App::start_delete` / `delete_done`, key `Other("delete:<n>")`. The dialog closes on confirm and the sessions leave the list (`App::deleting`, `in_filter`) while the server stops them and removes worktrees and branches; failed ones come back. | Running info (quiet), then a success toast (quiet) or an error toast (unread) naming each failed session and why |
+| Session delete (one session, or the list's edit mode) | `ServerApp::start_delete` / `delete_done`, key `Other("delete:<n>")`. The dialog closes on confirm and the sessions leave the list (`ServerApp::deleting`, `in_filter`) while the server stops them and removes worktrees and branches; failed ones come back. | Running info (quiet), then a success toast (quiet) or an error toast (unread) naming each failed session and why |
 | Self-update | `self_update.rs` `update_notice`, key `Update`: the steps (running), "ready" with a Restart button, the result of the run, a failed start | Running info (quiet, the first step a toast), then info / success / error, toast. The footer has no text of its own (only the hammer, a loader while running). |
 | Server connection | `conn_notice`, key `Conn`: lost (reconnecting), disconnected (Reconnect button), back again | Warning / error / success (quiet) |
 | Agent activity (`Notify::Activity`) | `activity_notice`, key `Attention{session}`: `NeedsInput` gives "Waiting for you", `Working` to `Idle` gives "The answer is done" | Warning / success, unread, toast. Clicking shows the session. |
@@ -81,13 +87,13 @@ taskbar button (`window::request_user_attention`, `Informational`).
   - Clicking outside closes the list.
 - **Toasts**: bottom right, at most three, oldest on top, each with a × button. Clicking a toast does
   what clicking its notice does, or else hides the toast.
-  - The detail window shows the toasts of the session it shows.
+  - The detail window shows the toasts of the (server, session) it shows.
   - The app window shows all the others.
 
 ## Test script
 
 - `Step::WaitToast` reads the newest toast that is up for the phase 2 session's workspace owner
-  (`App::toast_text`).
+  (`ServerApp::toast_text`).
 - `Step::ExpectBanner` now looks for the needle in any notice's title or text.
 - `notice …` log lines record every notice.
 
@@ -96,7 +102,7 @@ taskbar button (`window::request_user_attention`, `Informational`).
 - Most detail-pane toasts still pass a text formatted when the event happened (`Text::Plain` with
   `tr::*` already applied). The zero-argument ones and the new notices use `Text::tr`. Moving the
   rest means capturing their arguments in the closure.
-- The session row's "New answer" still comes from `App::new_answers`. Deriving it from the unread
+- The session row's "New answer" still comes from `ServerApp::new_answers`. Deriving it from the unread
   `Attention` notice would unify the two.
 - There are no OS notifications (Windows toasts). There is also no "pin as a column" mode (Desk's
   `notices-pinned`).

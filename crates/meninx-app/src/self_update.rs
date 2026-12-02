@@ -14,7 +14,7 @@ use iced::widget::{button, column, container, row, space, text};
 use iced::{Alignment, Element, Fill, Widget as _};
 use serde::{Deserialize, Serialize};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::pc::Pc;
 use crate::i18n::tr;
 use crate::icons::{Icon, icon};
@@ -369,7 +369,7 @@ impl Pc {
 
 }
 
-impl App {
+impl ServerApp {
     /// This server's part of the footer: its indicator (Desk's process dot + dim label; it
     /// opens the settings page) and the selected session's account usage (`usage_ui.rs`).
     pub(crate) fn footer_parts(&self) -> (El<'_>, Option<El<'_>>) {
@@ -390,7 +390,7 @@ impl App {
 
 impl Pc {
     /// The footer: Desk's thin status bar under everything: the shown server's indicator and
-    /// usage ([`App::footer_parts`]), and the app's self-update control.
+    /// usage ([`ServerApp::footer_parts`]), and the app's self-update control.
     pub(crate) fn footer<'a>(&'a self, server: El<'a>, usage: Option<El<'a>>) -> El<'a> {
         let mut r = row![server, space().width(Fill)]
             .spacing(8)

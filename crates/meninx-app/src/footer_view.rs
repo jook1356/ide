@@ -15,7 +15,7 @@ use iced::{
 };
 use meninx_client::{LeftoverMatch, PrMergeMethod, SyncStatus};
 
-use crate::app::{App, Live, Message};
+use crate::app::{ServerApp, Live, Message};
 use crate::footer::{
     ClosePrForm, ContinueForm, FooterMenu, FooterModal, FooterMsg, JobAction, JobStage, Load,
     MergeForm, MoreKind, PrForm, PrJob, RecheckForm, RepoFooter, SyncConfirmForm, SyncOp, Tone,
@@ -316,7 +316,7 @@ const BAR_GAP: f32 = 6.0;
 const SYNC_MENU_W: f32 = 250.0;
 const MORE_MENU_W: f32 = 270.0;
 
-impl App {
+impl ServerApp {
     /// The footer under Changes / History (nothing under Explore or without repos).
     pub fn footer_section<'a>(&'a self, live: &'a Live) -> El<'a> {
         let d = &live.detail;

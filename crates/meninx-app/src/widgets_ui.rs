@@ -18,7 +18,7 @@ use iced::{Alignment, Element, Fill, Subscription, Task, Widget as _};
 use meninx_client::{AGENT_TOOL_WIDGET, ProtoError, WidgetDataOp, WidgetInfo};
 use meninx_web::{Responder, SchemeRequest, SchemeResponse};
 
-use crate::app::{App, Message, Modal};
+use crate::app::{ServerApp, Message, Modal};
 use crate::browser::Browser;
 use crate::detail::ItemKey;
 use crate::i18n::tr;
@@ -308,7 +308,7 @@ fn api_error(e: impl Into<String>) -> SchemeResponse {
     json(serde_json::json!({ "ok": false, "error": e.into() }))
 }
 
-impl App {
+impl ServerApp {
     /// Every browser tab (sessions' and 공용).
     fn all_browsers(&self) -> impl Iterator<Item = &Browser> {
         self.sessions

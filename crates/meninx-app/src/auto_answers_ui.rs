@@ -6,7 +6,7 @@ use iced::widget::{Column, checkbox, column, text};
 use iced::{Element, Task, Widget as _};
 use meninx_client::ProtoError;
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::i18n::tr;
 use crate::style;
 
@@ -28,7 +28,7 @@ fn names(id: &str) -> (String, String) {
     }
 }
 
-impl App {
+impl ServerApp {
     pub(crate) fn on_auto_answer(&mut self, m: AutoAnswerMsg) -> Task<Message> {
         match m {
             AutoAnswerMsg::Set(provider, answer, enabled) => {

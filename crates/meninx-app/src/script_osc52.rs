@@ -90,7 +90,7 @@ pub(super) fn steps_only() -> Vec<Step> {
 
 /// The command line that makes the shell print an OSC 52 copy of `text` (ASCII): PowerShell on
 /// a Windows server, a POSIX shell elsewhere.
-fn print_command(app: &App, text: &str) -> String {
+fn print_command(app: &ServerApp, text: &str) -> String {
     let windows_shell = app.target.local && cfg!(windows);
     if windows_shell {
         format!(
@@ -101,7 +101,7 @@ fn print_command(app: &App, text: &str) -> String {
     }
 }
 
-pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: OStep, el: Duration) -> (bool, Task<Message>) {
+pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: OStep, el: Duration) -> (bool, Task<Message>) {
     use crate::uterm::UTermMsg;
     let mut task = Task::none();
     let next = match st {

@@ -16,7 +16,7 @@
 //!   `all`); `false` when nothing changed.
 //! - `Detail::git_status(&self) -> Option<&meninx_client::GitStatus>`: the last `git.status`
 //!   (branch, upstream, ...).
-//! - `App::refresh_repo(&mut self, sid: &str) -> Task<Message>`: Desk's `refresh()` after a git
+//! - `ServerApp::refresh_repo(&mut self, sid: &str) -> Task<Message>`: Desk's `refresh()` after a git
 //!   action (status, History, stashes and the open branch list).
 
 use crate::pc::Pc;
@@ -29,7 +29,7 @@ use meninx_client::{
     ProtoError, RemoteFetchStatus, StashAction, StashActionResult, StashEntry, SwitchMode,
 };
 
-use crate::app::{App, Message, Modal};
+use crate::app::{ServerApp, Message, Modal};
 use crate::detail::{Detail, DetailMsg, SideTab, qualify};
 use crate::i18n::{self, tr};
 
@@ -423,7 +423,7 @@ impl Detail {
 
 // ---------------------------------------------------------------------------- logic
 
-impl App {
+impl ServerApp {
     /// Desk's `refresh()`: status, History, stashes and (when open) the branch list.
     pub fn refresh_repo(&mut self, sid: &str) -> Task<Message> {
         let branches = if self.detail(sid).is_some_and(|d| d.acts.branch.open) {

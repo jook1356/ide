@@ -1,12 +1,12 @@
 //! The server list in one app (`docs/multi-server.md`): the title bar's server menu, the
-//! settings page's server list, and what an `App` does when the shell shows or hides it.
+//! settings page's server list, and what a `ServerApp` does when the shell shows or hides it.
 
 use crate::pc::Pc;
 use iced::widget::{Column, button, column, container, mouse_area, pin, row, space, stack, text, text_input};
 use iced::{Alignment, Color, Element, Fill, Task, Widget as _};
 use meninx_client::AgentActivity;
 
-use crate::app::{App, Conn, Message, SSH_HOST_ID};
+use crate::app::{ServerApp, Conn, Message, SSH_HOST_ID};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::shell::{LinkState, ServerBrief};
@@ -56,7 +56,7 @@ fn tab_badge(b: &ServerBrief, shown: bool) -> Option<(usize, Color)> {
     }
 }
 
-/// A server tab's width as [`App::server_tabs`] lays it out: padding, dot, name and badge.
+/// A server tab's width as [`ServerApp::server_tabs`] lays it out: padding, dot, name and badge.
 /// The name is measured in bold for every tab (the shown one is bold): picking another tab
 /// does not change the tabs' widths, so the ones after it and the chevron stay where they are.
 fn tab_w(b: &ServerBrief, shown: bool) -> f32 {
@@ -113,7 +113,7 @@ fn chip<'a>(label: String, color: Color) -> El<'a> {
     .boxed()
 }
 
-impl App {
+impl ServerApp {
     /// The server's name: Local's in the UI language (it follows a change), else the list's.
     pub fn display_name(&self) -> String {
         if self.server_id == LOCAL_SERVER && self.target.local {
@@ -169,7 +169,7 @@ impl App {
         self.sync_browsers(pc, None);
     }
 
-    /// This server is shown again (after [`App::suspend`]): its web view, detail area and
+    /// This server is shown again (after [`ServerApp::suspend`]): its web view, detail area and
     /// detail window.
     pub fn resume(&mut self, pc: &mut Pc) -> Task<Message> {
         self.shown = true;
@@ -796,36 +796,6 @@ pub(crate) fn next_test() -> u64 {
     N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn brief(state: LinkState, asking: usize, waiting: usize, fresh: usize) -> ServerBrief {
-        ServerBrief {
-            id: "s".into(),
-            name: "s".into(),
-            detail: String::new(),
-            state,
-            working: 0,
-            waiting,
-            fresh,
-            asking,
-            outdated: false,
-        }
-    }
-
-    #[test]
-    fn tab_badge_puts_questions_first() {
-        // Questions (red) before sessions waiting (amber) before new answers (green).
-        assert_eq!(tab_badge(&brief(LinkState::Connected, 2, 3, 4), false), Some((2, style::RED)));
-        assert_eq!(tab_badge(&brief(LinkState::Connected, 0, 3, 4), false), Some((3, style::AMBER)));
-        assert_eq!(tab_badge(&brief(LinkState::Connected, 0, 0, 4), false), Some((4, style::GREEN)));
-        assert_eq!(tab_badge(&brief(LinkState::Connected, 0, 0, 0), false), None);
-        // The shown server's dialog is on screen; a disconnected one counts nothing.
-        assert_eq!(tab_badge(&brief(LinkState::Connected, 2, 0, 0), true), None);
-        assert_eq!(tab_badge(&brief(LinkState::Lost, 2, 0, 0), false), None);
-    }
-}
 /// The server dialog's 브라우저 경로 (`docs/remote-browser.md` D): folded by default (open
 /// when the server has routes), localhost fixed on top, the route hosts with ✕, an add
 /// field checked by `check_route_host`, and 모든 주소를 서버로.
@@ -1118,4 +1088,35 @@ pub(crate) fn server_dialog<'a>(f: &'a ServerForm) -> El<'a> {
         .boxed(),
     );
     c.width(440).boxed()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn brief(state: LinkState, asking: usize, waiting: usize, fresh: usize) -> ServerBrief {
+        ServerBrief {
+            id: "s".into(),
+            name: "s".into(),
+            detail: String::new(),
+            state,
+            working: 0,
+            waiting,
+            fresh,
+            asking,
+            outdated: false,
+        }
+    }
+
+    #[test]
+    fn tab_badge_puts_questions_first() {
+        // Questions (red) before sessions waiting (amber) before new answers (green).
+        assert_eq!(tab_badge(&brief(LinkState::Connected, 2, 3, 4), false), Some((2, style::RED)));
+        assert_eq!(tab_badge(&brief(LinkState::Connected, 0, 3, 4), false), Some((3, style::AMBER)));
+        assert_eq!(tab_badge(&brief(LinkState::Connected, 0, 0, 4), false), Some((4, style::GREEN)));
+        assert_eq!(tab_badge(&brief(LinkState::Connected, 0, 0, 0), false), None);
+        // The shown server's dialog is on screen; a disconnected one counts nothing.
+        assert_eq!(tab_badge(&brief(LinkState::Connected, 2, 0, 0), true), None);
+        assert_eq!(tab_badge(&brief(LinkState::Lost, 2, 0, 0), false), None);
+    }
 }

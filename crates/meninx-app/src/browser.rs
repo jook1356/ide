@@ -8,7 +8,7 @@ use iced::widget::{container, image, text, text_input};
 use iced::{Alignment, Element, Fill, Size, Task, Widget as _};
 use meninx_web::{WebView, WebViewWidget};
 
-use crate::app::{App, Live, Message, URL_ID};
+use crate::app::{ServerApp, Live, Message, URL_ID};
 use crate::detail::ItemKey;
 use crate::i18n::tr;
 use crate::style;
@@ -173,7 +173,7 @@ fn encode(s: &str) -> String {
     out
 }
 
-impl App {
+impl ServerApp {
     /// A browser tab of `live`'s session or a 공용 one.
     pub fn browser<'a>(&'a self, live: &'a Live, id: u32) -> Option<&'a Browser> {
         live.browsers

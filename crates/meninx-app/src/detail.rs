@@ -27,7 +27,7 @@ use meninx_views::{
     TreeMessage,
 };
 
-use crate::app::{App, Message, Modal};
+use crate::app::{ServerApp, Message, Modal};
 use crate::i18n::{self, tr};
 use crate::ui_state::DetailUi;
 
@@ -375,7 +375,7 @@ pub struct Detail {
     pub toasts: Vec<(crate::notices::Tone, crate::notices::Text)>,
     /// Views of the repos picked before (`repo_cache.rs`).
     pub cache: RepoCache<RepoView>,
-    /// What the restored repo view needs loaded again (taken by `App::sync_detail`).
+    /// What the restored repo view needs loaded again (taken by `ServerApp::sync_detail`).
     pub refresh: Refresh,
     /// Commit / sync / PR footer under Changes and History (`footer.rs`).
     pub footer: crate::footer::Footer,
@@ -492,7 +492,7 @@ impl Detail {
 
     /// Show another repo in Changes / History / Explore. The old repo's view is kept
     /// (`repo_cache.rs`); a kept view of the new one is shown at once and `refresh` says what
-    /// `App::sync_detail` loads again, otherwise everything is loaded afresh.
+    /// `ServerApp::sync_detail` loads again, otherwise everything is loaded afresh.
     pub fn set_repo(&mut self, repo: String) {
         if self.repo == repo {
             return;
@@ -882,7 +882,7 @@ pub(crate) fn msg(sid: &str, m: DetailMsg) -> Message {
 
 // ---------------------------------------------------------------------------------- logic
 
-impl App {
+impl ServerApp {
     /// The detail area of `sid`'s folder (shared by the sessions of one folder).
     pub fn detail(&self, sid: &str) -> Option<&Detail> {
         let owner = self.workspace_owner(sid);

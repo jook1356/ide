@@ -15,7 +15,7 @@ use iced::widget::{
 use iced::{Alignment, Border, Element, Fill, Length, Padding, Task, Widget as _, mouse};
 use meninx_client::{GitStatus, ProtoError, ScriptGroup, ScriptItem, SessionState};
 
-use crate::app::{App, Live, Message};
+use crate::app::{ServerApp, Live, Message};
 use crate::detail::{DetailMsg, ItemKey};
 use crate::i18n::{self, tr};
 use crate::icons::{Icon, icon};
@@ -190,7 +190,7 @@ fn same_dir(a: &str, b: &str) -> bool {
     n(a) == n(b)
 }
 
-impl App {
+impl ServerApp {
     fn load_scripts(&mut self, sid: &str) -> Task<Message> {
         let Some(c) = self.online() else {
             return Task::none();

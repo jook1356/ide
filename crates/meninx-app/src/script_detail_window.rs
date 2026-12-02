@@ -271,7 +271,7 @@ fn web_rgb(pc: &Pc, shot: &window::Screenshot) -> (f32, f32, f32) {
 
 pub(super) fn run(pc: &mut Pc, 
     sc: &mut Script,
-    app: &mut App,
+    app: &mut ServerApp,
     st: PStep,
     el: Duration,
 ) -> (bool, Task<Message>) {

@@ -200,7 +200,7 @@ fn fill(args: &str) -> String {
     args.replace("$URL", &url).replace("$TAB", &tab)
 }
 
-pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: BStep, el: Duration) -> (bool, Task<Message>) {
+pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: BStep, el: Duration) -> (bool, Task<Message>) {
     let mut task = Task::none();
     let sid = sc.id(P2).unwrap_or_default();
     let next = match st {
@@ -276,7 +276,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: BStep, el: Du
 }
 
 /// Whether the shown tab's DevTools are at `want` (and docked ones painted), or why not.
-fn devtools_state(app: &mut App, want: Option<DevToolsDock>) -> Result<String, String> {
+fn devtools_state(app: &mut ServerApp, want: Option<DevToolsDock>) -> Result<String, String> {
     let id = app.shown_browser().ok_or("no browser tab shown")?;
     let has_window = app.devtools_windows.iter().any(|(_, t)| *t == id);
     let b = app.browser_mut(id).ok_or("no tab")?;

@@ -304,7 +304,7 @@ fn steps() -> Vec<Step> {
     v
 }
 
-fn footer_of<'a>(sc: &Script, app: &'a App) -> Option<&'a crate::footer::RepoFooter> {
+fn footer_of<'a>(sc: &Script, app: &'a ServerApp) -> Option<&'a crate::footer::RepoFooter> {
     let d = p2_detail(sc, app)?;
     d.footer.repos.get(&d.repo)
 }
@@ -333,7 +333,7 @@ fn git_env(dir: &Path, envs: &[(&str, &str)], args: &[&str]) -> Result<String, S
 
 pub(super) fn run(pc: &mut Pc, 
     sc: &mut Script,
-    app: &mut App,
+    app: &mut ServerApp,
     st: FStep,
     el: Duration,
 ) -> (bool, Task<Message>) {

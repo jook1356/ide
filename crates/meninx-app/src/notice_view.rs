@@ -7,7 +7,7 @@ use std::time::{Instant, UNIX_EPOCH};
 use iced::widget::{Column, button, column, container, mouse_area, opaque, row, scrollable, space, stack, text, tooltip};
 use iced::{Alignment, Border, Color, Element, Fill, Theme, Widget as _};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::notices::{ActionStyle, Notice, NoticeKey, Notices, TaskState, Text, Tone};
@@ -140,7 +140,7 @@ fn nm(m: NoticeMsg) -> Message {
     Message::Notice(m)
 }
 
-impl App {
+impl ServerApp {
     /// Adds a notice about this server to the app's notification centre (a toast too when it
     /// has `.toast()`). Returns its id.
     pub fn notify(&self, pc: &mut Pc, n: AppNotice) -> u64 {

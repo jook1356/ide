@@ -23,7 +23,7 @@ use meninx_client::{
     PrState, PrStatus, PrTargets, ProtoError, PullMode, PullRequestResult, SessionMode, SyncStatus,
 };
 
-use crate::app::{App, Message, Modal};
+use crate::app::{ServerApp, Message, Modal};
 use crate::detail::{DetailMsg, SideTab};
 use crate::i18n::{self, tr};
 
@@ -657,7 +657,7 @@ pub fn shown_on(side: SideTab) -> bool {
 
 // ---------------------------------------------------------------------------- logic
 
-impl App {
+impl ServerApp {
     pub fn footer(&self, sid: &str, repo: &str) -> Option<&RepoFooter> {
         self.detail(sid)?.footer.repos.get(repo)
     }
@@ -1449,7 +1449,7 @@ fn stop_text(s: &MergeStop) -> String {
 
 // ---------------------------------------------------------------------------- PR dialog
 
-impl App {
+impl ServerApp {
     /// PR 올리기 (`from_commits`: Desk's default "커밋 기록으로 작성"; the leftover strip opens
     /// the AI mode, where the text left behind can be reused).
     fn footer_open_pr(&mut self, sid: &str, repo: &str, from_commits: bool) -> Task<Message> {

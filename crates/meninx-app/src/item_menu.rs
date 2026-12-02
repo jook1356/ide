@@ -6,7 +6,7 @@ use crate::pc::Pc;
 use iced::widget::{Column, button, container, mouse_area, pin, space, stack, text};
 use iced::{Element, Fill, Point, Task, Widget as _};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::detail::{CloseSet, DetailMsg, ItemKey, SideTab, split_q};
 use crate::detail_view::commit_info;
 use crate::i18n::tr;
@@ -70,7 +70,7 @@ fn group(k: &ItemKey) -> u8 {
     }
 }
 
-impl App {
+impl ServerApp {
     /// An item row of the tab list or the popover: right-click menu, drag within its group
     /// (when the group has more than one item) and the drop line above / below it.
     pub(crate) fn item_row<'a>(&self, live: &crate::app::Live, row: El<'a>, key: &ItemKey) -> El<'a> {
@@ -169,7 +169,7 @@ pub fn with_menu<'a>(row: El<'a>, sid: &str, key: &ItemKey) -> El<'a> {
         .into()
 }
 
-impl App {
+impl ServerApp {
     pub(crate) fn on_item_menu(&mut self, m: Option<ItemMenu>) -> Task<Message> {
         if m.is_some() {
             // Drawn at the window's root, under an open popover: the popover goes.

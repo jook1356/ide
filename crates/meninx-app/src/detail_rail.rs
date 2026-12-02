@@ -14,7 +14,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Color, Element, Fill, Shadow, Task, Vector, Widget as _};
 
-use crate::app::{App, Live, Message};
+use crate::app::{ServerApp, Live, Message};
 use crate::detail::{CloseSet, DetailMsg, Item, ItemKey, file_name};
 use crate::detail_view::{item_icon, item_names};
 use crate::i18n::tr;
@@ -86,7 +86,7 @@ fn groups() -> [Group; 4] {
     ]
 }
 
-impl App {
+impl ServerApp {
     /// 열린 항목 shows as the tab list in this pane (the detail window in tabs mode).
     pub(crate) fn rail_shown(&self, pc: &Pc, in_window: bool) -> bool {
         in_window && pc.prefs.detail_rail.mode == RailMode::Tabs
@@ -401,7 +401,7 @@ impl App {
 
 /// An item's icon in a fixed box at the same place on the icon rail and in the open list (the
 /// popover's badges for diffs and commit files are left out: the group says what it is).
-fn rail_icon<'a>(app: &App, live: &Live, k: &ItemKey) -> El<'a> {
+fn rail_icon<'a>(app: &ServerApp, live: &Live, k: &ItemKey) -> El<'a> {
     let icon = match k {
         ItemKey::Terminal(id) => match app.find_uterm(live, id) {
             Some(t) => crate::uterm::dot(t.info.state),
@@ -422,7 +422,7 @@ fn rail_icon<'a>(app: &App, live: &Live, k: &ItemKey) -> El<'a> {
 const CLOSE_W: f32 = 24.0;
 
 fn rail_row<'a>(
-    app: &'a App,
+    app: &'a ServerApp,
     sid: &str,
     live: &'a Live,
     k: &ItemKey,
@@ -548,7 +548,7 @@ fn group_heading<'a>(label: String, count: usize, color: Color, wide: bool) -> E
         .boxed()
 }
 
-impl App {
+impl ServerApp {
     /// The item is a 공통 tab of its session.
     pub(crate) fn is_common(&self, sid: &str, k: &ItemKey) -> bool {
         self.common.iter().any(|(s, x)| s == sid && x == k)

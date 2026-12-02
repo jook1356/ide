@@ -7,9 +7,9 @@ use crate::pc::Pc;
 use iced::Task;
 use meninx_client::{AGENT_TOOL_PREVIEW, AGENT_TOOL_SHOW_MESSAGE, AGENT_TOOL_WIDGET, APPROVAL_REQUEST};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 
-impl App {
+impl ServerApp {
     pub(crate) fn on_agent_request(
         &mut self,
         pc: &mut Pc,

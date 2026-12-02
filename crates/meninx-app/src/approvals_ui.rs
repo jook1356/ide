@@ -10,7 +10,7 @@ use iced::widget::{Column, button, column, container, row, space, text};
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 use meninx_client::{ApprovalInfo, ProtoError};
 
-use crate::app::{App, Message, Modal};
+use crate::app::{ServerApp, Message, Modal};
 use crate::i18n::tr;
 use crate::style;
 
@@ -93,7 +93,7 @@ fn capability_text(c: &str) -> String {
     }
 }
 
-impl App {
+impl ServerApp {
     /// The daemon asks for an approval (answered when the user decides).
     pub(crate) fn approval_request(&mut self, request: u64, args: &serde_json::Value) -> Task<Message> {
         let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();

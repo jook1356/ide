@@ -9,7 +9,7 @@ use crate::pc::Pc;
 use iced::widget::{Column, button, container, mouse_area, pin, space, stack, text};
 use iced::{Element, Fill, Point, Task, Widget as _};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::i18n::tr;
 use crate::style;
 
@@ -48,7 +48,7 @@ pub fn with_menu<'a>(row: El<'a>, sid: &str) -> El<'a> {
         .into()
 }
 
-impl App {
+impl ServerApp {
     pub(crate) fn on_session_act(&mut self, pc: &mut Pc, act: SessionAct) -> Task<Message> {
         let Some(m) = self.session_menu.take() else {
             return Task::none();

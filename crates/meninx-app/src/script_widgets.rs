@@ -243,7 +243,7 @@ fn steps() -> Vec<Step> {
 }
 
 /// Tabs of the demo widget.
-fn tabs(app: &App, sid: &str) -> usize {
+fn tabs(app: &ServerApp, sid: &str) -> usize {
     app.sessions
         .iter()
         .flat_map(|l| l.browsers.iter())
@@ -251,7 +251,7 @@ fn tabs(app: &App, sid: &str) -> usize {
         .count()
 }
 
-pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: WStep, el: Duration) -> (bool, Task<Message>) {
+pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, el: Duration) -> (bool, Task<Message>) {
     let timeout = |ms: u64| el > Duration::from_millis(ms);
     let mut task = Task::none();
     macro_rules! wait {

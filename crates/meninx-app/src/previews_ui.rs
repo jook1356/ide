@@ -12,7 +12,7 @@ use iced::widget::{row, text};
 use iced::{Alignment, Element, Fill, Subscription, Task, Widget as _};
 use meninx_web::{Responder, SchemeRequest, SchemeResponse};
 
-use crate::app::{App, Message};
+use crate::app::{ServerApp, Message};
 use crate::browser::Browser;
 use crate::detail::ItemKey;
 use crate::i18n::tr;
@@ -141,7 +141,7 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-impl App {
+impl ServerApp {
     /// The tab showing a session's preview.
     pub(crate) fn preview_tab_id(&self, session: &str, id: &str) -> Option<u32> {
         self.sessions

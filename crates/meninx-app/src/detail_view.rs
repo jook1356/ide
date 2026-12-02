@@ -11,7 +11,7 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Fill, FillPortion, Length, Padding, Widget as _, mouse};
 use meninx_views::icons;
 
-use crate::app::{App, Live, Message};
+use crate::app::{ServerApp, Live, Message};
 use crate::detail::{
     CloseSet, DetailMsg, FileBar, FileItem, Item, ItemKey, SEARCH_ID, SideTab, file_name, parent,
 };
@@ -145,7 +145,7 @@ fn item_kind(key: &ItemKey) -> String {
     }
 }
 
-pub(crate) fn item_icon<'a>(app: &App, live: &Live, key: &ItemKey) -> El<'a> {
+pub(crate) fn item_icon<'a>(app: &ServerApp, live: &Live, key: &ItemKey) -> El<'a> {
     match key {
         // A widget's tab: the puzzle of its header and the widgets page, not the browser's globe.
         ItemKey::Browser(id) if app.browser(live, *id).is_some_and(|b| b.widget.is_some()) => {
@@ -186,7 +186,7 @@ pub(crate) fn item_icon<'a>(app: &App, live: &Live, key: &ItemKey) -> El<'a> {
     }
 }
 
-impl App {
+impl ServerApp {
     pub fn detail_area<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         // Hidden or in its own window: no room taken (the session header's toggle shows it).
         if !self.detail_in_app(pc) {

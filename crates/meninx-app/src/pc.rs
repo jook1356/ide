@@ -1,6 +1,6 @@
 //! The app's own state (`docs/multi-server.md`): what this PC's app has once, whichever server
-//! is shown. [`crate::shell::Shell`] owns the one [`Pc`]; every server's [`crate::app::App`] gets it
-//! as context (`App::update(&mut pc, ..)`, `App::view(&pc)`), so no server keeps a copy.
+//! is shown. [`crate::shell::Shell`] owns the one [`Pc`]; every server's [`crate::app::ServerApp`] gets it
+//! as context (`ServerApp::update(&mut pc, ..)`, `ServerApp::view(&pc)`), so no server keeps a copy.
 //!
 //! - [`PcPrefs`]: the remembered part (`<data>/app.json`), saved by the shell after a change.
 //! - The rest lives while the app runs: self-update, the servers' summaries for the title bar,
