@@ -170,4 +170,27 @@ wait_phase ready
 kill "$app"
 wait "$script_pid"
 echo "ok 6 leftovers removed"
+
+# 7. The build compiles a package outside the build checkout (a stale xtask building another
+# checkout): failed, the old files are back. A stale xtask's cached build is dropped first.
+setup
+mkdir -p "$base/t/debug/build/xtask/h" "$base/t/debug/.fingerprint/xtask-h"
+sleep 60 & app=$!
+start r7 "$app" "$build_ok"'; echo "   Compiling serde v1.0.0"; echo "   Compiling meninx-app v0.1.0 (/elsewhere/ide/crates/meninx-app)"'
+wait "$script_pid" && fail "script exit code 0 after a build of another checkout"
+has "$base/data/status.json" '"phase":"failed"'
+has "$base/data/status.json" 'build used /elsewhere/ide/crates/meninx-app'
+has "$base/t/release/meninx" old-app
+has "$base/t/release/meninx-server" old-server
+[ -e "$base/t/debug/build/xtask" ] && fail "xtask's cached build kept"
+[ -e "$base/t/debug/.fingerprint/xtask-h" ] && fail "xtask's fingerprint kept"
+kill "$app"
+# The same lines from the build checkout itself are fine.
+setup
+sleep 60 & app=$!
+start r7b "$app" "$build_ok"'; echo "   Compiling meninx-app v0.1.0 ($(pwd -P)/crates/meninx-app)"'
+wait_phase ready
+kill "$app"
+wait "$script_pid"
+echo "ok 7 build of another checkout refused"
 echo "all passed"

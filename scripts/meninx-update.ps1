@@ -69,6 +69,21 @@ function Run([string] $commandLine) {
     return $code
 }
 
+# The first local package folder in cargo's `Compiling <name> v<version> (<folder>)` lines that is
+# not under `$root`, or $null. Registry and git packages carry no folder.
+function ForeignSource([string[]] $lines, [string] $root) {
+    $r = [IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
+    foreach ($l in $lines) {
+        if ($l -match 'Compiling \S+ v\S+ \(([A-Za-z]:\\[^)]*)\)') {
+            $dir = $Matches[1]
+            if (-not ([IO.Path]::GetFullPath($dir).TrimEnd('\') + '\').StartsWith($r, [StringComparison]::OrdinalIgnoreCase)) {
+                return $dir
+            }
+        }
+    }
+    return $null
+}
+
 $app = Join-Path $AppDir $AppExe
 $server = Join-Path $AppDir $ServerExe
 $appOld = "$app.$RunId.old"
@@ -163,12 +178,26 @@ try {
     foreach ($f in LinkerOutputs) {
         Move-Item -LiteralPath $f.FullName -Destination "$($f.FullName).$RunId.old" -Force
     }
-    if ((Run $BuildCommand) -ne 0 -or -not (Test-Path -LiteralPath $app) -or -not (Test-Path -LiteralPath $server)) {
+    # `cargo app` runs xtask, which builds the workspace it names. Cargo judges xtask by the
+    # files it was first compiled from: compiled once in another checkout (the original one, by
+    # hand), it stays fresh and an old xtask built that checkout's files instead of this commit
+    # (seen 2026-12-02 on a second PC: a day-old build after 빌드 후 재시작). It has no
+    # dependencies: drop its cached build (both cargo layouts) so it is compiled here.
+    foreach ($p in @('debug\build\xtask', 'debug\.fingerprint\xtask-*', 'debug\xtask.exe')) {
+        Get-Item -Path (Join-Path $TargetDir $p) -ErrorAction SilentlyContinue |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    $logStart = @(Get-Content -LiteralPath $LogFile -Encoding UTF8).Count
+    $code = Run $BuildCommand
+    # Every local package compiled must come from the build checkout.
+    $foreign = ForeignSource (@(Get-Content -LiteralPath $LogFile -Encoding UTF8) | Select-Object -Skip $logStart) $src
+    if ($code -ne 0 -or $foreign -or -not (Test-Path -LiteralPath $app) -or -not (Test-Path -LiteralPath $server)) {
         foreach ($p in $swap) {
             # What the failed build left (e.g. a first `remote` folder) goes; the old one comes back.
             if (Test-Path -LiteralPath $p[0]) { Remove-Item -LiteralPath $p[0] -Recurse -Force }
             if (Test-Path -LiteralPath $p[1]) { Move-Item -LiteralPath $p[1] -Destination $p[0] -Force }
         }
+        if ($foreign) { Fail "build used $foreign, not the build checkout $src (the running Meninx is unchanged)" }
         Fail 'build failed (the running Meninx is unchanged)'
     }
     [IO.File]::WriteAllText($builtFile, $to, $utf8)

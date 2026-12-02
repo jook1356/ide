@@ -38,6 +38,17 @@ worktrees (Meninx sessions) share the original checkout's branch, so its files c
   repository set to that commit (`checkout --force --detach` + `clean -fd`); the original checkout
   is never touched. The last built commit is kept in `<data>\self-update\built-commit` (`from` of
   the next run).
+- xtask (`cargo app`) builds the workspace `cargo run` gives it (`CARGO_MANIFEST_DIR` at run time,
+  `crates/xtask`). Cargo judges xtask by the files it was first compiled from, so an xtask
+  compiled once in the original checkout (a build by hand) stayed fresh and, while it read the
+  compile-time path, built the original checkout's files: 2026-12-02 a PC got a day-old app from
+  빌드 후 재시작. The scripts drop xtask's cached build (`debug\build\xtask`,
+  `debug\.fingerprint\xtask-*`, `debug\xtask.exe`) before `cargo app`, and fail the build
+  (`failed`, the running app unchanged) when a `Compiling <name> v<version> (<folder>)` line names
+  a folder outside the build checkout.
+- A PC whose app was built in the original checkout copies the update script from there
+  (`self_update::repo_root`): until that checkout has these fixes, update it once (`git pull`)
+  before 빌드 후 재시작.
 
 ## Files (`<data>\self-update\`)
 
