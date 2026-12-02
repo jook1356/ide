@@ -85,7 +85,7 @@ From a worker, `meninx_list_related_sessions` shows its bot with `relation` = `b
 
 ## App
 
-- 프로필 추가: the dialog asks only for the kind (◈ 일반 / 🤖 봇) and the name; the new profile
+- 프로필 추가: the dialog asks only for the kind (일반 with the profile icon, 봇 with the robot icon) and the name; the new profile
   opens on the profiles page.
 - Bot profile page: the title row has the face, a 봇 badge, the state (시작 전 / 실행 중 / 멈춤)
   and **▶ 봇 시작** (then **대화 열기 →**, which opens the bot's session); before the first start a
@@ -96,8 +96,8 @@ From a worker, `meninx_list_related_sessions` shows its bot with `relation` = `b
 - The profile list shows ordinary profiles, then the bot profiles under 봇, with their faces.
 - Sidebar: a foldable 봇 / Bots block above the session groups (fold key `:bots` in the
   server's `servers/<id>/ui.json` `folded_groups`, `docs/multi-server.md`; sorted by the app's
-  `session_sort`) listing the started bots (face, row, ⚙ for the profile) with a
-  ＋ that opens 프로필 추가 with 봇 picked. Each bot is followed by its workers and their children,
+  `session_sort`) listing the started bots (face, row, ⚙ for the profile); no
+  ＋ there: bots are made on the profiles page. Each bot is followed by its workers and their children,
   indented. Bots and their workers are left out of the configuration groups and are shown
   whatever the configuration filter is.
 - The row menu, detail area and footer treat a bot like a session without repositories (no

@@ -33,7 +33,6 @@ sessions-label = Sessions
 new-session = New session
 no-sessions = No sessions yet. Click + to start one.
 bots-label = Bots
-new-bot = New bot
 no-bots = No bots yet. A bot works across every session's workspace.
 bot-scope-note = A bot has no workspace of its own: it works in the folder that holds every session's workspace. It reads them all, messages the other sessions and starts worker sessions; writing into a session's folder asks you first.
 profile-kind-label = Kind

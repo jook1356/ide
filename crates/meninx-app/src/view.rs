@@ -493,8 +493,8 @@ impl ServerApp {
         .boxed()
     }
 
-    /// Orca's sidebar Bots (`docs/bots.md`): a foldable 봇 block above the sessions with a +
-    /// for a new bot; each bot followed by its workers (and their children), indented.
+    /// Orca's sidebar Bots (`docs/bots.md`): a foldable 봇 block above the sessions (bots are made
+    /// on the profiles page); each bot followed by its workers (and their children), indented.
     fn bots_section<'a>(&'a self, pc: &'a Pc) -> El<'a> {
         let mut bots: Vec<&Live> = self
             .sessions
@@ -506,33 +506,9 @@ impl ServerApp {
         crate::session_sort::sort_by(&mut bots, &pc.prefs.session_sort, |l| sort_item(l));
         bots.sort_by_key(|l| !l.info.pinned);
         let folded = self.ui.folded_groups.contains(BOT_GROUP);
-        let add = tip(
-            button(icons::icon(
-                Icon::Plus,
-                14.0,
-                if self.connected() { style::DIM } else { style::FAINT },
-            ))
-            .padding([6, 3])
-            .style(style::icon)
-            .on_press_maybe(self.when_connected(Message::Bot(crate::bot_profile_ui::BotMsg::New)))
-            .boxed(),
-            tr::new_bot(),
-        );
-        let mut col: Column<El<'_>> = Column::new().spacing(2).push(
-            row![
-                container(group_divider(
-                    BOT_GROUP.to_owned(),
-                    tr::bots_label(),
-                    bots.len(),
-                    folded,
-                    None,
-                ))
-                .width(Fill),
-                add,
-            ]
-            .align_y(Alignment::End)
-            .boxed(),
-        );
+        let mut col: Column<El<'_>> = Column::new()
+            .spacing(2)
+            .push(group_divider(BOT_GROUP.to_owned(), tr::bots_label(), bots.len(), folded, None));
         if folded {
             return col.boxed();
         }

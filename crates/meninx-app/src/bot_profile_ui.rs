@@ -2,7 +2,7 @@
 //! profile add dialog only picks the kind and the name; the rest is set on the profile page
 //! (sections 봇 / 실행 / 권한 / 작업 세션 기본값 / 자동화 before the ordinary ones), where the title
 //! row starts the bot ("▶ 봇 시작", then "대화 열기 →"). The sidebar's 봇 block lists the started
-//! bots; their ⚙ opens the profile and its ＋ the add dialog with 봇 picked.
+//! bots; their ⚙ opens the profile.
 
 use iced::widget::{
     Column, button, checkbox, column, container, pick_list, row, text, text_editor, text_input,
@@ -14,6 +14,7 @@ use meninx_client::{BotInfo, BotWritePolicy, ConfigurationInfo, ProtoError, Sess
 use crate::app::{ServerApp, Choice, ConfigEdit, Message, RunState};
 use crate::i18n::tr;
 use crate::pc::Pc;
+use crate::icons::{self, Icon};
 use crate::style;
 use crate::ui_state::Page;
 use crate::view::{card, provider_glyph};
@@ -29,8 +30,6 @@ const AVATARS: &[&str] = &[
 pub enum BotMsg {
     /// The add dialog's kind: 봇 (`true`) or 일반.
     Kind(bool),
-    /// The sidebar's ＋: the add dialog on the profiles page with 봇 picked.
-    New,
     /// The sidebar's ⚙: the bot's profile.
     OpenProfile(String),
     Avatar(String),
@@ -66,12 +65,6 @@ impl ServerApp {
             BotMsg::Kind(bot) => {
                 self.settings.cfg_bot = bot;
                 Task::none()
-            }
-            BotMsg::New => {
-                let go = self.go_profiles(pc);
-                let open = self.update(pc, Message::ProfileAdding(true));
-                self.settings.cfg_bot = true;
-                Task::batch([go, open])
             }
             BotMsg::OpenProfile(slug) => {
                 let go = self.go_profiles(pc);
@@ -392,8 +385,13 @@ fn section<'a>(title: String, note: Option<String>, body: El<'a>) -> El<'a> {
 
 /// The add dialog's kind row: 일반 / 봇, with what the picked kind is.
 pub(crate) fn kind_picker<'a>(bot: bool) -> El<'a> {
-    let pick = |on: bool, t: String| {
-        button(text(t).size(13))
+    let pick = |on: bool, icon: Icon, t: String| {
+        let c = if bot == on { style::ACCENT_TEXT } else { style::DIM };
+        button(
+            row![icons::icon(icon, 15.0, c), text(t).size(13)]
+                .spacing(6)
+                .align_y(Alignment::Center),
+        )
             .padding([5, 14])
             .style(style::choice(bot == on))
             .on_press(Message::Bot(BotMsg::Kind(on)))
@@ -401,8 +399,8 @@ pub(crate) fn kind_picker<'a>(bot: bool) -> El<'a> {
     column![
         text(tr::profile_kind_label()).size(11).color(style::DIM),
         row![
-            pick(false, format!("◈ {}", tr::profile_kind_plain())),
-            pick(true, format!("🤖 {}", tr::profile_kind_bot())),
+            pick(false, Icon::Stack2, tr::profile_kind_plain()),
+            pick(true, Icon::Robot, tr::profile_kind_bot()),
         ]
         .spacing(6)
         .align_y(Alignment::Center),

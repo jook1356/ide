@@ -29,7 +29,6 @@ sessions-label = 세션
 new-session = 새 세션
 no-sessions = 세션이 아직 없어요. +를 눌러 시작하세요.
 bots-label = 봇
-new-bot = 새 봇
 no-bots = 봇이 아직 없어요. 봇은 모든 세션의 워크스페이스를 오가며 일해요.
 bot-scope-note = 봇은 자기 워크스페이스 없이 모든 세션 워크스페이스의 상위 폴더에서 일해요. 모든 세션 폴더를 읽고, 다른 세션에 메시지를 보내고, 작업 세션을 만들 수 있어요. 다른 세션 폴더에 쓸 때는 먼저 승인을 받아요.
 profile-kind-label = 종류
