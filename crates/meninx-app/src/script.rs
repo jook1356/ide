@@ -3286,6 +3286,20 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
         return Task::none();
     }
     let mut tasks = Vec::new();
+    // A minimized window draws nothing (its screenshots are 237x39 and every pixel check fails):
+    // a test run started minimized (seen while the person was away) restores its own window. A
+    // state change of the app's own window, not OS input; at most every 2 s.
+    static RESTORED: Mutex<Option<Instant>> = Mutex::new(None);
+    if let Some(id) = pc.win.id
+        && (pc.win.size.width < 400.0 || pc.win.size.height < 300.0)
+    {
+        let mut last = RESTORED.lock().unwrap();
+        if last.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            log(&format!("window is {:?}: restoring it (minimized?)", pc.win.size));
+            *last = Some(Instant::now());
+            tasks.push(window::minimize(id, false));
+        }
+    }
     // Several instant steps per tick; stop at the first one that waits.
     for _ in 0..8 {
         let Some(st) = sc.steps.get(sc.pc).cloned() else {
