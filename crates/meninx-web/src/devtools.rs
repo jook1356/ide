@@ -125,6 +125,12 @@ pub(crate) fn on_ui(job: impl FnOnce() + Send + 'static) {
     post_task(ThreadId::UI, Some(&mut task));
 }
 
+/// Runs `job` on CEF's UI thread after `delay_ms`.
+pub(crate) fn on_ui_later(delay_ms: i64, job: impl FnOnce() + Send + 'static) {
+    let mut task = UiTask::new(Arc::new(Mutex::new(Some(Box::new(job)))));
+    post_delayed_task(ThreadId::UI, Some(&mut task), delay_ms);
+}
+
 /// DevTools protocol access to a [`crate::WebView`]'s page (from [`crate::WebView::devtools`]).
 /// It does not keep the browser open: calls fail once the view is closed.
 #[derive(Clone)]

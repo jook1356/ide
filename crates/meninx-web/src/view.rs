@@ -162,6 +162,9 @@ pub(crate) struct ViewShared {
     /// A windowed browser (a child window of the app window, `windowed.rs`) instead of an
     /// off-screen one.
     pub windowed: Option<crate::windowed::Windowed>,
+    /// CEF's own DevTools of this page (a windowed view only): the browser is made with
+    /// `BrowserHost::show_dev_tools` of that page instead of a browser of its own.
+    pub inspects: Option<Weak<ViewShared>>,
 }
 
 impl ViewShared {
@@ -225,6 +228,9 @@ impl ViewShared {
     /// Creates (or re-creates after a GPU fallback) the CEF browser.
     fn create_browser(self: &Arc<Self>, url: &str) -> bool {
         let generation = self.generation.fetch_add(1, SeqCst) + 1;
+        if let Some(page) = &self.inspects {
+            return self.show_dev_tools_of(page.clone(), generation);
+        }
         let gpu = self.gpu_mode.load(SeqCst);
         let window_info = match &self.windowed {
             Some(w) => windowed_info(w.parent(), self),
@@ -261,6 +267,17 @@ impl ViewShared {
         created == 1
     }
 
+    /// CEF's own DevTools of `page` in this view's browser window (a child of the view's
+    /// window, like a windowed page): asked on CEF's UI thread, where the page's host is.
+    fn show_dev_tools_of(self: &Arc<Self>, page: Weak<ViewShared>, generation: u64) -> bool {
+        if self.windowed.is_none() {
+            return false;
+        }
+        let me = self.clone();
+        crate::devtools::on_ui(move || show_dev_tools_task(me, page, generation, 0));
+        true
+    }
+
     /// Too many failed GPU imports: recreate the browser with software frames.
     fn fall_back_to_cpu(self: &Arc<Self>, reason: &str) {
         if !self.gpu_mode.swap(false, SeqCst) {
@@ -284,6 +301,42 @@ impl ViewShared {
         };
         self.create_browser(&url);
     }
+}
+
+/// CEF's UI thread: shows the DevTools of `page` in `me`'s browser window. While the page's
+/// previous DevTools are still closing (closed and opened again quickly) CEF would only focus
+/// those and ignore this view's client: try again a moment later (for 5 s at most).
+fn show_dev_tools_task(me: Arc<ViewShared>, page: Weak<ViewShared>, generation: u64, tries: u32) {
+    if me.closed.load(SeqCst) || me.generation.load(SeqCst) != generation {
+        return;
+    }
+    let Some(host) = page.upgrade().and_then(|p| p.host()) else {
+        tracing::warn!(view = me.id.0, "DevTools: the inspected page has no browser");
+        return;
+    };
+    if host.has_dev_tools() == 1 {
+        if tries < 100 {
+            crate::devtools::on_ui_later(50, move || show_dev_tools_task(me, page, generation, tries + 1));
+        } else {
+            tracing::warn!(view = me.id.0, "DevTools: the page's previous DevTools did not close");
+        }
+        return;
+    }
+    let Some(w) = &me.windowed else { return };
+    let window_info = windowed_info(w.parent(), &me);
+    let browser_settings = BrowserSettings {
+        background_color: argb(me.background),
+        ..Default::default()
+    };
+    let handler = Handler { shared: me.clone(), generation };
+    let mut client = ClientBuilder::new(
+        RenderHandlerBuilder::new(handler.clone()),
+        DisplayHandlerBuilder::new(handler.clone()),
+        LoadHandlerBuilder::new(handler.clone()),
+        KeyboardHandlerBuilder::new(handler.clone()),
+        LifeSpanHandlerBuilder::new(handler),
+    );
+    host.show_dev_tools(Some(&window_info), Some(&mut client), Some(&browser_settings), None);
 }
 
 /// `WindowInfo` of a windowed browser: a child of `parent`, hidden until its widget places it.
@@ -731,6 +784,7 @@ wrap_life_span_handler! {
                 #[cfg(windows)]
                 w.created_in(crate::windowed_win::parent_of(hwnd));
                 w.unplaced.store(true, SeqCst);
+                w.settle_created();
                 tracing::info!(view = sh.id.0, hwnd, style = ?browser.host().map(|h| h.runtime_style()), "windowed browser created");
                 // Read before: focusing the browser window waits for the app window's thread,
                 // which may want `input` meanwhile (no app lock across such a call).
@@ -981,6 +1035,17 @@ impl WebView {
         url: &str,
         options: ViewOptions,
     ) -> anyhow::Result<Self> {
+        Self::create(runtime, url, options, None)
+    }
+
+    /// `inspects`: a windowed view showing CEF's own DevTools of that page
+    /// ([`WebView::open_dev_tools_view`]).
+    fn create(
+        runtime: &crate::WebRuntime,
+        url: &str,
+        options: ViewOptions,
+        inspects: Option<&WebView>,
+    ) -> anyhow::Result<Self> {
         if let Some(reason) = runtime.unavailable_reason() {
             anyhow::bail!("web views are off: {reason}");
         }
@@ -1027,6 +1092,9 @@ impl WebView {
             cdp: Default::default(),
             context: options.context.clone(),
             windowed: windowed.map(|parent| crate::windowed::Windowed::new(parent, me.clone())),
+            inspects: inspects
+                .filter(|_| windowed.is_some())
+                .map(|p| Arc::downgrade(p.shared())),
         });
         if !shared.create_browser(url) {
             anyhow::bail!("browser_host_create_browser failed");
@@ -1154,15 +1222,26 @@ impl WebView {
     }
 
     /// Opens DevTools of this page in a view of their own (show it with
-    /// [`crate::WebViewWidget`]: docked beside the page, in a window of the app;
-    /// `inspector.rs`). Closing or dropping that view disconnects them. CEF's own DevTools
-    /// window (`BrowserHost::show_dev_tools`) is not used: next to accelerated off-screen
-    /// rendering its GPU process kept crashing until CEF ended the app.
+    /// [`crate::WebViewWidget`]: docked beside the page, in a window of the app). Closing or
+    /// dropping that view closes them.
+    ///
+    /// - Windowed (`options.parent_window`): CEF's own DevTools
+    ///   (`BrowserHost::show_dev_tools`) in a child window of their own, placed, cut out,
+    ///   frozen and moved between windows like a windowed page.
+    /// - Off screen: Chrome's front end in an off-screen view talking to the page through
+    ///   `inspector.rs`. CEF cannot draw its own DevTools off screen, and its native DevTools
+    ///   window next to accelerated off-screen views crashed CEF's GPU process until CEF ended
+    ///   the app.
     pub fn open_dev_tools_view(
         runtime: &crate::WebRuntime,
         page: &WebView,
         options: ViewOptions,
     ) -> anyhow::Result<WebView> {
+        if options.parent_window.is_some() && cfg!(windows) && native_dev_tools() {
+            // Windowed: CEF's own DevTools, a child window like a windowed page.
+            let options = ViewOptions { caret_probe: false, ..options };
+            return Self::create(runtime, "about:blank", options, Some(page));
+        }
         let url = crate::inspector::front_end_url(page.shared())?;
         Self::with_options(runtime, &url, options)
     }
@@ -1270,4 +1349,11 @@ impl WebView {
 
 pub(crate) fn unpack(v: u64) -> (u32, u32) {
     ((v >> 32) as u32, v as u32)
+}
+
+/// Windowed DevTools are CEF's own (`docs/browser-devtools.md`); `MENINX_DEVTOOLS_NATIVE=0`
+/// shows the inspector front end (`inspector.rs`) in a windowed view instead, the fallback if
+/// CEF's own ever break.
+fn native_dev_tools() -> bool {
+    std::env::var("MENINX_DEVTOOLS_NATIVE").map_or(true, |v| v != "0")
 }

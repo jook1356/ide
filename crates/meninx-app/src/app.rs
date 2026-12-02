@@ -1208,6 +1208,10 @@ pub struct ServerApp {
     pub devtools_menu: Option<u32>,
     /// Windows of browser tabs' DevTools: window and tab (`devtools_ui.rs`).
     pub devtools_windows: Vec<(window::Id, u32)>,
+    /// Their HWNDs (Windows), once known: the parent of windowed DevTools drawn in them.
+    pub devtools_hwnds: Vec<(window::Id, isize)>,
+    /// DevTools windows closing (their windowed DevTools moving out first): they draw nothing.
+    pub devtools_closing: Vec<window::Id>,
     pub modal: Option<Modal>,
     /// Accounts, configurations, repos and settings pages.
     pub settings: SettingsForm,
@@ -1354,6 +1358,8 @@ impl ServerApp {
             devtools_drag: None,
             devtools_menu: None,
             devtools_windows: Vec::new(),
+            devtools_hwnds: Vec::new(),
+            devtools_closing: Vec::new(),
             modal: None,
             settings,
             session_hover: None,
@@ -2300,7 +2306,7 @@ impl ServerApp {
         let usage = self.usage_follow();
         // The detail window follows the state (detached, shown, a session to show), and so
         // do the DevTools windows.
-        Task::batch([task, usage, self.sync_detail_window(pc), self.sync_devtools_windows()])
+        Task::batch([task, usage, self.sync_detail_window(pc), self.sync_devtools_windows(pc)])
     }
 
     fn update_inner(&mut self, pc: &mut Pc, message: Message) -> Task<Message> {
@@ -4021,7 +4027,7 @@ impl ServerApp {
                     Task::none()
                 }
             }
-            Message::WindowClosed(id) if self.devtools_window_tab(id).is_some() => {
+            Message::WindowClosed(id) if self.devtools_window_tab(id).is_some() || self.devtools_closing.contains(&id) => {
                 self.on_devtools_window_closed(id)
             }
             Message::WindowClosed(id) => self.on_window_closed(pc, id),
