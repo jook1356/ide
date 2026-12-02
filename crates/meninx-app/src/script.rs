@@ -72,6 +72,10 @@ mod rbrowser_steps;
 /// Windowed browsers (spike, `script_windowed.rs`).
 #[path = "script_windowed.rs"]
 mod windowed_steps;
+/// Overlays over windowed pages: every one cut out of the browser window (`script_overlays.rs`).
+#[path = "script_overlays.rs"]
+mod overlay_steps;
+pub(crate) use overlay_steps::hover_pin;
 
 /// Session index meaning "the phase 2 session" (created through the folder browser).
 const P2: usize = 99;
@@ -415,6 +419,7 @@ enum Step {
     Osc52(osc52_steps::OStep),
     RBrowser(rbrowser_steps::RStep),
     Windowed(windowed_steps::WStep),
+    Overlays(overlay_steps::OStep),
     NewRepos(new_repos_steps::NStep),
 }
 
@@ -552,6 +557,9 @@ impl Script {
         let only_windowed = only == "windowed";
         // `windowed-manual`: the manual check page, waiting for a person (`script_windowed.rs`).
         let only_windowed_manual = only == "windowed-manual";
+        // `overlays`: startup, every overlay over a windowed page checked against the browser
+        // window's holes (`script_overlays.rs`, with `MENINX_BROWSER_WINDOWED=1`), server stop.
+        let only_overlays = only == "overlays";
         log(&format!(
             "script {mode:?}: data dir {}, repo {}, evidence {}, claude {claude}",
             data.display(),
@@ -563,6 +571,8 @@ impl Script {
             steps: {
                 let mut s = if only_windowed_manual {
                     windowed_steps::steps_manual()
+                } else if only_overlays {
+                    overlay_steps::steps_only()
                 } else if only_windowed {
                     windowed_steps::steps_only()
                 } else if only_osc52 {
@@ -588,7 +598,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_manual {
+                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_manual && !only_overlays {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -4408,6 +4418,11 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             }
             Step::Windowed(x) => {
                 let (n, t) = windowed_steps::run(pc, sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
+            Step::Overlays(x) => {
+                let (n, t) = overlay_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }
