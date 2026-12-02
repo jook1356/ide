@@ -773,9 +773,18 @@ wrap_life_span_handler! {
             LIVE_BROWSERS.fetch_add(1, SeqCst);
             let sh = &self.h.shared;
             if !self.h.current() || sh.closed.load(SeqCst) {
-                if let Some(host) = browser.host() {
-                    host.close_browser(1);
-                }
+                // The view was closed (or re-created) before CEF made this browser. Closed after
+                // this callback, not inside it: closing a browser from its own OnAfterCreated
+                // crashed CEF a moment later (access violation in libcef.dll; DevTools opened
+                // and closed at once, `docs/browser-devtools.md`, "Closed before created").
+                // `on_ui_later`, not `on_ui`: that would run it here and now.
+                let late = SendBrowser(browser.clone());
+                crate::devtools::on_ui_later(0, move || {
+                    let late = late;
+                    if let Some(host) = late.0.host() {
+                        host.close_browser(1);
+                    }
+                });
                 return;
             }
             *sh.browser.lock().unwrap() = Some(SendBrowser(browser.clone()));
