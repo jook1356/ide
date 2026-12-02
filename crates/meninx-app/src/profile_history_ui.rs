@@ -27,7 +27,7 @@ pub enum HistoryMsg {
     RestoreArm(Option<String>),
     /// Restore the profile (slug) to change `id`.
     Restore(String, String),
-    Restored(Result<ConfigurationInfo, ProtoError>),
+    Restored(Box<Result<ConfigurationInfo, ProtoError>>),
 }
 
 /// The history shown on the profiles page.
@@ -87,10 +87,11 @@ impl App {
                 h.restore_armed = None;
                 Task::perform(
                     async move { c.restore_configuration(&slug, &id).await },
-                    |r| Message::ProfileHistory(HistoryMsg::Restored(r)),
+                    |r| Message::ProfileHistory(HistoryMsg::Restored(Box::new(r))),
                 )
             }
             HistoryMsg::Restored(r) => {
+                let r = *r;
                 self.settings.history.busy = false;
                 match r {
                     Ok(_) => {

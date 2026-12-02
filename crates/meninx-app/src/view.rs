@@ -678,7 +678,7 @@ impl App {
             ))
             .padding([6, 3])
             .style(style::icon)
-            .on_press_maybe(self.when_connected(Message::OpenNewBot))
+            .on_press_maybe(self.when_connected(Message::Bot(crate::bot_profile_ui::BotMsg::New)))
             .boxed(),
             tr::new_bot(),
         );
@@ -708,7 +708,25 @@ impl App {
             );
         }
         for b in bots {
-            col = col.push(self.session_row(b, 0));
+            // The bot's face, its row, and ⚙ for its profile (`bot_profile_ui.rs`).
+            let slug = b.info.configuration.clone();
+            col = col.push(
+                row![
+                    text(self.bot_avatar(&slug).unwrap_or("🤖").to_owned()).size(14),
+                    container(self.session_row(b, 0)).width(Fill),
+                    tip(
+                        button(icons::icon(Icon::Settings, 13.0, style::DIM))
+                            .padding([6, 3])
+                            .style(style::icon)
+                            .on_press(Message::Bot(crate::bot_profile_ui::BotMsg::OpenProfile(slug)))
+                            .boxed(),
+                        tr::bot_settings_tooltip(),
+                    ),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .boxed(),
+            );
             let mut workers: Vec<&Live> = self
                 .sessions
                 .iter()
@@ -2748,10 +2766,11 @@ impl App {
 
     // ------------------------------------------------------------------ modals
 
-    /// Configurations as pick-list entries.
+    /// Configurations as pick-list entries (bot profiles are not for sessions: `docs/bots.md`).
     pub(crate) fn config_choices(&self) -> Vec<Choice> {
         self.configs
             .iter()
+            .filter(|c| c.bot.is_none())
             .map(|c| Choice {
                 key: c.slug.clone(),
                 label: c.name.clone(),
@@ -2831,19 +2850,14 @@ impl App {
                         .size(13)
                         .padding([6, 8])
                         .style(style::input),
-                    if f.bot {
-                        // A bot has no repositories (`docs/bots.md`).
-                        text(tr::bot_scope_note()).size(12).color(style::DIM).boxed()
-                    } else {
-                        self.new_workspace_section(f)
-                    },
+                    self.new_workspace_section(f),
                 ]
                 .spacing(8);
                 // The title and the buttons stay put; the fields between them scroll when the
                 // dialog would be taller than the window (`fit_up_to_room`: as tall as the
                 // fields, at most the room the title and buttons leave).
                 let mut c = column![
-                    text(if f.bot { tr::new_bot() } else { tr::new_session() })
+                    text(tr::new_session())
                         .size(18)
                         .font(style::bold()),
                     scrollable(body).height(fit_up_to_room()).spacing(6),
