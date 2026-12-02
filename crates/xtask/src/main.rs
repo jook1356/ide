@@ -158,8 +158,16 @@ fn run(mut c: Command) -> bool {
     }
 }
 
+/// The workspace to build: the one `cargo run` (`cargo app`) was started in. `cargo run` sets
+/// `CARGO_MANIFEST_DIR` for the process; the compile-time value is only a fallback, because it
+/// names the checkout this binary was first compiled in, and cargo keeps reusing that binary
+/// from a shared target dir for other checkouts of the same commit range (seen 2026-12-02: the
+/// self-update built the original checkout's day-old files instead of its build checkout).
 fn workspace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+    let dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from);
+    dir.join("..").join("..")
 }
 
 fn target_dir() -> PathBuf {

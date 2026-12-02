@@ -95,6 +95,19 @@ Run() {
     return $code
 }
 
+# The first local package folder in cargo's `Compiling <name> v<version> (<folder>)` lines of
+# output $1 that is under neither $2 nor $3 (the build checkout, as given and resolved), or
+# nothing. Registry and git packages carry no folder.
+ForeignSource() {
+    printf '%s\n' "$1" | sed -n 's/.*Compiling [^ ]* v[^ ]* (\(\/[^)]*\)).*/\1/p' |
+        while IFS= read -r d; do
+            case "$d/" in
+                "$2"/* | "$3"/*) ;;
+                *) printf '%s\n' "$d" ;;
+            esac
+        done | head -n 1
+}
+
 # Alive and not a zombie (the new app is this script's child until it exits). Without a `ps`
 # that knows `-o stat= -p` (busybox), `kill -0` (a zombie then counts as alive until the timeout).
 Alive() {
@@ -209,12 +222,25 @@ done
 LinkerOutputs | while IFS= read -r f; do
     mv -f "$f" "$f.$RunId.old"
 done
-if ! Run sh -c "$BuildCommand" || [ ! -f "$app" ] || [ ! -f "$server" ]; then
+# `cargo app` runs xtask, which builds the workspace it names. Cargo judges xtask by the files it
+# was first compiled from: compiled once in another checkout (the original one, by hand), it stays
+# fresh and an old xtask built that checkout's files instead of this commit (seen 2026-12-02 on
+# Windows). It has no dependencies: drop its cached build (both cargo layouts) so it is compiled here.
+rm -rf "$TargetDir/debug/build/xtask" "$TargetDir/debug/xtask"
+for f in "$TargetDir"/debug/.fingerprint/xtask-*; do
+    [ -e "$f" ] && rm -rf "$f"
+done
+built=0
+Run sh -c "$BuildCommand" && built=1
+# Every local package compiled must come from the build checkout.
+foreign=$(ForeignSource "$out" "$src" "$(pwd -P)")
+if [ "$built" != 1 ] || [ -n "$foreign" ] || [ ! -f "$app" ] || [ ! -f "$server" ]; then
     printf '%s\n' "$swap_list" | while IFS= read -r p; do
         # What the failed build left (e.g. a first `remote` folder) goes; the old one comes back.
         [ -e "$p" ] && rm -rf "$p"
         [ -e "$p.$RunId.old" ] && mv -f "$p.$RunId.old" "$p"
     done
+    [ -n "$foreign" ] && Fail "build used $foreign, not the build checkout $src (the running Meninx is unchanged)"
     Fail 'build failed (the running Meninx is unchanged)'
 fi
 printf '%s' "$to" >"$builtFile"
