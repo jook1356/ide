@@ -312,6 +312,7 @@ pub(super) fn run(pc: &mut Pc,
             )
         }
         PStep::ExpectSaved(detached, collapsed, pinned) => {
+            pc.save_if_changed();
             let ui = PcPrefs::load(&sc.data);
             let got = (ui.detail_detached, ui.detail_collapsed, ui.detail_pinned);
             sc.check(

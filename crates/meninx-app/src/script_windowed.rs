@@ -1,16 +1,20 @@
 //! App script steps for windowed browsers (spike, `MENINX_BROWSER_WINDOWED=1`,
 //! `meninx_web::WindowedHost`): `MENINX_APP_SCRIPT_ONLY=windowed`. A browser tab as a native child
-//! window, checked on real-window captures (`win_*.png`: the screen where the app window is; iced's
-//! `window::screenshot` has only iced's pixels): the page placed over its pane, the item menu and a
-//! toast cut out of it, a dialog freezing it into a dimmed snapshot, a second tab hiding it, the
-//! hidden tab still captured over CDP, a resize, F12 posted to the page's own input window reaching
-//! the app (DevTools open). A child module of `script.rs`: it uses the script's helpers.
+//! window, checked on composite captures (`w_*.png`: iced's `window::screenshot` with each shown
+//! browser window captured from itself and copied in where the OS shows it,
+//! `meninx_web::testing::composite_windowed_pages`; no screen copy): the page placed over its pane,
+//! the composite unchanged with another window over the app and with the app partly off screen,
+//! the item menu, the open-items pop-over and a toast cut out of it, a dialog freezing it into a
+//! dimmed snapshot, a second tab hiding it, the hidden tab still captured over CDP, a resize, F12
+//! posted to the page's own input window reaching the app (DevTools open). A child module of
+//! `script.rs`: it uses the script's helpers.
 
 use super::*;
 use super::browser_steps::BStep;
 use crate::detail::DetailMsg;
 use crate::item_menu::ItemMenu;
 use crate::pc::Pc;
+use std::sync::Mutex;
 
 #[derive(Debug, Clone)]
 pub(super) enum WStep {
@@ -19,8 +23,38 @@ pub(super) enum WStep {
     WriteFixture(bool),
     /// The shown browser tab is windowed and its browser exists.
     WaitWindowed(u64),
-    /// A capture of the app window as it is on screen, `win_<name>.png`.
+    /// A capture of the app window as it is on screen, `win_<name>.png` (a screen copy: only to
+    /// show what other windows do to it).
     RealShot(&'static str),
+    /// The last real capture shows the covering window ([`WStep::Cover`]) at its centre.
+    ExpectRealCover,
+    /// Keep the last (composite) screenshot under this name.
+    Keep(&'static str),
+    /// The last screenshot equals the kept one: at most this share (‰) of all pixels differs, and
+    /// none inside the windowed page.
+    ExpectSameAs(&'static str, u32),
+    /// The last screenshot has exactly this many shown windowed pages, each composited.
+    ExpectPages(usize),
+    /// The shown page sits over its widget's rectangle (±1 px).
+    ExpectPlaced,
+    /// The shown page shows `rgb` (±40) at this offset (logical px) from its top-left corner
+    /// (negative: from the right / bottom edge).
+    ExpectPageColor(f32, f32, [u8; 3]),
+    /// This point (window logical coordinates) lies on the shown page and the page's window
+    /// region leaves it to the app (a hole: the app's UI drawn over the page shows there); the
+    /// composite pixel there is not one of the fixture page's colours.
+    ExpectHoleAt(f32, f32),
+    /// The shown page's window region has holes (`true`) or none (`false`).
+    ExpectHoles(bool),
+    /// Put a plain window of another "program" (magenta) over the page and part of the app, or
+    /// close it.
+    Cover(bool),
+    /// Move the app window to this screen position (logical px; negative: partly off screen).
+    MoveWindow(f32, f32),
+    /// Wait until the shown page's window really shows `rgb` (±40) at this offset (logical px)
+    /// from its top-left corner: the page text can be read over CDP before its first frame
+    /// reaches the window.
+    WaitPainted(f32, f32, [u8; 3], u64),
     /// Open the item menu of the shown browser tab at this point (window coordinates, over the
     /// page).
     ItemMenuAt(f32, f32),
@@ -51,9 +85,9 @@ pub(super) enum WStep {
     /// 1440 x 880. Checks that the app thread never stalled (no tick gap over 1.5 s).
     Stress(u32),
     /// The first tab's browser window is shown exactly where the frame asked, unclipped, every
-    /// other windowed tab hidden, and the real capture shows the live fixture (bright red tiles).
+    /// other windowed tab hidden, and the composite of the `Shot` before shows the live fixture (bright red tiles).
     CheckLive(&'static str),
-    /// Under a dialog: the first tab's window is hidden and the real capture shows its dimmed
+    /// Under a dialog: the first tab's window is hidden and the composite shows its dimmed
     /// snapshot (dark red tiles, not a blank pane).
     CheckFrozen(&'static str),
 }
@@ -148,11 +182,11 @@ fn b(x: BStep) -> Step {
 
 fn steps() -> Vec<Step> {
     use BStep::{Call, Expect, SaveTab, WaitDevTools};
-    use Step::{FillNew, Log, MarkP2, Submit, Wait, WaitCreated, WaitText};
+    use Step::{ExpectDarker, FillNew, Log, MarkP2, Shot, Submit, Wait, WaitCreated, WaitText};
     use WStep::*;
     let t = 20_000;
     vec![
-        Log("--- windowed browser: placement, cut-outs, freeze, hide, CDP, keys"),
+        Log("--- windowed browser: placement, composite captures, cut-outs, freeze, hide, CDP, keys"),
         FillNew { repo: Repo::Test, provider: "shell", title: "windowed" },
         Submit,
         WaitCreated(90_000),
@@ -165,8 +199,33 @@ fn steps() -> Vec<Step> {
         w(WaitWindowed(t)),
         b(Call(2, "meninx_browser_read", r#"{"tab":"$TAB","what":"text","max_chars":2000,"origin":"file://"}"#)),
         b(Expect(2, true, "ready", t)),
-        Wait(800),
-        w(RealShot("01_tab")),
+        w(WaitPainted(3.0, 3.0, GREEN, t)),
+        // The new session settles first (worktrees, history, the PR status notice): the
+        // covered / off-screen composites are compared with this one.
+        Wait(2_500),
+        Shot("w_01_tab"),
+        w(ExpectPages(1)),
+        w(ExpectPlaced),
+        w(ExpectHoles(false)),
+        w(ExpectPageColor(3.0, 3.0, GREEN)),
+        w(ExpectPageColor(40.0, 110.0, RED)),
+        w(Keep("tab")),
+        // Another window over the app: the screen shows it, the composite does not.
+        w(Cover(true)),
+        Wait(700),
+        w(RealShot("01b_covered_screen")),
+        w(ExpectRealCover),
+        Shot("w_01b_covered"),
+        w(ExpectSameAs("tab", 5)),
+        w(Cover(false)),
+        // The app partly off screen (left of the leftmost monitor): the composite is the same.
+        w(MoveWindow(-500.0, 60.0)),
+        Wait(900),
+        Shot("w_01c_off_screen"),
+        w(ExpectPages(1)),
+        w(ExpectSameAs("tab", 5)),
+        w(MoveWindow(60.0, 60.0)),
+        Wait(900),
         // CDP on the shown windowed page: input inside the browser, a screenshot.
         b(Call(3, "meninx_browser_act", r##"{"tab":"$TAB","action":"type","selector":"#t","text":"한글 ok","origin":"file://"}"##)),
         b(Expect(3, true, "typed", t)),
@@ -175,44 +234,63 @@ fn steps() -> Vec<Step> {
         // The item menu over the page: its rectangle is cut out of the browser window.
         w(ItemMenuAt(800.0, 200.0)),
         Wait(500),
-        w(RealShot("02_item_menu")),
+        Shot("w_02_item_menu"),
+        w(ExpectHoles(true)),
+        w(ExpectHoleAt(820.0, 215.0)),
         w(CloseItemMenu),
         Wait(300),
-        w(RealShot("03_menu_closed")),
+        Shot("w_03_menu_closed"),
+        w(ExpectHoles(false)),
+        w(ExpectPageColor(40.0, 110.0, RED)),
         w(Toast),
         Wait(500),
-        w(RealShot("04_toast")),
+        Shot("w_04_toast"),
+        w(ExpectHoles(true)),
         w(ToggleOpenItems),
         Wait(500),
-        w(RealShot("04b_open_items_popover")),
+        Shot("w_04b_open_items_popover"),
+        w(ExpectHoles(true)),
         w(ToggleOpenItems),
         Wait(300),
-        // A dialog's backdrop: the page freezes into a snapshot under it.
+        // A dialog's backdrop: the page freezes into a snapshot under it (the window hides).
         w(QuickOpen),
         Wait(700),
-        w(RealShot("05_modal")),
+        Shot("w_05_modal"),
+        w(ExpectPages(0)),
+        ExpectDarker("w_05_modal", "w_01_tab", 0.7),
         w(CloseModal),
         Wait(700),
-        w(RealShot("06_modal_closed")),
+        Shot("w_06_modal_closed"),
+        w(ExpectPages(1)),
+        w(ExpectPageColor(40.0, 110.0, RED)),
         // A second tab: the first one hides; an agent still captures it over CDP.
         w(WriteFixture(true)),
         b(Call(5, "meninx_browser_open", r#"{"url":"$URL"}"#)),
         b(Expect(5, true, "\"tab\":\"tab-", t)),
         Wait(1_000),
         w(SaveSecond),
-        w(RealShot("07_second_tab")),
+        Shot("w_07_second_tab"),
+        w(ExpectPages(1)),
+        w(ExpectPageColor(-10.0, 300.0, YELLOW)),
         b(Call(6, "meninx_browser_screenshot", r#"{"tab":"$TAB","origin":"file://"}"#)),
         b(Expect(6, true, "\"data\":\"iVBOR", t)),
         b(Call(7, "meninx_browser_act", r#"{"tab":"$TAB","action":"evaluate","expression":"document.visibilityState","origin":"file://"}"#)),
         b(Expect(7, true, "", t)),
         Wait(500),
-        w(RealShot("08_after_hidden_capture")),
+        Shot("w_08_after_hidden_capture"),
+        w(ExpectPages(1)),
+        w(ExpectPageColor(-10.0, 300.0, YELLOW)),
         w(ShowFirstTab),
         Wait(800),
-        w(RealShot("09_first_tab_again")),
+        Shot("w_09_first_tab_again"),
+        w(ExpectPages(1)),
+        w(ExpectPageColor(3.0, 3.0, GREEN)),
         w(Resize(1100.0, 720.0)),
         Wait(1_000),
-        w(RealShot("10_resized")),
+        Shot("w_10_resized"),
+        w(ExpectPages(1)),
+        w(ExpectPlaced),
+        w(ExpectPageColor(3.0, 3.0, GREEN)),
         w(Resize(1440.0, 880.0)),
         Wait(800),
         // Threads (`docs/windowed-browser.md`): quick changes never wait for CEF's UI thread;
@@ -220,19 +298,226 @@ fn steps() -> Vec<Step> {
         Log("--- windowed browser: stress (dialogs, tab switches, menus, resizes)"),
         w(Stress(160)),
         Wait(1_200),
+        // Another program's window over the app (as on a person's PC): the checks read composites.
+        Shot("w_12a_stress_uncovered"),
+        w(Cover(true)),
+        Wait(300),
+        Shot("w_12_stress_settled"),
         w(CheckLive("12_stress_settled")),
         w(QuickOpen),
         Wait(800),
+        Shot("w_13_stress_modal"),
         w(CheckFrozen("13_stress_modal")),
         w(CloseModal),
         Wait(600),
+        Shot("w_14_stress_modal_closed"),
         w(CheckLive("14_stress_modal_closed")),
+        w(Cover(false)),
         // F12 pressed in the page (posted to its input window) opens the tab's DevTools.
         w(PostF12),
         b(WaitDevTools(Some(crate::ui_state::DevToolsDock::Bottom), t)),
         Wait(800),
-        w(RealShot("11_devtools_from_page_f12")),
+        Shot("w_11_devtools_from_page_f12"),
+        w(ExpectPages(1)),
+        w(ExpectPlaced),
     ]
+}
+
+/// Colours of the fixture pages.
+const GREEN: [u8; 3] = [0x0a, 0x7d, 0x32];
+const RED: [u8; 3] = [0xee, 0x33, 0x33];
+const BLUE: [u8; 3] = [0x33, 0x33, 0xee];
+const WHITE: [u8; 3] = [0xff, 0xff, 0xff];
+const YELLOW: [u8; 3] = [0xff, 0xdd, 0x00];
+/// The covering test window.
+const MAGENTA: [u8; 3] = [0xff, 0x00, 0xff];
+
+/// Kept composite screenshots (`WStep::Keep`).
+static KEPT: Mutex<Vec<(&'static str, iced::window::Screenshot)>> = Mutex::new(Vec::new());
+/// The test window over the app and its rectangle (client px) (`WStep::Cover`).
+static COVER: Mutex<Option<(meninx_web::testing::TestOccluder, meninx_web::testing::PxRect)>> = Mutex::new(None);
+/// The last real capture `(width, height, rgba)` (`WStep::RealShot`).
+static REAL: Mutex<Option<(u32, u32, Vec<u8>)>> = Mutex::new(None);
+
+/// RGB at physical pixel (`x`, `y`) of an RGBA image `w` wide.
+fn rgb_at(rgba: &[u8], w: u32, x: i32, y: i32) -> Option<[u8; 3]> {
+    if x < 0 || y < 0 || x as u32 >= w {
+        return None;
+    }
+    let i = (y as usize * w as usize + x as usize) * 4;
+    rgba.get(i..i + 3).map(|p| [p[0], p[1], p[2]])
+}
+
+fn near(a: [u8; 3], b: [u8; 3], tol: i32) -> bool {
+    a.iter().zip(b).all(|(x, y)| (*x as i32 - y as i32).abs() <= tol)
+}
+
+/// Physical pixels per logical pixel of the last screenshot.
+fn shot_scale(pc: &Pc, sc: &Script) -> f32 {
+    sc.last_shot.as_ref().map_or(1.0, |(_, s)| s.size.width as f32 / pc.win.size.width.max(1.0))
+}
+
+/// The one shown composited page of the last screenshot.
+fn shown_page(sc: &Script) -> Option<&meninx_web::testing::ComposedPage> {
+    let mut v = sc.last_pages.iter().filter(|p| p.visible);
+    let first = v.next();
+    if v.next().is_some() { None } else { first }
+}
+
+/// (`x`, `y`) (window physical px) is on the page's window but outside its shown parts.
+fn in_hole(p: &meninx_web::testing::ComposedPage, x: i32, y: i32) -> bool {
+    let (px, py, pw, ph) = p.rect;
+    let (lx, ly) = (x - px, y - py);
+    if lx < 0 || ly < 0 || lx >= pw as i32 || ly >= ph as i32 {
+        return false;
+    }
+    match &p.shown {
+        None => false,
+        Some(parts) => !parts
+            .iter()
+            .any(|&(rx, ry, rw, rh)| lx >= rx && ly >= ry && lx < rx + rw as i32 && ly < ry + rh as i32),
+    }
+}
+
+/// The composite-capture steps of [`run`] (see [`WStep`]).
+fn run_check(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: &WStep) -> Task<Message> {
+    let mut task = Task::none();
+    match *st {
+        WStep::ExpectRealCover => {
+            let real = REAL.lock().unwrap();
+            let cover = COVER.lock().unwrap().as_ref().map(|(_, r)| *r);
+            let got = real.as_ref().zip(cover).and_then(|((w, _, rgba), (x, y, cw, ch))| {
+                rgb_at(rgba, *w, x + cw as i32 / 2, y + ch as i32 / 2)
+            });
+            sc.check(
+                got.is_some_and(|g| near(g, MAGENTA, 24)),
+                &format!("the screen copy shows the covering window at its centre: {got:?}"),
+            );
+        }
+        WStep::Keep(name) => match &sc.last_shot {
+            Some((_, shot)) => {
+                let mut kept = KEPT.lock().unwrap();
+                kept.retain(|(n, _)| *n != name);
+                kept.push((name, shot.clone()));
+            }
+            None => sc.check(false, &format!("keep {name}: no screenshot")),
+        },
+        WStep::ExpectSameAs(name, permille) => {
+            let kept = KEPT.lock().unwrap().iter().find(|(n, _)| *n == name).map(|(_, s)| s.clone());
+            let page = shown_page(sc).map(|p| p.rect);
+            let msg = match (kept, sc.last_shot.as_ref()) {
+                (Some(a), Some((last, b))) if a.size == b.size => {
+                    let w = a.size.width as i32;
+                    let (mut diff, mut in_page) = (0u64, 0u64);
+                    for (i, (pa, pb)) in a.rgba.as_chunks::<4>().0.iter().zip(b.rgba.as_chunks::<4>().0).enumerate() {
+                        if pa[..3].iter().zip(&pb[..3]).any(|(x, y)| (*x as i32 - *y as i32).abs() > 24) {
+                            diff += 1;
+                            let (x, y) = (i as i32 % w, i as i32 / w);
+                            if page.is_some_and(|(px, py, pw, ph)| {
+                                x >= px && y >= py && x < px + pw as i32 && y < py + ph as i32
+                            }) {
+                                in_page += 1;
+                            }
+                        }
+                    }
+                    let total = (a.size.width as u64 * a.size.height as u64).max(1);
+                    Some((
+                        diff * 1000 <= total * permille as u64 && in_page == 0,
+                        format!("{last} equals {name}: {diff} of {total} px differ, {in_page} on the page {page:?}"),
+                    ))
+                }
+                (Some(a), Some((last, b))) => {
+                    Some((false, format!("{last} ({:?}) and {name} ({:?}) differ in size", b.size, a.size)))
+                }
+                _ => None,
+            };
+            let (ok, msg) = msg.unwrap_or((false, format!("compare with {name}: a screenshot is missing")));
+            sc.check(ok, &msg);
+        }
+        WStep::ExpectPages(n) => {
+            let shown: Vec<_> = sc.last_pages.iter().filter(|p| p.visible).collect();
+            let ok = shown.iter().all(|p| p.error.is_none() && p.page_px > 0);
+            sc.check(
+                shown.len() == n && ok,
+                &format!("{n} windowed page(s) composited: {} shown, all with pixels: {ok}", shown.len()),
+            );
+        }
+        WStep::ExpectPlaced => {
+            let bounds = app.shown_browser().and_then(|id| app.browser_view_of(id)).and_then(|v| v.last_bounds());
+            let scale = shot_scale(pc, sc);
+            // The pixels whose centres lie inside the bounds (`meninx_web`'s `PhysRect::of`).
+            let want = bounds.map(|b| {
+                let e = |v: f32| (v * scale - 0.5).ceil() as i32;
+                let (x0, y0, x1, y1) = (e(b.x), e(b.y), e(b.x + b.width), e(b.y + b.height));
+                (x0, y0, (x1 - x0) as u32, (y1 - y0) as u32)
+            });
+            let got = shown_page(sc).map(|p| p.rect);
+            let ok = match (want, got) {
+                (Some(a), Some(b)) => {
+                    (a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1 && a.2.abs_diff(b.2) <= 1 && a.3.abs_diff(b.3) <= 1
+                }
+                _ => false,
+            };
+            sc.check(ok, &format!("the page window {got:?} sits over its widget {want:?}"));
+        }
+        WStep::ExpectPageColor(dx, dy, want) => {
+            let scale = shot_scale(pc, sc);
+            let got = shown_page(sc).zip(sc.last_shot.as_ref()).and_then(|(p, (_, shot))| {
+                let (px, py, pw, ph) = p.rect;
+                let at = |o: f32, origin: i32, len: u32| {
+                    if o < 0.0 { origin + len as i32 + (o * scale) as i32 } else { origin + (o * scale) as i32 }
+                };
+                rgb_at(&shot.rgba, shot.size.width, at(dx, px, pw), at(dy, py, ph))
+            });
+            sc.check(
+                got.is_some_and(|g| near(g, want, 40)),
+                &format!("the page shows {want:?} at ({dx}, {dy}) from its corner: {got:?}"),
+            );
+        }
+        WStep::ExpectHoleAt(x, y) => {
+            let scale = shot_scale(pc, sc);
+            let (px, py) = ((x * scale) as i32, (y * scale) as i32);
+            let r = shown_page(sc)
+                .zip(sc.last_shot.as_ref())
+                .map(|(p, (_, shot))| (in_hole(p, px, py), rgb_at(&shot.rgba, shot.size.width, px, py)));
+            let ok = r.is_some_and(|(hole, c)| {
+                hole && c.is_some_and(|c| ![GREEN, RED, BLUE, WHITE].iter().any(|f| near(c, *f, 40)))
+            });
+            sc.check(ok, &format!("({x}, {y}) is a hole in the page showing the app: (hole, pixel) {r:?}"));
+        }
+        WStep::ExpectHoles(want) => {
+            let has = shown_page(sc).map(|p| {
+                let (_, _, w, h) = p.rect;
+                // A region that is not the whole window.
+                p.shown.as_ref().is_some_and(|s| !(s.len() == 1 && s[0] == (0, 0, w, h)))
+            });
+            sc.check(has == Some(want), &format!("the page window's region has holes: {has:?}, want {want}"));
+        }
+        WStep::Cover(on) => {
+            *COVER.lock().unwrap() = None;
+            if on {
+                // Over the page's left half and the app's UI left of it.
+                let scale = shot_scale(pc, sc);
+                let page = shown_page(sc).map(|p| p.rect);
+                let rect = page.map(|(x, y, w, h)| {
+                    let left = (x - (200.0 * scale) as i32).max(0);
+                    (left, y + 20, (x - left) as u32 + w / 2, h / 2)
+                });
+                let cover = rect.zip(pc.win.hwnd).and_then(|(r, hw)| {
+                    meninx_web::testing::cover_window_for_test(hw, r, MAGENTA).map(|o| (o, r))
+                });
+                sc.check(cover.is_some(), &format!("a covering test window is open over {rect:?}"));
+                *COVER.lock().unwrap() = cover;
+            }
+        }
+        WStep::MoveWindow(x, y) => {
+            if let Some(id) = pc.win.id {
+                task = iced::window::move_to(id, iced::Point::new(x, y));
+            }
+        }
+        _ => {}
+    }
+    task
 }
 
 pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, el: Duration) -> (bool, Task<Message>) {
@@ -268,7 +553,9 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
             }
         }
         WStep::RealShot(name) => {
-            let saved = pc.win.hwnd.and_then(meninx_web::testing::capture_window_on_screen).map(|(w, h, rgba)| {
+            let real = pc.win.hwnd.and_then(meninx_web::testing::capture_window_on_screen);
+            REAL.lock().unwrap().clone_from(&real);
+            let saved = real.map(|(w, h, rgba)| {
                 let path = sc.evidence.join(format!("win_{name}.png"));
                 let r = (|| -> anyhow::Result<()> {
                     let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
@@ -359,6 +646,41 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
             log(&format!("browser call {n} answer: {reply:?}"));
             true
         }
+        WStep::ExpectRealCover
+        | WStep::Keep(_)
+        | WStep::ExpectSameAs(..)
+        | WStep::ExpectPages(_)
+        | WStep::ExpectPlaced
+        | WStep::ExpectPageColor(..)
+        | WStep::ExpectHoleAt(..)
+        | WStep::ExpectHoles(_)
+        | WStep::Cover(_)
+        | WStep::MoveWindow(..) => {
+            task = run_check(pc, sc, app, &st);
+            true
+        }
+        WStep::WaitPainted(dx, dy, want, ms) => {
+            // The page's window alone, composited into an empty image as large as its rectangle.
+            let hwnd = pc.win.hwnd.unwrap_or(0);
+            let got = meninx_web::testing::windowed_page_rects(hwnd).first().copied().and_then(|(x, y, pw, ph)| {
+                let (w, h) = ((x.max(0) as u32 + pw), (y.max(0) as u32 + ph));
+                let mut rgba = vec![0u8; w as usize * h as usize * 4];
+                meninx_web::testing::composite_windowed_pages(hwnd, w, h, &mut rgba);
+                // Physical px per logical px: the window's rectangle over its widget's bounds.
+                let bounds = app.shown_browser().and_then(|id| app.browser_view_of(id)).and_then(|v| v.last_bounds());
+                let scale = bounds.map_or(1.0, |b| pw as f32 / b.width.max(1.0));
+                rgb_at(&rgba, w, x + (dx * scale) as i32, y + (dy * scale) as i32)
+            });
+            if got.is_some_and(|g| near(g, want, 40)) {
+                sc.check(true, &format!("the page window shows {want:?} at ({dx}, {dy}) (painted)"));
+                true
+            } else if el > Duration::from_millis(ms) {
+                sc.check(false, &format!("timeout: the page window shows {got:?} at ({dx}, {dy}), want {want:?}"));
+                true
+            } else {
+                false
+            }
+        }
         WStep::SaveSecond => {
             let id = app.shown_browser();
             sc.check(id.is_some(), &format!("second tab shown ({id:?})"));
@@ -433,11 +755,11 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
             }
         }
         WStep::CheckLive(name) => {
-            check_windows(pc, sc, app, name, false);
+            check_windows(sc, app, name, false);
             true
         }
         WStep::CheckFrozen(name) => {
-            check_windows(pc, sc, app, name, true);
+            check_windows(sc, app, name, true);
             true
         }
         WStep::PostF12 => {
@@ -469,10 +791,11 @@ fn first_tab() -> Option<u32> {
     super::browser_steps::tab().strip_prefix("tab-").and_then(|n| n.parse().ok())
 }
 
-/// `CheckLive` / `CheckFrozen`: the browser windows as the OS has them, then a real capture of
+/// `CheckLive` / `CheckFrozen`: the browser windows as the OS has them, then the composite of
+/// the `Shot` just before (never the screen: another window over the app must not matter) in
 /// the first tab's pane. Fixture tiles are `#e33` / `#33e`: bright red pixels mean the live page,
 /// dark red ones (red dominant, dimmed) its snapshot under a dialog's backdrop.
-fn check_windows(pc: &Pc, sc: &mut Script, app: &ServerApp, name: &str, frozen: bool) {
+fn check_windows(sc: &mut Script, app: &ServerApp, name: &str, frozen: bool) {
     let second = STRESS.lock().unwrap().second;
     let Some(first) = first_tab() else {
         sc.check(false, &format!("{name}: first tab known"));
@@ -499,8 +822,8 @@ fn check_windows(pc: &Pc, sc: &mut Script, app: &ServerApp, name: &str, frozen: 
     }
     // The pixels where the page is (live) or was (its snapshot): the window's rectangle.
     let (x, y, w, h) = st.rect;
-    let Some((sw, sh, rgba)) = pc.win.hwnd.and_then(meninx_web::testing::capture_window_on_screen) else {
-        sc.check(false, &format!("{name}: real capture"));
+    let Some((sw, sh, rgba)) = sc.last_shot.as_ref().map(|(_, s)| (s.size.width, s.size.height, s.rgba.clone())) else {
+        sc.check(false, &format!("{name}: composite capture"));
         return;
     };
     let (mut bright, mut dark, mut n) = (0u32, 0u32, 0u32);

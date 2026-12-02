@@ -468,6 +468,14 @@ pub struct Script {
     cleanup: Option<(PathBuf, Vec<PathBuf>, String)>,
     /// The last screenshot (name, pixels).
     last_shot: Option<(String, window::Screenshot)>,
+    /// The same screenshot as iced drew it, before windowed pages were composited in (the
+    /// overlay check reads its probe colour where the page is).
+    pub(crate) last_iced_shot: Option<(String, window::Screenshot)>,
+    /// Windowed browsers: the window (HWND) the pending screenshot is of; its browser windows
+    /// are composited into it ([`composite_shot`]).
+    shot_hwnd: Option<isize>,
+    /// Windowed browsers: the pages composited into the last screenshot.
+    last_pages: Vec<meninx_web::testing::ComposedPage>,
 }
 
 fn data_url(html: &str) -> String {
@@ -628,6 +636,9 @@ impl Script {
             repo2,
             cleanup: None,
             last_shot: None,
+            last_iced_shot: None,
+            shot_hwnd: None,
+            last_pages: Vec::new(),
         })
     }
 
@@ -3177,6 +3188,14 @@ pub fn tick(pc: &mut Pc, app: &mut ServerApp) -> Task<Message> {
     task
 }
 
+/// `app.json` as the app saved it. Script steps call `ServerApp::update` directly, not through
+/// the shell, whose `after_update` saves the PC's prefs: save them first, as the shell would after
+/// this message.
+fn saved_prefs(pc: &mut Pc) -> crate::ui_state::PcPrefs {
+    pc.save_if_changed();
+    crate::ui_state::PcPrefs::load(&pc.data_dir)
+}
+
 /// Mean luma of the detail pane (between the divider and the side panel, below the header and
 /// right of the centred modal card) of a screenshot.
 fn detail_luma(pc: &Pc, app: &ServerApp, shot: &window::Screenshot) -> f32 {
@@ -3206,11 +3225,48 @@ fn detail_luma(pc: &Pc, app: &ServerApp, shot: &window::Screenshot) -> f32 {
     if n == 0 { 0.0 } else { (sum / n as f64) as f32 }
 }
 
+/// Windowed browsers (`MENINX_BROWSER_WINDOWED=1`): iced's screenshot has no browser windows;
+/// each shown one of window `hwnd` is captured from itself and copied in where the OS shows it
+/// (`meninx_web::testing::composite_windowed_pages`), so the shot looks like the window on screen
+/// whatever covers it. Off-screen browsers: the shot as it is.
+fn composite_shot(
+    hwnd: Option<isize>,
+    shot: &window::Screenshot,
+) -> (window::Screenshot, Vec<meninx_web::testing::ComposedPage>) {
+    let Some(hwnd) = hwnd.filter(|_| meninx_web::windowed_requested()) else {
+        return (shot.clone(), Vec::new());
+    };
+    let mut rgba = shot.rgba.to_vec();
+    let pages = meninx_web::testing::composite_windowed_pages(hwnd, shot.size.width, shot.size.height, &mut rgba);
+    if pages.is_empty() {
+        return (shot.clone(), pages);
+    }
+    (window::Screenshot::new(rgba, shot.size, shot.scale_factor), pages)
+}
+
 pub fn save_shot(pc: &mut Pc, app: &mut ServerApp, name: &str, shot: &window::Screenshot) {
+    let hwnd = app.script.as_mut().and_then(|s| s.shot_hwnd.take());
+    let iced_shot = shot.clone();
+    let (composed, pages) = composite_shot(hwnd, shot);
+    let shot = &composed;
     let luma = detail_luma(pc, app, shot);
     let Some(script) = app.script.as_mut() else {
         return;
     };
+    for p in &pages {
+        let (x, y, w, h) = p.rect;
+        let holes = p.shown.as_ref().map_or("none".to_string(), |s| format!("{} shown part(s)", s.len()));
+        log(&format!(
+            "  windowed page {w}x{h} at ({x},{y}) visible {}: {} page px, region {holes}{}",
+            p.visible,
+            p.page_px,
+            p.error.as_ref().map(|e| format!(", NOT composited: {e}")).unwrap_or_default()
+        ));
+        if let Some(e) = &p.error {
+            script.check(false, &format!("{name}: windowed page composited ({e})"));
+        }
+    }
+    script.last_pages = pages;
     let path = script.evidence.join(format!("{name}.png"));
     let result = (|| -> anyhow::Result<()> {
         let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
@@ -3222,6 +3278,7 @@ pub fn save_shot(pc: &mut Pc, app: &mut ServerApp, name: &str, shot: &window::Sc
     })();
     script.luma.insert(name.to_owned(), luma);
     script.last_shot = Some((name.to_owned(), shot.clone()));
+    script.last_iced_shot = Some((name.to_owned(), iced_shot));
     match result {
         Ok(()) => log(&format!(
             "screenshot {} ({}x{}, detail luma {luma:.1})",
@@ -3245,6 +3302,20 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
         return Task::none();
     }
     let mut tasks = Vec::new();
+    // A minimized window draws nothing (its screenshots are 237x39 and every pixel check fails):
+    // a test run started minimized (seen while the person was away) restores its own window. A
+    // state change of the app's own window, not OS input; at most every 2 s.
+    static RESTORED: Mutex<Option<Instant>> = Mutex::new(None);
+    if let Some(id) = pc.win.id
+        && (pc.win.minimized || pc.win.size.width < 400.0 || pc.win.size.height < 300.0)
+    {
+        let mut last = RESTORED.lock().unwrap();
+        if last.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            log(&format!("window is {:?}: restoring it (minimized?)", pc.win.size));
+            *last = Some(Instant::now());
+            tasks.push(window::minimize(id, false));
+        }
+    }
     // Several instant steps per tick; stop at the first one that waits.
     for _ in 0..8 {
         let Some(st) = sc.steps.get(sc.pc).cloned() else {
@@ -3514,6 +3585,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             Step::Shot(name) => {
                 if let Some(w) = pc.win.id {
                     sc.waiting_shot = true;
+                    sc.shot_hwnd = pc.win.hwnd;
                     let name = name.to_string();
                     tasks.push(window::screenshot(w).map(move |s| Message::Shot(name.clone(), s)));
                     sc.pc += 1;
@@ -3764,7 +3836,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 );
             }
             Step::ExpectSavedRail(p, open) => {
-                let s = crate::ui_state::PcPrefs::load(&pc.data_dir);
+                let s = saved_prefs(pc);
                 sc.check(
                     s.page == p && s.sessions_open == open,
                     &format!(
@@ -4081,14 +4153,21 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             Step::ExpectLang(lang, new_session) => {
                 let now = meninx_i18n::current();
                 let shown = tr::new_session();
-                sc.check(
-                    now == lang && shown == new_session,
-                    &format!("UI language {} shows {shown:?}", now.code()),
-                );
+                let ok = now == lang && shown == new_session;
+                // The shell applies `SetLanguage` (a message it gets back): wait for it.
+                if ok || timeout(3000) {
+                    sc.check(ok, &format!("UI language {} shows {shown:?}", now.code()));
+                } else {
+                    next = false;
+                }
             }
             Step::ExpectSavedLang(pref) => {
-                let saved = crate::ui_state::PcPrefs::load(&pc.data_dir).language;
-                sc.check(saved == pref, &format!("ui.json language {saved:?}"));
+                let saved = saved_prefs(pc).language;
+                if saved == pref || timeout(3000) {
+                    sc.check(saved == pref, &format!("ui.json language {saved:?}"));
+                } else {
+                    next = false;
+                }
             }
             Step::MarkDaemon => {
                 let pid = std::fs::read_to_string(sc.data.join("meninx-server.pid"))
@@ -4280,8 +4359,12 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 }
             }
             Step::ExpectSavedServers(n) => {
-                let saved = crate::ui_state::PcPrefs::load(&pc.data_dir).servers;
-                sc.check(saved.len() == n, &format!("ui.json servers {saved:?}"));
+                let saved = saved_prefs(pc).servers;
+                if saved.len() == n || timeout(3000) {
+                    sc.check(saved.len() == n, &format!("ui.json servers {saved:?}"));
+                } else {
+                    next = false;
+                }
             }
             Step::ExpectFooter(needle) => {
                 let l = app.server_label();
@@ -4289,16 +4372,23 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             }
             Step::CloseWindow => tasks.push(app.update(pc, Message::CloseRequested)),
             Step::ExpectCloseDialog => {
-                sc.check(
-                    matches!(pc.modal, Some(crate::pc_dialogs::PcModal::Close(_))),
-                    "close dialog shown (local server, session running)",
-                );
+                // The shell opens it (`CloseRequested` comes back to it): wait for it.
+                let shown = matches!(pc.modal, Some(crate::pc_dialogs::PcModal::Close(_)));
+                if shown || timeout(3000) {
+                    sc.check(shown, "close dialog shown (local server, session running)");
+                } else {
+                    next = false;
+                }
             }
             Step::CloseRemember(v) => tasks.push(app.update(pc, Message::CloseRemember(v))),
             Step::CloseStop => tasks.push(app.update(pc, Message::CloseStop)),
             Step::ExpectSavedOnClose(a) => {
-                let saved = crate::ui_state::PcPrefs::load(&pc.data_dir).on_close;
-                sc.check(saved == a, &format!("ui.json on_close {saved:?}"));
+                let saved = saved_prefs(pc).on_close;
+                if saved == a || timeout(3000) {
+                    sc.check(saved == a, &format!("ui.json on_close {saved:?}"));
+                } else {
+                    next = false;
+                }
             }
             Step::Retry => tasks.push(app.update(pc, Message::Retry)),
             st @ (Step::WaitPickStart(_)

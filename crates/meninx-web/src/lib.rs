@@ -43,6 +43,8 @@ mod placement;
 mod runtime;
 mod scheme;
 pub mod testing;
+#[cfg(windows)]
+mod testing_win;
 mod view;
 mod widget;
 mod windowed;

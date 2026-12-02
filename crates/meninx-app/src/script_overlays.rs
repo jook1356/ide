@@ -289,7 +289,8 @@ fn open(pc: &mut Pc, app: &mut ServerApp, sid: &str, ov: Ov, at: Point, on: bool
 
 /// [`OStep::Check`].
 fn check(pc: &Pc, sc: &mut Script, name: &str, reach: bool) {
-    let Some((shot_name, shot)) = sc.last_shot.clone() else {
+    // iced's own pixels: the probe colour where the page is (a composite has the page there).
+    let Some((shot_name, shot)) = sc.last_iced_shot.clone() else {
         sc.check(false, &format!("{name}: no screenshot"));
         return;
     };

@@ -43,6 +43,19 @@ wrap_app! {
             for switch in ["no-startup-window", "noerrdialogs", "hide-crash-restore-bubble", "use-mock-keychain"] {
                 command_line.append_switch(Some(&switch.into()));
             }
+            // [`RuntimeSettings::paint_when_covered`]: Chromium's native window occlusion
+            // tracking marks a windowed browser hidden (no frames) while other windows cover the
+            // app; tests capture pages whatever covers the app.
+            if PAINT_WHEN_COVERED.load(Ordering::SeqCst) {
+                let name: cef::CefString = "disable-features".into();
+                let old = cef::CefString::from(&command_line.switch_value(Some(&name))).to_string();
+                let value = if old.is_empty() {
+                    "CalculateNativeWinOcclusion".to_string()
+                } else {
+                    format!("{old},CalculateNativeWinOcclusion")
+                };
+                command_line.append_switch_with_value(Some(&name), Some(&value.as_str().into()));
+            }
         }
 
         fn on_register_custom_schemes(&self, registrar: Option<&mut cef::SchemeRegistrar>) {
@@ -146,6 +159,9 @@ pub struct RuntimeSettings {
     pub frame_rate: u32,
     /// CEF log severity (`LogSeverity::WARNING` by default).
     pub log_severity: LogSeverity,
+    /// Windowed browsers keep painting while other windows cover the app (Chromium's native
+    /// window occlusion tracking off). For tests (the app script): off by default, like Chrome.
+    pub paint_when_covered: bool,
 }
 
 impl RuntimeSettings {
@@ -157,6 +173,7 @@ impl RuntimeSettings {
             force_cpu: false,
             frame_rate: 60,
             log_severity: LogSeverity::WARNING,
+            paint_when_covered: false,
         }
     }
 }
@@ -169,6 +186,9 @@ pub(crate) struct RuntimeOptions {
 }
 
 pub(crate) static OPTIONS: std::sync::OnceLock<RuntimeOptions> = std::sync::OnceLock::new();
+
+/// [`RuntimeSettings::paint_when_covered`], for the command line handler.
+static PAINT_WHEN_COVERED: AtomicBool = AtomicBool::new(false);
 
 /// CEF's `root_cache_path` (`<data>/cef`); request contexts keep their caches below it.
 static CACHE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -216,6 +236,7 @@ pub fn initialize(settings: RuntimeSettings) -> Result<WebRuntime> {
 
     let force_cpu = settings.force_cpu
         || std::env::var("MENINX_WEB_FORCE_CPU").is_ok_and(|v| !v.is_empty() && v != "0");
+    PAINT_WHEN_COVERED.store(settings.paint_when_covered, Ordering::SeqCst);
     let _ = OPTIONS.set(RuntimeOptions {
         force_cpu,
         frame_rate: settings.frame_rate.clamp(1, 60),

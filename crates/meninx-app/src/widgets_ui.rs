@@ -741,6 +741,7 @@ impl ServerApp {
         };
         let tab = req.view.and_then(|v| self.widget_tab_of(v)).and_then(|b| b.widget.clone());
         if tab.as_ref().is_none_or(|t| t.id != widget || t.session != session) {
+            crate::script::log(&format!("widget request refused (no widget tab of view {:?}): {}", req.view, req.url));
             resp.respond(SchemeResponse::text(403, "not a widget tab of Meninx"));
             return Task::none();
         }
@@ -755,6 +756,10 @@ impl ServerApp {
             }
             // The API answers the widget's own page only (not pages it embeds).
             if req.method != "POST" || origin(&req.frame_url) != origin(&req.url) {
+                crate::script::log(&format!(
+                    "widget API refused: {} from frame {:?} ({})",
+                    req.method, req.frame_url, req.url
+                ));
                 resp.respond(SchemeResponse::text(403, "Meninx API: POST from the widget's page only"));
                 return Task::none();
             }

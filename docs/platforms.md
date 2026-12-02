@@ -427,6 +427,11 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   Check: run it once; fix what it finds, then make clippy blocking.
 
 ## Log
+- 2026-12-02: composite test captures of windowed browsers (`meninx-web/src/testing_win.rs`,
+  `testing::composite_windowed_pages`, `cover_window_for_test`): Windows only; elsewhere they
+  return nothing (no windowed browsers there yet). macOS / Linux windowed browsers (stages 9 / 10)
+  need their own capture of the child view (assumption: `NSView` cacheDisplay / X11 `XGetImage`
+  of the child window; check: the windowed app script on that system).
 - 2026-12-01: Unix daemons give terminals and agents `BROWSER=<data>/bin/meninx-open`
   (`bridge.rs` `browser_env`; Windows: nothing); checked on Linux (WSL), unbuilt on macOS.
 - 2026-12-01: `meninx_web::BrowserContext` (a request context per remote server with a SOCKS5
