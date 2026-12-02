@@ -976,3 +976,111 @@ async fn write_guard_asks_per_folder() {
     app.delete_session(&s.id, true).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Bots (`docs/bots.md`): a bot runs in the folder of every session's workspace without a
+/// worktree, nothing is written into that folder, its bridge tools reach every session, the
+/// sessions it starts are its workers, writing into a session's workspace asks the user, and
+/// deleting it never touches the workspaces.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bots_reach_every_session() {
+    use meninx_proto::AgentHookEvent;
+    let dir = tmp_dir("bridge-bots");
+    let repo = dir.join("repo");
+    init_repo(&repo);
+    let data = dir.join("data");
+    let server = bridged_server(&data, &dir.join("bin"));
+    let app = Client::connect(memory(&server), opts()).await.unwrap();
+    let repo_id = app.register_repo(&repo.display().to_string()).await.unwrap().id;
+    let (w, _) = app.create_session(new_session("shell", None, vec![repo_id])).await.unwrap();
+
+    let bot = app.create_bot("claude", None, "default", "Watcher", false, (80, 24)).await.unwrap();
+    assert_eq!(bot.mode, meninx_proto::SessionMode::Bot);
+    assert!(bot.repos.is_empty());
+    let workspaces = data.join("workspaces");
+    assert!(meninx_core::same_path(Path::new(&bot.root), &workspaces), "{}", bot.root);
+    let ctx = server.authorize(server.user()).unwrap();
+    let spec = ctx.launch_spec(&ctx.resolve_session(&bot.id).unwrap()).unwrap();
+    assert!(meninx_core::same_path(&spec.cwd, &workspaces));
+    // The guidance goes through the instructions, never into the shared folder.
+    assert!(!workspaces.join("CLAUDE.md").exists() && !workspaces.join(".claude").exists());
+    assert!(spec.args.iter().any(|a| a == "--append-system-prompt-file"), "{:?}", spec.args);
+    let token = env_of(&spec.env, TOKEN_ENV).unwrap();
+    let (mux, mut rx, r) = agent_conn(&server, &bot.id, &token).await;
+    assert!(r.is_ok());
+    let mut id = 10;
+    let mut call = async |tool: &str, args: serde_json::Value| {
+        id += 1;
+        let req = Request::AgentCall { tool: tool.into(), args: args.to_string() };
+        match agent_req(&mux, &mut rx, id, req).await {
+            Ok(Response::AgentResult(r)) => {
+                (r.is_error, serde_json::from_str(&r.text).unwrap_or(serde_json::Value::String(r.text)))
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+
+    // Every session is related to the bot.
+    let (e, v) = call("meninx_list_related_sessions", serde_json::json!({})).await;
+    assert!(!e, "{v}");
+    let row = v["sessions"].as_array().unwrap().iter().find(|x| x["id"] == w.id.as_str()).cloned().unwrap();
+    assert_eq!(row["relation"], "session");
+    assert!(meninx_core::same_path(Path::new(row["folder"].as_str().unwrap()), Path::new(&w.root)));
+
+    // Workers: any registered repository, recorded as the bot's.
+    let (e, v) = call("meninx_create_child_session", serde_json::json!({"repos": ["nope"], "agent": "shell"})).await;
+    assert!(e && v.as_str().unwrap().contains("nope"), "{v}");
+    let (e, v) = call(
+        "meninx_create_child_session",
+        serde_json::json!({"repos": ["repo"], "agent": "shell", "title": "Worker"}),
+    )
+    .await;
+    assert!(!e, "{v}");
+    let worker = v["id"].as_str().unwrap().to_owned();
+    let sessions = app.sessions().await.unwrap();
+    let wi = sessions.iter().find(|x| x.id == worker).unwrap();
+    assert_eq!(wi.bot.as_deref(), Some(bot.id.as_str()));
+    assert_eq!(wi.mode, meninx_proto::SessionMode::Workspace);
+    let (_, v) = call("meninx_list_related_sessions", serde_json::json!({})).await;
+    let row = v["sessions"].as_array().unwrap().iter().find(|x| x["id"] == worker.as_str()).cloned().unwrap();
+    assert_eq!(row["relation"], "worker");
+
+    // Writes: its own folder is free; a session's workspace asks the user.
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let mut events = app.events().unwrap();
+    let (app2, asked2) = (app.clone(), asked.clone());
+    tokio::spawn(async move {
+        while let Some(e) = events.next().await {
+            if let ClientEvent::Notify(Notify::AgentRequest { request, tool, args, .. }) = e
+                && tool == meninx_proto::APPROVAL_REQUEST
+            {
+                asked2.lock().unwrap().push(serde_json::from_str(&args).unwrap());
+                let _ = app2.agent_reply(request, Err("refused".into())).await;
+            }
+        }
+    });
+    let fwd = |p: &Path| p.display().to_string().replace('\\', "/");
+    let home = meninx_core::bot_home(&Paths::new(&data), &bot.id);
+    let mut hook = async |path: String| {
+        id += 1;
+        let event = AgentHookEvent::PreEdit { tool: "Write".into(), paths: vec![path] };
+        match agent_req(&mux, &mut rx, id, Request::AgentHook { event }).await {
+            Ok(Response::AgentHookDecision(d)) => d,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(hook(format!("{}/notes.md", fwd(&home))).await, None);
+    assert!(asked.lock().unwrap().is_empty());
+    let deny = hook(format!("{}/x.txt", fwd(Path::new(&w.root)))).await.expect("refused");
+    assert!(deny.contains("bot") && deny.contains("meninx_send_to_session"), "{deny}");
+    assert_eq!(asked.lock().unwrap().len(), 1);
+
+    // Deleting the bot keeps every workspace.
+    app.delete_session(&bot.id, true).await.unwrap();
+    assert!(workspaces.is_dir() && Path::new(&w.root).is_dir());
+    assert!(!home.exists());
+    let left = app.sessions().await.unwrap();
+    assert!(left.iter().any(|x| x.id == worker) && !left.iter().any(|x| x.id == bot.id));
+    app.delete_session(&worker, true).await.unwrap();
+    app.delete_session(&w.id, true).await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

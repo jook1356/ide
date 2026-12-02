@@ -771,6 +771,35 @@ impl Client {
         })
     }
 
+    /// `bot.create`: a bot (`docs/bots.md`) of `provider` / `account` / `configuration`,
+    /// started right away with `start`.
+    pub async fn create_bot(
+        &self,
+        provider: &str,
+        account: Option<&str>,
+        configuration: &str,
+        title: &str,
+        start: bool,
+        size: (u16, u16),
+    ) -> Result<SessionInfo, ProtoError> {
+        expect(
+            self.call(Request::BotCreate {
+                provider: provider.into(),
+                account: account.map(Into::into),
+                configuration: configuration.into(),
+                title: title.into(),
+                start,
+                cols: size.0,
+                rows: size.1,
+            })
+            .await,
+            |r| match r {
+                Response::SessionCreated { session, .. } => Some(session),
+                _ => None,
+            },
+        )
+    }
+
     /// `session.attach_repo`: give a workspace session a worktree of a registered repo.
     pub async fn attach_repo(&self, id: &str, repo: &str) -> Result<SessionInfo, ProtoError> {
         self.attach_repo_base(id, repo, None).await

@@ -33,6 +33,9 @@ composited as a GPU texture (cef-rs `accelerated_osr`, wgpu 30 = iced master's w
   belong to a session, so switching sessions switches the detail area (see
   `docs/server-architecture.md`, "App integration (phase 2)"). The header + item part can be
   detached into a window of its own (`docs/detail-window.md`; the app is an `iced::daemon`).
+- **Bot**: an agent session without a workspace of its own, working in the folder of every
+  session's workspace; it reaches every session over the agent bridge and starts worker
+  sessions (Orca's Bots; see `docs/bots.md`).
 
 ## Languages (i18n)
 - All UI text lives in `crates/meninx-i18n/locales/<code>/meninx.ftl` ([Project Fluent](https://projectfluent.org)).

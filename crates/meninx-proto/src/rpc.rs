@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 26;
+pub const PROTO_VERSION: u32 = 27;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -357,6 +357,9 @@ pub struct SessionInfo {
     /// Its parent session (`docs/session-family.md`).
     #[serde(default)]
     pub parent: Option<String>,
+    /// The bot that started this session as its worker (`docs/bots.md`).
+    #[serde(default)]
+    pub bot: Option<String>,
     /// A child working in its parent's folder and worktrees.
     #[serde(default)]
     pub shared: bool,
@@ -749,6 +752,20 @@ pub enum Request {
     },
     SessionList,
     SessionCreate(NewSession),
+    /// A bot (`docs/bots.md`): an agent session in the folder of every session's workspace,
+    /// with no worktree; answered with `SessionCreated` (no failures).
+    BotCreate {
+        provider: String,
+        account: Option<String>,
+        configuration: String,
+        /// Name; empty = derived.
+        title: String,
+        /// Start the process right away.
+        start: bool,
+        /// Initial terminal size (0 = default).
+        cols: u16,
+        rows: u16,
+    },
     /// Give a workspace session a worktree of a registered repo (no-op if attached).
     SessionAttachRepo {
         id: String,
@@ -1488,6 +1505,7 @@ impl Request {
             Request::SessionSetBase { .. } => "session.set_base",
             Request::SessionList => "session.list",
             Request::SessionCreate(_) => "session.create",
+            Request::BotCreate { .. } => "bot.create",
             Request::SessionAttachRepo { .. } => "session.attach_repo",
             Request::SessionDetachRepo { .. } => "session.detach_repo",
             Request::SessionStart { .. } => "session.start",

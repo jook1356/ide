@@ -52,6 +52,9 @@ its own worktrees branched from the parent's, and the parent merges them back.
 
 ## Agent bridge tools
 
+A bot's related sessions are every other agent session, and a bot's worker also has its bot
+(`docs/bots.md`); a bot's `meninx_create_child_session` starts a top-level worker session.
+
 | Tool | Who | What |
 |---|---|---|
 | `meninx_list_related_sessions` | any | parent, siblings, children: id, title, mode, activity, repos / branches |

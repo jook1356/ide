@@ -324,6 +324,9 @@ pub enum SessionMode {
     Workspace,
     /// The registered repository's own checkout.
     OriginalRepo,
+    /// A bot: no workspace of its own, its cwd is the folder of every session's workspace
+    /// (`docs/bots.md`).
+    Bot,
 }
 
 /// One repository attached to a session.

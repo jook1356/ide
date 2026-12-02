@@ -564,14 +564,22 @@ impl UserCtx {
                             "parent"
                         } else if x.parent.as_ref() == Some(&s.id) {
                             "child"
-                        } else {
+                        } else if s.bot.as_ref() == Some(&x.id) {
+                            "bot"
+                        } else if x.bot.as_ref() == Some(&s.id) {
+                            "worker"
+                        } else if s.parent.is_some() && x.parent == s.parent {
                             "sibling"
+                        } else {
+                            // A bot sees every session (`docs/bots.md`).
+                            "session"
                         };
                         let info = self.info(x);
                         serde_json::json!({
                             "id": x.id.to_string(),
                             "title": x.title,
                             "relation": relation,
+                            "folder": x.root,
                             "shared_folder": x.shared,
                             "running": info.state == SessionState::Running,
                             "activity": format!("{:?}", info.activity),
@@ -591,13 +599,21 @@ impl UserCtx {
                 let shared = args.get("shared").and_then(|v| v.as_bool()).unwrap_or(false);
                 let repos = self.repos.lock().unwrap().clone();
                 let mut ids = Vec::new();
-                for want in args
+                let wanted: Vec<&str> = args
                     .get("repos")
                     .and_then(|v| v.as_array())
                     .into_iter()
                     .flatten()
                     .filter_map(|v| v.as_str())
-                {
+                    .collect();
+                // A bot's workers pick from every registered repository (`docs/bots.md`).
+                if s.is_bot() {
+                    match self.registered_repo_ids(&wanted) {
+                        Ok(found) => ids = found,
+                        Err(e) => return Some(err(e)),
+                    }
+                }
+                for want in wanted.iter().copied().filter(|_| !s.is_bot()) {
                     let found = s.worktrees.iter().find(|w| {
                         w.name.eq_ignore_ascii_case(want)
                             || repos.get(&w.repo).is_some_and(|r| r.name.eq_ignore_ascii_case(want))
@@ -613,7 +629,12 @@ impl UserCtx {
                 };
                 let prompt = text("prompt");
                 let first = Some(prompt.as_str()).filter(|p| !p.is_empty());
-                match self.create_child(session, shared, &ids, &text("title"), agent, Some(first), (0, 0)) {
+                let created = if s.is_bot() {
+                    self.bot_worker(&s, ids, &text("title"), agent, first)
+                } else {
+                    self.create_child(session, shared, &ids, &text("title"), agent, Some(first), (0, 0))
+                };
+                match created {
                     Ok((Response::SessionCreated { session: c, failures, .. }, in_args)) => {
                         // On its command line the CLI submits it itself after its start
                         // dialogs; otherwise it is typed in once the CLI is at its input.
@@ -679,7 +700,9 @@ impl UserCtx {
                 // stopped child of the sender (its CLI ended, e.g. it exited at a start dialog):
                 // the parent hands it work and nobody else would start it again.
                 let mut woken = false;
-                if (target.autostart || target.parent.as_ref() == Some(&s.id))
+                if (target.autostart
+                    || target.parent.as_ref() == Some(&s.id)
+                    || target.bot.as_ref() == Some(&s.id))
                     && target.kind == SessionKind::Agent
                     && !self.existing_host(tid).is_some_and(|h| h.is_running())
                 {
@@ -1577,6 +1600,7 @@ impl UserCtx {
             mode: match s.mode {
                 SessionMode::Workspace => meninx_proto::SessionMode::Workspace,
                 SessionMode::OriginalRepo => meninx_proto::SessionMode::OriginalRepo,
+                SessionMode::Bot => meninx_proto::SessionMode::Bot,
             },
             root: s.root.display().to_string(),
             repos: s
@@ -1605,6 +1629,7 @@ impl UserCtx {
                 _ => meninx_proto::AgentActivity::Unknown,
             },
             parent: s.parent.as_ref().map(|p| p.to_string()),
+            bot: s.bot.as_ref().map(|b| b.to_string()),
             shared: s.shared,
             writer: self.shares_folder(s)
                 && self.bridge.writer(self.folder_owner(s).as_str()) == s.id.as_str(),
@@ -2684,6 +2709,24 @@ impl UserCtx {
                 ))
             }
             Request::SessionCreate(req) => self.session_create(req),
+            Request::BotCreate {
+                provider,
+                account,
+                configuration,
+                title,
+                start,
+                cols,
+                rows,
+            } => self.bot_create(
+                SessionTarget {
+                    provider,
+                    account,
+                    configuration,
+                },
+                &title,
+                start,
+                (cols, rows),
+            ),
             Request::SessionCreateChild {
                 parent,
                 shared,
@@ -3317,6 +3360,131 @@ impl UserCtx {
         })
     }
 
+    /// `bot.create` (`docs/bots.md`): an agent session in the folder of every session's
+    /// workspace, with no worktree.
+    fn bot_create(
+        &self,
+        target: SessionTarget,
+        title: &str,
+        start: bool,
+        (cols, rows): (u16, u16),
+    ) -> Result<Response, ProtoError> {
+        let core = |e: meninx_core::Error| core_error(&e);
+        let p = self.check_target(&target)?;
+        let req = meninx_core::NewBot {
+            target,
+            title: title.to_owned(),
+            provider_name: p.display_name().to_owned(),
+        };
+        let session = meninx_core::create_bot(&self.paths, &req, |_| {
+            p.program_path(&self.launch_env).map(drop)
+        })
+        .map_err(core)?;
+        self.sessions
+            .lock()
+            .unwrap()
+            .upsert(session.clone())
+            .map_err(core)?;
+        self.host_sized(
+            session.id.as_str(),
+            if cols == 0 { DEFAULT_COLS } else { cols },
+            if rows == 0 { DEFAULT_ROWS } else { rows },
+        );
+        self.audit(
+            "bot.create",
+            &format!(
+                "{} {} provider={} account={} configuration={}",
+                session.id,
+                session.root.display(),
+                session.provider,
+                session.account.as_deref().unwrap_or("-"),
+                session.configuration
+            ),
+        );
+        self.notify(Notify::SessionsChanged);
+        if start {
+            self.start(&session)?;
+        }
+        Ok(Response::SessionCreated {
+            base_changes: Vec::new(),
+            session: self.info(&session),
+            failures: Vec::new(),
+        })
+    }
+
+    /// The registered repositories named `names` (name, any case, or id), or the first unknown
+    /// name.
+    fn registered_repo_ids(&self, names: &[&str]) -> Result<Vec<String>, String> {
+        let registry = self.repos.lock().unwrap();
+        names
+            .iter()
+            .map(|want| {
+                registry
+                    .list()
+                    .iter()
+                    .find(|r| r.name.eq_ignore_ascii_case(want) || r.id.as_str() == *want)
+                    .map(|r| r.id.to_string())
+                    .ok_or_else(|| format!("no registered repository `{want}`"))
+            })
+            .collect()
+    }
+
+    /// A bot's `meninx_create_child_session` (`docs/bots.md`): a new top-level workspace
+    /// session of the registered repositories `ids`, recorded as the bot's worker and started
+    /// with `first_prompt`. Answers like `create_child`: the created session and whether the
+    /// prompt went on its command line.
+    fn bot_worker(
+        &self,
+        bot: &Session,
+        ids: Vec<String>,
+        title: &str,
+        agent: Option<SessionTarget>,
+        first_prompt: Option<&str>,
+    ) -> Result<(Response, bool), ProtoError> {
+        let core = |e: meninx_core::Error| core_error(&e);
+        let target = agent.unwrap_or_else(|| bot.target());
+        let background = !ids.is_empty();
+        let created = self.session_create(NewSession {
+            provider: target.provider,
+            account: target.account,
+            configuration: target.configuration,
+            repos: ids,
+            original_repo: None,
+            refresh_base: false,
+            bases: Default::default(),
+            background,
+            title: title.to_owned(),
+            start: false,
+            cols: 0,
+            rows: 0,
+        })?;
+        let Response::SessionCreated { session: info, failures, base_changes } = created else {
+            return Err(ProtoError::new("bad-request").arg("detail", "unexpected answer"));
+        };
+        let worker = {
+            let mut sessions = self.sessions.lock().unwrap();
+            let id = SessionId::parse(&info.id).map_err(core)?;
+            let mut w = sessions
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| ProtoError::new("session-not-found").arg("id", info.id.as_str()))?;
+            w.bot = Some(bot.id.clone());
+            sessions.upsert(w.clone()).map_err(core)?;
+            w
+        };
+        self.audit("bot.worker", &format!("{} -> {}", bot.id, worker.id));
+        let in_args = self.start_with(&worker, first_prompt)?;
+        self.notify(Notify::SessionsChanged);
+        Ok((
+            Response::SessionCreated {
+                session: self.info(&worker),
+                failures,
+                base_changes,
+            },
+            in_args,
+        ))
+    }
+
     /// Desk: rule picks that changed are reported ("기준 브랜치가 규칙에 따라 바뀌었습니다").
     /// Records each worktree's base plan in the registry and returns those changes.
     fn record_plans(&self, plans: &[(RepoId, meninx_core::BasePlan)]) -> Vec<String> {
@@ -3547,7 +3715,8 @@ impl UserCtx {
             meninx_core::family::family_guidance(s, parent, &kids)
         };
         let repos = self.repos.lock().unwrap();
-        let guidance = match (meninx_core::session_guidance(s, &repos), family) {
+        let own = meninx_core::session_guidance(s, &repos).or_else(|| meninx_core::bot_guidance(&self.paths, s));
+        let guidance = match (own, family) {
             (Some(g), Some(f)) => Some(format!("{g}\n\n{f}")),
             (g, f) => g.or(f),
         };

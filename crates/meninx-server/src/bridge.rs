@@ -901,7 +901,8 @@ fn core_tools() -> Vec<AgentTool> {
             description: "List this session's related sessions: its parent, its children and its \
                           siblings, with id, title, relation, whether it shares the parent's \
                           folder, whether it runs, what its agent is doing, and its repositories \
-                          (branch, folder)."
+                          (branch, folder). For a bot: every session (its workers marked \
+                          `worker`); for a bot's worker also its bot."
                 .into(),
             input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
         },
@@ -917,7 +918,9 @@ fn core_tools() -> Vec<AgentTool> {
                           from this session's branch, to work in parallel; merge it back later \
                           with meninx_merge_child. `prompt` is typed into the child when its agent \
                           is ready; wait for it to finish with meninx_wait_session. Children go \
-                          at most two levels below the first session."
+                          at most two levels below the first session. Called by a bot: a new \
+                          top-level worker session with its own workspace, `repos` being names \
+                          of registered repositories (default: none)."
                 .into(),
             input_schema: r#"{"type":"object","properties":{"title":{"type":"string"},"shared":{"type":"boolean"},"repos":{"type":"array","items":{"type":"string"},"description":"Repository names of this session."},"prompt":{"type":"string","description":"The child's first task."},"agent":{"type":"string","description":"Provider id; default: this session's."},"account":{"type":"string","description":"Account of that agent; default: this session's (same agent) or its first account."},"profile":{"type":"string","description":"Profile (configuration) name; default: this session's."}},"additionalProperties":false}"#
                 .into(),
@@ -1171,6 +1174,7 @@ pub fn session_json(s: &SessionInfo) -> String {
         "mode": match s.mode {
             meninx_proto::SessionMode::Workspace => "workspace",
             meninx_proto::SessionMode::OriginalRepo => "original-repo",
+            meninx_proto::SessionMode::Bot => "bot",
         },
         "folder": s.root,
         "repositories": repos,
