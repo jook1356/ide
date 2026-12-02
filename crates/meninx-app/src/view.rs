@@ -186,9 +186,19 @@ fn folder_entry_row(e: &BrowseEntry, tag: Option<String>) -> El<'_> {
     r.boxed()
 }
 
-/// What the session list sorts a session by.
-fn sort_item(l: &Live) -> SortItem<'_> {
+/// What a session list row shows besides the session (`ServerApp::row_note`).
+#[derive(Debug, Default)]
+pub(crate) struct RowNote {
+    /// The profile's name, at the end of the second line.
+    profile: Option<String>,
+    /// Only listed as a parent of a session of the picked profile: dimmed.
+    context: bool,
+}
+
+/// What the session list sorts a session by; `profile`: the rank of its family root's profile.
+fn sort_item(l: &Live, profile: usize) -> SortItem<'_> {
     SortItem {
+        profile,
         name: l.info.title.as_str(),
         updated: l.info.last_active,
         created: l.info.created_at,
@@ -209,6 +219,7 @@ fn sort_key_label(key: SortKey) -> String {
         SortKey::Updated => tr::sort_key_updated(),
         SortKey::Created => tr::sort_key_created(),
         SortKey::Activity => tr::sort_key_activity(),
+        SortKey::Profile => tr::sort_key_profile(),
     }
 }
 
@@ -436,14 +447,14 @@ impl ServerApp {
             if !folded {
                 // Children under their parent (docs/session-family.md).
                 for (l, depth) in self.family_order(members) {
-                    list = list.push(self.session_row(l, depth));
+                    list = list.push(self.session_row(l, depth, self.row_note(pc, l)));
                 }
                 if !archived.is_empty() {
                     let open = self.ui.archive_open.contains(&key);
                     list = list.push(archive_toggle(key, archived.len(), open));
                     if open {
                         for (l, depth) in self.family_order(archived) {
-                            list = list.push(self.session_row(l, depth));
+                            list = list.push(self.session_row(l, depth, self.row_note(pc, l)));
                         }
                     }
                 }
@@ -503,7 +514,9 @@ impl ServerApp {
                 l.info.mode == meninx_client::SessionMode::Bot && !self.deleting.contains(&l.info.id)
             })
             .collect();
-        crate::session_sort::sort_by(&mut bots, &pc.prefs.session_sort, |l| sort_item(l));
+        crate::session_sort::sort_by(&mut bots, &pc.prefs.session_sort, |l| {
+            sort_item(l, self.family_profile_rank(l))
+        });
         bots.sort_by_key(|l| !l.info.pinned);
         let folded = self.ui.folded_groups.contains(BOT_GROUP);
         let mut col: Column<El<'_>> = Column::new()
@@ -526,7 +539,7 @@ impl ServerApp {
                 row![
                     self.bot_face(&slug, 20.0)
                         .unwrap_or_else(|| icons::icon(Icon::Robot, 16.0, style::DIM)),
-                    container(self.session_row(b, 0)).width(Fill),
+                    container(self.session_row(b, 0, RowNote::default())).width(Fill),
                     tip(
                         button(icons::icon(Icon::Settings, 13.0, style::DIM))
                             .padding([6, 3])
@@ -549,40 +562,114 @@ impl ServerApp {
                         && self.bot_owner(&l.info).as_deref() == Some(b.info.id.as_str())
                 })
                 .collect();
-            crate::session_sort::sort_by(&mut workers, &pc.prefs.session_sort, |l| sort_item(l));
+            crate::session_sort::sort_by(&mut workers, &pc.prefs.session_sort, |l| {
+                sort_item(l, self.family_profile_rank(l))
+            });
             for (l, depth) in self.family_order(workers) {
-                col = col.push(self.session_row(l, depth + 1));
+                col = col.push(self.session_row(l, depth + 1, RowNote::default()));
             }
         }
         col.boxed()
     }
 
+    /// The session's family root (up the parents the app knows).
+    fn family_root<'a>(&'a self, l: &'a Live) -> &'a Live {
+        let mut cur = l;
+        // Families are at most three levels deep; the bound only guards against a cycle.
+        for _ in 0..8 {
+            match cur.info.parent.as_deref().and_then(|p| self.live(p)) {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        cur
+    }
+
+    /// Rank of the session's family root's profile on the profiles page (`usize::MAX` when the
+    /// profile is gone): the 프로필 sort keeps a family together.
+    fn family_profile_rank(&self, l: &Live) -> usize {
+        let slug = &self.family_root(l).info.configuration;
+        self.configs
+            .iter()
+            .position(|c| &c.slug == slug)
+            .unwrap_or(usize::MAX)
+    }
+
+    /// A profile's name (its slug when it is gone).
+    fn configuration_name(&self, slug: &str) -> String {
+        self.configs
+            .iter()
+            .find(|c| c.slug == slug)
+            .map_or_else(|| slug.to_owned(), |c| c.name.clone())
+    }
+
+    /// What a list row adds to the session: its profile at the end of the second line when it
+    /// tells something (a root under 전체, a root of another profile than the picked one, a
+    /// child whose parent uses another profile), and whether the row is only there to show a
+    /// picked session's parents (dimmed).
+    fn row_note(&self, pc: &Pc, l: &Live) -> RowNote {
+        let info = &l.info;
+        if info.kind != meninx_client::SessionKind::Agent {
+            return RowNote::default();
+        }
+        let differs = match info.parent.as_deref().and_then(|p| self.live(p)) {
+            Some(parent) => parent.info.configuration != info.configuration,
+            None => pc.prefs.sessions_all || info.configuration != self.current_configuration(),
+        };
+        RowNote {
+            profile: differs.then(|| self.configuration_name(&info.configuration)),
+            context: !self.in_filter(pc, info),
+        }
+    }
+
     /// The session list's groups in display order: (key, divider label, sessions sorted by
-    /// the sort criteria). As Hermes Desk: under 전체 one block per configuration (in the
-    /// configurations page's order, empty ones left out); one configuration is a single block
-    /// with key "" (no divider). Login terminals always form their own last block. Bots and
-    /// their workers are left out (`bots_section`).
+    /// the sort criteria). One block (key "") of every session family, its members in their
+    /// own profiles (parents and children may use different ones; the 프로필 sort orders
+    /// families by their root's); one picked profile lists its sessions and, dimmed, their
+    /// parents of other profiles (`row_note`), so a family never falls apart. Login terminals
+    /// always form their own last block. Bots and their workers are left out (`bots_section`).
     pub(crate) fn sidebar_groups(&self, pc: &Pc) -> Vec<(String, String, Vec<&Live>)> {
+        let listed =
+            |l: &Live| !self.deleting.contains(&l.info.id) && self.bot_owner(&l.info).is_none();
+        let mut ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for l in self
+            .sessions
+            .iter()
+            .filter(|l| listed(l) && self.in_filter(pc, &l.info))
+        {
+            ids.insert(l.info.id.as_str());
+            // Its parents, for the tree (dimmed when not in the filter).
+            let mut cur = l;
+            for _ in 0..8 {
+                match cur
+                    .info
+                    .parent
+                    .as_deref()
+                    .and_then(|p| self.live(p))
+                    .filter(|p| listed(p))
+                {
+                    Some(p) => {
+                        ids.insert(p.info.id.as_str());
+                        cur = p;
+                    }
+                    None => break,
+                }
+            }
+        }
         let mut mine: Vec<&Live> = self
             .sessions
             .iter()
-            // Bots and their workers have their own section (`bots_section`).
-            .filter(|l| self.in_filter(pc, &l.info) && self.bot_owner(&l.info).is_none())
+            .filter(|l| ids.contains(l.info.id.as_str()))
             .collect();
-        crate::session_sort::sort_by(&mut mine, &pc.prefs.session_sort, |l| sort_item(l));
+        crate::session_sort::sort_by(&mut mine, &pc.prefs.session_sort, |l| {
+            sort_item(l, self.family_profile_rank(l))
+        });
         // Desk: pinned sessions first in their block (a stable sort keeps the order otherwise).
         mine.sort_by_key(|l| !l.info.pinned);
         let mut groups: Vec<(String, String, Vec<&Live>)> = Vec::new();
-        if pc.prefs.sessions_all {
-            for c in &self.configs {
-                groups.push((c.slug.clone(), c.name.clone(), Vec::new()));
-            }
-        }
         for l in mine {
             let (key, name) = if l.info.kind == meninx_client::SessionKind::Login {
                 (LOGIN_GROUP.to_owned(), tr::group_login())
-            } else if pc.prefs.sessions_all {
-                (l.info.configuration.clone(), l.info.configuration.clone())
             } else {
                 (String::new(), String::new())
             };
@@ -785,7 +872,7 @@ impl ServerApp {
         }
     }
 
-    fn session_row<'a>(&'a self, live: &'a Live, depth: usize) -> El<'a> {
+    fn session_row<'a>(&'a self, live: &'a Live, depth: usize, note: RowNote) -> El<'a> {
         let s = &live.info;
         let selected = self.selected.as_deref() == Some(s.id.as_str());
         let (glyph, gcolor) = provider_glyph(self, &s.provider);
@@ -805,7 +892,11 @@ impl ServerApp {
             s.term_title.clone()
         };
         let title = text(s.title.as_str())
-            .color(if s.archived { style::DIM } else { style::TEXT })
+            .color(if s.archived || note.context {
+                style::DIM
+            } else {
+                style::TEXT
+            })
             .size(13)
             .wrapping(text::Wrapping::None)
             .ellipsis(text::Ellipsis::End)
@@ -862,6 +953,7 @@ impl ServerApp {
         if let Some(b) = self.branch_badge(s.branch.as_ref(), !s.repos.is_empty() && !s.shared) {
             sub = sub.push(b);
         }
+        let has_phase = phase.is_some();
         if let Some((label, color)) = phase {
             sub = sub.push(
                 text(label)
@@ -871,15 +963,42 @@ impl ServerApp {
                     .boxed(),
             );
         }
-        let sub = sub.push(
+        // The profile (`row_note`) right after the text, faint, never cut: the text gives way.
+        let profile = note.profile.map(|p| {
+            const MAX: usize = 16;
+            let p = if p.chars().count() > MAX {
+                format!("{}…", p.chars().take(MAX - 1).collect::<String>())
+            } else {
+                p
+            };
+            if subtitle.is_empty() && !has_phase {
+                p
+            } else {
+                format!("· {p}")
+            }
+        });
+        let mut sub = sub.push(
             text(subtitle)
                 .size(11)
                 .color(style::DIM)
                 .wrapping(text::Wrapping::None)
                 .ellipsis(text::Ellipsis::End)
-                .width(Fill)
+                .width(if profile.is_some() {
+                    fit_up_to_room()
+                } else {
+                    Fill
+                })
                 .boxed(),
         );
+        if let Some(p) = profile {
+            sub = sub.push(
+                text(p)
+                    .size(11)
+                    .color(style::FAINT)
+                    .wrapping(text::Wrapping::None)
+                    .boxed(),
+            );
+        }
         // Desk: a pinned row shows a filled pin before the rest.
         let editing = self.session_edit.on;
         let mut content = row![].spacing(6).align_y(Alignment::Center);

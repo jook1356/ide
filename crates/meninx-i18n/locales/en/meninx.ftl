@@ -1144,6 +1144,7 @@ sort-key-name = Name
 sort-key-updated = Last activity
 sort-key-created = Created
 sort-key-activity = Run state
+sort-key-profile = Profile
 sort-asc = Ascending
 sort-desc = Descending
 sort-move-up = Raise priority

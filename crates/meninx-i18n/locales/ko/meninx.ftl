@@ -1014,6 +1014,7 @@ sort-key-name = 이름
 sort-key-updated = 마지막 활동
 sort-key-created = 생성 시각
 sort-key-activity = 실행 상태
+sort-key-profile = 프로필
 sort-asc = 오름차순
 sort-desc = 내림차순
 sort-move-up = 우선순위 올리기
