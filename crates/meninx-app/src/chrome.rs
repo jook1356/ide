@@ -18,10 +18,18 @@ impl Shell {
         let s = &self.slots[self.cur];
         let serial = s.serial;
         let app = &s.app;
-        let el: El<'_> = if Some(window) == self.pc.detail_win.id {
+        let el: El<'_> = if Some(window) == self.pc.detail_win.closing {
+            // Its pages are moving back to the app window: nothing is placed in it again.
+            space().boxed()
+        } else if Some(window) == self.pc.detail_win.id {
             let d = self.detail_shows();
-            let toasts = self.pc.toast_layer(d.as_ref().map(|(s, id)| (*s, id.as_str())), true);
-            app.detail_window_view(&self.pc, toasts)
+            let toasts = over_page(self.pc.toast_layer(d.as_ref().map(|(s, id)| (*s, id.as_str())), true));
+            let el = app.detail_window_view(&self.pc, toasts);
+            // Its own host of windowed browsers: a page drawn here becomes its child.
+            match crate::browser::windowed_detail_parent(&self.pc) {
+                Some(hwnd) => meninx_web::WindowedHost::new(hwnd, el).into(),
+                None => el,
+            }
         } else if app.devtools_window_tab(window).is_some() {
             app.devtools_window_view(window)
         } else {

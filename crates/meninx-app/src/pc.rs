@@ -182,6 +182,11 @@ pub struct DetailWindow {
     pub maximized: bool,
     /// The app window was minimised while this one was maximised: maximise it again.
     pub remaximize: bool,
+    /// Its HWND (Windows): the parent of windowed browsers drawn in it.
+    pub hwnd: Option<isize>,
+    /// A detail window being closed (its pages move back to the app window first): it draws
+    /// nothing until it is gone.
+    pub closing: Option<window::Id>,
 }
 
 impl Default for DetailWindow {
@@ -194,6 +199,8 @@ impl Default for DetailWindow {
             pos: None,
             maximized: false,
             remaximize: false,
+            hwnd: None,
+            closing: None,
         }
     }
 }

@@ -194,7 +194,10 @@ impl Shell {
             ShellMsg::UpdateTick => {
                 // This app's run swaps: it quits (the servers and their sessions stay).
                 if self.pc.update.tick(&self.pc.data_dir) {
-                    return iced::exit();
+                    // Like quitting: the detail window's place is kept, its pages move back first.
+                    let s = &self.slots[self.cur];
+                    let serial = s.serial;
+                    return s.app.exit_after_saving_detail(&self.pc).map(move |m| ShellMsg::Server(serial, m));
                 }
                 self.after_update()
             }

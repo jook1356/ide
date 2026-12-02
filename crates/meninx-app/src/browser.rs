@@ -639,6 +639,13 @@ pub(crate) fn windowed_parent(pc: &Pc) -> Option<isize> {
     meninx_web::windowed_requested().then_some(pc.win.hwnd).flatten()
 }
 
+/// The detail window's host of windowed browsers: a page drawn there becomes a child of it
+/// (`meninx_web::WindowedHost`, `docs/detail-window.md`); `None` while its HWND is unknown
+/// (a page drawn there meanwhile stays hidden).
+pub(crate) fn windowed_detail_parent(pc: &Pc) -> Option<isize> {
+    meninx_web::windowed_requested().then_some(pc.detail_win.hwnd).flatten()
+}
+
 /// Every dialog of the app: `card` centred on the window's dimmed backdrop; a click beside it
 /// sends `on_close` (`None`: only the card's buttons answer). Windowed browsers freeze into a
 /// snapshot under it (`meninx_web::covering_web`), so no dialog has to ask for that itself.
