@@ -463,6 +463,11 @@ pub struct Script {
     cleanup: Option<(PathBuf, Vec<PathBuf>, String)>,
     /// The last screenshot (name, pixels).
     last_shot: Option<(String, window::Screenshot)>,
+    /// Windowed browsers: the window (HWND) the pending screenshot is of; its browser windows
+    /// are composited into it ([`composite_shot`]).
+    shot_hwnd: Option<isize>,
+    /// Windowed browsers: the pages composited into the last screenshot.
+    last_pages: Vec<meninx_web::testing::ComposedPage>,
 }
 
 fn data_url(html: &str) -> String {
@@ -618,6 +623,8 @@ impl Script {
             repo2,
             cleanup: None,
             last_shot: None,
+            shot_hwnd: None,
+            last_pages: Vec::new(),
         })
     }
 
@@ -3196,11 +3203,47 @@ fn detail_luma(pc: &Pc, app: &ServerApp, shot: &window::Screenshot) -> f32 {
     if n == 0 { 0.0 } else { (sum / n as f64) as f32 }
 }
 
+/// Windowed browsers (`MENINX_BROWSER_WINDOWED=1`): iced's screenshot has no browser windows;
+/// each shown one of window `hwnd` is captured from itself and copied in where the OS shows it
+/// (`meninx_web::testing::composite_windowed_pages`), so the shot looks like the window on screen
+/// whatever covers it. Off-screen browsers: the shot as it is.
+fn composite_shot(
+    hwnd: Option<isize>,
+    shot: &window::Screenshot,
+) -> (window::Screenshot, Vec<meninx_web::testing::ComposedPage>) {
+    let Some(hwnd) = hwnd.filter(|_| meninx_web::windowed_requested()) else {
+        return (shot.clone(), Vec::new());
+    };
+    let mut rgba = shot.rgba.to_vec();
+    let pages = meninx_web::testing::composite_windowed_pages(hwnd, shot.size.width, shot.size.height, &mut rgba);
+    if pages.is_empty() {
+        return (shot.clone(), pages);
+    }
+    (window::Screenshot::new(rgba, shot.size, shot.scale_factor), pages)
+}
+
 pub fn save_shot(pc: &mut Pc, app: &mut ServerApp, name: &str, shot: &window::Screenshot) {
+    let hwnd = app.script.as_mut().and_then(|s| s.shot_hwnd.take());
+    let (composed, pages) = composite_shot(hwnd, shot);
+    let shot = &composed;
     let luma = detail_luma(pc, app, shot);
     let Some(script) = app.script.as_mut() else {
         return;
     };
+    for p in &pages {
+        let (x, y, w, h) = p.rect;
+        let holes = p.shown.as_ref().map_or("none".to_string(), |s| format!("{} shown part(s)", s.len()));
+        log(&format!(
+            "  windowed page {w}x{h} at ({x},{y}) visible {}: {} page px, region {holes}{}",
+            p.visible,
+            p.page_px,
+            p.error.as_ref().map(|e| format!(", NOT composited: {e}")).unwrap_or_default()
+        ));
+        if let Some(e) = &p.error {
+            script.check(false, &format!("{name}: windowed page composited ({e})"));
+        }
+    }
+    script.last_pages = pages;
     let path = script.evidence.join(format!("{name}.png"));
     let result = (|| -> anyhow::Result<()> {
         let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
@@ -3504,6 +3547,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             Step::Shot(name) => {
                 if let Some(w) = pc.win.id {
                     sc.waiting_shot = true;
+                    sc.shot_hwnd = pc.win.hwnd;
                     let name = name.to_string();
                     tasks.push(window::screenshot(w).map(move |s| Message::Shot(name.clone(), s)));
                     sc.pc += 1;
