@@ -49,6 +49,12 @@ where copied files came from).
   it was last at the PR's head (a rebase or sync onto others' merges is not new work; a reflog
   that never had the head, a PR pushed from elsewhere, counts as none). New work after a merged
   PR shows as 커밋 보유 until a new PR opens.
+- **Which PR** (`pr.rs::status`, also the footer's): the PR of the branch's name; else of its
+  upstream's name on origin; else the PR (from this repository) whose head is exactly HEAD
+  (`commits/<HEAD>/pulls`), only when HEAD was made on the branch (its reflog has it from a
+  commit, amend, cherry-pick, revert, `am` or rebase): a PR pushed under another name
+  (`git push origin HEAD:<other>`, no upstream) still shows as PR 머지됨, while a branch only
+  created at another branch's PR head does not take that PR.
 
 ## Aggregation and display
 
