@@ -28,6 +28,7 @@
 //! delivers the new one. [`WebViewWidget::dimmed`] freezes the view as a dimmed snapshot (for
 //! modal dialogs).
 
+mod activation;
 mod caption;
 pub mod cdp;
 mod context;
@@ -51,6 +52,7 @@ mod windowed;
 #[cfg(windows)]
 mod windowed_win;
 
+pub use activation::{activation_changes, focus_in_child, watch_activation, window_active};
 pub use caption::enable_snap_layout;
 pub use context::{BrowserContext, Proxy};
 pub use devtools::{Awake, ConsoleEntry, DevTools};
@@ -58,7 +60,7 @@ pub use events::{ConsoleLevel, Favicon, RenderMode, ViewId, WebEvent, WebViewEve
 pub use owner::{set_window_owner, window_owner};
 pub use placement::{Placement, place_window, window_placement};
 pub use scheme::{
-    Responder, SchemeHandler, SchemeRequest, SchemeResponse, register_custom_schemes,
+    Responder, SchemeHandler, SchemeRequest, SchemeResponse, origin_of, register_custom_schemes,
     set_scheme_handler,
 };
 pub use runtime::{RuntimeSettings, WebRuntime, initialize, maybe_run_subprocess};

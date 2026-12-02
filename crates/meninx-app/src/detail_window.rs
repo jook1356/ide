@@ -229,6 +229,7 @@ impl ServerApp {
                     window::size(id).map(move |s| Message::WindowResized(id, s)),
                     window::position(id).map(move |p| Message::DetailWindow(WinMsg::Placed(id, p))),
                     frame::enable_snap_layout(id),
+                    frame::watch_activation(id),
                 ]);
                 let then = if pc.prefs.detail_pinned {
                     Task::batch([size, self.apply_pin(pc)])

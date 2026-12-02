@@ -48,8 +48,36 @@ pub struct SchemeRequest {
     /// The request body (bytes elements of the upload data).
     pub body: Vec<u8>,
     /// URL of the frame that asked (the page's own URL for its subresources and `fetch()`;
-    /// for a navigation, the frame's URL before it).
+    /// for a navigation, the frame's URL before it). Empty for a frame CEF has not filled in
+    /// yet: after a reload or a navigation to the same address the new document's frame stays
+    /// empty for a while (seen with windowed browsers): use [`SchemeRequest::requester_origin`].
     pub frame_url: String,
+    /// The request's `Origin` header (set by Chromium for `POST` and cross-origin requests; a
+    /// page cannot set it), empty when there is none.
+    pub origin: String,
+}
+
+impl SchemeRequest {
+    /// The origin (`scheme://host[:port]`) of the frame that asked: its URL's, or the `Origin`
+    /// header Chromium set when CEF's frame has no URL yet. Empty when neither is known.
+    pub fn requester_origin(&self) -> String {
+        if self.frame_url.is_empty() {
+            return if self.origin == "null" { String::new() } else { self.origin.clone() };
+        }
+        origin_of(&self.frame_url).to_owned()
+    }
+}
+
+/// The origin (`scheme://host[:port]`) of a URL: up to the first `/` after `://`.
+pub fn origin_of(url: &str) -> &str {
+    match url.find("://") {
+        Some(i) => {
+            let rest = &url[i + 3..];
+            let end = rest.find(['/', '?', '#']).map_or(url.len(), |j| i + 3 + j);
+            &url[..end]
+        }
+        None => url,
+    }
 }
 
 /// The answer to a [`SchemeRequest`].
@@ -194,12 +222,15 @@ wrap_scheme_handler_factory! {
             request: Option<&mut Request>,
         ) -> Option<ResourceHandler> {
             let request = request?;
+            let frame_url = frame.map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
+            let origin = CefString::from(&request.header_by_name(Some(&"Origin".into()))).to_string();
             let req = SchemeRequest {
                 view: browser.and_then(|b| crate::view::view_of_browser(b.identifier())),
                 url: CefString::from(&request.url()).to_string(),
                 method: CefString::from(&request.method()).to_string(),
                 body: read_body(request),
-                frame_url: frame.map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default(),
+                frame_url,
+                origin,
             };
             let handler = HANDLERS.lock().unwrap().as_ref().and_then(|h| h.get(&self.scheme).cloned());
             Some(ResourceHandlerBuilder::new(Arc::new(Mutex::new(Answer::default())), Arc::new(Mutex::new(Some((req, handler))))))
@@ -299,5 +330,34 @@ wrap_resource_handler! {
         fn cancel(&self) {
             self.pending.lock().unwrap().take();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SchemeRequest, origin_of};
+
+    fn req(frame_url: &str, origin: &str) -> SchemeRequest {
+        SchemeRequest {
+            view: None,
+            url: "meninx-widget://w.s/__meninx/call".into(),
+            method: "POST".into(),
+            body: Vec::new(),
+            frame_url: frame_url.into(),
+            origin: origin.into(),
+        }
+    }
+
+    #[test]
+    fn origins() {
+        assert_eq!(origin_of("meninx-widget://board.s1/a/b"), "meninx-widget://board.s1");
+        assert_eq!(origin_of("meninx-widget://board.s1"), "meninx-widget://board.s1");
+        assert_eq!(origin_of("http://h:8080?x=/y"), "http://h:8080");
+        // The frame's URL wins; the `Origin` header only stands in for an empty one.
+        assert_eq!(req("meninx-widget://w.s/", "https://evil.example").requester_origin(), "meninx-widget://w.s");
+        assert_eq!(req("https://evil.example/x", "meninx-widget://w.s").requester_origin(), "https://evil.example");
+        assert_eq!(req("", "meninx-widget://w.s").requester_origin(), "meninx-widget://w.s");
+        assert_eq!(req("", "null").requester_origin(), "");
+        assert_eq!(req("", "").requester_origin(), "");
     }
 }

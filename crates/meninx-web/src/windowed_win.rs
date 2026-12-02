@@ -223,6 +223,22 @@ pub(crate) fn reclaim_focus(parent: isize) {
     }
 }
 
+/// Window `parent` was activated from the keyboard after page window `page` (a descendant)
+/// had the focus: the page takes it back, unless the focus moved on meanwhile (a click on the
+/// app, a dialog) or the page is gone or hidden. CEF's UI thread (`activation.rs` posts it),
+/// like [`reclaim_focus`]: the app window's `WM_KILLFOCUS` waits for iced's thread, which pumps.
+pub(crate) fn refocus_page(parent: isize, page: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    // SAFETY: GetFocus / IsChild / IsWindowVisible / SetFocus take window handles by value; the
+    // page is a descendant of `parent`, so both threads share their input state and SetFocus
+    // from CEF's UI thread is allowed.
+    unsafe {
+        if alive(page) && IsChild(hwnd(parent), hwnd(page)) != 0 && IsWindowVisible(hwnd(page)) != 0 && GetFocus() == hwnd(parent) {
+            SetFocus(hwnd(page));
+        }
+    }
+}
+
 /// An app shortcut pressed in the page: the app window takes the focus and gets the same key
 /// message (posted, so iced reads it as its own key press with the current modifiers). CEF's
 /// UI thread, holding no lock (SetFocus waits for the app window's thread).
@@ -335,37 +351,15 @@ pub(crate) fn window_state(parent: isize, h: isize) -> Option<(bool, PhysRect, O
 /// message to the app's own window: nothing reaches other windows or the OS input queue.
 pub(crate) fn post_key_to_page(h: isize, vk: u16) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW, WM_KEYDOWN, WM_KEYUP};
-    unsafe extern "system" fn find(child: HWND, out: LPARAM) -> i32 {
-        let mut name = [0u16; 64];
-        // SAFETY: `name` is a writable buffer of the length passed; `out` points at the
-        // `isize` of `post_key_to_page` for the duration of the enumeration.
-        unsafe {
-            let n = GetClassNameW(child, name.as_mut_ptr(), name.len() as i32);
-            let class = String::from_utf16_lossy(&name[..n.max(0) as usize]);
-            tracing::debug!(child = child as isize, class, "browser window child");
-            if class.starts_with("Chrome_WidgetWin") {
-                *(out as *mut isize) = child as isize;
-                return 0;
-            }
-        }
-        1
-    }
-    if !alive(h) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_KEYUP};
+    let target = input_window(h);
+    if target == 0 {
+        tracing::warn!(h, "post_key_to_page: no Chrome_WidgetWin child");
         return false;
     }
-    let mut target: isize = 0;
-    // SAFETY: the callback only writes the found handle through the pointer to `target`, which
-    // outlives the synchronous enumeration. PostMessageW queues plain integers.
+    // SAFETY: MapVirtualKeyW takes integers; PostMessageW queues plain integers to a window of
+    // this process.
     unsafe {
-        // The browser window itself may be Chromium's input window (Chrome style), else a child.
-        if find(hwnd(h), &mut target as *mut isize as LPARAM) == 1 {
-            EnumChildWindows(hwnd(h), Some(find), &mut target as *mut isize as LPARAM);
-        }
-        if target == 0 {
-            tracing::warn!(h, "post_key_to_page: no Chrome_WidgetWin child");
-            return false;
-        }
         let scan = MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC);
         let down = 1 | (scan << 16) as isize;
         let up = down | (1 << 30) | (1 << 31);
@@ -394,4 +388,149 @@ pub(crate) fn focus_state() -> (isize, isize) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
     // SAFETY: GetActiveWindow and GetFocus take nothing and only read the thread's input state.
     unsafe { (GetActiveWindow() as isize, GetFocus() as isize) }
+}
+
+/// Chromium's input window of browser window `h` (`Chrome_WidgetWin_*`: `h` itself in the Chrome
+/// runtime style, else a child), 0 when there is none. Sends nothing (`GetClassName`,
+/// `EnumChildWindows` read window data).
+fn input_window(h: isize) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW};
+    unsafe extern "system" fn find(child: HWND, out: LPARAM) -> i32 {
+        let mut name = [0u16; 64];
+        // SAFETY: `name` is a writable buffer of the length passed; `out` points at the `isize`
+        // of `input_window` for the duration of the enumeration.
+        unsafe {
+            let n = GetClassNameW(child, name.as_mut_ptr(), name.len() as i32);
+            if String::from_utf16_lossy(&name[..n.max(0) as usize]).starts_with("Chrome_WidgetWin") {
+                *(out as *mut isize) = child as isize;
+                return 0;
+            }
+        }
+        1
+    }
+    if !alive(h) {
+        return 0;
+    }
+    let mut target: isize = 0;
+    // SAFETY: the callback only writes the found handle through the pointer to `target`, which
+    // outlives the synchronous enumeration.
+    unsafe {
+        if find(hwnd(h), &mut target as *mut isize as LPARAM) == 1 {
+            EnumChildWindows(hwnd(h), Some(find), &mut target as *mut isize as LPARAM);
+        }
+    }
+    target
+}
+
+/// Test only: the keyboard focus is in browser window `h` (it or a window inside it). Sends
+/// nothing.
+pub(crate) fn focus_in(h: isize) -> bool {
+    // SAFETY: GetFocus takes nothing; IsChild compares two handles by value.
+    unsafe {
+        let f = GetFocus();
+        alive(h) && !f.is_null() && (f == hwnd(h) || IsChild(hwnd(h), f) != 0)
+    }
+}
+
+/// Test only: posts a press of the mouse's back (`true`) or forward button (`XBUTTON1` /
+/// `XBUTTON2`, down + up) at the middle of the page to its input window, as if the OS delivered
+/// it there. A message to the app's own window: no OS input, the real mouse is not involved.
+pub(crate) fn post_xbutton_to_page(h: isize, back: bool) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, WM_XBUTTONDOWN, WM_XBUTTONUP};
+    let target = input_window(h);
+    if target == 0 {
+        return false;
+    }
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: `r` is a valid out buffer; PostMessageW queues plain integers to a window of this
+    // process.
+    unsafe {
+        GetClientRect(hwnd(target), &mut r);
+        let pos = ((r.right / 2) & 0xffff) as isize | (((r.bottom / 2) & 0xffff) as isize) << 16;
+        let button: usize = if back { 1 } else { 2 };
+        // MK_XBUTTON1 = 0x20, MK_XBUTTON2 = 0x40 in the low word while it is down.
+        let down = (button << 16) | (0x10 << button);
+        PostMessageW(hwnd(target), WM_XBUTTONDOWN, down, pos);
+        PostMessageW(hwnd(target), WM_XBUTTONUP, button << 16, pos);
+    }
+    true
+}
+
+/// Test only: browser window `h` or a window inside it is registered as an OLE drop target
+/// (`RegisterDragDrop` sets the `OleDropTargetInterface` property): files and text dragged from
+/// other programs (Explorer) can be dropped on the page. Reads window properties only.
+pub(crate) fn is_drop_target(h: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetPropW};
+    unsafe extern "system" fn check(child: HWND, out: LPARAM) -> i32 {
+        let name: Vec<u16> = "OleDropTargetInterface\0".encode_utf16().collect();
+        // SAFETY: `name` is a NUL-terminated UTF-16 string; `out` points at the `bool` of
+        // `is_drop_target` for the duration of the enumeration.
+        unsafe {
+            if !GetPropW(child, name.as_ptr()).is_null() {
+                *(out as *mut bool) = true;
+                return 0;
+            }
+        }
+        1
+    }
+    if !alive(h) {
+        return false;
+    }
+    let mut found = false;
+    // SAFETY: the callback only writes through the pointer to `found`, which outlives the
+    // synchronous enumeration.
+    unsafe {
+        if check(hwnd(h), &mut found as *mut bool as LPARAM) == 1 {
+            EnumChildWindows(hwnd(h), Some(check), &mut found as *mut bool as LPARAM);
+        }
+    }
+    found
+}
+
+/// Test only: sends window `parent` (the app's own window, this thread's) a `WM_ACTIVATE` with
+/// `state` (`WA_INACTIVE` 0, `WA_ACTIVE` 1, `WA_CLICKACTIVE` 2), as the OS does when the
+/// activation changes; the real activation does not change. Same thread: no wait for another.
+pub(crate) fn send_activate(parent: isize, state: u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_ACTIVATE};
+    if !alive(parent) {
+        return;
+    }
+    // SAFETY: a plain message with integer arguments to a live window of this process, owned
+    // by the calling thread (its window procedure runs directly).
+    unsafe {
+        SendMessageW(hwnd(parent), WM_ACTIVATE, state as WPARAM, 0);
+    }
+}
+
+/// Test only: posts a turn of the mouse wheel (`delta`: 120 = one notch away from the user) with
+/// Ctrl held (`MK_CONTROL` in the message, which Chromium reads) at the middle of the page to its
+/// input window, as if the OS delivered it there. Only when the page's own window is what the OS
+/// shows at that point (Chromium hands a wheel message on to the window under its point, and
+/// drops it when that is another program's): `Err` says what is there instead. A message to the
+/// app's own window, no OS input.
+pub(crate) fn post_ctrl_wheel_to_page(h: isize, delta: i16) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, WM_MOUSEWHEEL, WindowFromPoint};
+    let target = input_window(h);
+    if target == 0 {
+        return Err("no input window".into());
+    }
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: `r` / `pt` are valid buffers; WindowFromPoint and IsChild read window data;
+    // PostMessageW queues plain integers to a window of this process.
+    unsafe {
+        GetClientRect(hwnd(target), &mut r);
+        let mut pt = POINT { x: r.right / 2, y: r.bottom / 2 };
+        ClientToScreen(hwnd(target), &mut pt);
+        let under = WindowFromPoint(pt);
+        if under != hwnd(target) && IsChild(hwnd(target), under) == 0 {
+            return Err(format!("another window {:?} is at the page's middle", under as isize));
+        }
+        const MK_CONTROL: usize = 0x0008;
+        let wparam = ((delta as u16 as usize) << 16) | MK_CONTROL;
+        let lparam = (pt.x & 0xffff) as isize | ((pt.y & 0xffff) as isize) << 16;
+        PostMessageW(hwnd(target), WM_MOUSEWHEEL, wparam, lparam);
+    }
+    Ok(())
 }

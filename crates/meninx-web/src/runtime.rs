@@ -160,7 +160,8 @@ pub struct RuntimeSettings {
     /// CEF log severity (`LogSeverity::WARNING` by default).
     pub log_severity: LogSeverity,
     /// Windowed browsers keep painting while other windows cover the app (Chromium's native
-    /// window occlusion tracking off). For tests (the app script): off by default, like Chrome.
+    /// window occlusion tracking off), as off-screen browsers do. Off by default (Chrome's
+    /// behaviour); the app turns it on with windowed browsers and in its test script.
     pub paint_when_covered: bool,
 }
 

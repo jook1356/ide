@@ -217,6 +217,20 @@ pub fn enable_snap_layout(id: window::Id) -> Task<Message> {
     .discard()
 }
 
+/// Watch window `id`'s activation (`meninx_web::watch_activation`): whether it is the window the
+/// person works in, also while one of its windowed pages has the keyboard focus.
+pub fn watch_activation(id: window::Id) -> Task<Message> {
+    // Then read once: the window may have opened behind another one (no change reported yet).
+    window::run(id, |w| {
+        let h = hwnd_of(w);
+        if let Some(h) = h {
+            meninx_web::watch_activation(h);
+        }
+        h
+    })
+    .and_then(|h| Task::done(Message::WindowActivation(h)))
+}
+
 /// Ask whether window `id` is maximised (after a resize): the title bar's maximise / restore
 /// glyph and the resize grips follow it.
 pub fn query_maximized(id: window::Id) -> Task<Message> {

@@ -64,6 +64,7 @@ mod connections;
 mod session_menu;
 mod server_menu;
 mod shell;
+mod shortcuts;
 mod session_sort;
 mod side_popover;
 mod profiles_view;
@@ -117,9 +118,13 @@ fn main() -> anyhow::Result<()> {
     // The server setting lives in ui.json (Settings -> Server); `MENINX_REMOTE` overrides it.
     let remote = std::env::var(REMOTE_ENV).ok().filter(|v| !v.is_empty());
     let mut web = meninx_web::RuntimeSettings::new(data.join("web"));
-    // The app script captures windowed pages also while other windows cover the app
-    // (`script.rs`, `docs/windowed-browser.md` "Testing").
-    web.paint_when_covered = std::env::var("MENINX_APP_SCRIPT").is_ok_and(|v| !v.is_empty() && v != "0");
+    // Windowed pages keep painting while other windows cover the app, as off-screen pages always
+    // did: agents read, drive and capture tabs while the person works in another program, and
+    // the app script captures them whatever covers the app (`docs/windowed-browser.md`,
+    // Testing, "Covered windows paint"). `MENINX_BROWSER_OCCLUSION=1` keeps Chromium's occlusion tracking (a
+    // covered page stops painting, like a covered Chrome window), to compare.
+    let flag = |name: &str| std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0");
+    web.paint_when_covered = (meninx_web::windowed_requested() || flag("MENINX_APP_SCRIPT")) && !flag("MENINX_BROWSER_OCCLUSION");
     let runtime = match meninx_web::initialize(web) {
         Ok(runtime) => runtime,
         // macOS: run without web views (browser tabs, widgets, previews fail to open with this
@@ -134,9 +139,8 @@ fn main() -> anyhow::Result<()> {
     };
 
     // Windowed browsers (spike, `MENINX_BROWSER_WINDOWED=1`) get the keys from the OS: the
-    // window-wide shortcuts of `ServerApp::subscription` go to the app window from a page too.
-    let key = |vk: u16, ctrl: bool, shift: bool| meninx_web::AppShortcut { vk, ctrl, shift, alt: false };
-    meninx_web::set_app_shortcuts(vec![key(b'P'.into(), true, false), key(b'F'.into(), true, true), key(0x7B, false, false)]);
+    // window-wide shortcuts (`shortcuts.rs`, one table) go to the app window from a page too.
+    shortcuts::register();
     // Their holes for menus, pop-overs and tooltips include the floating cards' shadow.
     meninx_web::set_overlay_shadow(style::modal_card(&iced::Theme::Dark).shadow);
 

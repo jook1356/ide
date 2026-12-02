@@ -979,6 +979,8 @@ pub enum Message {
     WindowMoved(window::Id, Point),
     /// A window got (`true`) or lost the keyboard focus.
     WindowFocus(window::Id, bool),
+    /// The OS changed the activation of a watched window (its HWND, `meninx_web::watch_activation`).
+    WindowActivation(isize),
     /// A window's close button (routed: the app window asks / exits, the detail window hides).
     WindowCloseRequest(window::Id),
     WindowClosed(window::Id),
@@ -2395,7 +2397,15 @@ impl ServerApp {
                 }
             }
             Message::Web(ev) => {
+                let focused = ev.event == meninx_web::WebEvent::PageFocused;
                 self.on_web(pc, ev);
+                if focused {
+                    // A windowed page took the keyboard focus from the OS: the app's widgets
+                    // (terminal, inputs, editors) give theirs up, as a click on an off-screen
+                    // page makes them (`docs/windowed-browser.md`, Focus).
+                    crate::script::log("a windowed page took the keyboard focus");
+                    return iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus());
+                }
                 Task::none()
             }
 
@@ -3961,6 +3971,7 @@ impl ServerApp {
                     Some(id) => Task::batch([
                         window::size(id).map(move |s| Message::WindowResized(id, s)),
                         crate::frame::enable_snap_layout(id),
+                        crate::frame::watch_activation(id),
                     ]),
                     None => Task::none(),
                 }
@@ -3977,31 +3988,22 @@ impl ServerApp {
                 }
                 Task::none()
             }
-            Message::WindowFocus(id, on) => {
-                if Some(id) == pc.detail_win.id && !on {
-                    // A moved / resized detail window is read here on Windows (it sends the
-                    // app no `Moved` messages).
-                    return crate::detail_window::save_placement(id);
+            Message::WindowFocus(id, on) => self.window_focus(pc, id, on),
+            Message::WindowActivation(hwnd) => {
+                // A watched window's activation changed (`meninx_web::watch_activation`): also
+                // the changes iced does not see while a windowed page has the focus.
+                let id = if pc.win.hwnd == Some(hwnd) {
+                    pc.win.id
+                } else if pc.detail_win.hwnd == Some(hwnd) {
+                    pc.detail_win.id
+                } else {
+                    None
+                };
+                // (Only reported where `window_active` answers: the fallback is never used.)
+                match id {
+                    Some(id) => self.window_focus(pc, id, false),
+                    None => Task::none(),
                 }
-                if Some(id) == pc.win.id {
-                    pc.win.focused = on;
-                    // Back in this window: the session shown here takes this client's size
-                    // (the active client's, if another one resized it meanwhile).
-                    if on
-                        && self.connected()
-                        && let Some(sid) = self.selected.clone()
-                    {
-                        self.take_size(&sid);
-                    }
-                    // Looking at the selected session again: its notices are read.
-                    if on
-                        && self.on_work_page(pc)
-                        && let Some(sid) = self.selected.clone()
-                    {
-                        self.notices_seen(pc, &sid);
-                    }
-                }
-                Task::none()
             }
             Message::WindowMoved(id, p) => {
                 if Some(id) == pc.detail_win.id {
@@ -4547,6 +4549,7 @@ impl ServerApp {
             Event::Window(window::Event::Unfocused) => Some(Message::WindowFocus(id, false)),
             _ => None,
         }));
+        subs.push(meninx_web::activation_changes().map(Message::WindowActivation));
         // Not on Windows: there the placement is read from the OS (`detail_window.rs`), and a
         // message for each step of a drag rebuilt every window's view while it moved.
         if pc.detail_win.id.is_some() && !cfg!(windows) {
@@ -4643,31 +4646,9 @@ impl ServerApp {
                 _ => None,
             }));
         }
-        // Window-wide shortcuts: Ctrl+P (quick open), Ctrl+Shift+F (find in files), F12. The
-        // physical key is used so they also work with the Korean input mode on.
-        subs.push(event::listen_with(|e, _, _| match e {
-            Event::Keyboard(keyboard::Event::KeyPressed {
-                key,
-                physical_key,
-                modifiers,
-                ..
-            }) if modifiers.command() && !modifiers.alt() => {
-                match (key.to_latin(physical_key), modifiers.shift()) {
-                    (Some('p'), false) => Some(Message::QuickOpen),
-                    (Some('f'), true) => Some(Message::FindInFiles),
-                    _ => None,
-                }
-            }
-            // A page lets F12 through (`meninx_web`'s widget): the shown browser tab's DevTools.
-            Event::Keyboard(keyboard::Event::KeyPressed {
-                key: keyboard::Key::Named(keyboard::key::Named::F12),
-                modifiers,
-                ..
-            }) if modifiers.is_empty() => Some(Message::DevTools(
-                crate::devtools_ui::DevToolsMsg::ToggleShown,
-            )),
-            _ => None,
-        }));
+        // Window-wide shortcuts (Ctrl+P, Ctrl+Shift+F, F12): one table, also forwarded from a
+        // windowed page with the keyboard focus (`shortcuts.rs`).
+        subs.push(crate::shortcuts::subscription());
         if self.devtools_menu.is_some() {
             subs.push(event::listen_with(|e, _, _| match e {
                 Event::Keyboard(keyboard::Event::KeyPressed {
@@ -4706,6 +4687,51 @@ impl ServerApp {
             }));
         }
         Subscription::batch(subs)
+    }
+
+    /// Window `id` became active or not (`on`: iced's `Focused`, or a change the OS reported).
+    /// Active means the window the person works in: the OS's active window, its windowed pages
+    /// included ([`meninx_web::window_active`]): iced's `Unfocused` while a page has the keyboard
+    /// focus is not leaving the app (`docs/windowed-browser.md`, Focus). Off Windows iced's flag.
+    fn window_focus(&mut self, pc: &mut Pc, id: window::Id, on: bool) -> Task<Message> {
+        let hwnd = if Some(id) == pc.win.id { pc.win.hwnd } else { pc.detail_win.hwnd };
+        let active = hwnd.and_then(meninx_web::window_active).unwrap_or(on);
+        // The keys are in a window inside this one: a windowed page took them (a click into it,
+        // `WebView::set_focus`; reported by the window's `WM_KILLFOCUS`, also while another
+        // program is active). The app's widgets give theirs up, as for a click on an off-screen
+        // page; CEF's own report (`WebEvent::PageFocused`) does not come for every focus change.
+        let unfocus = if !on && hwnd.is_some_and(meninx_web::focus_in_child) {
+            crate::script::log("a windowed page took the keyboard focus (window)");
+            iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
+        } else {
+            Task::none()
+        };
+        if Some(id) == pc.detail_win.id {
+            // A moved / resized detail window is read when it is left on Windows (it sends the
+            // app no `Moved` messages); not when one of its pages takes the focus.
+            return if active { unfocus } else { crate::detail_window::save_placement(id) };
+        }
+        if Some(id) != pc.win.id || pc.win.active == active {
+            return unfocus;
+        }
+        crate::script::log(&format!("app window active: {active}"));
+        pc.win.active = active;
+        // Back in this window: the session shown here takes this client's size (the active
+        // client's, if another one resized it meanwhile).
+        if active
+            && self.connected()
+            && let Some(sid) = self.selected.clone()
+        {
+            self.take_size(&sid);
+        }
+        // Looking at the selected session again: its notices are read.
+        if active
+            && self.on_work_page(pc)
+            && let Some(sid) = self.selected.clone()
+        {
+            self.notices_seen(pc, &sid);
+        }
+        unfocus
     }
 
     /// Simulates closing the app (test script): drop the client and every piece of state; the
