@@ -51,6 +51,10 @@ pub(super) enum WStep {
     Cover(bool),
     /// Move the app window to this screen position (logical px; negative: partly off screen).
     MoveWindow(f32, f32),
+    /// Wait until the shown page's window really shows `rgb` (±40) at this offset (logical px)
+    /// from its top-left corner: the page text can be read over CDP before its first frame
+    /// reaches the window.
+    WaitPainted(f32, f32, [u8; 3], u64),
     /// Open the item menu of the shown browser tab at this point (window coordinates, over the
     /// page).
     ItemMenuAt(f32, f32),
@@ -181,7 +185,8 @@ fn steps() -> Vec<Step> {
         w(WaitWindowed(t)),
         b(Call(2, "meninx_browser_read", r#"{"tab":"$TAB","what":"text","max_chars":2000,"origin":"file://"}"#)),
         b(Expect(2, true, "ready", t)),
-        Wait(800),
+        w(WaitPainted(3.0, 3.0, GREEN, t)),
+        Wait(300),
         Shot("w_01_tab"),
         w(ExpectPages(1)),
         w(ExpectPlaced),
@@ -616,6 +621,28 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
         | WStep::MoveWindow(..) => {
             task = run_check(pc, sc, app, &st);
             true
+        }
+        WStep::WaitPainted(dx, dy, want, ms) => {
+            // The page's window alone, composited into an empty image as large as its rectangle.
+            let hwnd = pc.win.hwnd.unwrap_or(0);
+            let got = meninx_web::testing::windowed_page_rects(hwnd).first().copied().and_then(|(x, y, pw, ph)| {
+                let (w, h) = ((x.max(0) as u32 + pw), (y.max(0) as u32 + ph));
+                let mut rgba = vec![0u8; w as usize * h as usize * 4];
+                meninx_web::testing::composite_windowed_pages(hwnd, w, h, &mut rgba);
+                // Physical px per logical px: the window's rectangle over its widget's bounds.
+                let bounds = app.shown_browser().and_then(|id| app.browser_view_of(id)).and_then(|v| v.last_bounds());
+                let scale = bounds.map_or(1.0, |b| pw as f32 / b.width.max(1.0));
+                rgb_at(&rgba, w, x + (dx * scale) as i32, y + (dy * scale) as i32)
+            });
+            if got.is_some_and(|g| near(g, want, 40)) {
+                sc.check(true, &format!("the page window shows {want:?} at ({dx}, {dy}) (painted)"));
+                true
+            } else if el > Duration::from_millis(ms) {
+                sc.check(false, &format!("timeout: the page window shows {got:?} at ({dx}, {dy}), want {want:?}"));
+                true
+            } else {
+                false
+            }
         }
         WStep::PostF12 => {
             let view = app.shown_browser().and_then(|id| app.browser_view_of(id));
