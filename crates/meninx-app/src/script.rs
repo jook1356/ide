@@ -137,6 +137,10 @@ enum Step {
     ExpectLines(usize, &'static str, usize),
     ExpectSelected(usize),
     Navigate(String),
+    /// The selected session shows the script's web page ([`PAGE`]): open it again (like
+    /// `Navigate`) when it does not. Browser tabs are not kept across a restart
+    /// (`docs/detail-window.md`), so a step after `ReopenApp` that needs the page asks for it.
+    EnsureWebPage,
     WaitWebTitle(&'static str, u64),
     SetSplit(f32),
     Shot(&'static str),
@@ -508,6 +512,8 @@ const PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Me
 @keyframes p{to{opacity:.3}}</style></head><body><div class="c"><h1><span class="dot"></span>Per-session web tab</h1>
 <p>This page is a <code>data:</code> URL loaded in the session's own CEF view.</p>
 <p>Switching sessions hides this view; its URL is remembered in <code>ui.json</code>.</p></div></body></html>"#;
+/// The title of [`PAGE`].
+const PAGE_TITLE: &str = "Meninx detail tab";
 
 impl Script {
     pub fn from_env(data: &Path) -> Option<Script> {
@@ -1056,7 +1062,9 @@ fn steps(claude: bool) -> Vec<Step> {
         ExpectReloaded,
         WaitText(0, "PING-Windows_NT", 20_000),
         ExpectLines(0, "TTL=", 6),
-        WaitWebTitle("Meninx detail tab", 30_000),
+        // Browser tabs are not kept across a restart (`docs/detail-window.md`): open the page again.
+        EnsureWebPage,
+        WaitWebTitle(PAGE_TITLE, 30_000),
         Wait(800),
         Shot("11_reopened_replayed"),
         Log("--- kill the transport: automatic reconnect + exact resume"),
@@ -3554,6 +3562,20 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 // Opened like a footer link: in a browser tab.
                 if let Some(sid) = app.selected.clone() {
                     tasks.push(app.footer_open_url(pc, &sid, &url));
+                }
+            }
+            Step::EnsureWebPage => {
+                let title = app
+                    .selected_live()
+                    .zip(app.shown_browser())
+                    .and_then(|(l, id)| app.browser(l, id))
+                    .map(|b| b.title.clone())
+                    .unwrap_or_default();
+                if title.contains(PAGE_TITLE) {
+                    log("the web page is shown already");
+                } else if let Some(sid) = app.selected.clone() {
+                    log(&format!("the web page is not shown (tab {title:?}): open it again"));
+                    tasks.push(app.footer_open_url(pc, &sid, &data_url(PAGE)));
                 }
             }
             Step::WaitWebTitle(needle, ms) => {
