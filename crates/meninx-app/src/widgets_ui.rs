@@ -208,14 +208,8 @@ fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// The origin (`scheme://host`) of a URL.
-fn origin(url: &str) -> &str {
-    let after = url.find("://").map_or(0, |i| i + 3);
-    match url[after..].find('/') {
-        Some(i) => &url[..after + i],
-        None => url,
-    }
-}
+// The origin (`scheme://host`) of a URL.
+use meninx_web::origin_of as origin;
 
 /// The script tag of `window.meninx`, put at the start of the page's `<head>` (or of the page)
 /// so it runs before the page's own scripts.
@@ -755,10 +749,13 @@ impl ServerApp {
                 return Task::none();
             }
             // The API answers the widget's own page only (not pages it embeds).
-            if req.method != "POST" || origin(&req.frame_url) != origin(&req.url) {
+            // The frame's origin: its URL, or the `Origin` header while CEF has not filled in
+            // the URL of a reloaded page's new frame yet (`SchemeRequest::requester_origin`).
+            let from = req.requester_origin();
+            if req.method != "POST" || from.is_empty() || from != origin(&req.url) {
                 crate::script::log(&format!(
-                    "widget API refused: {} from frame {:?} ({})",
-                    req.method, req.frame_url, req.url
+                    "widget API refused: {} from frame {:?} / origin {:?} ({})",
+                    req.method, req.frame_url, req.origin, req.url
                 ));
                 resp.respond(SchemeResponse::text(403, "Meninx API: POST from the widget's page only"));
                 return Task::none();
