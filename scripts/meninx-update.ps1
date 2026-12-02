@@ -7,7 +7,7 @@
 param(
     [Parameter(Mandatory)] [string] $RepoRoot,
     [Parameter(Mandatory)] [string] $AppDir,        # <target>\release
-    [Parameter(Mandatory)] [string] $TargetDir,     # CARGO_TARGET_DIR
+    [Parameter(Mandatory)] [string] $TargetDir,     # AppDir's parent; the build uses <target>-build and <target>-src
     [Parameter(Mandatory)] [string] $StatusFile,
     [Parameter(Mandatory)] [string] $LogFile,
     [Parameter(Mandatory)] [string] $ApplyFile,
@@ -93,19 +93,11 @@ $serverOld = "$server.$RunId.old"
 $remote = Join-Path $AppDir 'remote'
 $remoteOld = "$remote.$RunId.old"
 $swap = @(@($app, $appOld), @($server, $serverOld), @($remote, $remoteOld))
-
-# The linker's own outputs in cargo's build dir (`<target>\release\build\<package>\<hash>\out\`,
-# rustc's file names: `-` -> `_`). Cargo puts `release\meninx.exe` there as a hard link of that
-# file, so the running app and daemon run it too: renaming `release\` alone leaves it in use and
-# the next link fails (LNK1104, seen 2026-11-30 on the second update in a row). Renamed aside
-# as well; cargo links them again.
-function LinkerOutputs {
-    $names = @($AppExe, ($ServerExe -replace '-', '_'))
-    Get-ChildItem -Path (Join-Path $AppDir 'build\*\*\out\*') -File -ErrorAction SilentlyContinue |
-        Where-Object { $names -contains $_.Name }
-}
+# The build's own cargo dir and checkout, beside the app's `<target>` (short ASCII paths).
+$BuildDir = "$TargetDir-build"
 
 # Remove leftovers of earlier runs (a daemon may still run from an old server copy: skip it).
+# Older runs built in `<target>` itself and also renamed the linker's outputs there.
 $leftovers = @(Get-ChildItem -LiteralPath $AppDir -ErrorAction SilentlyContinue) +
     @(Get-ChildItem -Path (Join-Path $AppDir 'build\*\*\out\*') -File -ErrorAction SilentlyContinue)
 $leftovers | Where-Object { $_.Name -match '\.(old|failed)$' } | ForEach-Object {
@@ -119,7 +111,7 @@ try {
         $v = [Environment]::GetEnvironmentVariable($k, 'User')
         if ($v) { Set-Item -Path "env:$k" -Value $v }
     }
-    $env:CARGO_TARGET_DIR = $TargetDir
+    $env:CARGO_TARGET_DIR = $BuildDir
 
     # Always the original repository: a binary built in a worktree (this script's own build
     # checkout, or a Meninx session's) names that worktree; its common git dir is the original's.
@@ -169,36 +161,37 @@ try {
     }
 
     Status 'building'
-    # A running exe cannot be overwritten but can be renamed: the running app and daemon keep
-    # their (renamed) files, the build writes new ones.
-    foreach ($p in $swap) {
-        if (Test-Path -LiteralPath $p[0]) { Move-Item -LiteralPath $p[0] -Destination $p[1] -Force }
-    }
-    # Not moved back on a failure: a missing output only makes cargo link it again.
-    foreach ($f in LinkerOutputs) {
-        Move-Item -LiteralPath $f.FullName -Destination "$($f.FullName).$RunId.old" -Force
-    }
-    # `cargo app` runs xtask, which builds the workspace it names. Cargo judges xtask by the
-    # files it was first compiled from: compiled once in another checkout (the original one, by
-    # hand), it stays fresh and an old xtask built that checkout's files instead of this commit
-    # (seen 2026-12-02 on a second PC: a day-old build after 빌드 후 재시작). It has no
-    # dependencies: drop its cached build (both cargo layouts) so it is compiled here.
-    foreach ($p in @('debug\build\xtask', 'debug\.fingerprint\xtask-*', 'debug\xtask.exe')) {
-        Get-Item -Path (Join-Path $TargetDir $p) -ErrorAction SilentlyContinue |
-            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
-    }
+    # The build's own cargo dir (`<target>-build`), never the app's: `<target>` may be the
+    # CARGO_TARGET_DIR every checkout on this PC builds in, and cargo, which judges freshness by
+    # file times and not by checkout, then took other checkouts' packages (seen 2026-12-02: an
+    # old xtask built the original checkout; then old meninx-web / meninx-agents builds of a
+    # session's branch broke the build). The app folder only gets the finished files.
     $logStart = @(Get-Content -LiteralPath $LogFile -Encoding UTF8).Count
     $code = Run $BuildCommand
     # Every local package compiled must come from the build checkout.
     $foreign = ForeignSource (@(Get-Content -LiteralPath $LogFile -Encoding UTF8) | Select-Object -Skip $logStart) $src
-    if ($code -ne 0 -or $foreign -or -not (Test-Path -LiteralPath $app) -or -not (Test-Path -LiteralPath $server)) {
+    $out = Join-Path $BuildDir 'release'
+    $built = @(@((Join-Path $out $AppExe), $app), @((Join-Path $out $ServerExe), $server), @((Join-Path $out 'remote'), $remote))
+    if ($foreign) { Fail "build used $foreign, not the build checkout $src (the running Meninx is unchanged)" }
+    if ($code -ne 0 -or -not (Test-Path -LiteralPath $built[0][0]) -or -not (Test-Path -LiteralPath $built[1][0])) {
+        Fail 'build failed (the running Meninx is unchanged)'
+    }
+    # Into the app folder. A running exe cannot be overwritten but can be renamed: the running
+    # app and daemon keep their (renamed) files.
+    foreach ($p in $swap) {
+        if (Test-Path -LiteralPath $p[0]) { Move-Item -LiteralPath $p[0] -Destination $p[1] -Force }
+    }
+    try {
+        foreach ($b in $built) {
+            # `remote` is left out of the build without zig (a warning): none then.
+            if (Test-Path -LiteralPath $b[0]) { Copy-Item -LiteralPath $b[0] -Destination $b[1] -Recurse -Force }
+        }
+    } catch {
         foreach ($p in $swap) {
-            # What the failed build left (e.g. a first `remote` folder) goes; the old one comes back.
             if (Test-Path -LiteralPath $p[0]) { Remove-Item -LiteralPath $p[0] -Recurse -Force }
             if (Test-Path -LiteralPath $p[1]) { Move-Item -LiteralPath $p[1] -Destination $p[0] -Force }
         }
-        if ($foreign) { Fail "build used $foreign, not the build checkout $src (the running Meninx is unchanged)" }
-        Fail 'build failed (the running Meninx is unchanged)'
+        Fail "copying the build into $AppDir failed: $($_.Exception.Message) (the running Meninx is unchanged)"
     }
     [IO.File]::WriteAllText($builtFile, $to, $utf8)
 } catch {
