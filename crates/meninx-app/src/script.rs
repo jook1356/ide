@@ -3291,7 +3291,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
     // state change of the app's own window, not OS input; at most every 2 s.
     static RESTORED: Mutex<Option<Instant>> = Mutex::new(None);
     if let Some(id) = pc.win.id
-        && (pc.win.size.width < 400.0 || pc.win.size.height < 300.0)
+        && (pc.win.minimized || pc.win.size.width < 400.0 || pc.win.size.height < 300.0)
     {
         let mut last = RESTORED.lock().unwrap();
         if last.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
