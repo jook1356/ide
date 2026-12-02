@@ -16,6 +16,7 @@ page lists what each piece does there and what is still open.
 | iced backend (`meninx_web::backend`) | DX12 | Metal | Vulkan |
 | CEF frames (GPU) | D3D11 shared texture | IOSurface | dmabuf |
 | CEF frames (fallback) | software `on_paint` | same | same |
+| Windowed browser (spike, `MENINX_BROWSER_WINDOWED=1`, `docs/windowed-browser.md`) | child HWND, holes with `SetWindowRgn`, `PrintWindow` snapshot | not built (off-screen only) | not built (off-screen only) |
 | Title bar (`frame.rs`) | frameless, drawn caption buttons, snap layout | native traffic lights over a transparent, full-size title bar; the app leaves 78 px for them and draws no caption buttons or grips | frameless, drawn caption buttons, grips |
 | Detail window pin | owned window (`set_window_owner`) | child window (`set_window_owner`, `addChildWindow:ordered:`) | always on top |
 | Detail window place (`app.json`) | restored rectangle in physical px + DPI + maximised (`meninx_web::window_placement` / `place_window`), clamped onto a monitor | logical px from `Moved` / resize | same as macOS |
@@ -49,6 +50,11 @@ builds the app and the server on macOS and Linux runners (see "CI" below).
   -10000 (assumed: a minimised window may report a parking spot like Windows' -32000). Not
   clamped onto a monitor when reopened. Check: move it to a second monitor of another scale,
   restart, and see where it opens; minimise, quit, restart.
+- [ ] **Windowed browser** (`meninx-web/src/windowed.rs`, spike, `docs/windowed-browser.md`):
+  Windows only; `ViewOptions::parent_window` is ignored here (`cfg!(windows)`), so the variable
+  changes nothing. Assumption for a port: an X11 child window (`XReparentWindow`, holes with
+  `XShapeCombineRectangles`), Wayland only through XWayland. Check: nothing to check until it is
+  built; `MENINX_BROWSER_WINDOWED=1` must still show the off-screen browser.
 - [ ] **CEF.** Should work with `multi_threaded_message_loop` and `libcef.so` next to the
   executable (`CEF_PATH` of the Linux build); never run. The dmabuf import needs the Vulkan device
   feature `VULKAN_EXTERNAL_MEMORY_DMA_BUF`; without it a view falls back to software frames.
@@ -219,6 +225,11 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
 
 ### 2. Needs checking on a Mac (code exists, untested)
 
+- [ ] **Windowed browser** (`meninx-web/src/windowed.rs`, spike, `docs/windowed-browser.md`):
+  Windows only; `ViewOptions::parent_window` is ignored on macOS (`cfg!(windows)`), so
+  `MENINX_BROWSER_WINDOWED=1` changes nothing. Assumption for a port: an `NSView` child
+  (`parent_view`), holes as a layer mask or an overlay window. Check: with the variable set the
+  off-screen browser still shows.
 - [ ] **Detail window place** (`meninx-app/src/detail_window.rs` `remember_detail_geometry`): logical
   position / size from `Moved` and resize events, not saved while maximised or at x / y below
   -10000 (assumed: a minimised window may report a parking spot like Windows' -32000). Not
@@ -426,6 +437,9 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
 Newest first; one line per change that touched another OS's code, so the Mac pass knows what to
 look at.
 
+- 2026-12-02: windowed browser spike (`meninx-web/src/windowed.rs`, `windowed_win.rs`,
+  `MENINX_BROWSER_WINDOWED=1`): Windows only, checked there; macOS / Linux keep the off-screen
+  browser (the option is ignored), unbuilt.
 - 2026-12-01: daemon start from SSH into the desktop (`desktop.rs`): Windows via explorer `ShellWindows`
   (checked: session 0 relay -> daemon in session 1); Linux `systemd-run --user`, macOS LaunchAgent +
   `launchctl kickstart`: unbuilt and unrun there.
