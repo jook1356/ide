@@ -367,7 +367,7 @@ fn run_check(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: &WStep) -> T
                 (Some(a), Some((last, b))) if a.size == b.size => {
                     let w = a.size.width as i32;
                     let (mut diff, mut in_page) = (0u64, 0u64);
-                    for (i, (pa, pb)) in a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4)).enumerate() {
+                    for (i, (pa, pb)) in a.rgba.as_chunks::<4>().0.iter().zip(b.rgba.as_chunks::<4>().0).enumerate() {
                         if pa[..3].iter().zip(&pb[..3]).any(|(x, y)| (*x as i32 - *y as i32).abs() > 24) {
                             diff += 1;
                             let (x, y) = (i as i32 % w, i as i32 / w);
