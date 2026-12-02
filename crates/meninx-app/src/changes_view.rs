@@ -5,9 +5,9 @@
 
 use crate::pc::Pc;
 use iced::widget::{
-    Column, Row, button, column, container, hover, mouse_area, popover, row, scrollable,
-    space, text, text_input,
+    Column, Row, button, column, container, hover, mouse_area, popover, row, space, text, text_input,
 };
+use meninx_views::scroll;
 use iced::{Alignment, Color, Element, Fill, Length, Padding, Point, Widget as _};
 use meninx_client::{ChangeKind, CommitInfo, StashAction, SwitchMode};
 use meninx_views::{ChangeEntry, ChangeGroup, icons as file_icons};
@@ -52,7 +52,7 @@ fn capped<'a>(content: impl iced::Widget<Message> + 'a, est: f32, cap: f32) -> E
     if est <= cap {
         content.boxed()
     } else {
-        container(scrollable(content.boxed()).height(Fill))
+        container(scroll(content.boxed()).height(Fill))
             .height(cap)
             .boxed()
     }
@@ -1441,7 +1441,7 @@ fn base_select<'a>(
                     .size(12)
                     .padding([4, 8])
                     .style(style::input),
-                scrollable(list).height(Length::Fixed(200.0)),
+                scroll(list).height(Length::Fixed(200.0)),
             ]
             .spacing(4),
         )

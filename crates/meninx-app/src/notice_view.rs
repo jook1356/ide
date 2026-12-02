@@ -4,7 +4,8 @@
 use crate::pc::Pc;
 use std::time::{Instant, UNIX_EPOCH};
 
-use iced::widget::{Column, button, column, container, mouse_area, opaque, row, scrollable, space, stack, text, tooltip};
+use iced::widget::{Column, button, column, container, mouse_area, opaque, row, space, stack, text, tooltip};
+use meninx_views::scroll;
 use iced::{Alignment, Border, Color, Element, Fill, Theme, Widget as _};
 
 use crate::app::{ServerApp, Message};
@@ -580,7 +581,7 @@ impl Pc {
             for n in self.notices.iter() {
                 list = list.push(self.notice_item(n, names));
             }
-            scrollable(list).height(Fill).boxed()
+            scroll(list).height(Fill).boxed()
         };
         container(column![
             head,

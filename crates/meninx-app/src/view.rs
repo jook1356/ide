@@ -8,6 +8,7 @@ use iced::widget::{
     popover, responsive,
     row, scrollable, space, stack, text, text_input, tooltip,
 };
+use meninx_views::scroll;
 use iced::{Alignment, Color, Element, Fill, FillPortion, Length, Widget as _, mouse};
 use meninx_client::BrowseEntry;
 
@@ -469,11 +470,30 @@ impl ServerApp {
             }
         }
 
-        let mut col = column![sessions_header, profile].spacing(10).padding(10);
+        let mut top = column![sessions_header, profile].spacing(10);
         if self.session_edit.on {
-            col = col.push(self.edit_bar(pc));
+            top = top.push(self.edit_bar(pc));
         }
-        let col = col.push(scrollable(list).height(Fill).boxed());
+        // The list runs to the panel's right edge: its scrollbar sits there, in the room the
+        // list keeps on its right (no gap beside the bar, no bar over the rows).
+        let list = container(list).padding(iced::Padding {
+            right: meninx_views::BAR_ROOM,
+            ..iced::Padding::ZERO
+        });
+        let col = column![
+            container(top).padding(iced::Padding {
+                right: 10.0,
+                ..iced::Padding::ZERO
+            }),
+            scroll(list).height(Fill),
+        ]
+        .spacing(10)
+        .padding(iced::Padding {
+            top: 10.0,
+            right: 0.0,
+            bottom: 10.0,
+            left: 10.0,
+        });
         container(col)
             .width(self.list_w(pc))
             .height(Fill)
@@ -1519,7 +1539,7 @@ impl ServerApp {
             }
             // At most `REPO_LIST_MAX_H` tall; longer lists scroll inside the dialog.
             c = c.push(
-                scrollable(list)
+                scroll(list)
                     .width(Fill)
                     .height(Length::Fit.max(REPO_LIST_MAX_H))
                     .spacing(6)
@@ -1850,7 +1870,7 @@ impl ServerApp {
         }
         let head = row![
             svg_button(Icon::CornerLeftUp, style::DIM, up, tr::browse_up()),
-            scrollable(path_row)
+            scroll(path_row)
                 .direction(scrollable::Direction::Horizontal(
                     scrollable::Scrollbar::new().width(3).scroller_width(3)
                 ))
@@ -1896,7 +1916,7 @@ impl ServerApp {
             right: 12.0,
             ..iced::Padding::ZERO
         });
-        let mut body = column![head, scrollable(list).id(PICK_LIST_ID).height(320)].spacing(6);
+        let mut body = column![head, scroll(list).id(PICK_LIST_ID).height(320)].spacing(6);
         if current.is_some_and(|l| l.truncated) {
             body = body.push(
                 text(tr::pick_truncated())
@@ -2013,7 +2033,7 @@ impl ServerApp {
                 .size(14)
                 .padding([7, 10])
                 .style(style::input),
-            scrollable(list).height(Length::Shrink),
+            scroll(list).height(Length::Shrink),
         ]
         .spacing(8);
         if let Some(e) = &f.error {
@@ -2100,7 +2120,7 @@ impl ServerApp {
         }
         let avail = pc.win.size.width - RAIL_W;
         let width = (avail - 64.0).clamp(320.0, 896.0);
-        container(scrollable(
+        container(scroll(
             container(c.width(width)).center_x(Fill).padding([32, 0]),
         ))
         .width(Fill)
@@ -2200,7 +2220,7 @@ impl ServerApp {
         }
         let bar = editing.then(|| self.list_edit_bar(ListKind::Repos));
         container(
-            column![head, add, bar, scrollable(list).height(Fill)]
+            column![head, add, bar, scroll(list).height(Fill)]
                 .spacing(10)
                 .padding(10),
         )
@@ -2323,7 +2343,7 @@ impl ServerApp {
         }
         let avail = pc.win.size.width - self.left_w(pc);
         let width = (avail - 64.0).clamp(320.0, 896.0);
-        container(scrollable(
+        container(scroll(
             container(c.width(width)).center_x(Fill).padding([32, 0]),
         ))
         .width(Fill)
@@ -2647,7 +2667,7 @@ impl ServerApp {
                     text(tr::new_session())
                         .size(18)
                         .font(style::bold()),
-                    scrollable(body).height(fit_up_to_room()).spacing(6),
+                    scroll(body).height(fit_up_to_room()).spacing(6),
                 ]
                 .spacing(8);
                 if let Some(e) = &f.error {
@@ -2799,7 +2819,7 @@ impl ServerApp {
                 }
                 column![
                     text(tr::def_pick_title(&f.name)).size(16).font(style::bold()),
-                    scrollable(list).height(Length::Shrink),
+                    scroll(list).height(Length::Shrink),
                 ]
                 .spacing(10)
                 .width(560)

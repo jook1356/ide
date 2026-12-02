@@ -3,7 +3,8 @@
 //! and 인수인계 취소 from the row menu.
 
 use crate::pc::Pc;
-use iced::widget::{Column, button, column, row, scrollable, space, text};
+use iced::widget::{Column, button, column, row, space, text};
+use meninx_views::scroll;
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 use meninx_client::{HandoffMethod, HandoffResult, ProtoError, SessionInfo, SessionKind};
 
@@ -322,7 +323,7 @@ impl ServerApp {
         // would be taller than the window.
         let mut c = column![
             text(tr::handoff_dialog_title(title)).size(18).font(style::bold()),
-            scrollable(fields).height(crate::view::fit_up_to_room()).spacing(6),
+            scroll(fields).height(crate::view::fit_up_to_room()).spacing(6),
         ]
         .spacing(10);
         if let Some(e) = &f.error {

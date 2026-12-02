@@ -4,7 +4,8 @@
 //! and its accounts (`docs/agent-providers.md`, "UI").
 
 use crate::pc::Pc;
-use iced::widget::{Column, button, column, container, row, scrollable, space, text, text_input};
+use iced::widget::{Column, button, column, container, row, space, text, text_input};
+use meninx_views::scroll;
 use iced::{Alignment, Color, Element, Fill, Widget as _};
 use meninx_client::{
     AccountInfo, AccountState, IntegrationAction as A, IntegrationInfo, IntegrationState as S, ProviderInfo,
@@ -166,7 +167,7 @@ impl ServerApp {
         if installed.is_empty() && missing.is_empty() {
             list = list.push(text(tr::agents_none()).size(12).color(style::DIM).boxed());
         }
-        container(column![head, scrollable(list).height(Fill)].spacing(10).padding(10))
+        container(column![head, scroll(list).height(Fill)].spacing(10).padding(10))
             .width(self.list_w(pc))
             .height(Fill)
             .style(style::bg(style::SIDEBAR))

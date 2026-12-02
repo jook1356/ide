@@ -199,9 +199,20 @@ fn clamp_offset(offset: f32, total: f32, height: f32) -> f32 {
     offset.min((total - height).max(0.0)).max(0.0)
 }
 
-fn bar() -> Scrollbar {
+/// The app's scrollbar: a thin thumb on no rail, the same everywhere (file tree, lists, pages).
+pub fn bar() -> Scrollbar {
     Scrollbar::new().width(8).scroller_width(6).margin(1)
 }
+
+/// A vertical `scrollable` with the app's scrollbar ([`bar`], [`scroll_style`]). The bar floats
+/// over the content's right edge: give content laid out flush to that edge right padding of
+/// [`BAR_ROOM`], or embed the bar with `.spacing(n)`.
+pub fn scroll<'a, M, W>(content: W) -> scrollable::Scrollable<'a, M, W> {
+    scrollable_w(content).direction(Direction::Vertical(bar())).style(scroll_style)
+}
+
+/// Room the floating scrollbar ([`bar`]) takes at the right edge of a [`scroll`]'s content.
+pub const BAR_ROOM: f32 = 10.0;
 
 pub fn scroll_style(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
     let mut s = scrollable::default(theme, status);

@@ -2,7 +2,8 @@
 //! open them; their `scope` decides where the data lives and so how they group here.
 
 use crate::pc::Pc;
-use iced::widget::{Column, button, column, container, row, scrollable, space, text};
+use iced::widget::{Column, button, column, container, row, space, text};
+use meninx_views::scroll;
 use iced::{Alignment, Element, Fill, Widget as _};
 use meninx_client::WidgetInfo;
 
@@ -139,7 +140,7 @@ impl ServerApp {
             list = list.push(text(tr::widgets_none()).size(12).color(style::DIM).boxed());
         }
         let bar = editing.then(|| self.list_edit_bar(ListKind::Widgets));
-        container(column![head, bar, scrollable(list).height(Fill)].spacing(10).padding(10))
+        container(column![head, bar, scroll(list).height(Fill)].spacing(10).padding(10))
             .width(self.list_w(pc))
             .height(Fill)
             .style(style::bg(style::SIDEBAR))
@@ -357,7 +358,7 @@ impl ServerApp {
     pub(crate) fn page_frame<'a>(&self, pc: &Pc, c: Column<El<'a>>) -> El<'a> {
         let avail = pc.win.size.width - self.left_w(pc);
         let width = (avail - 64.0).clamp(320.0, 896.0);
-        container(scrollable(container(c.width(width)).center_x(Fill).padding([32, 0])))
+        container(scroll(container(c.width(width)).center_x(Fill).padding([32, 0])))
             .width(Fill)
             .height(Fill)
             .style(style::bg(style::BG))

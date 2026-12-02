@@ -4,10 +4,10 @@
 
 use crate::pc::Pc;
 use iced::widget::{
-    Column, button, checkbox, column, container, hover, mouse_area, popover, row, scrollable,
-    space, stack,
+    Column, button, checkbox, column, container, hover, mouse_area, popover, row, space, stack,
     text, text_input,
 };
+use meninx_views::scroll;
 use iced::{Alignment, Color, Element, Fill, FillPortion, Length, Padding, Widget as _, mouse};
 use meninx_views::icons;
 
@@ -616,7 +616,7 @@ impl ServerApp {
                 foot = foot.push(tip(to_tabs.boxed(), tr::rail_to_tabs()));
             }
             container(column![
-                scrollable(list).height(Length::Shrink),
+                scroll(list).height(Length::Shrink),
                 container(space()).height(1).width(Fill).style(style::bg(style::BORDER)),
                 container(foot).padding([4, 6]),
             ])
@@ -1112,7 +1112,7 @@ impl ServerApp {
                 );
             }
         }
-        scrollable(list.push(space().height(24).boxed()))
+        scroll(list.push(space().height(24).boxed()))
             .height(Fill)
             .boxed()
     }
@@ -1214,7 +1214,7 @@ impl ServerApp {
         let s = sid.clone();
         // A gap under the picker, like Desk's `marginTop: 8`.
         container(
-            scrollable(list)
+            scroll(list)
                 .height(Fill)
                 .on_scroll(move |v| {
                     Message::Detail(

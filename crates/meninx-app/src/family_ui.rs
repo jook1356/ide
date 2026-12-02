@@ -6,8 +6,9 @@ use crate::pc::Pc;
 use std::collections::HashMap;
 
 use iced::widget::{
-    Column, button, checkbox, column, pick_list, row, scrollable, space, text, text_input,
+    Column, button, checkbox, column, pick_list, row, space, text, text_input,
 };
+use meninx_views::scroll;
 use iced::{Alignment, Element, Fill, Task, Widget as _};
 use meninx_client::{MergeResult, ProtoError, RepoMerge};
 
@@ -522,7 +523,7 @@ impl ServerApp {
         // would be taller than the window.
         let mut c = column![
             text(tr::child_dialog_title(ptitle)).size(18).font(style::bold()),
-            scrollable(c).height(crate::view::fit_up_to_room()).spacing(6),
+            scroll(c).height(crate::view::fit_up_to_room()).spacing(6),
         ]
         .spacing(10);
         if let Some(e) = &f.error {
@@ -600,7 +601,7 @@ impl ServerApp {
         let mut c = column![
             text(tr::group_dialog_title()).size(18).font(style::bold()),
             text(tr::group_dialog_body()).size(12).color(style::DIM),
-            scrollable(c).height(crate::view::fit_up_to_room()).spacing(6),
+            scroll(c).height(crate::view::fit_up_to_room()).spacing(6),
         ]
         .spacing(10);
         if let Some(e) = &f.error {
