@@ -18,6 +18,23 @@ Chrome on macOS and Linux.
 - `ViewOptions::parent_window = Some(hwnd)` creates the browser with `WindowInfo { parent_window,
   style: WS_CHILD | ... }` (no `WS_VISIBLE`); CEF picks the Chrome runtime style for it. The
   app passes its main window's HWND (`ShellMsg::AppHwnd`; tabs wait for it).
+- **Windows: one host each.** Every app window that can show a page wraps its content in its own
+  `WindowedHost` (the app window, the detail window: `chrome.rs`, `browser::windowed_parent` /
+  `windowed_detail_parent`). A view belongs to the host that last drew it (`Windowed::parent`;
+  the host of the current draw pass is `CURRENT`, reset when that host's content is done, so a
+  window drawn without a host marks nothing). When a page is drawn in another window than its
+  browser window's parent (the pane moved into the detail window or back), the placement
+  task first hides the window and moves it there (`SetParent`), then places it as usual. Holes,
+  freezing under a dialog, hiding views that were not drawn and the focus reclaim are per host:
+  a dialog of the app window does not freeze a page in the detail window.
+- **Closing a window with pages** (the detail window, also when the app quits or reopens):
+  `meninx_web::release_windowed_pages(from, to)` moves the browser windows that are children of
+  the closing window to the app window, hidden, and marks the closing window so nothing moves
+  into it any more (a page drawn there meanwhile stays hidden); the closing window draws
+  nothing until it is gone (`pc.detail_win.closing`). Its future completes once CEF's UI thread
+  moved them (or after 2 s without CEF); the app closes the window, or quits, only then
+  (`detail_window.rs` `close_detail`, `SavedThenExit`). Without it the OS destroys the browser
+  windows with their parent and the tabs break.
 - **Placement**: the web widget still draws (iced primitive); its render pass (`gpu.rs`
   `prepare`) asks for the browser window over the widget's physical pixel rectangle, and CEF's
   UI thread places and shows it (see Threads). `meninx_web::WindowedHost` wraps the
@@ -63,9 +80,11 @@ Chrome on macOS and Linux.
   `visible`).
 - **Keys**: a focused page gets keys from the OS. `meninx_web::set_app_shortcuts` lists the app's
   window-wide shortcuts (Ctrl+P, Ctrl+Shift+F, F12, `main.rs`); `KeyboardHandler::on_pre_key_event`
-  matches them, moves the focus to the app window and posts the key message there. A click on the
-  app's UI moves the keyboard focus back from a page (`WindowedHost::update` ->
-  `reclaim_focus`). The OSR input forwarding (mouse, keys, IME) is skipped for windowed views.
+  matches them, moves the focus to the window the page is in (the app window or the detail window:
+  the browser window's parent as the OS has it, `Windowed::os_parent`) and posts the key message
+  there; iced's shortcut subscription takes keys of every window. A click on the app's UI moves
+  the keyboard focus back from a page (`WindowedHost::update` -> `reclaim_focus`, to the host's
+  own window). The OSR input forwarding (mouse, keys, IME) is skipped for windowed views.
 - **Shutdown**: closing a windowed browser waits for its parent window's thread; the shutdown
   wait answers sent messages (`answer_sent_messages`), else the app hung at exit. See Threads.
 
@@ -91,9 +110,12 @@ Rules:
   (`posted`); a frame that asks for what was already asked posts nothing.
 - **What runs where** (`windowed_win.rs`):
   - CEF's UI thread: `place` (`SetWindowPos`), `show` (`ShowWindow`), `set_region`
-    (`SetWindowRgn`), `capture` (`PrintWindow`, screen copy), `reclaim_focus` (`SetFocus` to the
-    app window), `forward_key` (`SetFocus` + `PostMessage` to the app window).
-  - App thread: `alive` (`IsWindow`), `page_has_focus` (`GetFocus`, `IsChild`), and for tests and
+    (`SetWindowRgn`), `capture` (`PrintWindow`, screen copy), `set_parent` (`SetParent`, inside
+    the placement task when the page moved to another window, and in
+    `release_windowed_pages`' task), `reclaim_focus` (`SetFocus` to the host's window),
+    `forward_key` (`SetFocus` + `PostMessage` to the page's window).
+  - App thread: `alive` (`IsWindow`), `parent_of` (`GetParent`), `page_has_focus` (`GetFocus`,
+    `IsChild`), and for tests and
     diagnostics `window_state` (`IsWindowVisible`, `GetWindowRect`, `GetWindowRgnBox`),
     `capture_client_on_screen` (screen copy) and `post_key_to_page` (`PostMessage`): none of them
     sends.
@@ -109,6 +131,11 @@ Rules:
 - **Forbidden on the app thread**: any of the sending calls above on a browser window, and
   waiting for CEF's UI thread (a channel, a condvar, a busy loop) outside shutdown. Do not hold
   a lock that a CEF callback takes while doing anything slow.
+- **Closing the detail window does not wait either**: `release_windowed_pages` posts its move
+  and returns a future; the app runs `window::close` (or `iced::exit`) as the next task once it
+  completed, so the app thread keeps pumping meanwhile (`SetParent` sends to both windows). If
+  CEF's UI thread does not run the task within 2 s the future ends anyway and the window closes
+  (its pages then die with it, as before).
 - **Shutdown is the one wait**: `WebRuntime::shutdown` closes every browser and waits for them
   (≤ 3 s) while answering sent messages (`answer_sent_messages`); browser windows are created with
   `WS_EX_NOPARENTNOTIFY` so their teardown sends less to the app window; a watchdog thread ends
@@ -170,8 +197,8 @@ app window was completely behind the person's own windows). So the app script co
   `MENINX_BROWSER_WINDOWED=1`, so every screenshot and pixel check of the script (`ExpectDarker`,
   the English and `ko_*` passes) sees the page as with off-screen browsers; the log lists each
   composited page under the screenshot line, and a page that could not be captured fails a check.
-  Detail-window shots are not composited (windowed browsers are children of the main window
-  only, see Open).
+  Detail-window shots (`script_detail_window.rs` `PStep::Shot`) composite the detail window's
+  own browser windows.
 - **Covered windows paint**: Chromium's native window occlusion tracking marks a browser whose
   top-level window is covered as hidden and stops painting it (the first composite of a covered
   app showed a blank page). The app script starts CEF with `RuntimeSettings::paint_when_covered`
@@ -188,6 +215,17 @@ app window was completely behind the person's own windows). So the app script co
   (`window::move_to`) and the composite is again equal. Before its first capture it waits until
   the page's window itself shows the fixture (the page text can be read over CDP a moment before
   its first frame reaches the window).
+- **Detail window** (`script_windowed.rs` `detail_steps`, in `windowed` after its own checks and
+  alone as `MENINX_APP_SCRIPT_ONLY=windowed-detail`): 새 창으로 분리 makes the first tab's browser
+  window a child of the detail window (`WindowedState::parent`, read from the OS), placed over its
+  widget, fixture colours in the detail window's composite, none in the app window's; F12 posted
+  to the page reaches the app through the detail window (its docked DevTools close); the item
+  menu in the detail window is a hole there; the definition picker (a dialog of the detail
+  window) freezes it into its dimmed snapshot; the detail toggle closes the window and the page
+  is back in the app window, hidden, its browser alive (`N page(s) moved to the app window` in
+  `script.log`), shown again in the reopened window; 앱으로 합치기 puts it back into the app
+  window. The script ends by quitting with the page in the detail window (`QuitApp`, the app's
+  own `ExitApp`); the run script reports how long the process took to end after `DONE`.
 - **Robust runs**: a run that starts minimized (seen once while the person was away) restores its
   own window (`window::minimize(id, false)`, no input), else every screenshot is 237x39; the
   app script's checks of things the shell applies (`app.json`, the language, the close dialog)
@@ -223,6 +261,16 @@ Windows 11, scale 150 %, the app window behind the person's own windows:
   failed off-screen in an earlier run (timing, not the windowed browser);
 - `osc52`, `servers`, `secrets`, `newrepos`, `browser` (49) with `MENINX_BROWSER_WINDOWED=1`:
   all pass;
+- stage 4 (detail window), 2026-12-02, same PC, the screen locked during the runs:
+  `windowed-detail` 65 checks pass; `windowed` (its checks, the detail window checks, the overlay
+  check, quitting with the page in the detail window) three runs in a row, 266 pass and 1 fails
+  each time: the screen copy `win_01b_covered_screen` (`ExpectRealCover`) showed the lock screen,
+  not the app (a screen copy, not the composites the other checks read); the app ended within
+  0.5 s of `DONE` with the page in the detail window. The whole app script: 544 passed, 5 failed
+  both windowed and off-screen; the 6 failures of a browser tab missing after the reopen and in
+  the detail window are gone (the script now opens the page again: tabs are not kept across a
+  restart), the 5 left are of the 11 above (the footer on History / Changes: 2, the file-open
+  timeout, the Markdown preview's CSP, the repos page base refs);
 
 - the page sits exactly over its pane; follows a window resize;
 - the item menu, the open-items pop-over (an iced overlay) and a toast over the page are visible
@@ -273,9 +321,6 @@ every event; a person uses the real mouse and keyboard, then presses Done), 2026
 
 ## Open (before moving everything over)
 
-- **Detail window** (`docs/detail-window.md`): a windowed browser is a child of the app window.
-  Showing it in the detail window needs `SetParent` to that window's HWND when the pane moves
-  (and a `WindowedHost` around the detail window's content), and back.
 - **DevTools**: still OSR views (docked) or iced windows; with windowed pages CEF's own DevTools
   window (`show_dev_tools`) could come back (it crashed next to accelerated OSR, not tested
   windowed).
@@ -291,9 +336,8 @@ every event; a person uses the real mouse and keyboard, then presses Done), 2026
 - **Holes, limits**: a hole shows iced's pixels, so a card's shadow and a translucent overlay
   (the drag ghost's chip) sit on the app's background, not on the page. Layers are read from
   their layout's shape (see the rules above), which a widget drawing a background on a large or
-  many-child box would defeat; the overlay check finds that for the overlays it opens. The
-  detail window has no `WindowedHost` yet (step 4): its layers' marks land on the main window's
-  frame after that frame was applied (harmless, reset by the next frame).
+  many-child box would defeat; the overlay check finds that for the overlays it opens (in the
+  app window only; the detail window's item menu is checked by the `windowed` script).
 - **Focus**: while the page has the focus, iced sees its window as unfocused (`Unfocused`
   event); check effects on the terminal cursor and notices (`pc.win.focused`).
 - **Threads**: done (see Threads). Holes now land a moment after iced drew the frame (posted,
