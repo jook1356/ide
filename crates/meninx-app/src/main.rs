@@ -40,6 +40,8 @@ mod handoff_ui;
 mod self_update;
 mod old_server;
 mod pc;
+mod pc_dialogs;
+mod pc_settings;
 mod approvals_ui;
 mod auto_answers_ui;
 mod widgets_page;

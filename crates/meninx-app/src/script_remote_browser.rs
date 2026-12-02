@@ -467,13 +467,14 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: RStep, el: Du
                 },
                 auto_connect: false,
             });
-            let mut tasks = vec![app.update(pc, Message::ServerEdit(Some(STAND_IN.into())))];
-            tasks.push(app.update(pc, Message::ServerFormBrowser));
+            // The server dialog is the app's (`pc_dialogs.rs`): driven on `pc` directly.
+            pc.open_server_form(STAND_IN.into(), Default::default());
+            let _ = pc.on_server_form(Message::ServerFormBrowser);
             for (input, ok) in [("Jenkins.Corp", true), ("*.corp", true), ("a b", false)] {
-                tasks.push(app.update(pc, Message::ServerFormRouteInput(input.into())));
-                tasks.push(app.update(pc, Message::ServerFormRouteAdd));
-                let (hosts, error) = match &app.modal {
-                    Some(crate::app::Modal::Server(f)) => (f.routes.hosts.clone(), f.route_error.clone()),
+                let _ = pc.on_server_form(Message::ServerFormRouteInput(input.into()));
+                let _ = pc.on_server_form(Message::ServerFormRouteAdd);
+                let (hosts, error) = match &pc.modal {
+                    Some(crate::pc_dialogs::PcModal::Server(f)) => (f.routes.hosts.clone(), f.route_error.clone()),
                     _ => (Vec::new(), Some("no dialog".into())),
                 };
                 sc.check(
@@ -481,12 +482,11 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut App, st: RStep, el: Du
                     &format!("settings: {input:?} {} ({hosts:?}, {error:?})", if ok { "added" } else { "refused" }),
                 );
             }
-            tasks.push(app.update(pc, Message::ServerFormRouteAll(true)));
-            task = Task::batch(tasks);
+            let _ = pc.on_server_form(Message::ServerFormRouteAll(true));
             true
         }
         RStep::SettingsClose => {
-            task = app.update(pc, Message::ServerEdit(None));
+            pc.modal = None;
             pc.prefs.servers.retain(|e| e.id != STAND_IN);
             true
         }

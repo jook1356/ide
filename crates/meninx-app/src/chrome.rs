@@ -54,6 +54,7 @@ impl Shell {
             pc.toast_layer(d.as_ref().map(|(s, id)| (*s, id.as_str())), false),
             pc.notice_layer(&names),
             app.modal_layer(pc, false),
+            self.pc_modal_layer(),
         ]
         .boxed();
         // Frameless window (`frame.rs`): the title bar stays usable above dialogs.

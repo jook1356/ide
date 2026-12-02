@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use iced::widget::{button, column, container, row, space, text};
-use iced::{Alignment, Element, Fill, Task, Widget as _};
+use iced::{Alignment, Element, Fill, Widget as _};
 use serde::{Deserialize, Serialize};
 
-use crate::app::{App, Message, Modal};
+use crate::app::{App, Message};
 use crate::pc::Pc;
 use crate::i18n::tr;
 use crate::icons::{Icon, icon};
@@ -286,31 +286,30 @@ impl SelfUpdate {
     }
 }
 
-impl App {
-    /// Ask / start / apply from this server's footer or notice (the PC's one run; the shell
-    /// polls it, `shell.rs`).
-    pub(crate) fn on_update(&mut self, pc: &mut Pc, m: UpdateMsg) -> Task<Message> {
+impl Pc {
+    /// Ask / start / apply, from the footer or the notice (the app's one run; the shell polls
+    /// it, `shell.rs`).
+    pub(crate) fn on_update(&mut self, m: UpdateMsg) {
         let r = match m {
             UpdateMsg::Ask => {
-                self.modal = Some(Modal::SelfUpdate);
+                self.modal = Some(crate::pc_dialogs::PcModal::SelfUpdate);
                 Ok(())
             }
             UpdateMsg::Start => {
                 self.modal = None;
-                pc.update.start(&pc.data_dir)
+                self.update.start(&self.data_dir)
             }
-            UpdateMsg::Apply => pc.update.apply(&pc.data_dir),
+            UpdateMsg::Apply => self.update.apply(&self.data_dir),
         };
         if let Err(e) = r {
-            self.update_start_failed(pc, e);
+            self.update_start_failed(e);
         }
-        Task::none()
     }
 
     /// A run that could not start (or be applied): an error toast in the notification centre.
-    fn update_start_failed(&mut self, pc: &mut Pc, e: String) {
+    fn update_start_failed(&mut self, e: String) {
         use crate::notices::{Notice, NoticeKey, Text};
-        self.notify(pc, 
+        self.notices.push(
             Notice::error(Text::tr(move || tr::update_start_failed(&e)))
                 .key(NoticeKey::Update)
                 .toast(),
@@ -368,7 +367,9 @@ impl App {
         Some((sig, n.toast(), Some(s.run_id.clone())))
     }
 
-    /// The footer: Desk's thin status bar (server, the session's account usage, self-update).
+}
+
+impl App {
     /// This server's part of the footer: its indicator (Desk's process dot + dim label; it
     /// opens the settings page) and the selected session's account usage (`usage_ui.rs`).
     pub(crate) fn footer_parts(&self) -> (El<'_>, Option<El<'_>>) {

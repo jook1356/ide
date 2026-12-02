@@ -17,7 +17,7 @@ use crate::i18n::tr;
 use crate::notices::{ActionStyle, Notice, NoticeKey, Text};
 use crate::old_server::OldServerMsg;
 use crate::pc::Pc;
-use crate::ui_state::{CloseAction, LOCAL_SERVER, ServerEntry, ServerPref};
+use crate::ui_state::{LOCAL_SERVER, ServerEntry, ServerPref};
 
 
 /// A server's connection, for the server menu.
@@ -65,6 +65,8 @@ pub enum ShellMsg {
     UpdateTick,
     /// Drop toasts whose time is over; turn the notice loaders.
     Expire,
+    /// A message of the app's own (`pc_dialogs.rs`), from a task the shell started.
+    Pc(Message),
 }
 
 pub(crate) struct Slot {
@@ -85,7 +87,7 @@ pub struct Shell {
     pub(crate) cur: usize,
     next_serial: u64,
     /// `MENINX_REMOTE`: that server alone; the list is not used.
-    single: bool,
+    pub(crate) single: bool,
     /// The server list the slots were last built from (`reconcile` follows `pc.prefs.servers`).
     built: Vec<ServerEntry>,
 }
@@ -116,6 +118,7 @@ impl Shell {
         if let Some(r) = &remote {
             let target = build_target(&ServerPref::Local, Some(r));
             let name = target.remote.clone();
+            shell.pc.env_remote = Some(name.clone());
             let slot = shell.new_slot(None, (LOCAL_SERVER.into(), name), target, true);
             shell.slots.push(slot);
         } else {
@@ -173,6 +176,7 @@ impl Shell {
                 self.deliver(self.cur, Message::WindowOpened(Some(id)))
             }
             ShellMsg::Ask(m) => self.on_ask(m),
+            ShellMsg::Pc(m) => self.pc_msg(m),
             ShellMsg::Expire => {
                 self.pc.notices.expire(std::time::Instant::now());
                 Task::none()
@@ -205,58 +209,26 @@ impl Shell {
                 match &msg {
                     Message::Askpass(m) => return self.on_ask(m.clone()),
                     Message::Notice(m) => return self.on_notice(m.clone()),
-                    Message::PickServer(id) if !self.single => {
-                        let close = self.deliver(k, Message::ServerMenu(false));
-                        let Some(j) = self.index_of(id) else { return close };
-                        return Task::batch([close, self.switch_to(j)]);
-                    }
-                    Message::ServerRetry(id) if *id != self.slots[k].app.server_id => {
-                        let close = self.deliver(k, Message::ServerMenu(false));
-                        let Some(j) = self.index_of(id) else { return close };
-                        return Task::batch([close, self.deliver(j, Message::Retry)]);
-                    }
-                    // Settings -> servers: stop another server (its `App` has the client).
-                    Message::ShutdownServer(id) if *id != self.slots[k].app.server_id => {
-                        let Some(j) = self.index_of(id) else {
-                            let r = Err(meninx_client::ProtoError::new("disconnected"));
-                            return self.deliver(k, Message::ServerStopped(id.clone(), r));
-                        };
-                        return self.deliver(j, msg);
-                    }
-                    // Settings -> servers: another server's browser routes live in its `App`.
-                    Message::SetBrowserRoutes(id, _) if *id != self.slots[k].app.server_id => {
-                        let Some(j) = self.index_of(id) else { return Task::none() };
-                        return self.deliver(j, msg);
-                    }
                     // Settings -> servers: restart another (outdated) server in its `App`.
                     Message::OldServer(OldServerMsg::Restart(id)) if *id != self.slots[k].app.server_id => {
-                        let Some(j) = self.index_of(id) else {
-                            let r = Err(tr::server_state_off());
-                            return self.deliver(k, Message::OldServer(OldServerMsg::Stopped(id.clone(), r)));
-                        };
-                        return self.deliver(j, msg);
+                        return self.restart_old(k, id.clone());
+                    }
+                    // A server's stop: its `App` (disconnect) and the app's dialog.
+                    Message::ServerStopped(id, r) => {
+                        let dialog = self.on_server_stopped(id, r);
+                        return Task::batch([self.deliver(k, msg), dialog]);
                     }
                     // The shown `App`'s stop / restart dialog waits for another server's result.
-                    Message::ServerStopped(..) | Message::OldServer(OldServerMsg::Stopped(..)) if k != self.cur => {
+                    Message::OldServer(OldServerMsg::Stopped(..)) if k != self.cur => {
                         let here = self.deliver(k, msg.clone());
                         return Task::batch([here, self.deliver(self.cur, msg)]);
                     }
-                    Message::WindowCloseRequest(w)
-                        if k == self.cur && k != 0 && self.pc.win.id == Some(*w) =>
-                    {
-                        // Local's running sessions: its question (or stop) needs it shown.
-                        let local = &self.slots[0].app;
-                        let running = local.target.local
-                            && local.connected()
-                            && local.sessions.iter().any(|l| l.state.is_alive());
-                        if running && self.pc.prefs.on_close != CloseAction::Keep {
-                            let shown = self.switch_to(0);
-                            return Task::batch([shown, self.deliver(0, msg)]);
-                        }
-                    }
                     _ => {}
                 }
-                self.deliver(k, msg)
+                match self.on_pc_msg(msg) {
+                    Ok(t) => Task::batch([t, self.after_update()]),
+                    Err(msg) => self.deliver(k, msg),
+                }
             }
         }
     }
@@ -346,7 +318,15 @@ impl Shell {
     }
 
     /// Run `msg` in `App` `k`, then share what it changed (globals, the list, the shown one).
-    fn deliver(&mut self, k: usize, msg: Message) -> Task<ShellMsg> {
+    /// An app message from the shell's own task; another goes to the shown server.
+    fn pc_msg(&mut self, m: Message) -> Task<ShellMsg> {
+        match self.on_pc_msg(m) {
+            Ok(t) => Task::batch([t, self.after_update()]),
+            Err(m) => self.deliver(self.cur, m),
+        }
+    }
+
+    pub(crate) fn deliver(&mut self, k: usize, msg: Message) -> Task<ShellMsg> {
         let serial = self.slots[k].serial;
         let task = self.slots[k].app.update(&mut self.pc, msg).map(move |m| ShellMsg::App(serial, m));
         let after = self.after_update();
@@ -420,7 +400,7 @@ impl Shell {
 
     /// Show `App` `k`: the old one hides its views; the windows stay (they are the PC's) and now
     /// show the new one, which is connected if it was not.
-    fn switch_to(&mut self, k: usize) -> Task<ShellMsg> {
+    pub(crate) fn switch_to(&mut self, k: usize) -> Task<ShellMsg> {
         if k == self.cur || k >= self.slots.len() {
             return Task::none();
         }
@@ -517,6 +497,18 @@ impl Shell {
         ];
         if self.pc.update.polling() {
             subs.push(iced::time::every(crate::self_update::POLL).map(|_| ShellMsg::UpdateTick));
+        }
+        // Escape closes the app's dialog (with a server's dialog open too, its `CloseModal`
+        // reaches the shell first: `on_pc_msg`).
+        if self.pc.modal.is_some() && self.slots[self.cur].app.modal.is_none() {
+            use iced::{Event, event, keyboard};
+            subs.push(event::listen_with(|e, _, _| match e {
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                }) => Some(ShellMsg::Pc(Message::CloseModal)),
+                _ => None,
+            }));
         }
         if self.pc.notices.has_toast() {
             subs.push(iced::time::every(std::time::Duration::from_millis(500)).map(|_| ShellMsg::Expire));

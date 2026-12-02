@@ -4,14 +4,14 @@
 
 use crate::pc::Pc;
 use iced::widget::{
-    Column, Row, button, center, checkbox, column, combo_box, container, mouse_area, opaque, pick_list,
+    Column, Row, button, center, checkbox, column, container, mouse_area, opaque, pick_list,
     popover, responsive,
     row, scrollable, space, stack, text, text_input, tooltip,
 };
 use iced::{Alignment, Color, Element, Fill, FillPortion, Length, Widget as _, mouse};
 use meninx_client::BrowseEntry;
-use meninx_i18n::LanguagePref;
-use meninx_term::{TermConfig, TerminalView};
+
+use meninx_term::TerminalView;
 
 use crate::app::{
     ALL_CONFIGURATIONS, App, Choice, Conn, DIVIDER_W, Live, Message,
@@ -25,7 +25,7 @@ use crate::icons::{self, Icon};
 use crate::new_session_repos;
 use crate::session_sort::{SortDir, SortItem, SortKey};
 use crate::style;
-use crate::ui_state::{CloseAction, FontSlot, LOGIN_GROUP, Page, SettingsTab};
+use crate::ui_state::{LOGIN_GROUP, Page, SettingsTab};
 
 type El<'a> = Element<'a, Message>;
 
@@ -118,16 +118,6 @@ pub(crate) fn svg_button<'a>(icon: Icon, color: Color, msg: Option<Message>, lab
 
 pub(crate) fn label<'a>(s: String) -> El<'a> {
     text(s).size(11).color(style::DIM).boxed()
-}
-
-/// Name shown for the default UI font (iced's sans-serif family on each platform).
-fn default_ui_font_name() -> String {
-    if cfg!(windows) { "Segoe UI".into() } else { tr::font_system() }
-}
-
-/// Name shown for the default code font (`meninx_views::theme`).
-fn default_code_font_name() -> String {
-    if cfg!(windows) { "Consolas".into() } else { tr::font_system() }
 }
 
 /// A section of a page in a bordered card (Hermes Desk's `Paper withBorder p="md"`).
@@ -1857,7 +1847,7 @@ impl App {
     /// `space()` when it belongs to the other window.
     pub(crate) fn modal_layer<'p>(&'p self, pc: &'p Pc, detail_window: bool) -> El<'p> {
         match &self.modal {
-            Some(m) if self.modal_in_detail(pc) == detail_window => self.modal_view(pc, m),
+            Some(m) if self.modal_in_detail(pc) == detail_window => self.modal_view(m),
             _ => space().boxed(),
         }
     }
@@ -1868,7 +1858,6 @@ impl App {
     /// `PageLayout`: 960 px wide with 32 px margins, a 40 px title row, 20 px between sections).
     fn page_view<'p>(&'p self, pc: &'p Pc) -> El<'p> {
         let f = &self.settings;
-        let online = self.connected();
         let (title, sections): (String, Vec<El<'_>>) = match pc.prefs.page {
             Page::Work => (String::new(), Vec::new()),
             // Its own layout (list beside the rail + the picked agent): `agents_page.rs`.
@@ -1884,7 +1873,7 @@ impl App {
                 tr::settings(),
                 match pc.prefs.settings_tab {
                     SettingsTab::Server => [
-                        Some(self.settings_tabs(pc)),
+                        Some(pc.settings_tabs()),
                         Some(card(self.connection_status())),
                         self.auto_answers_section().map(card),
                         Some(card(self.approvals_section())),
@@ -1892,13 +1881,7 @@ impl App {
                     .into_iter()
                     .flatten()
                     .collect(),
-                    SettingsTab::Pc => vec![
-                        self.settings_tabs(pc),
-                        card(self.language_section(pc)),
-                        card(self.font_section(pc)),
-                        card(self.server_section(pc, f, online)),
-                        card(self.on_close_section(pc)),
-                    ],
+                    SettingsTab::Pc => pc.settings_pc_tab(),
                 },
             ),
         };
@@ -1927,155 +1910,6 @@ impl App {
         .height(Fill)
         .style(style::bg(style::BG))
         .boxed()
-    }
-
-    /// Settings page: UI language.
-    fn language_section<'p>(&'p self, pc: &'p Pc) -> El<'p> {
-        let languages = LanguagePref::all()
-            .into_iter()
-            .fold(row![].spacing(6), |r, p| {
-                let name = match p {
-                    LanguagePref::System => tr::language_system(),
-                    LanguagePref::Fixed(l) => l.native_name().to_owned(),
-                };
-                r.push(
-                    button(text(name).size(13))
-                        .padding([5, 12])
-                        .style(style::choice(pc.prefs.language == p))
-                        .on_press(Message::SetLanguage(p))
-                        .boxed(),
-                )
-            });
-        column![label(tr::language_label()), languages]
-            .spacing(10)
-            .boxed()
-    }
-
-    /// Settings page: UI / code / terminal font. Each picker lists the installed families
-    /// (type to filter); 기본값 clears the choice.
-    fn font_section<'p>(&'p self, pc: &'p Pc) -> El<'p> {
-        let rows = [
-            (FontSlot::Ui, tr::font_ui(), default_ui_font_name()),
-            (FontSlot::Code, tr::font_code(), default_code_font_name()),
-            (FontSlot::Terminal, tr::font_terminal(), TermConfig::default().font_family),
-        ];
-        let mut c = column![label(tr::font_label())].spacing(10);
-        for (i, (slot, name, default)) in rows.into_iter().enumerate() {
-            let current = match slot {
-                FontSlot::Ui => &pc.prefs.fonts.ui,
-                FontSlot::Code => &pc.prefs.fonts.code,
-                FontSlot::Terminal => &pc.prefs.fonts.terminal,
-            };
-            let placeholder = if current.is_empty() {
-                tr::font_default(&default)
-            } else {
-                tr::font_placeholder()
-            };
-            let picker = combo_box(
-                &pc.font_pickers[i],
-                placeholder,
-                (!current.is_empty()).then_some(current),
-                move |f: String| Message::SetFont(slot, f),
-            )
-            .size(13.0)
-            .padding([5, 8])
-            .input_style(style::input)
-            // Without a cap the list takes all the room above or below the field (often hundreds of fonts).
-            .menu_height(320)
-            .width(Fill);
-            c = c.push(
-                row![
-                    text(name).size(13).width(80),
-                    picker,
-                    button(text(tr::font_reset()).size(13))
-                        .padding([5, 12])
-                        .style(style::secondary)
-                        .on_press_maybe(
-                            (!current.is_empty()).then(|| Message::SetFont(slot, String::new())),
-                        ),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .boxed(),
-            );
-        }
-        if pc.prefs.fonts.ui != pc.boot_ui_font {
-            c = c.push(
-                text(tr::font_restart_note())
-                    .size(12)
-                    .color(style::AMBER)
-                    .boxed(),
-            );
-        }
-        c.boxed()
-    }
-
-    /// Settings page: the tabs (the shown server's settings, then this PC's) and a line on
-    /// where the shown tab's settings are kept.
-    fn settings_tabs<'a>(&'a self, pc: &'a Pc) -> El<'a> {
-        let tab = |t: SettingsTab, name: String| -> El<'a> {
-            let active = pc.prefs.settings_tab == t;
-            column![
-                button(text(name).size(13))
-                    .padding([8, 14])
-                    .style(style::tab_flat(active))
-                    .on_press(Message::SettingsTab(t)),
-                container(space())
-                    .height(2)
-                    .width(Fill)
-                    .style(style::bg(if active { style::ACCENT } else { style::BG })),
-            ]
-            .width(Length::Shrink)
-            .boxed()
-        };
-        let note = match pc.prefs.settings_tab {
-            SettingsTab::Server => tr::settings_server_note(),
-            SettingsTab::Pc => tr::settings_pc_note(),
-        };
-        column![
-            column![
-                row![
-                    tab(SettingsTab::Server, tr::settings_tab_server(&self.display_name())),
-                    tab(SettingsTab::Pc, tr::settings_tab_pc()),
-                ],
-                container(space()).height(1).width(Fill).style(style::bg(style::BORDER)),
-            ],
-            text(note).size(12).color(style::DIM),
-        ]
-        .spacing(8)
-        .boxed()
-    }
-
-    /// Settings page: the server list (each with its stop button). The shown server's
-    /// connection status is on the server tab.
-    fn server_section<'a>(&'a self, pc: &'a Pc, _f: &'a SettingsForm, _online: bool) -> El<'a> {
-        let mut c = column![label(tr::server_label())].spacing(10);
-        c = c.push(self.server_list(pc));
-        // Each server's row has its own 중지 (or, another build's server, 서버 재시작) button.
-        c = c.push(text(tr::server_note()).size(12).color(style::DIM).boxed());
-        c.boxed()
-    }
-
-    /// Settings page: what closing the window does.
-    fn on_close_section<'p>(&'p self, pc: &'p Pc) -> El<'p> {
-        let on_close = [
-            (CloseAction::Ask, tr::on_close_ask()),
-            (CloseAction::Keep, tr::on_close_keep()),
-            (CloseAction::Stop, tr::on_close_stop()),
-        ]
-        .into_iter()
-        .fold(row![].spacing(6), |r, (a, name)| {
-            r.push(
-                button(text(name).size(13))
-                    .padding([5, 12])
-                    .style(style::choice(pc.prefs.on_close == a))
-                    .on_press(Message::SetOnClose(a))
-                    .boxed(),
-            )
-        });
-        column![label(tr::on_close_label()), on_close]
-            .spacing(10)
-            .boxed()
     }
 
     /// Repos page (Hermes Desk's `RepoList` + `ReposPage`): like the profiles page, the
@@ -2533,7 +2367,7 @@ impl App {
             .collect()
     }
 
-    fn modal_view<'a>(&'a self, pc: &'a Pc, modal: &'a Modal) -> El<'a> {
+    fn modal_view<'a>(&'a self, modal: &'a Modal) -> El<'a> {
         let card = match modal {
             Modal::NewSession(f) => {
                 let providers = self.providers.iter().filter(|p| p.detection.usable).fold(
@@ -2687,88 +2521,7 @@ impl App {
                 );
                 c.width(480).boxed()
             }
-            Modal::StopServer(f) => {
-                let mut c = column![
-                    text(tr::stop_server_title(&f.name)).size(18).font(style::bold()),
-                    text(tr::stop_server_body()).size(13).color(style::DIM),
-                ]
-                .spacing(10);
-                if let Some(e) = &f.error {
-                    c = c.push(error_box(e));
-                }
-                c = c.push(
-                    row![
-                        space().width(Fill),
-                        button(text(tr::cancel()).size(13))
-                            .padding([6, 14])
-                            .style(style::secondary)
-                            .on_press_maybe((!f.busy).then_some(Message::CloseModal)),
-                        button(
-                            text(if f.busy {
-                                tr::stopping()
-                            } else {
-                                tr::stop_server_confirm()
-                            })
-                            .size(13)
-                        )
-                        .padding([6, 14])
-                        .style(style::danger)
-                        .on_press_maybe(
-                            (!f.busy).then_some(Message::StopServerConfirm)
-                        ),
-                    ]
-                    .spacing(8)
-                    .boxed(),
-                );
-                c.width(460).boxed()
-            }
-            Modal::Close(f) => {
-                let running = self.sessions.iter().filter(|l| l.state.is_alive()).count();
-                let mut c = column![
-                    text(tr::close_title()).size(18).font(style::bold()),
-                    text(tr::close_body(i18n::count(running)))
-                        .size(13)
-                        .color(style::DIM),
-                    checkbox(f.remember)
-                        .label(tr::close_remember())
-                        .on_toggle_maybe((!f.busy).then_some(Message::CloseRemember))
-                        .size(16)
-                        .text_size(13),
-                ]
-                .spacing(10);
-                if let Some(e) = &f.error {
-                    c = c.push(error_box(e));
-                }
-                c = c.push(
-                    row![
-                        button(text(tr::cancel()).size(13))
-                            .padding([6, 14])
-                            .style(style::secondary)
-                            .on_press_maybe((!f.busy).then_some(Message::CloseModal)),
-                        space().width(Fill),
-                        button(
-                            text(if f.busy {
-                                tr::stopping()
-                            } else {
-                                tr::close_stop()
-                            })
-                            .size(13)
-                        )
-                        .padding([6, 14])
-                        .style(style::danger)
-                        .on_press_maybe((!f.busy).then_some(Message::CloseStop)),
-                        button(text(tr::close_keep()).size(13))
-                            .padding([6, 14])
-                            .style(style::primary)
-                            .on_press_maybe((!f.busy).then_some(Message::CloseKeep)),
-                    ]
-                    .spacing(8)
-                    .boxed(),
-                );
-                c.width(560).boxed()
-            }
             Modal::QuickOpen(f) => self.quick_open_card(f),
-            Modal::Server(f) => self.server_dialog(f),
             Modal::Changes(f) => self.changes_modal_card(f),
             Modal::Footer(f) => self.footer_modal_card(f),
             Modal::SkillEdit(f) => self.skill_modal_card(f),
@@ -2777,7 +2530,6 @@ impl App {
             Modal::Handoff(f) => self.handoff_card(f),
             Modal::BulkDelete(f) => self.bulk_delete_card(f),
             Modal::ListDelete(f) => self.list_delete_card(f),
-            Modal::SelfUpdate => pc.update_card(),
             Modal::RestartOldServer(f) => self.old_server_card(f),
             Modal::WidgetRegister(f) => self.widget_register_card(f),
             Modal::Approval(f) => self.approval_card(f),

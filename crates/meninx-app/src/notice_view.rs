@@ -758,7 +758,7 @@ impl Pc {
     /// The self-update run as a notice (`self_update.rs` `update_notice`): it changes only when
     /// the run's step does, and a run's result is shown once (remembered in `prefs.update_seen`).
     pub(crate) fn sync_update_notice(&mut self) {
-        let Some((sig, n, run)) = App::update_notice(self) else {
+        let Some((sig, n, run)) = Pc::update_notice(self) else {
             return;
         };
         if self.update_sig.as_deref() == Some(sig.as_str()) {

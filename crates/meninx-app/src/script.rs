@@ -4122,8 +4122,8 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut App) -> Task<Message> {
             Step::ApplyServer => tasks.push(app.update(pc, Message::SettingsApplyServer)),
             Step::WaitServerTest(kind, ms) => {
                 use crate::server_menu::ServerTest as T;
-                let test = match &app.modal {
-                    Some(Modal::Server(f)) => Some(f.test.clone()),
+                let test = match &pc.modal {
+                    Some(crate::pc_dialogs::PcModal::Server(f)) => Some(f.test.clone()),
                     _ => None,
                 };
                 let now = match &test {
@@ -4143,8 +4143,8 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut App) -> Task<Message> {
             }
             Step::InstallIfSafe => {
                 use crate::server_menu::ServerTest as T;
-                let test = match &app.modal {
-                    Some(Modal::Server(f)) => Some(f.test.clone()),
+                let test = match &pc.modal {
+                    Some(crate::pc_dialogs::PcModal::Server(f)) => Some(f.test.clone()),
                     _ => None,
                 };
                 match test {
@@ -4267,7 +4267,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut App) -> Task<Message> {
             Step::CloseWindow => tasks.push(app.update(pc, Message::CloseRequested)),
             Step::ExpectCloseDialog => {
                 sc.check(
-                    matches!(app.modal, Some(Modal::Close(_))),
+                    matches!(pc.modal, Some(crate::pc_dialogs::PcModal::Close(_))),
                     "close dialog shown (local server, session running)",
                 );
             }

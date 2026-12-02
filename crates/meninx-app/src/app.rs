@@ -496,12 +496,8 @@ pub struct StopServerForm {
 pub enum Modal {
     NewSession(NewForm),
     Delete(DeleteForm),
-    StopServer(StopServerForm),
     /// End an incompatible local server and start this app's (`old_server.rs`).
     RestartOldServer(StopServerForm),
-    /// Settings -> servers: add or edit a server (`server_menu.rs`).
-    Server(crate::server_menu::ServerForm),
-    Close(CloseForm),
     QuickOpen(QuickForm),
     DefPicker(DefPickerForm),
     DeleteEntry(DeleteEntryForm),
@@ -530,8 +526,6 @@ pub enum Modal {
     BulkDelete(crate::session_edit::BulkDeleteForm),
     /// The profiles / repos / widgets list's edit mode: delete the checked items (`list_edit.rs`).
     ListDelete(crate::list_edit::ListDeleteForm),
-    /// Meninx 빌드 후 재시작: confirm (`self_update.rs`).
-    SelfUpdate,
     /// An agent asks to register a widget (`widgets_ui.rs`).
     WidgetRegister(crate::widgets_ui::RegisterForm),
     /// The daemon asks the user to approve something (`approvals_ui.rs`).
@@ -850,7 +844,6 @@ pub enum Message {
     CloseKeep,
     /// Close dialog: stop every session and the daemon, then exit.
     CloseStop,
-    CloseStopped(Result<(), ProtoError>),
 
     UrlInput(String),
     UrlSubmit,
@@ -971,8 +964,10 @@ pub enum Message {
     /// A window's close button (routed: the app window asks / exits, the detail window hides).
     WindowCloseRequest(window::Id),
     WindowClosed(window::Id),
-    /// The app window's close button.
+    /// The app window's close button (the shell asks about Local's sessions: `pc_dialogs.rs`).
     CloseRequested,
+    /// Quit: save and close the windows (the shell decided, `pc_dialogs.rs`).
+    ExitApp,
     /// The detail area's own window (`detail_window.rs`).
     DetailWindow(crate::detail_window::WinMsg),
     /// A title bar or resize grip action on a window (`frame.rs`).
@@ -2773,8 +2768,6 @@ impl App {
             Message::CloseModal => {
                 let busy = match &self.modal {
                     Some(Modal::DeleteEntry(f)) => f.busy,
-                    Some(Modal::StopServer(f)) => f.busy,
-                    Some(Modal::Close(f)) => f.busy,
                     Some(Modal::SessionRepos(f)) => f.busy,
                     Some(Modal::NewChild(f)) => f.busy,
                     Some(Modal::Handoff(f)) => f.busy,
@@ -3643,45 +3636,6 @@ impl App {
                 self.refresh()
             }
 
-            Message::SetLanguage(pref) => {
-                // Every `view` reads the current language, so the switch is instant.
-                pc.prefs.language = pref;
-                let lang = meninx_i18n::apply(pref);
-                crate::script::log(&format!("language {pref:?} -> {}", lang.code()));
-                self.save_ui();
-                Task::none()
-            }
-
-            Message::AskStopServer(id) => {
-                let connected = if id == self.server_id {
-                    self.connected()
-                } else {
-                    pc.servers
-                        .iter()
-                        .any(|b| b.id == id && b.state == crate::shell::LinkState::Connected)
-                };
-                if connected {
-                    let name = match pc.servers.iter().find(|b| b.id == id) {
-                        Some(b) => b.name.clone(),
-                        None => self.display_name(),
-                    };
-                    self.modal = Some(Modal::StopServer(StopServerForm {
-                        server: id,
-                        name,
-                        ..Default::default()
-                    }));
-                }
-                Task::none()
-            }
-            Message::StopServerConfirm => {
-                let Some(Modal::StopServer(f)) = &mut self.modal else {
-                    return Task::none();
-                };
-                f.busy = true;
-                f.error = None;
-                // Another server's: the shell runs it in that server's `App`.
-                Task::done(Message::ShutdownServer(f.server.clone()))
-            }
             Message::ShutdownServer(id) => {
                 let Some(c) = self.online() else {
                     let r = Err(ProtoError::new("disconnected"));
@@ -3699,17 +3653,6 @@ impl App {
                     for l in &mut self.sessions {
                         if l.state.is_alive() {
                             l.state = RunState::Stopped;
-                        }
-                    }
-                }
-                if let Some(Modal::StopServer(f)) = &mut self.modal
-                    && f.server == id
-                {
-                    match r {
-                        Ok(()) => self.modal = None,
-                        Err(e) => {
-                            f.busy = false;
-                            f.error = Some(i18n::proto_error(&e));
                         }
                     }
                 }
@@ -4048,7 +3991,7 @@ impl App {
                 } else if Some(id) == pc.detail_win.id {
                     self.on_detail_window_close(pc)
                 } else if Some(id) == pc.win.id {
-                    self.on_close_requested(pc)
+                    Task::done(Message::CloseRequested)
                 } else {
                     Task::none()
                 }
@@ -4070,7 +4013,6 @@ impl App {
             Message::Handoff(m) => self.on_handoff(pc, m),
             Message::SessionEdit(m) => self.on_session_edit(pc, m),
             Message::ListEdit(m) => self.on_list_edit(m),
-            Message::Update(m) => self.on_update(pc, m),
             Message::Usage(m) => self.on_usage(m),
             Message::OldServer(m) => self.on_old_server(pc, m),
             // The shell takes these first; sent here directly (the test script), they go on to it.
@@ -4135,58 +4077,7 @@ impl App {
                 Task::none()
             }
             Message::Frame(id, m) => self.on_frame(pc, id, m),
-            Message::CloseRequested => self.on_close_requested(pc),
-            Message::CloseRemember(v) => {
-                if let Some(Modal::Close(f)) = &mut self.modal {
-                    f.remember = v;
-                }
-                Task::none()
-            }
-            Message::CloseKeep => {
-                if let Some(Modal::Close(f)) = &self.modal
-                    && f.remember
-                {
-                    pc.prefs.on_close = CloseAction::Keep;
-                }
-                self.exit_app(pc)
-            }
-            Message::CloseStop => {
-                let remember = matches!(&self.modal, Some(Modal::Close(f)) if f.remember);
-                if remember {
-                    pc.prefs.on_close = CloseAction::Stop;
-                    self.save_ui();
-                }
-                let Some(c) = self.online() else {
-                    return self.exit_app(pc);
-                };
-                if let Some(Modal::Close(f)) = &mut self.modal {
-                    f.busy = true;
-                    f.error = None;
-                }
-                Task::perform(
-                    async move { c.shutdown_server().await },
-                    Message::CloseStopped,
-                )
-            }
-            Message::CloseStopped(r) => match r {
-                Ok(()) => {
-                    crate::script::log("closing: server stopped");
-                    self.exit_app(pc)
-                }
-                Err(e) if e.id == "disconnected" => self.exit_app(pc),
-                Err(e) => {
-                    if let Some(Modal::Close(f)) = &mut self.modal {
-                        f.busy = false;
-                        f.error = Some(i18n::proto_error(&e));
-                    }
-                    Task::none()
-                }
-            },
-            Message::SetOnClose(a) => {
-                pc.prefs.on_close = a;
-                self.save_ui();
-                Task::none()
-            }
+            Message::ExitApp => self.exit_app(pc),
             Message::SettingsTab(t) => {
                 pc.prefs.settings_tab = t;
                 self.save_ui();
@@ -4196,19 +4087,8 @@ impl App {
                 }
                 Task::none()
             }
-            Message::SetFont(slot, name) => {
-                pc.prefs.fonts.set(slot, &name);
-                let name = pc.prefs.fonts.get(slot).to_owned();
-                match slot {
-                    // iced's default font is fixed at start: applied by the next start.
-                    FontSlot::Ui => {}
-                    FontSlot::Code => meninx_views::theme::set_code_font(&name),
-                    FontSlot::Terminal => pc.apply_terminal_font(),
-                }
-                self.save_ui();
-                Task::none()
-            }
-            // The shell takes these before they reach an `App`.
+            // The app's (`pc_dialogs.rs`): the shell takes these before they reach an `App`; sent
+            // here directly (the test script), they go on to it.
             Message::Askpass(_) => Task::none(),
             Message::ServerMenu(_)
             | Message::PickServer(_)
@@ -4233,7 +4113,17 @@ impl App {
             | Message::ServerTest
             | Message::ServerInstall
             | Message::ServerTested(..)
-            | Message::ServerAutoConnect(..) => self.on_server_msg(pc, message),
+            | Message::ServerAutoConnect(..)
+            | Message::Update(_)
+            | Message::AskStopServer(_)
+            | Message::StopServerConfirm
+            | Message::CloseRequested
+            | Message::CloseRemember(_)
+            | Message::CloseKeep
+            | Message::CloseStop
+            | Message::SetLanguage(_)
+            | Message::SetOnClose(_)
+            | Message::SetFont(..) => Task::done(message),
 
             Message::Tick => crate::script::tick(pc, self),
             Message::Shot(name, shot) => {
@@ -4311,36 +4201,6 @@ impl App {
             .find(|c| c.slug == configuration)
             .and_then(|c| c.default_repos.as_ref());
         default_repos_for(saved, &registered)
-    }
-
-    /// Window close: with a local server and running sessions, ask (unless remembered)
-    /// whether to keep them running in the background or stop everything.
-    fn on_close_requested(&mut self, pc: &mut Pc) -> Task<Message> {
-        if matches!(self.modal, Some(Modal::Close(_))) {
-            return Task::none();
-        }
-        let local = self.target.local && self.connected();
-        let running = self.sessions.iter().any(|l| l.state.is_alive());
-        crate::script::log(&format!(
-            "close requested (local {local}, running {running}, setting {:?})",
-            pc.prefs.on_close
-        ));
-        match pc.prefs.on_close {
-            CloseAction::Ask if local && running => {
-                self.modal = Some(Modal::Close(CloseForm::default()));
-                Task::none()
-            }
-            CloseAction::Stop if local => {
-                self.modal = Some(Modal::Close(CloseForm {
-                    busy: true,
-                    ..CloseForm::default()
-                }));
-                self.update(pc, Message::CloseStop)
-            }
-            // Keep (or nothing running): the daemon keeps running and exits by itself when
-            // idle (no clients, no sessions) for its `--idle-exit` time.
-            _ => self.exit_app(pc),
-        }
     }
 
     fn exit_app(&mut self, pc: &mut Pc) -> Task<Message> {

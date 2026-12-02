@@ -27,8 +27,12 @@ pub struct Pc {
     pub servers: Vec<ServerBrief>,
     /// The shown server's id (the shell keeps it).
     pub shown: String,
+    /// `MENINX_REMOTE` replaces the server list: that server (settings -> 이 PC says so).
+    pub env_remote: Option<String>,
     /// The rail page button under the pointer (on its own page it shows the list toggle icon).
     pub rail_hover: Option<crate::ui_state::Page>,
+    /// The app's dialog (`pc_dialogs.rs`), over whichever server is shown.
+    pub modal: Option<crate::pc_dialogs::PcModal>,
     /// The title bar's server menu is open.
     pub server_menu: bool,
     /// The other servers' question badge is in its faded blink step (`server_menu.rs`).
@@ -80,7 +84,9 @@ impl Pc {
             update,
             servers: Vec::new(),
             shown: crate::ui_state::LOCAL_SERVER.to_owned(),
+            env_remote: None,
             rail_hover: None,
+            modal: None,
             server_menu: false,
             blink_dim: false,
             ask: Default::default(),
