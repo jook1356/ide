@@ -30,8 +30,17 @@ impl Shell {
                 Some(hwnd) => meninx_web::WindowedHost::new(hwnd, el).into(),
                 None => el,
             }
+        } else if app.devtools_closing.contains(&window) {
+            // Its DevTools are moving to the app window: nothing is placed in it again (it
+            // would otherwise fall through to the app window's content and host).
+            space().boxed()
         } else if app.devtools_window_tab(window).is_some() {
-            app.devtools_window_view(window)
+            let el = app.devtools_window_view(window);
+            // Windowed DevTools drawn here become a child of this window.
+            match app.devtools_window_hwnd(window) {
+                Some(hwnd) => meninx_web::WindowedHost::new(hwnd, el).into(),
+                None => el,
+            }
         } else {
             self.app_window(app)
         };

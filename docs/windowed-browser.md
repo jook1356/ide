@@ -74,6 +74,13 @@ Chrome on macOS and Linux.
   shows a blank or stale picture; the cost is that the dialog shows over the page two or three
   frames later than over the rest of the window. When the layer goes, the window shows again
   over the snapshot (no blank frame either).
+- **CEF shows windows itself**: it shows a new browser window right after creating it (every
+  one, also created hidden) and its own DevTools window again later. A window the app wants
+  hidden is therefore hidden again whenever the OS has it shown: once after creation
+  (`Windowed::settle_created`, a task posted from `on_after_created`) and at every hide asked
+  while it is shown (`request` / `apply` read `IsWindowVisible`, which sends nothing). Before
+  this, DevTools opened under a dialog sat visible at their creation rectangle (0, 0) over the
+  dialog.
 - **Hidden tabs and agents**: a hidden view hides its window. While an agent
   keeps it awake (`DevTools::awake`, CDP screenshots of a hidden tab) it stays shown with an
   empty region instead, so Chromium keeps painting (`document.visibilityState` stays
@@ -111,6 +118,12 @@ Chrome on macOS and Linux.
   iced's `Focused` / `Unfocused` as before.
 - **Mouse**: the mouse's back / forward buttons navigate the page's history (Chromium's own
   handling; off-screen pages ignore them), Ctrl+wheel zooms the page.
+- **DevTools** (`docs/browser-devtools.md`): a windowed page's DevTools are CEF's own
+  (`BrowserHost::show_dev_tools` with the same child `WindowInfo` and the view's client), a
+  windowed view like a page: docked ones are placed, cut out, frozen and moved like it; a
+  DevTools window of their own (an iced window) has its own `WindowedHost`, and its DevTools
+  move to the app window before it closes (`release_windowed_pages`), also when the app quits.
+  No off-screen view is left in windowed mode.
 - **Shutdown**: closing a windowed browser waits for its parent window's thread; the shutdown
   wait answers sent messages (`answer_sent_messages`), else the app hung at exit. See Threads.
 
@@ -135,7 +148,8 @@ Rules:
   region, rectangle or visibility cannot land after a newer one. One task is posted at a time
   (`posted`); a frame that asks for what was already asked posts nothing.
 - **What runs where** (`windowed_win.rs`):
-  - CEF's UI thread: `place` (`SetWindowPos`), `show` (`ShowWindow`), `set_region`
+  - CEF's UI thread: `show_dev_tools` (a windowed page's DevTools, retried every 50 ms while
+    the page's previous DevTools still close), `place` (`SetWindowPos`), `show` (`ShowWindow`), `set_region`
     (`SetWindowRgn`), `capture` (`PrintWindow`, screen copy), `set_parent` (`SetParent`, inside
     the placement task when the page moved to another window, and in
     `release_windowed_pages`' task), `reclaim_focus` (`SetFocus` to the host's window),
@@ -157,7 +171,7 @@ Rules:
 - **Forbidden on the app thread**: any of the sending calls above on a browser window, and
   waiting for CEF's UI thread (a channel, a condvar, a busy loop) outside shutdown. Do not hold
   a lock that a CEF callback takes while doing anything slow.
-- **Closing the detail window does not wait either**: `release_windowed_pages` posts its move
+- **Closing the detail window or a DevTools window does not wait either**: `release_windowed_pages` posts its move
   and returns a future; the app runs `window::close` (or `iced::exit`) as the next task once it
   completed, so the app thread keeps pumping meanwhile (`SetParent` sends to both windows). If
   CEF's UI thread does not run the task within 2 s the future ends anyway and the window closes
@@ -280,6 +294,19 @@ app window was completely behind the person's own windows). So the app script co
   folders that do not exist yet: `ensure_repo` adds the phase 2 fixtures only to a repo it
   creates), and pass `MENINX_GH` etc. without mangling non-ASCII paths (a UTF-8 `.ps1` without a
   BOM read by Windows PowerShell 5.1 does: resolve paths from `$PSScriptRoot`).
+- **DevTools** (`script_windowed.rs` `devtools_steps`, in `windowed` after the detail window
+  checks and alone as `MENINX_APP_SCRIPT_ONLY=windowed-devtools`): the first tab's DevTools
+  opened and closed three times, then below, right, in a window of their own (kept 3 s: no
+  GPU-process crash), back below, closed with their window's close button; with the page in
+  the detail window: docked there, into their own window and back, the detail window closed
+  (page and DevTools hidden in the app window) and reopened, merged. Each step waits until
+  the DevTools' browser window is a child of the expected window as the OS has it (`WStep::
+  DevToolsIn`: the app window, the detail window, the DevTools window), shown or hidden, the
+  page's browser alive, and, when shown, painted (many colours in a `PrintWindow` of their
+  own window, `meninx_web::testing::capture_windowed_view`); composites show the page beside
+  them (`ExpectPages` counts pages, not DevTools: the log names each composited window
+  `page` or `DevTools`). The run ends by quitting with the page in the detail window and the
+  DevTools in their own window (both move to the app window first).
 - **Manual checks** stay manual: `MENINX_APP_SCRIPT_ONLY=windowed-manual MENINX_BROWSER_WINDOWED=1`
   opens `script_windowed_manual.html` in a windowed tab and waits up to 30 minutes. A person
   does what the page lists with the real mouse and keyboard (drag and drop between elements and
@@ -317,6 +344,21 @@ Windows 11, scale 150 %, the app window behind the person's own windows:
   the detail window are gone (the script now opens the page again: tabs are not kept across a
   restart), the 5 left are of the 11 above (the footer on History / Changes: 2, the file-open
   timeout, the Markdown preview's CSP, the repos page base refs);
+- stage 6 (DevTools), 2026-12-02, same PC: `windowed-devtools` 97 checks pass (three runs
+  before the last change, two after); the inspector front end in a windowed view
+  (`MENINX_DEVTOOLS_NATIVE=0`, fallback) passes the same 96 checks of that time; CEF's GPU
+  process exits only the usual ~3 times per run at start, no crash loop with CEF's DevTools
+  open (kept 3 s in their own window); quitting with the page in the detail window and the
+  DevTools in their own window: both move to the app window, the app ends within 0.4 s of
+  `DONE`, `CEF shut down left=0`. `windowed` 349 pass, 1 fails (the screen copy
+  `win_01b_covered_screen`, as before); `windowed-detail` 65 pass; `browser` 49 pass windowed
+  and off-screen; the whole app script 544 passed / 5 failed both windowed and off-screen
+  (the same 5 as stage 4). Found on the way and fixed: a DevTools window still drawing while its
+  DevTools moved out drew the app window's content and host (the app's page vanished); CEF
+  showing its DevTools window over a dialog; the script's Korean pass leaving the
+  stop-server question open for the rest of the run (`CloseModal` now also closes the app's
+  own dialog), under which windowed pages froze. One off-screen `browser` run ended right
+  after F12 (no log, not reproduced in five more runs);
 
 - the page sits exactly over its pane; follows a window resize;
 - the item menu, the open-items pop-over (an iced overlay) and a toast over the page are visible
@@ -381,9 +423,9 @@ every event; a person uses the real mouse and keyboard, then presses Done), 2026
 
 ## Open (before moving everything over)
 
-- **DevTools**: still OSR views (docked) or iced windows; with windowed pages CEF's own DevTools
-  window (`show_dev_tools`) could come back (it crashed next to accelerated OSR, not tested
-  windowed).
+- **DevTools**: done in stage 6 (CEF's own, windowed; see above and `docs/browser-devtools.md`).
+  Not checked with real input: Chrome's dock-side items in the DevTools' own ⋮ menu, typing
+  in their console.
 - **Covered app**: done, pages keep painting (Testing, "Covered windows paint"). The cost is
   Chromium's saving for a covered window (no frames while nobody sees it), which off-screen
   browsers never had either.

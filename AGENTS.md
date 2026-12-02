@@ -41,7 +41,9 @@ Rules for humans and coding agents working in this repo. Read docs/architecture.
   dialog with many repos (search, chips, recent order, a short window) + server
   stop; `MENINX_APP_SCRIPT_ONLY=windowed` with `MENINX_BROWSER_WINDOWED=1` runs the windowed browser
   spike checks on composite captures (iced's screenshot + each browser window captured from itself, also with another
-  window over the app), `windowed-manual` opens its manual check page and waits for a person,
+  window over the app), `windowed-manual` opens its manual check page and waits for a person, `windowed-detail` and
+  `windowed-devtools` (also run by `windowed`) check a windowed page in the detail window and
+  its windowed DevTools (docked, their own window, the detail window, quitting),
   `overlays` (also run by `windowed`) checks that every menu, pop-over and tooltip over a windowed page is cut out of it,
   `windowed-input` (also run by `windowed`) checks focus, activation, mouse buttons, Ctrl+wheel and drag and drop in a windowed page without OS input,
   `docs/windowed-browser.md` "Testing"). With `MENINX_BROWSER_WINDOWED=1` every script `Shot` composites the windowed

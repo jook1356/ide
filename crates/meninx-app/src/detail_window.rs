@@ -253,7 +253,7 @@ impl ServerApp {
                 self.remember_placement(pc, p);
                 // Its pages go back to the app window before the windows close
                 // (`docs/detail-window.md`, Quitting).
-                release_pages(pc).chain(iced::exit())
+                Task::batch([release_pages(pc), self.release_devtools_windows(pc)]).chain(iced::exit())
             }
             WinMsg::Placed(id, p) => {
                 if Some(id) == pc.detail_win.id
@@ -322,7 +322,7 @@ impl ServerApp {
     pub(crate) fn exit_after_saving_detail(&self, pc: &Pc) -> Task<Message> {
         match pc.detail_win.id {
             Some(id) if cfg!(windows) => read_placement(id, WinMsg::SavedThenExit),
-            _ => iced::exit(),
+            _ => self.release_devtools_windows(pc).chain(iced::exit()),
         }
     }
 

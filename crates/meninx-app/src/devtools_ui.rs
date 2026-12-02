@@ -1,10 +1,12 @@
 //! 개발자 도구 of a browser tab (also a widget's or a preview's): `{ }` / F12 open and close
 //! them where they were last used, the `▾` menu and the strip above docked ones move them:
 //! below the page, right of it, or a window of the app of their own. In every place they are
-//! one view (`meninx_web::WebView::open_dev_tools_view`: Chrome's DevTools front end talking to
-//! the page through `meninx-web`'s `inspector.rs`), so moving them keeps what they show. The
-//! split between a page and docked DevTools is dragged like the app's dividers; their windows
-//! follow the tabs' state after each update (`sync_devtools_windows`). See
+//! one view (`meninx_web::WebView::open_dev_tools_view`: with windowed pages CEF's own DevTools
+//! in a child window, else Chrome's DevTools front end talking to the page through
+//! `meninx-web`'s `inspector.rs`), so moving them keeps what they show. The split between a
+//! page and docked DevTools is dragged like the app's dividers; their windows follow the tabs'
+//! state after each update (`sync_devtools_windows`). A DevTools window has its own
+//! `WindowedHost`; windowed DevTools in it move to the app window before it closes. See
 //! `docs/browser-devtools.md`.
 
 use crate::pc::Pc;
@@ -59,6 +61,8 @@ pub enum DevToolsMsg {
     Menu(Option<u32>),
     /// The split between a page and its docked DevTools is pressed.
     SplitPressed(u32),
+    /// A DevTools window's HWND (Windows): the parent of windowed DevTools drawn in it.
+    Hwnd(window::Id, Option<isize>),
 }
 
 impl ServerApp {
@@ -74,6 +78,13 @@ impl ServerApp {
             DevToolsMsg::Close(id) => self.close_devtools(id),
             DevToolsMsg::Menu(open) => self.devtools_menu = open,
             DevToolsMsg::SplitPressed(id) => self.devtools_drag = Some(id),
+            DevToolsMsg::Hwnd(win, hwnd) => {
+                if let Some(h) = hwnd.filter(|_| self.devtools_window_tab(win).is_some()) {
+                    crate::script::log(&format!("devtools window: hwnd {h}"));
+                    self.devtools_hwnds.retain(|(w, _)| *w != win);
+                    self.devtools_hwnds.push((win, h));
+                }
+            }
         }
         Task::none()
     }
@@ -101,6 +112,10 @@ impl ServerApp {
                 let options = ViewOptions {
                     size: Size::new(640.0, 300.0),
                     background: style::BG,
+                    // Windowed like the page (`docs/browser-devtools.md`): CEF's own DevTools
+                    // in a child window of the app window, moved into the window they are
+                    // drawn in (docked in the detail window, a window of their own).
+                    parent_window: crate::browser::windowed_parent(pc),
                     ..Default::default()
                 };
                 match WebView::open_dev_tools_view(&runtime, &page, options) {
@@ -196,7 +211,7 @@ impl ServerApp {
 
     /// Open a window for each tab whose DevTools want one, close the others' (after every
     /// update, like the detail window).
-    pub(crate) fn sync_devtools_windows(&mut self) -> Task<Message> {
+    pub(crate) fn sync_devtools_windows(&mut self, pc: &Pc) -> Task<Message> {
         let wanted: Vec<u32> = self
             .sessions
             .iter()
@@ -206,10 +221,18 @@ impl ServerApp {
             .map(|b| b.id)
             .collect();
         let mut tasks = Vec::new();
+        let main = crate::browser::windowed_parent(pc);
+        let hwnds = &mut self.devtools_hwnds;
+        let closing = &mut self.devtools_closing;
         self.devtools_windows.retain(|(win, id)| {
             let keep = wanted.contains(id);
             if !keep {
-                tasks.push(window::close(*win));
+                // Windowed DevTools in it move to the app window first (moved docked, or
+                // closing): the OS would destroy them with it.
+                let hwnd = hwnds.iter().find(|(w, _)| w == win).map(|(_, h)| *h);
+                hwnds.retain(|(w, _)| w != win);
+                closing.push(*win);
+                tasks.push(release_then_close(*win, hwnd, main));
             }
             keep
         });
@@ -225,9 +248,39 @@ impl ServerApp {
                 ..window::Settings::default()
             }));
             self.devtools_windows.push((win, id));
-            tasks.push(open.discard());
+            tasks.push(open.then(|win| {
+                window::run(win, crate::frame::hwnd_of)
+                    .map(move |h| Message::DevTools(DevToolsMsg::Hwnd(win, h)))
+            }));
         }
         Task::batch(tasks)
+    }
+
+    /// Before quitting: windowed DevTools in windows of their own move to the app window (the
+    /// OS would destroy them with those windows while CEF closes them). Completes once moved.
+    pub(crate) fn release_devtools_windows(&self, pc: &Pc) -> Task<Message> {
+        let Some(main) = crate::browser::windowed_parent(pc) else { return Task::none() };
+        Task::batch(self.devtools_hwnds.iter().map(|(_, h)| {
+            Task::future(meninx_web::release_windowed_pages(*h, main)).discard()
+        }))
+    }
+
+    /// The parent of windowed DevTools drawn in DevTools window `win`, once its HWND is known.
+    pub(crate) fn devtools_window_hwnd(&self, win: window::Id) -> Option<isize> {
+        if !meninx_web::windowed_requested() {
+            return None;
+        }
+        self.devtools_hwnds.iter().find(|(w, _)| *w == win).map(|(_, h)| *h)
+    }
+
+    /// The views of every open DevTools (tests: telling them from pages).
+    pub(crate) fn devtools_view_ids(&self) -> Vec<meninx_web::ViewId> {
+        self.sessions
+            .iter()
+            .flat_map(|l| l.browsers.iter())
+            .chain(self.global_browsers.iter())
+            .filter_map(|b| b.devtools.as_ref().map(|o| o.view.id()))
+            .collect()
     }
 
     /// The browser tab whose DevTools window `win` is.
@@ -237,6 +290,8 @@ impl ServerApp {
 
     /// The user closed a DevTools window (or it went): the DevTools close.
     pub(crate) fn on_devtools_window_closed(&mut self, win: window::Id) -> Task<Message> {
+        self.devtools_hwnds.retain(|(w, _)| *w != win);
+        self.devtools_closing.retain(|w| *w != win);
         if let Some(id) = self.devtools_window_tab(win) {
             self.devtools_windows.retain(|(w, _)| *w != win);
             let in_window = self
@@ -425,5 +480,18 @@ impl ServerApp {
         .width(Fill)
         .style(style::bg(style::PANEL))
         .boxed()
+    }
+}
+
+/// Close DevTools window `win`; windowed DevTools in it (`hwnd`) first move to the app window
+/// (`main`), hidden, as the detail window's pages do (`meninx_web::release_windowed_pages`).
+fn release_then_close(win: window::Id, hwnd: Option<isize>, main: Option<isize>) -> Task<Message> {
+    match (hwnd, main) {
+        (Some(h), Some(main)) => Task::future(meninx_web::release_windowed_pages(h, main))
+            .then(move |n| {
+                crate::script::log(&format!("devtools window: {} moved to the app window", n.unwrap_or(0)));
+                window::close(win)
+            }),
+        _ => window::close(win),
     }
 }

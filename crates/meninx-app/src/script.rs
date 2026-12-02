@@ -484,6 +484,9 @@ pub struct Script {
     shot_hwnd: Option<isize>,
     /// Windowed browsers: the pages composited into the last screenshot.
     last_pages: Vec<meninx_web::testing::ComposedPage>,
+    /// The views of browser tabs' DevTools when `last_pages` was taken (windowed DevTools are
+    /// composited like pages; the page checks leave them out).
+    last_devtools: Vec<meninx_web::ViewId>,
 }
 
 fn data_url(html: &str) -> String {
@@ -578,6 +581,9 @@ impl Script {
         let only_windowed_detail = only == "windowed-detail";
         // `windowed-manual`: the manual check page, waiting for a person (`script_windowed.rs`).
         let only_windowed_manual = only == "windowed-manual";
+        // `windowed-devtools`: startup, windowed DevTools (docked, own window, detail window) and
+        // quitting with them in a window of their own (`script_windowed.rs`).
+        let only_windowed_devtools = only == "windowed-devtools";
         // `overlays`: startup, every overlay over a windowed page checked against the browser
         // window's holes (`script_overlays.rs`, with `MENINX_BROWSER_WINDOWED=1`), server stop.
         let only_overlays = only == "overlays";
@@ -599,6 +605,8 @@ impl Script {
                     windowed_steps::steps_manual()
                 } else if only_overlays {
                     overlay_steps::steps_only()
+                } else if only_windowed_devtools {
+                    windowed_steps::steps_devtools_only()
                 } else if only_windowed_detail {
                     windowed_steps::steps_detail_only()
                 } else if only_windowed {
@@ -626,7 +634,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_manual && !only_overlays && !only_windowed_input {
+                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -659,6 +667,7 @@ impl Script {
             last_iced_shot: None,
             shot_hwnd: None,
             last_pages: Vec::new(),
+            last_devtools: Vec::new(),
         })
     }
 
@@ -3272,6 +3281,7 @@ pub fn save_shot(pc: &mut Pc, app: &mut ServerApp, name: &str, shot: &window::Sc
     let (composed, pages) = composite_shot(hwnd, shot);
     let shot = &composed;
     let luma = detail_luma(pc, app, shot);
+    let devtools = app.devtools_view_ids();
     let Some(script) = app.script.as_mut() else {
         return;
     };
@@ -3279,7 +3289,8 @@ pub fn save_shot(pc: &mut Pc, app: &mut ServerApp, name: &str, shot: &window::Sc
         let (x, y, w, h) = p.rect;
         let holes = p.shown.as_ref().map_or("none".to_string(), |s| format!("{} shown part(s)", s.len()));
         log(&format!(
-            "  windowed page {w}x{h} at ({x},{y}) visible {}: {} page px, region {holes}{}",
+            "  windowed {} {w}x{h} at ({x},{y}) visible {}: {} page px, region {holes}{}",
+            if devtools.contains(&p.view) { "DevTools" } else { "page" },
             p.visible,
             p.page_px,
             p.error.as_ref().map(|e| format!(", NOT composited: {e}")).unwrap_or_default()
@@ -3289,6 +3300,7 @@ pub fn save_shot(pc: &mut Pc, app: &mut ServerApp, name: &str, shot: &window::Sc
         }
     }
     script.last_pages = pages;
+    script.last_devtools = devtools;
     let path = script.evidence.join(format!("{name}.png"));
     let result = (|| -> anyhow::Result<()> {
         let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
@@ -3427,7 +3439,12 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                     next = false;
                 }
             }
-            Step::CloseModal => tasks.push(app.update(pc, Message::CloseModal)),
+            Step::CloseModal => {
+                tasks.push(app.update(pc, Message::CloseModal));
+                // An app dialog (the stop-server question) is the shell's: closed as Escape
+                // closes it. Left open it covered every page for the rest of the run.
+                pc.modal = None;
+            }
             Step::WaitText(i, needle, ms) => {
                 let Some(sid) = sc.id(i) else {
                     sc.check(false, &format!("no session #{i}"));

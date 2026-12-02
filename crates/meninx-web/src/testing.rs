@@ -313,6 +313,27 @@ pub fn send_activate(parent: isize, state: u32) {
     let _ = (parent, state);
 }
 
+/// Windowed browsers: the picture of `view`'s own browser window (`PrintWindow`, never the
+/// screen), `(width, height, RGBA)`; `None` for an off-screen view, before its window exists,
+/// while it is hidden, or off Windows.
+pub fn capture_windowed_view(view: &crate::WebView) -> Option<(u32, u32, Vec<u8>)> {
+    #[cfg(windows)]
+    {
+        let w = view.shared().windowed.as_ref()?;
+        let h = w.hwnd.load(std::sync::atomic::Ordering::SeqCst);
+        let parent = crate::windowed_win::parent_of(h);
+        if h == 0 || !crate::testing_win::child_state(parent, h)?.visible {
+            return None;
+        }
+        crate::testing_win::print_window(h).ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = view;
+        None
+    }
+}
+
 // ------------------------------------------------------------------ composite captures
 
 /// A rectangle in physical pixels of a window's client area: `(x, y, width, height)`.
@@ -321,6 +342,8 @@ pub type PxRect = (i32, i32, u32, u32);
 /// One windowed browser in a [`composite_windowed_pages`] result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ComposedPage {
+    /// The view whose browser window it is.
+    pub view: crate::ViewId,
     /// The browser window's rectangle (parent client pixels) as the OS has it.
     pub rect: PxRect,
     /// The browser window is shown (hidden ones are left out of the composite).
@@ -352,7 +375,7 @@ pub fn composite_windowed_pages(parent: isize, width: u32, height: u32, rgba: &m
             let Some(w) = &v.windowed else { continue };
             let h = w.hwnd.load(std::sync::atomic::Ordering::SeqCst);
             let Some(st) = crate::testing_win::child_state(parent, h) else { continue };
-            let mut page = ComposedPage { rect: st.rect, visible: st.visible, page_px: 0, shown: st.shown.clone(), error: None };
+            let mut page = ComposedPage { view: v.id, rect: st.rect, visible: st.visible, page_px: 0, shown: st.shown.clone(), error: None };
             if st.visible {
                 match crate::testing_win::print_window(h) {
                     Ok((pw, ph, pic)) => {

@@ -98,9 +98,24 @@ pub(super) enum WStep {
     DetailDialog,
     /// Log where the first tab's browser window is (no check).
     LogPage(&'static str),
+    /// The first tab's DevTools are windowed, their browser window a child of this window as
+    /// the OS has it, shown (`Some(true)`: and painted, many colours in their own window's
+    /// picture), hidden (`Some(false)`) or either; the page's browser is alive.
+    DevToolsIn(DtWin, Option<bool>, u64),
+    /// Close the first tab's DevTools window as its close button does.
+    CloseDevToolsWindow,
     /// Quit like the app's own quit (`Message::ExitApp`): the detail window's pages move back
     /// to the app window first, then the app exits (the script ends with it).
     QuitApp,
+}
+
+/// Where windowed DevTools are ([`WStep::DevToolsIn`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DtWin {
+    App,
+    Detail,
+    /// A window of their own.
+    Own,
 }
 
 const FIXTURE: &str = r#"<!doctype html><meta charset="utf-8"><title>windowed fixture</title>
@@ -180,9 +195,10 @@ pub(super) fn steps_only() -> Vec<Step> {
     // Focus, activation, mouse buttons, drag and drop (`script_windowed_input.rs`).
     s.extend(super::input_steps::steps());
     s.extend(detail_steps());
+    s.extend(devtools_steps());
     // Every overlay over the windowed page is cut out of it (`script_overlays.rs`).
     s.extend(super::overlay_steps::steps());
-    s.extend(quit_with_detail());
+    s.extend(quit_with_devtools_window());
     s
 }
 
@@ -309,6 +325,163 @@ fn detail_steps() -> Vec<Step> {
         w(ExpectPageColor(3.0, 3.0, GREEN)),
         w(CheckLive("28_merged")),
     ]
+}
+
+/// Windowed DevTools (`docs/browser-devtools.md`): CEF's own DevTools in a child window, opened
+/// and closed a few times, opened under a dialog (hidden until it closes), docked below and right, in a window of their own (it stays: CEF's
+/// GPU process does not crash), back, closed with their window's close button; then with the
+/// page in the detail window: docked there, into a window of their own and back, the detail
+/// window closed (they wait hidden in the app window) and reopened, merged back. Ends with the
+/// first tab shown in the app window, its DevTools closed.
+fn devtools_steps() -> Vec<Step> {
+    use super::browser_steps::DtAct;
+    use super::detail_window_steps::PStep;
+    use crate::detail_window::WinMsg;
+    use crate::ui_state::DevToolsDock::{Bottom, Right, Window};
+    use BStep::{DevTools, WaitDevTools};
+    use DtWin::{App as InApp, Detail, Own};
+    use Step::{App as A, Log, Shot, Wait};
+    use WStep::*;
+    let t = 20_000;
+    let pop = Step::Pop;
+    let mut s = vec![
+        Log("--- windowed DevTools: open / close, below, right, own window, close button"),
+        w(ShowFirstTab),
+        b(DevTools(DtAct::Close)),
+        b(WaitDevTools(None, t)),
+    ];
+    for _ in 0..3 {
+        s.extend([
+            b(DevTools(DtAct::Dock(Bottom))),
+            b(WaitDevTools(Some(Bottom), t)),
+            w(DevToolsIn(InApp, Some(true), t)),
+            b(DevTools(DtAct::Close)),
+            b(WaitDevTools(None, t)),
+        ]);
+    }
+    s.extend([
+        // Opened under a dialog: hidden (CEF shows its DevTools window itself; nothing is
+        // left over the dialog), shown once the dialog closes.
+        w(QuickOpen),
+        Wait(300),
+        b(DevTools(DtAct::Dock(Bottom))),
+        Wait(1_500),
+        w(DevToolsIn(InApp, Some(false), t)),
+        w(CloseModal),
+        b(WaitDevTools(Some(Bottom), t)),
+        w(DevToolsIn(InApp, Some(true), t)),
+        Wait(300),
+        Shot("w_30_devtools_bottom"),
+        w(ExpectPages(1)),
+        w(ExpectPlaced),
+        w(ExpectPageColor(3.0, 3.0, GREEN)),
+        b(DevTools(DtAct::Dock(Right))),
+        b(WaitDevTools(Some(Right), t)),
+        w(DevToolsIn(InApp, Some(true), t)),
+        Wait(300),
+        Shot("w_31_devtools_right"),
+        w(ExpectPages(1)),
+        w(ExpectPlaced),
+        b(DevTools(DtAct::Dock(Window))),
+        b(WaitDevTools(Some(Window), t)),
+        w(DevToolsIn(Own, Some(true), t)),
+        // The window stays and keeps painting (CEF's DevTools next to off-screen views once
+        // crashed CEF's GPU process until CEF ended the app).
+        Wait(3_000),
+        w(DevToolsIn(Own, Some(true), t)),
+        Shot("w_32_devtools_window_app"),
+        w(ExpectPages(1)),
+        w(CheckLive("32_devtools_window_app")),
+        b(DevTools(DtAct::Dock(Bottom))),
+        b(WaitDevTools(Some(Bottom), t)),
+        w(DevToolsIn(InApp, Some(true), t)),
+        b(DevTools(DtAct::Dock(Window))),
+        w(DevToolsIn(Own, Some(true), t)),
+        w(CloseDevToolsWindow),
+        b(WaitDevTools(None, t)),
+        w(WaitParent(false, Some(true), t)),
+        Log("--- windowed DevTools with the page in the detail window"),
+        b(DevTools(DtAct::Dock(Bottom))),
+        w(DevToolsIn(InApp, Some(true), t)),
+        A(Message::DetailWindow(WinMsg::Popout)),
+        pop(PStep::WaitWindow(true, 10_000)),
+        w(WaitParent(true, Some(true), t)),
+        w(DevToolsIn(Detail, Some(true), t)),
+        Wait(800),
+        pop(PStep::Shot("w_33_detail_devtools")),
+        Wait(200),
+        w(ExpectPages(1)),
+        w(ExpectPlaced),
+        w(ExpectPageColor(3.0, 3.0, GREEN)),
+        b(DevTools(DtAct::Dock(Window))),
+        w(DevToolsIn(Own, Some(true), t)),
+        b(DevTools(DtAct::Dock(Right))),
+        w(DevToolsIn(Detail, Some(true), t)),
+        // The detail window closes: page and DevTools wait hidden in the app window.
+        A(Message::ToggleDetail),
+        pop(PStep::WaitWindow(false, 5_000)),
+        w(WaitParent(false, Some(false), t)),
+        w(DevToolsIn(InApp, Some(false), t)),
+        A(Message::ToggleDetail),
+        pop(PStep::WaitWindow(true, 10_000)),
+        w(WaitParent(true, Some(true), t)),
+        w(DevToolsIn(Detail, Some(true), t)),
+        A(Message::DetailWindow(WinMsg::Merge)),
+        pop(PStep::WaitWindow(false, 5_000)),
+        w(WaitParent(false, Some(true), t)),
+        w(DevToolsIn(InApp, Some(true), t)),
+        Wait(800),
+        Shot("w_34_devtools_merged"),
+        w(ExpectPages(1)),
+        w(ExpectPlaced),
+        w(CheckLive("34_devtools_merged")),
+        b(DevTools(DtAct::Key)),
+        b(WaitDevTools(None, t)),
+    ]);
+    s
+}
+
+/// Quit the app with the page in the detail window and its DevTools in a window of their own:
+/// both browser windows move to the app window before the windows close, and the app exits.
+fn quit_with_devtools_window() -> Vec<Step> {
+    use super::browser_steps::DtAct;
+    use crate::ui_state::DevToolsDock::Window;
+    use BStep::{DevTools, WaitDevTools};
+    use WStep::*;
+    let mut s = vec![
+        Step::Log("--- quit with DevTools in a window of their own"),
+        b(DevTools(DtAct::Dock(Window))),
+        b(WaitDevTools(Some(Window), 20_000)),
+        w(DevToolsIn(DtWin::Own, Some(true), 20_000)),
+    ];
+    s.extend(quit_with_detail());
+    s
+}
+
+/// `MENINX_APP_SCRIPT_ONLY=windowed-devtools`: startup, the fixture tab, the windowed DevTools
+/// checks and quitting with the page in the detail window and the DevTools in their own window.
+pub(super) fn steps_devtools_only() -> Vec<Step> {
+    use BStep::{Call, Expect, SaveTab};
+    use Step::{FillNew, MarkP2, Submit, WaitCreated, WaitText};
+    use WStep::*;
+    let t = 20_000;
+    let mut s = startup();
+    s.extend([
+        FillNew { repo: Repo::Test, provider: "shell", title: "windowed devtools" },
+        Submit,
+        WaitCreated(90_000),
+        MarkP2,
+        WaitText(P2, ">", 15_000),
+        w(WriteFixture(false)),
+        b(Call(1, "meninx_browser_open", r#"{"url":"$URL"}"#)),
+        b(Expect(1, true, "\"tab\":\"tab-", t)),
+        b(SaveTab(1)),
+        w(WaitWindowed(t)),
+        w(WaitPainted(3.0, 3.0, GREEN, t)),
+    ]);
+    s.extend(devtools_steps());
+    s.extend(quit_with_devtools_window());
+    s
 }
 
 /// Quit the app with the page in the detail window (`docs/detail-window.md`, Quitting): its
@@ -522,8 +695,13 @@ fn shot_scale(_pc: &Pc, sc: &Script) -> f32 {
 }
 
 /// The one shown composited page of the last screenshot.
+/// The shown pages of the last screenshot, not counting windowed DevTools.
+fn shown_pages(sc: &Script) -> impl Iterator<Item = &meninx_web::testing::ComposedPage> {
+    sc.last_pages.iter().filter(|p| p.visible && !sc.last_devtools.contains(&p.view))
+}
+
 fn shown_page(sc: &Script) -> Option<&meninx_web::testing::ComposedPage> {
-    let mut v = sc.last_pages.iter().filter(|p| p.visible);
+    let mut v = shown_pages(sc);
     let first = v.next();
     if v.next().is_some() { None } else { first }
 }
@@ -599,7 +777,7 @@ fn run_check(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: &WStep) -> T
             sc.check(ok, &msg);
         }
         WStep::ExpectPages(n) => {
-            let shown: Vec<_> = sc.last_pages.iter().filter(|p| p.visible).collect();
+            let shown: Vec<_> = shown_pages(sc).collect();
             let ok = shown.iter().all(|p| p.error.is_none() && p.page_px > 0);
             sc.check(
                 shown.len() == n && ok,
@@ -974,6 +1152,57 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
             sc.done = true;
             log(&format!("DONE: {} passed, {} failed", sc.pass, sc.fail));
             task = app.update(pc, Message::ExitApp);
+            true
+        }
+        WStep::DevToolsIn(at, shown, ms) => {
+            let id = first_tab();
+            let want = match at {
+                DtWin::App => pc.win.hwnd,
+                DtWin::Detail => pc.detail_win.hwnd,
+                DtWin::Own => app
+                    .devtools_windows
+                    .iter()
+                    .find(|(_, t)| Some(*t) == id)
+                    .and_then(|(win, _)| app.devtools_window_hwnd(*win)),
+            };
+            let page_alive = id.and_then(|id| app.browser_view_of(id)).is_some_and(|v| v.is_created());
+            let dt = id.and_then(|id| app.browser_mut(id)).and_then(|b| b.devtools.as_ref()).map(|o| o.view.clone());
+            let st = dt.as_ref().and_then(meninx_web::windowed_state);
+            let placed = want.is_some()
+                && st.as_ref().is_some_and(|s| Some(s.parent) == want && shown.is_none_or(|v| s.visible == v));
+            // Painted: DevTools' UI has many colours, a blank window one.
+            let colours = match (placed && shown == Some(true), &dt) {
+                (true, Some(v)) => meninx_web::testing::capture_windowed_view(v).map(|(_, _, rgba)| {
+                    let mut seen = std::collections::HashSet::new();
+                    for px in rgba.as_chunks::<4>().0.iter().step_by(7) {
+                        seen.insert([px[0], px[1], px[2]]);
+                    }
+                    seen.len()
+                }),
+                _ => None,
+            };
+            let painted = shown != Some(true) || colours.is_some_and(|n| n >= 24);
+            let ok = page_alive && dt.as_ref().is_some_and(|v| v.is_windowed() && v.is_created()) && placed && painted;
+            let what = format!(
+                "DevTools in the {at:?} window {want:?} (shown {shown:?}): {st:?}, {colours:?} colours, url {:?}, page alive {page_alive}",
+                dt.as_ref().map(|v| v.url())
+            );
+            if ok {
+                sc.check(true, &what);
+                true
+            } else if el > Duration::from_millis(ms) {
+                sc.check(false, &format!("timeout: {what}"));
+                true
+            } else {
+                false
+            }
+        }
+        WStep::CloseDevToolsWindow => {
+            let win = first_tab().and_then(|id| app.devtools_windows.iter().find(|(_, t)| *t == id).map(|(w, _)| *w));
+            sc.check(win.is_some(), "the first tab's DevTools window is open");
+            if let Some(win) = win {
+                task = app.update(pc, Message::WindowCloseRequest(win));
+            }
             true
         }
         WStep::PostF12 => {

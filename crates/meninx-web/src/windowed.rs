@@ -197,6 +197,37 @@ impl Windowed {
         self.os_parent.store(parent, SeqCst);
     }
 
+    /// CEF's UI thread, right after the browser window was created: CEF shows some of its
+    /// windows itself (its own DevTools), the app wants them hidden until placed. Checked in a
+    /// task posted after the creation's own work, so a show CEF does after `on_after_created`
+    /// is undone too.
+    pub fn settle_created(&self) {
+        let view = self.view.clone();
+        crate::devtools::on_ui_later(0, move || {
+            let Some(sh) = view.upgrade() else { return };
+            let Some(w) = &sh.windowed else { return };
+            #[cfg(windows)]
+            {
+                let h = w.hwnd();
+                let a = w.applied.lock().unwrap();
+                if a.shown == Shown::Hidden && crate::windowed_win::visible(h) {
+                    tracing::info!(view = sh.id.0, "windowed browser shown by CEF: hidden until placed");
+                    crate::windowed_win::show(h, false);
+                }
+            }
+            #[cfg(not(windows))]
+            let _ = w;
+        });
+    }
+
+    /// The browser window is shown as the OS has it (reads a style bit; sends nothing).
+    fn shown_by_os(&self) -> bool {
+        #[cfg(windows)]
+        return crate::windowed_win::visible(self.hwnd());
+        #[cfg(not(windows))]
+        false
+    }
+
     /// The widget should draw another frame (placement or a freeze step is due).
     pub fn wants_frame(&self) -> bool {
         self.unplaced.load(Acquire) || self.want_frame.load(Acquire)
@@ -286,7 +317,9 @@ impl Windowed {
     /// (one task at a time; it applies the newest state). Never waits for CEF's thread.
     fn request(&self, t: Target) {
         let mut asked = self.asked.lock().unwrap();
-        if asked.as_ref() == Some(&t) {
+        // Hidden again although asked before: only when CEF showed the window itself meanwhile
+        // (it does for its own DevTools, after creating them and later), else nothing to do.
+        if asked.as_ref() == Some(&t) && !(t == Target::Hidden && self.shown_by_os()) {
             return;
         }
         *asked = Some(t.clone());
@@ -324,7 +357,7 @@ impl Windowed {
         let mut a = self.applied.lock().unwrap();
         match t {
             Target::Hidden => {
-                if a.shown != Shown::Hidden {
+                if a.shown != Shown::Hidden || win::visible(h) {
                     win::show(h, false);
                 }
                 a.shown = Shown::Hidden;
