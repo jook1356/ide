@@ -289,11 +289,16 @@ impl ViewShared {
 /// `WindowInfo` of a windowed browser: a child of `parent`, hidden until its widget places it.
 #[cfg(windows)]
 fn windowed_info(parent: isize, sh: &ViewShared) -> WindowInfo {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_TABSTOP};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY, WS_TABSTOP,
+    };
     let scale = sh.scale();
     let (w, h) = sh.logical_size();
     WindowInfo {
         style: WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_TABSTOP,
+        // No WM_PARENTNOTIFY sent to the app window when CEF's UI thread creates or destroys
+        // it: one wait for iced's thread less (`docs/windowed-browser.md`, Threads).
+        ex_style: WS_EX_NOPARENTNOTIFY,
         parent_window: cef::sys::HWND(parent as *mut _),
         bounds: Rect {
             x: 0,
@@ -724,9 +729,10 @@ wrap_life_span_handler! {
                 w.hwnd.store(hwnd, SeqCst);
                 w.unplaced.store(true, SeqCst);
                 tracing::info!(view = sh.id.0, hwnd, style = ?browser.host().map(|h| h.runtime_style()), "windowed browser created");
-                if sh.input.lock().unwrap().focused
-                    && let Some(host) = browser.host()
-                {
+                // Read before: focusing the browser window waits for the app window's thread,
+                // which may want `input` meanwhile (no app lock across such a call).
+                let focused = sh.input.lock().unwrap().focused;
+                if focused && let Some(host) = browser.host() {
                     host.set_focus(1);
                 }
                 // Placed and shown by its widget's next frame.
@@ -736,7 +742,8 @@ wrap_life_span_handler! {
                 if sh.app_hidden.load(SeqCst) || sh.frozen.load(SeqCst) {
                     host.was_hidden(1);
                 }
-                if sh.input.lock().unwrap().focused {
+                let focused = sh.input.lock().unwrap().focused;
+                if focused {
                     host.set_focus(1);
                 }
             }
@@ -964,13 +971,10 @@ impl WebView {
             anyhow::bail!("web views are off: {reason}");
         }
         let id = ViewId(NEXT_ID.fetch_add(1, Relaxed));
-        let windowed = options
-            .parent_window
-            .filter(|_| cfg!(windows))
-            .map(crate::windowed::Windowed::new);
+        let windowed = options.parent_window.filter(|_| cfg!(windows));
         // A windowed browser has no frames to import: only frozen snapshots, as CPU frames.
         let gpu = !runtime::options().force_cpu && windowed.is_none();
-        let shared = Arc::new(ViewShared {
+        let shared = Arc::new_cyclic(|me| ViewShared {
             id,
             browser: Mutex::new(None),
             background: Color {
@@ -1008,7 +1012,7 @@ impl WebView {
             counters: Counters::default(),
             cdp: Default::default(),
             context: options.context.clone(),
-            windowed,
+            windowed: windowed.map(|parent| crate::windowed::Windowed::new(parent, me.clone())),
         });
         if !shared.create_browser(url) {
             anyhow::bail!("browser_host_create_browser failed");

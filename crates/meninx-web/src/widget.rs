@@ -648,7 +648,7 @@ where
             // A windowed page takes its input from the OS itself (`windowed.rs`).
             if let Event::Waken = event
                 && (self.view.frame_seq.load(Acquire) != self.view.drawn_seq.load(Acquire)
-                    || self.view.windowed.as_ref().is_some_and(|w| w.unplaced.load(Acquire)))
+                    || self.view.windowed.as_ref().is_some_and(|w| w.wants_frame()))
             {
                 shell.request_redraw();
             }
