@@ -39,7 +39,7 @@ use crate::app::{ALL_CONFIGURATIONS, ServerApp, Conn, McpField, Message, Modal, 
 use crate::detail::{DetailMsg, FileBar, Item, ItemKey, SideTab};
 use crate::list_edit::{ListEditMsg, ListKind};
 use crate::session_sort::SortKey;
-use crate::ui_state::{CloseAction, LOCAL_SERVER, LOGIN_GROUP, Page, SettingsTab};
+use crate::ui_state::{CloseAction, LOCAL_SERVER, LOGIN_GROUP, Page, SESSION_GROUP, SettingsTab};
 use meninx_client::{AccountState, SessionKind};
 
 /// Changes / History tab action steps (`script_changes.rs`).
@@ -871,14 +871,14 @@ fn steps(claude: bool) -> Vec<Step> {
         GoPage(Page::Work),
         Log("--- session list: 전체 is one block of families, sort criteria, folding"),
         App(Message::ConfigurationPicked(ALL_CONFIGURATIONS.into())),
-        ExpectSidebar(&[("", &["shell A", "shell B"]), (LOGIN_GROUP, &[])]),
+        ExpectSidebar(&[(SESSION_GROUP, &["shell A", "shell B"]), (LOGIN_GROUP, &[])]),
         App(Message::Sort(SortChange::Add(SortKey::Name))),
         App(Message::Sort(SortChange::Flip(SortKey::Name))),
-        ExpectSidebar(&[("", &["shell B", "shell A"]), (LOGIN_GROUP, &[])]),
+        ExpectSidebar(&[(SESSION_GROUP, &["shell B", "shell A"]), (LOGIN_GROUP, &[])]),
         App(Message::Sort(SortChange::Add(SortKey::Created))),
         App(Message::Sort(SortChange::Move(SortKey::Created, -1))),
         App(Message::Sort(SortChange::Flip(SortKey::Created))),
-        ExpectSidebar(&[("", &["shell A", "shell B"]), (LOGIN_GROUP, &[])]),
+        ExpectSidebar(&[(SESSION_GROUP, &["shell A", "shell B"]), (LOGIN_GROUP, &[])]),
         App(Message::ToggleSortMenu),
         Wait(400),
         Shot("09d_session_sort_menu"),
@@ -891,7 +891,7 @@ fn steps(claude: bool) -> Vec<Step> {
         App(Message::ToggleGroupFold(LOGIN_GROUP.into())),
         App(Message::Sort(SortChange::Reset)),
         App(Message::ConfigurationPicked("default".into())),
-        ExpectSidebar(&[("", &["shell A", "shell B"]), (LOGIN_GROUP, &[])]),
+        ExpectSidebar(&[(SESSION_GROUP, &["shell A", "shell B"]), (LOGIN_GROUP, &[])]),
         AskDelete(2),
         ConfirmDelete,
         WaitDeleted(2, 15_000),

@@ -127,7 +127,7 @@ family tools); checks every 0.5 s.
 ## App
 
 - Session list: children under their parent (indented per level, the parent folds them with a
-  count), as Desk's tree.
+  count), as Desk's tree, in a 세션 block that folds like the bots' (shown when empty too).
 - Profiles in the list (`view.rs` `sidebar_groups` / `row_note`): a family's members may use
   different profiles, so the list is not split into profile blocks (unlike Desk): under 전체
   it is one tree of every family. The profile shows as faint text at the end of a row's
