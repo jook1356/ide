@@ -1,7 +1,50 @@
 # Windowed browsers (spike, Windows)
 
-Status: spike behind `MENINX_BROWSER_WINDOWED=1`. Without it the browser stays the off-screen
-(OSR) texture of `meninx-web` (`docs/architecture.md`), unchanged.
+Status: trial, Windows only. Off by default: Settings -> 이 PC -> 브라우저 방식 (창 모드 / 기존
+방식(오프스크린)) turns it on from the next start, `MENINX_BROWSER_WINDOWED=1` / `0` overrides the
+setting (see "Browser mode setting"). Off, the browser stays the off-screen (OSR) texture of
+`meninx-web` (`docs/architecture.md`), unchanged.
+
+## Browser mode setting
+
+- **Where**: Settings -> 이 PC -> 브라우저 방식, two choices, saved in `app.json` as
+  `browser_mode` (`windowed` / `offscreen`; missing = the default, off-screen until roadmap
+  stage 8 flips it, which is why an untouched setting is not written). Shown on Windows only
+  (`pc_settings.rs`, `cfg!(windows)`); off Windows windowed browsers do not exist yet (stages
+  9 / 10) and the mode is always off-screen (`meninx_web::set_windowed` refuses it there).
+- **When it applies: after a restart.** `main.rs` reads the setting before CEF starts and fixes
+  the run's mode once (`meninx_web::set_windowed`; `windowed_requested` reads it). Picking the
+  other choice saves it at once and shows "다시 시작하면 적용돼요" until the app restarts; tabs
+  opened meanwhile keep the mode in effect.
+- **Why not from the next tab**: windowed and off-screen browsers would then live in one app,
+  which no run has done so far, and that is unsafe or costly:
+  - CEF native browser windows beside the app's accelerated off-screen views crashed CEF's GPU
+    process in a loop until CEF ended the app ("GPU process isn't usable. Goodbye.",
+    `docs/browser-devtools.md`, "Off-screen pages"). A windowed page (and its CEF DevTools) next
+    to off-screen tabs is exactly that mix; it was not retried.
+  - CEF's command line is fixed at start: windowed runs need `paint_when_covered`
+    (`--disable-features=CalculateNativeWinOcclusion`, else a covered page stops painting and
+    agents' CDP screenshots take ~30 s).
+  - DevTools follow their page's kind (CEF's own windowed DevTools vs the inspector front end in
+    an off-screen view), the detail window and DevTools windows decide from the one mode whether
+    they host windowed pages and move them out before closing (`windowed_parent`,
+    `release_windowed_pages`), and dialogs freeze windowed pages but simply dim off-screen ones.
+    Mixed, every one of these would need a per-view decision and every check (holes, freezing,
+    moving to the detail window, DevTools, shortcuts and focus, agent and remote browser tabs)
+    would need a mixed run, for a setting changed once.
+  - A restart is cheap: sessions keep running in the daemon; only browser tabs are not kept
+    across a restart (they are not today either).
+- **`MENINX_BROWSER_WINDOWED`**: set (`1` or any value but `0`: windowed, `0`: off-screen) it
+  wins over the setting (the test scripts set it); the section then shows both choices disabled
+  with "MENINX_BROWSER_WINDOWED=… 환경 변수로 고정되어 있어요" and a pick is ignored. Unset or
+  blank, the setting decides. `meninx_web::windowed_env` / `set_windowed` (unit-tested in
+  `windowed.rs`).
+- **Checked by** `MENINX_APP_SCRIPT_ONLY=browser-mode` (`script_browser_mode.rs`): the mode in
+  effect is the env's or the setting read from `app.json`; picking the other choice writes
+  `app.json` (read back as the next start reads it) and shows the restart note (with the env,
+  the pick is ignored and the file unchanged); a new tab still uses the mode in effect. Run it
+  twice on one data dir without the variable (the second with `MENINX_APP_TEST_EXPECT_WINDOWED`
+  set to the first run's picked mode) to check the restart applies it.
 
 ## Why
 
@@ -313,7 +356,63 @@ app window was completely behind the person's own windows). So the app script co
   from Explorer, `<select>`, the context menu, the file chooser, alert / confirm / prompt, Korean
   IME, Ctrl+P in the page), then presses Done; the script logs the page's event log
   (`browser call 2 answer: ...` in `script.log`). Run it after a stage that touches input,
-  focus, placement or the window tree, and compare the log with the list under Checked.
+  focus, placement or the window tree, and compare the log with the list under Checked. Since
+  stage 7 the page also covers DevTools (their ⋮ dock-side items, typing in their console, the
+  element picker), the app's menus / pop-overs / dialogs over the page, selection, clipboard,
+  scrolling and Ctrl+wheel, the mouse's back / forward buttons, `target=_blank` and
+  `window.open`, focus with Alt+Tab, a drag out of the page, and the detail window; what the page
+  cannot see is reported with its worked / problem buttons (`check <name>: ok|PROBLEM`).
+
+## Trial use checklist (시범 사용 확인 목록)
+
+Stage 7: use the windowed mode for real work for one to two weeks (Settings -> 이 PC -> 브라우저
+방식 -> 창 모드, restart) and collect problems. Everything here needs the real mouse and keyboard
+(no script can check it: the scripts never send OS input). Note for each problem: what was done,
+the page, the window (app / detail / DevTools window), whether a dialog or menu was open, and
+`meninx.log` lines around it; then check whether it also happens with 기존 방식 (off-screen).
+
+- **Daily pages**
+  - ITSM pages: log in, lists, forms, field item drag (the reason for the mode), `<select>`,
+    date pickers, file attachments (file chooser and a file dragged from Explorer), downloads.
+  - A dev server (`localhost`): hot reload, its error overlay, `alert` / `confirm`, the page's
+    own context menu, a new window or `target=_blank` link (a new tab beside it).
+  - Agent browser control (`meninx_browser_open` / `act` / `read` / `screenshot`): while the page
+    is shown, hidden behind another tab, with the app behind another program, and while you type
+    in the page yourself; the agent does not take the keys from the terminal.
+- **Input**
+  - Drag and drop inside a page, between pages, from Explorer into a page, from a page out to
+    another program.
+  - Korean IME in page inputs: composition, the candidate window's place, switching 한/영, then
+    typing in the app's own inputs (terminal, composer, search) right after.
+  - Clipboard: copy / paste both ways between the page, the app and other programs.
+  - Mouse back / forward buttons, wheel and Ctrl+wheel zoom, text selection by dragging.
+- **Focus and shortcuts**
+  - Ctrl+P, Ctrl+Shift+F, F12 with the page focused (go to the app, not the page).
+  - Click page -> terminal -> page; Alt+Tab away and back (the keys return to where they were);
+    the terminal's cursor (hollow while the page has the keys).
+- **UI over the page**
+  - Every menu, pop-over, tooltip, toast and the notification centre over the page: fully
+    visible, nothing behind the page; a card's shadow shows the app's background (known, see
+    Open).
+  - Dialogs (quick open, new session, settings dialogs): the page freezes into a dimmed picture,
+    comes back live when the dialog closes; no flicker, no blank pane.
+- **Windows**
+  - 새 창으로 분리 / 앱으로 합치기 with pages open; closing and reopening the detail window;
+    quitting with a page in the detail window.
+  - Window resize, maximize, minimize and restore, moving between monitors with different
+    scaling: the page stays exactly over its pane.
+- **DevTools**
+  - Docked below / right, in their own window, in the detail window; the DevTools' own ⋮ menu
+    dock-side items (does the app ignore or follow them without breaking?); typing in their
+    console; the element picker; closing them with F12 and with their window's close button.
+- **Stability**
+  - Long sessions with many tabs; CEF GPU-process exits (`exit_code=` in the log), a crash or a
+    hang at quit.
+- **Settings**: switching 브라우저 방식 back to 기존 방식 and restarting gives the off-screen
+  browser again; with `MENINX_BROWSER_WINDOWED` set the section says it is fixed.
+
+`MENINX_APP_SCRIPT_ONLY=windowed-manual MENINX_BROWSER_WINDOWED=1` opens a page with most of
+these as numbered steps (the event log answers what happened).
 
 ## Checked
 
