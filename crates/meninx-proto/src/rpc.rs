@@ -632,6 +632,9 @@ pub enum Request {
     /// Create an empty configuration (slug derived from `name`).
     ConfigurationCreate {
         name: String,
+        /// A bot profile (`docs/bots.md`), with default bot settings.
+        #[serde(default)]
+        bot: bool,
     },
     /// Replace name, MCP servers, instructions and default repos of the configuration `slug`
     /// (its `skills` are ignored: they change with the `skill.*` requests).
@@ -752,16 +755,11 @@ pub enum Request {
     },
     SessionList,
     SessionCreate(NewSession),
-    /// A bot (`docs/bots.md`): an agent session in the folder of every session's workspace,
-    /// with no worktree; answered with `SessionCreated` (no failures).
-    BotCreate {
-        provider: String,
-        account: Option<String>,
+    /// Start the bot of the bot profile `configuration` (`docs/bots.md`): its session (an agent
+    /// session in the folder of every session's workspace, no worktree) is created the first
+    /// time, else started again; answered with `SessionCreated` (no failures).
+    BotStart {
         configuration: String,
-        /// Name; empty = derived.
-        title: String,
-        /// Start the process right away.
-        start: bool,
         /// Initial terminal size (0 = default).
         cols: u16,
         rows: u16,
@@ -1505,7 +1503,7 @@ impl Request {
             Request::SessionSetBase { .. } => "session.set_base",
             Request::SessionList => "session.list",
             Request::SessionCreate(_) => "session.create",
-            Request::BotCreate { .. } => "bot.create",
+            Request::BotStart { .. } => "bot.start",
             Request::SessionAttachRepo { .. } => "session.attach_repo",
             Request::SessionDetachRepo { .. } => "session.detach_repo",
             Request::SessionStart { .. } => "session.start",
@@ -1990,6 +1988,14 @@ mod tests {
                     instructions: "Use pnpm.".into(),
                     default_repos: Some(vec!["0a1b2c3d".into()]),
                     created_at: 1,
+                    bot: Some(crate::BotInfo {
+                        avatar: "🦉".into(),
+                        purpose: "Watch.".into(),
+                        provider: "claude".into(),
+                        worker_repos: vec!["0a1b2c3d".into()],
+                        session: Some("0mx5abc".into()),
+                        ..Default::default()
+                    }),
                 }),
             },
             RpcMessage::Response {

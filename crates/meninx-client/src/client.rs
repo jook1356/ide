@@ -507,7 +507,19 @@ impl Client {
     /// `configuration.create`.
     pub async fn create_configuration(&self, name: &str) -> Result<ConfigurationInfo, ProtoError> {
         expect_configuration(
-            self.call(Request::ConfigurationCreate { name: name.into() })
+            self.call(Request::ConfigurationCreate { name: name.into(), bot: false })
+                .await,
+        )
+    }
+
+    /// `configuration.create` of a bot profile (`bot`) or an ordinary one.
+    pub async fn create_configuration_kind(
+        &self,
+        name: &str,
+        bot: bool,
+    ) -> Result<ConfigurationInfo, ProtoError> {
+        expect_configuration(
+            self.call(Request::ConfigurationCreate { name: name.into(), bot })
                 .await,
         )
     }
@@ -771,24 +783,16 @@ impl Client {
         })
     }
 
-    /// `bot.create`: a bot (`docs/bots.md`) of `provider` / `account` / `configuration`,
-    /// started right away with `start`.
-    pub async fn create_bot(
+    /// `bot.start`: start the bot of the bot profile `configuration` (`docs/bots.md`), creating
+    /// its session the first time.
+    pub async fn start_bot(
         &self,
-        provider: &str,
-        account: Option<&str>,
         configuration: &str,
-        title: &str,
-        start: bool,
         size: (u16, u16),
     ) -> Result<SessionInfo, ProtoError> {
         expect(
-            self.call(Request::BotCreate {
-                provider: provider.into(),
-                account: account.map(Into::into),
+            self.call(Request::BotStart {
                 configuration: configuration.into(),
-                title: title.into(),
-                start,
                 cols: size.0,
                 rows: size.1,
             })

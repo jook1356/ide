@@ -62,9 +62,13 @@ impl UserCtx {
     fn write_scope(&self, s: &Session) -> Scope {
         let repos = self.repos.lock().unwrap().clone();
         // A bot's cwd holds every session's workspace (`docs/bots.md`): only its own folder
-        // (under `sessions/<id>`, below) is free.
+        // (under `sessions/<id>`, below) is free, unless its profile allows writing there.
+        let bot_allows = s.is_bot()
+            && self
+                .bot_settings(s)
+                .is_some_and(|b| b.write_policy == meninx_core::BotWritePolicy::Allow);
         let mut free: Vec<PathBuf> = vec![
-            if s.is_bot() {
+            if s.is_bot() && !bot_allows {
                 meninx_core::bot_home(&self.paths, s.id.as_str())
             } else {
                 s.root.clone()
@@ -131,6 +135,22 @@ impl UserCtx {
         let found = tokio::task::spawn_blocking(move || this.write_needs(&sc, &ev))
             .await
             .unwrap_or_default();
+        // A read-only bot (`docs/bots.md`) is refused without a question.
+        let read_only = s.is_bot()
+            && self
+                .bot_settings(&s)
+                .is_some_and(|b| b.write_policy == meninx_core::BotWritePolicy::ReadOnly);
+        if read_only && let Some(n) = found.first() {
+            self.audit("agent.write_refused", &format!("{session} {} (read-only bot)", folder_key(&n.folder)));
+            return Some(format!(
+                "Meninx refused this: this bot is read-only in other sessions' workspaces ({what}); \
+                 it writes only in `{home}`. Do not work around this with other commands or tools: \
+                 ask that session's agent to make the change (`{send}`).",
+                what = n.what.replace('\n', "; "),
+                home = folder_key(&meninx_core::bot_home(&self.paths, s.id.as_str())),
+                send = crate::bridge::TOOL_SEND,
+            ));
+        }
         for n in found {
             if self
                 .grants
