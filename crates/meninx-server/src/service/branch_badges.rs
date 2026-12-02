@@ -352,8 +352,9 @@ impl UserCtx {
         let which = which.as_ref();
         for s in &list {
             let id = s.id.to_string();
-            // Worktrees still being created have nothing to check yet.
-            if s.worktrees.is_empty() || s.preparing() || which.is_some_and(|w| !w.contains(&id)) {
+            // Worktrees still being created have nothing to check yet; a shared child's are
+            // its parent's, whose badge already shows them (the app shows none for it).
+            if s.worktrees.is_empty() || s.shared || s.preparing() || which.is_some_and(|w| !w.contains(&id)) {
                 continue;
             }
             let badge = self.check_branch(&list, s);
@@ -422,7 +423,7 @@ pub(super) fn spawn_branch_badges(ctx: Weak<UserCtx>) {
                     c.branch_badges.mark(&id);
                 }
                 for s in c.sessions.lock().unwrap().list() {
-                    if !s.worktrees.is_empty() && c.branch_badges.get(s.id.as_str()).is_none() {
+                    if !s.worktrees.is_empty() && !s.shared && c.branch_badges.get(s.id.as_str()).is_none() {
                         due.insert(s.id.to_string());
                     }
                 }
