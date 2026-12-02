@@ -370,15 +370,18 @@ impl ServerApp {
             Conn::Connecting => tr::rail_server(&target, &tr::conn_state_connecting()),
             Conn::Reconnecting => tr::rail_server(&target, &tr::conn_state_reconnecting()),
             Conn::Disconnected(_) => tr::rail_server(&target, &tr::conn_state_disconnected()),
+            Conn::Stopped => tr::rail_server(&target, &tr::server_state_stopped()),
         }
     }
 
-    /// Colour of the connection: green connected, amber (re)connecting, red disconnected.
+    /// Colour of the connection: green connected, amber (re)connecting, red disconnected, faint
+    /// stopped.
     pub(crate) fn conn_color(&self) -> Color {
         match &self.conn {
             Conn::Connected(_) => style::GREEN,
             Conn::Connecting | Conn::Reconnecting => style::AMBER,
             Conn::Disconnected(_) => style::RED,
+            Conn::Stopped => style::FAINT,
         }
     }
 
@@ -854,10 +857,11 @@ impl ServerApp {
     /// version), reconnecting, disconnected with a retry button.
     fn connection_status(&self) -> El<'_> {
         let (msg, retry) = match &self.conn {
-            Conn::Connecting => (tr::conn_connecting(), false),
-            Conn::Connected(w) => (tr::conn_connected(&w.server_version), false),
-            Conn::Reconnecting => (tr::conn_reconnecting(), true),
-            Conn::Disconnected(why) => (tr::conn_disconnected(why), true),
+            Conn::Connecting => (tr::conn_connecting(), None),
+            Conn::Connected(w) => (tr::conn_connected(&w.server_version), None),
+            Conn::Reconnecting => (tr::conn_reconnecting(), Some(tr::conn_retry())),
+            Conn::Disconnected(why) => (tr::conn_disconnected(why), Some(tr::conn_retry())),
+            Conn::Stopped => (tr::conn_stopped(), Some(tr::server_start())),
         };
         let mut r = row![
             text(I_DOT).size(10).color(self.conn_color()),
@@ -877,9 +881,12 @@ impl ServerApp {
         .spacing(6)
         .align_y(Alignment::Center);
         // An incompatible server: its row in Settings -> servers offers 서버 재시작 instead.
-        if retry && !self.server_outdated && self.target.transport.is_ok() {
+        if let Some(label) = retry
+            && !self.server_outdated
+            && self.target.transport.is_ok()
+        {
             r = r.push(
-                button(text(tr::conn_retry()).size(12))
+                button(text(label).size(12))
                     .padding([4, 10])
                     .style(style::secondary)
                     .on_press(Message::Retry)
@@ -1161,6 +1168,26 @@ impl ServerApp {
         } else {
             FillPortion(portion.max(1))
         };
+        // A stopped server: it is off until the user starts it (nothing connects on its own).
+        if self.conn == Conn::Stopped {
+            let can_start = !self.server_outdated && self.target.transport.is_ok();
+            return container(
+                column![
+                    text(tr::server_off_title(&self.display_name())).size(18),
+                    text(tr::server_off_body()).size(13).color(style::DIM),
+                    button(text(tr::server_off_start()).size(13))
+                        .padding([6, 14])
+                        .style(style::primary)
+                        .on_press_maybe(can_start.then_some(Message::Retry)),
+                ]
+                .spacing(12)
+                .align_x(Alignment::Center),
+            )
+            .center(Fill)
+            .width(width)
+            .style(style::bg(style::BG))
+            .boxed();
+        }
         let Some(live) = self.selected_live() else {
             return container(
                 column![

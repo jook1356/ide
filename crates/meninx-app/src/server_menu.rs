@@ -72,7 +72,7 @@ pub(crate) fn state_color(s: LinkState) -> Color {
         LinkState::Connected => style::GREEN,
         LinkState::Connecting => style::AMBER,
         LinkState::Lost => style::RED,
-        LinkState::Off => style::FAINT,
+        LinkState::Off | LinkState::Stopped => style::FAINT,
     }
 }
 
@@ -130,6 +130,7 @@ impl ServerApp {
             Conn::Connecting | Conn::Reconnecting => LinkState::Connecting,
             Conn::Disconnected(_) if self.link.is_some() => LinkState::Lost,
             Conn::Disconnected(_) => LinkState::Off,
+            Conn::Stopped => LinkState::Stopped,
         };
         let count = |a: AgentActivity| {
             self.sessions
@@ -361,6 +362,7 @@ impl Pc {
                     LinkState::Connecting => tr::conn_state_connecting(),
                     LinkState::Lost => tr::conn_state_disconnected(),
                     LinkState::Off => tr::server_state_off(),
+                    LinkState::Stopped => tr::server_state_stopped(),
                 })
                 .size(11)
                 .color(style::DIM)
@@ -396,9 +398,15 @@ impl Pc {
                 };
                 line = line.push(chip(label, style::GREEN));
             }
-            if b.state == LinkState::Lost {
+            // 다시 연결 (lost) / 시작 (stopped): `Retry` in that server's `ServerApp`.
+            let retry = match b.state {
+                LinkState::Lost => Some(tr::conn_retry()),
+                LinkState::Stopped => Some(tr::server_start()),
+                _ => None,
+            };
+            if let Some(label) = retry {
                 line = line.push(
-                    button(text(tr::conn_retry()).size(11))
+                    button(text(label).size(11))
                         .padding([2, 8])
                         .style(style::secondary)
                         .on_press(Message::ServerRetry(b.id.clone()))

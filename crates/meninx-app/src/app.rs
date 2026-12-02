@@ -110,8 +110,13 @@ pub enum Conn {
     /// The connection dropped; the client reconnects in the background.
     Reconnecting,
     /// Connecting failed (the client keeps retrying while a client exists) or there is no
-    /// client (server stopped, no server binary). Localized reason.
+    /// client (auto-connect off, no server binary). Localized reason.
     Disconnected(String),
+    /// The server is known to be off: it was stopped from this app (no client). Nothing
+    /// connects to it again (showing it, auto-connect) until the user starts it (`Retry`):
+    /// connecting would start a new daemon. A server that went away otherwise is `Reconnecting`
+    /// or `Disconnected` and reconnects as before.
+    Stopped,
 }
 
 impl Conn {
@@ -1445,10 +1450,10 @@ impl ServerApp {
         }
     }
 
-    /// Drop the client (like closing the app): the server keeps every session running.
-    pub fn disconnect(&mut self, reason: String) {
+    /// The server was stopped: drop the client and stay [`Conn::Stopped`] (no reconnect).
+    pub fn stopped(&mut self) {
         self.link = None;
-        self.conn = Conn::Disconnected(reason);
+        self.conn = Conn::Stopped;
         for t in &mut self.global_uterms {
             t.attached = false;
         }
@@ -2083,6 +2088,10 @@ impl ServerApp {
             }
             ClientEvent::Disconnected { error } => {
                 crate::script::log(&format!("disconnected: {error:?}"));
+                // A late event of the stopped server's dropped client: it stays stopped.
+                if self.conn == Conn::Stopped {
+                    return Task::none();
+                }
                 self.server_outdated = self.target.local
                     && error.as_ref().is_some_and(|e| e.id == "proto-version");
                 self.conn = match error {
@@ -3670,8 +3679,12 @@ impl ServerApp {
             Message::ServerStopped(id, r) => {
                 if id == self.server_id && r.is_ok() {
                     crate::script::log(&format!("server {id} stopped by the user"));
-                    // Drop the client: reconnecting would start a new daemon.
-                    self.disconnect(tr::conn_server_stopped());
+                    // Drop the client: reconnecting would start a new daemon. `Stopped` keeps
+                    // it off until the user starts it.
+                    self.stopped();
+                    // The daemon's exit may have reported the lost connection first: the page
+                    // says the server is off instead.
+                    pc.notices.remove_key(Some(&self.server_id), &NoticeKey::Conn);
                     for l in &mut self.sessions {
                         if l.state.is_alive() {
                             l.state = RunState::Stopped;

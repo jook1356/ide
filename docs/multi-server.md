@@ -91,6 +91,13 @@ another server is a later addition.
   under 고급 (empty by default: the host's newest server, for Linux or Windows hosts as the check found; `docs/remote-install.md`), auto-connect, 연결 테스트 (a throwaway client: the server version or why not). The dialog is the app's
   (`Pc::modal`); a change rebuilds that server's `ServerApp` (its sessions keep running on the
   server), its browser routes go to that server's `ServerApp`.
+- **중지** (each connected server's row) stops that server's daemon. Its `ServerApp` is then
+  `Conn::Stopped` (`LinkState::Stopped`, 중지됨): no client, and nothing connects to it on its own
+  (showing it in the title bar, auto-connect), since connecting would start a new daemon. Its row
+  offers 시작, the server menu 시작, its page "<server> 서버가 꺼져 있어요" with 서버 시작 (`Retry`).
+  Only a stop from this app is known for sure: a server that went away otherwise reconnects as
+  before. The next app start connects again. Script check: `MENINX_APP_SCRIPT_ONLY=servers`
+  (`stopped_local_steps`).
 - Approvals stay per server: their dialog shows over the asking server only (`docs/approvals.md`).
   A question of another server gives its tab the red count (blinking: bright / faded every
   600 ms, `Message::Blink`, a timer only while the window shows a server and another asks)

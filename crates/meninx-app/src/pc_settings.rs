@@ -196,9 +196,12 @@ impl Pc {
         };
         let outdated = |id: &str| self.servers.iter().any(|b| b.id == id && b.outdated);
         let entry_row = |id: &str, name: String, detail: String, actions: El<'static>| -> El<'_> {
-            // Another build's server: the row says so (and offers 서버 재시작, `stop`).
+            // Another build's server: the row says so (and offers 서버 재시작, `stop`). A stopped
+            // one says 중지됨 (and offers 시작).
             let (detail, color) = if outdated(id) {
                 (tr::old_server_note(), style::RED)
+            } else if state_of(id) == LinkState::Stopped {
+                (tr::server_state_stopped(), style::AMBER)
             } else {
                 (detail, style::DIM)
             };
@@ -230,6 +233,13 @@ impl Pc {
                     .padding([4, 10])
                     .style(style::danger)
                     .on_press(Message::OldServer(OldServerMsg::Ask(id.to_owned())));
+            }
+            // A stopped server: 시작 (connecting starts it again).
+            if state_of(id) == LinkState::Stopped {
+                return button(text(tr::server_start()).size(12))
+                    .padding([4, 10])
+                    .style(style::primary)
+                    .on_press(Message::ServerRetry(id.to_owned()));
             }
             let on = state_of(id) == LinkState::Connected;
             button(text(tr::stop_server()).size(12))

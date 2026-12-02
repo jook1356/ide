@@ -377,7 +377,8 @@ impl ServerApp {
                 }
                 .toast()
             }
-            Conn::Connecting => return,
+            // Stopped by the user: the page says so (no toast).
+            Conn::Connecting | Conn::Stopped => return,
         };
         self.notify(pc, n.key(NoticeKey::Conn));
     }
