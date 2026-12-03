@@ -20,6 +20,7 @@ page lists what each piece does there and what is still open.
 | Title bar (`frame.rs`) | frameless, drawn caption buttons, snap layout | native traffic lights over a transparent, full-size title bar; the app leaves 78 px for them and draws no caption buttons or grips | frameless, drawn caption buttons, grips |
 | Detail window pin | owned window (`set_window_owner`) | child window (`set_window_owner`, `addChildWindow:ordered:`) | always on top |
 | Detail window place (`app.json`) | restored rectangle in physical px + DPI + maximised (`meninx_web::window_placement` / `place_window`), clamped onto a monitor | logical px from `Moved` / resize | same as macOS |
+| Cross-window tab drag (`meninx_web` `drag.rs`: pointer, window under it, ghost window) | `GetCursorPos` + `GetAsyncKeyState`, `EnumWindows` (skips cloaked / click-through), layered click-through topmost ghost | not built (`None` / no-op) | not built (`None` / no-op) |
 | Web key codes (`native_key_code`) | scan code (`MapVirtualKeyW`) | `kVK_*` from the physical key | X11 keycode (evdev + 8) |
 | Shortcuts in web views | Ctrl | Ctrl or Cmd | Ctrl |
 | App icon (`frame::with_icon`, `build.rs`) | window icon from `assets/meninx.png` + `meninx.ico` embedded in the exe (`winresource`) | window icon ignored by winit; needs `.icns` in the bundle | window icon on X11 only (Wayland: `.desktop` file + icon theme) |
@@ -80,6 +81,16 @@ Notes from the 2026-12-03 review (after plan ② landed on Windows), for roadmap
     the iced app; a product decision, not a fix.
 
 ## Linux: to do
+
+- [ ] **Cross-window tab drag** (`meninx-web/src/drag.rs`): Windows
+  only; `pointer_state` / `top_window_at` / `client_origin` return `None` and the ghost calls do
+  nothing, so a tab cannot be dragged out of / into another window. Assumption for a port: on X11
+  `XQueryPointer` on the root window (position + `Button1Mask`), the window under it from
+  `_NET_CLIENT_LIST_STACKING` (or `XTranslateCoordinates`), the ghost an override-redirect window
+  with an empty input shape (`XShapeCombineRectangles` `ShapeInput`). Wayland cannot read the
+  global pointer or other windows' places: only in-window pointer events (drag inside one window,
+  or a real `wl_data_device` drag and drop). Check: drag a detail tab between two Meninx windows
+  and onto the desktop under X11, and see Wayland fall back to in-window drags.
 
 - [ ] **Background priority of the branch badge's checks** (`meninx-core/src/background.rs`,
   `docs/branch-badge.md`). Windows starts their git / gh processes with
@@ -274,6 +285,15 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   terminals work, opening a browser tab shows the error instead of crashing.
 
 ### 2. Needs checking on a Mac (code exists, untested)
+
+- [ ] **Cross-window tab drag** (`meninx-web/src/drag.rs`): not built on macOS; every query returns
+  `None` and the ghost calls do nothing. Assumption for a port: `NSEvent.mouseLocation` (points,
+  bottom-left origin: flip with the main screen's height and multiply by the backing scale) and
+  `NSEvent.pressedMouseButtons & 1`; the window under the pointer from
+  `CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly)` (front to back, `kCGWindowBounds`,
+  layer 0; needs no screen-recording permission for bounds); the ghost an `NSWindow` with
+  `ignoresMouseEvents = YES`, a floating level and `orderFront` without `makeKey`. Check: drag a
+  detail tab between two windows and onto the desktop, and over another app's window.
 
 - [ ] **Background priority of the branch badge's checks**: as on Linux (see there); the
   processes start at normal priority on macOS.
@@ -480,6 +500,9 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   Check: run it once; fix what it finds, then make clippy blocking.
 
 ## Log
+- 2026-12-03: cross-window tab drag helpers (`meninx-web` `drag.rs`: OS pointer reads, the window
+  under the pointer, a click-through ghost window) are Windows-only; `None` / no-op on macOS and
+  Linux (to do in both lists). Never drives input.
 - 2026-12-03: direction for browsers off Windows recorded ("Browser embedding"): CEF everywhere,
   windowed by default, OSR kept as the fallback (Linux Wayland). Nothing built yet.
 - 2026-12-03: the branch badge's git / gh processes start at a lower priority on Windows only
