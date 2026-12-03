@@ -892,6 +892,12 @@ pub enum Message {
     RemoteNet(Result<std::sync::Arc<meninx_client::browser_proxy::BrowserProxy>, String>),
 
     ToggleDetail,
+    /// The 상세 영역 toggle's menu opens / closes.
+    DetailMenu(bool),
+    /// Show / hide the app window's detail pane (the 상세 영역 menu).
+    SetMainDetail(bool),
+    /// 탭 모두 닫기 (`false`) / 작업 중 아닌 항목 닫기 (`true`) of detached window `n`.
+    CloseWindowItems(crate::detail_hosts::WinNo, bool),
     DividerPressed,
     /// The side panel's left edge is pressed (width drag).
     SideResizePressed,
@@ -1012,8 +1018,13 @@ pub enum Message {
     CloseRequested,
     /// Quit: save and close the windows (the shell decided, `pc_dialogs.rs`).
     ExitApp,
-    /// The detail area's own window (`detail_window.rs`).
+    /// The detached detail windows (`detail_window.rs`).
     DetailWindow(crate::detail_window::WinMsg),
+    /// Dragging items or a window between windows (`detail_drag.rs`).
+    XDrag(crate::detail_drag::XMsg),
+    /// A message from the view of a host's window (`chrome.rs`): that detail area is the one
+    /// used last.
+    In(crate::detail_hosts::Host, Box<Message>),
     /// A title bar or resize grip action on a window (`frame.rs`).
     Frame(window::Id, crate::frame::FrameMsg),
     /// The detail window's 열린 항목 tab list (`detail_rail.rs`).
@@ -1310,6 +1321,20 @@ pub struct ServerApp {
     pub session_menu: Option<crate::session_menu::SessionMenu>,
     /// An open item dragged within its group.
     pub item_drag: Option<crate::item_menu::ItemDrag>,
+    /// Detached detail windows of this server and their items (`detail_hosts.rs`).
+    pub dwins: std::collections::BTreeMap<crate::detail_hosts::WinNo, crate::detail_hosts::DetachedWin>,
+    /// Items or a window dragged between windows (`detail_drag.rs`), and the app window's drop
+    /// zone under the pointer.
+    pub xdrag: Option<crate::detail_drag::XDrag>,
+    pub drag_zone: Option<&'static str>,
+    /// Sessions (`""`: 공용) whose terminal list arrived: a window's terminal tab of another one
+    /// is not dead yet (`detail_hosts.rs` `entry_alive`).
+    pub uterms_listed: std::collections::HashSet<String>,
+    /// The detail area used last (the window a message came from): its menus show there and
+    /// new items open there.
+    pub ui_host: crate::detail_hosts::Host,
+    /// The 상세 영역 toggle's menu (with detached windows) is open.
+    pub detail_menu: bool,
     /// The "+ 새로 열기" menu is open.
     pub new_menu: bool,
     /// Registered widgets and their open tabs, page and launcher state (`widgets_ui.rs`).
@@ -1378,6 +1403,7 @@ impl ServerApp {
         let (server_id, server_name) = server;
         let ui_file = ServerUi::file(&pc.data_dir, &server_id);
         let ui = ServerUi::load(&pc.data_dir, &server_id);
+        let dwins = crate::detail_hosts::load_wins(&ui.detail_windows);
         let settings = SettingsForm::default();
         let conn = match &target.transport {
             Ok(_) => Conn::Connecting,
@@ -1432,6 +1458,12 @@ impl ServerApp {
             item_menu: None,
             session_menu: None,
             item_drag: None,
+            dwins,
+            xdrag: None,
+            drag_zone: None,
+            uterms_listed: Default::default(),
+            ui_host: crate::detail_hosts::Host::Main,
+            detail_menu: false,
             new_menu: false,
             widgets: Default::default(),
             approvals: Default::default(),
@@ -1526,8 +1558,8 @@ impl ServerApp {
     }
 
     pub fn title(&self, pc: &Pc, window: window::Id) -> String {
-        if Some(window) == pc.detail_win.id {
-            return self.detail_window_title();
+        if pc.dwin_by_id(window).is_some() {
+            return self.detail_window_title(pc, window);
         }
         if self.devtools_window_tab(window).is_some() {
             return self.devtools_window_title(window);
@@ -2326,13 +2358,10 @@ impl ServerApp {
 
     // ------------------------------------------------------------------ web views
 
-    fn detail_visible(&self, pc: &Pc) -> bool {
-        !pc.prefs.detail_collapsed
-    }
-
-    /// Create the shown browser tab's view if needed and hide every other one.
+    /// Create the shown browser tabs' views if needed (the app window pane's and each shown
+    /// detached window's) and hide every other one.
     pub(crate) fn sync_web(&mut self, pc: &mut Pc) {
-        let shown = self.detail_visible(pc).then(|| self.shown_browser()).flatten();
+        let shown = self.shown_browsers(self.detail_in_app(pc));
         self.sync_browsers(pc, shown);
     }
 
@@ -2377,8 +2406,9 @@ impl ServerApp {
         self.sync_state_notices(pc);
         // The status bar's usage follows the selected session's account.
         let usage = self.usage_follow();
-        // The detail window follows the state (detached, shown, a session to show), and so
+        // Items closed or gone leave the windows; the detail windows follow the state, and so
         // do the DevTools windows.
+        self.tidy_hosts();
         Task::batch([task, usage, self.sync_detail_window(pc), self.sync_devtools_windows(pc)])
     }
 
@@ -3840,8 +3870,37 @@ impl ServerApp {
             Message::WebForward => self.with_web(|w| w.go_forward()),
             Message::WebReload => self.with_web(|w| w.reload()),
 
+            Message::CloseWindowItems(n, idle) => {
+                let set = if idle { crate::detail::CloseSet::Idle } else { crate::detail::CloseSet::All };
+                let mut owners: Vec<String> = Vec::new();
+                for (o, _) in self.win_entries(n) {
+                    if !o.is_empty() && !owners.contains(&o) {
+                        owners.push(o);
+                    }
+                }
+                self.rail_menu = false;
+                self.ui_host = crate::detail_hosts::Host::Win(n);
+                let tasks: Vec<_> = owners
+                    .into_iter()
+                    .map(|o| self.on_detail(pc, o, crate::detail::DetailMsg::CloseSome(set.clone())))
+                    .collect();
+                Task::batch(tasks)
+            }
+            Message::DetailMenu(on) => {
+                self.detail_menu = on;
+                Task::none()
+            }
+            Message::SetMainDetail(on) => {
+                pc.prefs.detail_collapsed = !on;
+                self.detail_menu = false;
+                self.open_items = false;
+                self.save_ui();
+                self.sync_web(pc);
+                self.sync_detail(pc)
+            }
             Message::ToggleDetail => {
-                pc.prefs.detail_collapsed = !pc.prefs.detail_collapsed;
+                self.toggle_all_detail(pc);
+                self.detail_menu = false;
                 self.open_items = false;
                 self.save_ui();
                 self.sync_web(pc);
@@ -4104,7 +4163,7 @@ impl ServerApp {
                 }
             }
             Message::WindowResized(id, size) => {
-                if Some(id) == pc.detail_win.id {
+                if pc.dwin_by_id(id).is_some() {
                     return self.on_detail_window_resized(pc, id, size);
                 } else if Some(id) == pc.win.id {
                     pc.win.size = size;
@@ -4121,8 +4180,8 @@ impl ServerApp {
                 // the changes iced does not see while a windowed page has the focus.
                 let id = if pc.win.hwnd == Some(hwnd) {
                     pc.win.id
-                } else if pc.detail_win.hwnd == Some(hwnd) {
-                    pc.detail_win.id
+                } else if let Some(w) = pc.detail_wins.iter().find(|w| w.hwnd == Some(hwnd)) {
+                    w.id
                 } else {
                     None
                 };
@@ -4133,8 +4192,8 @@ impl ServerApp {
                 }
             }
             Message::WindowMoved(id, p) => {
-                if Some(id) == pc.detail_win.id {
-                    self.on_detail_window_moved(pc, p);
+                if pc.dwin_by_id(id).is_some() {
+                    self.on_detail_window_moved(pc, id, p);
                 }
                 Task::none()
             }
@@ -4142,8 +4201,8 @@ impl ServerApp {
                 if let Some(tab) = self.devtools_window_tab(id) {
                     self.close_devtools(tab);
                     Task::none()
-                } else if Some(id) == pc.detail_win.id {
-                    self.on_detail_window_close(pc)
+                } else if pc.dwin_by_id(id).is_some() {
+                    self.on_detail_window_close(pc, id)
                 } else if Some(id) == pc.win.id {
                     Task::done(Message::CloseRequested)
                 } else {
@@ -4176,7 +4235,16 @@ impl ServerApp {
                 self.session_menu = None;
                 self.update_inner(pc, *m)
             }
-            Message::ItemDrag(m) => self.on_item_drag(m),
+            Message::ItemDrag(m) => self.on_item_drag(pc, m),
+            Message::XDrag(m) => self.on_xdrag(pc, m),
+            Message::In(host, m) => {
+                // Something the person did in that window (not a hover, a resize or a page's
+                // event): it becomes the window used last, where menus, dialogs and new tabs go.
+                if acted_in_window(&m) {
+                    self.ui_host = host;
+                }
+                self.update_inner(pc, *m)
+            }
             Message::UTerm(m) => self.on_uterm(pc, m),
             Message::Browser(m) => self.on_browser(pc, m),
             Message::RemoteNet(r) => self.on_remote_net(pc, r),
@@ -4464,10 +4532,7 @@ impl ServerApp {
 
     /// Run `f` on the browser tab shown in the selected session's pane.
     pub(crate) fn with_web(&mut self, f: impl FnOnce(&WebView)) -> Task<Message> {
-        let view = match (self.shown_browser(), self.shown_live()) {
-            (Some(id), Some(l)) => self.browser(l, id).and_then(|b| b.view.as_ref()),
-            _ => None,
-        };
+        let view = self.shown_browser().and_then(|id| self.browser_by_id(id)).and_then(|b| b.view.as_ref());
         if let Some(w) = view {
             f(w);
         }
@@ -4682,7 +4747,7 @@ impl ServerApp {
         subs.push(meninx_web::activation_changes().map(Message::WindowActivation));
         // Not on Windows: there the placement is read from the OS (`detail_window.rs`), and a
         // message for each step of a drag rebuilt every window's view while it moved.
-        if pc.detail_win.id.is_some() && !cfg!(windows) {
+        if !pc.detail_wins.is_empty() && !cfg!(windows) {
             subs.push(event::listen_with(|e, _, id| match e {
                 Event::Window(window::Event::Moved(p)) => Some(Message::WindowMoved(id, p)),
                 _ => None,
@@ -4706,7 +4771,17 @@ impl ServerApp {
                 _ => None,
             }));
         }
-        if self.modal.is_some() {
+        // A tab being dragged between windows (`detail_drag.rs`): Esc cancels it.
+        if self.xdrag.is_some() {
+            subs.push(self.drag_subscription());
+            subs.push(event::listen_with(|e, _, _| match e {
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: keyboard::Key::Named(keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Message::XDrag(crate::detail_drag::XMsg::Cancel)),
+                _ => None,
+            }));
+        } else if self.modal.is_some() {
             subs.push(event::listen_with(|e, _, _| match e {
                 Event::Keyboard(keyboard::Event::KeyPressed {
                     key: keyboard::Key::Named(keyboard::key::Named::Escape),
@@ -4824,8 +4899,15 @@ impl ServerApp {
     /// included ([`meninx_web::window_active`]): iced's `Unfocused` while a page has the keyboard
     /// focus is not leaving the app (`docs/windowed-browser.md`, Focus). Off Windows iced's flag.
     fn window_focus(&mut self, pc: &mut Pc, id: window::Id, on: bool) -> Task<Message> {
-        let hwnd = if Some(id) == pc.win.id { pc.win.hwnd } else { pc.detail_win.hwnd };
+        let detail = pc.dwin_by_id(id).map(|w| w.no);
+        let hwnd = if Some(id) == pc.win.id { pc.win.hwnd } else { pc.dwin_by_id(id).and_then(|w| w.hwnd) };
         let active = hwnd.and_then(meninx_web::window_active).unwrap_or(on);
+        // New items opened by the keyboard (quick open) go to the window used last.
+        if active && let Some(n) = detail {
+            self.ui_host = crate::detail_hosts::Host::Win(n);
+        } else if active && Some(id) == pc.win.id {
+            self.ui_host = crate::detail_hosts::Host::Main;
+        }
         // The keys are in a window inside this one: a windowed page took them (a click into it,
         // `WebView::set_focus`; reported by the window's `WM_KILLFOCUS`, also while another
         // program is active). The app's widgets give theirs up, as for a click on an off-screen
@@ -4836,7 +4918,7 @@ impl ServerApp {
         } else {
             Task::none()
         };
-        if Some(id) == pc.detail_win.id {
+        if detail.is_some() {
             // A moved / resized detail window is read when it is left on Windows (it sends the
             // app no `Moved` messages); not when one of its pages takes the focus.
             return if active { unfocus } else { crate::detail_window::save_placement(id) };
@@ -4880,11 +4962,8 @@ impl ServerApp {
         // Like a new start: the PC's prefs are read back too.
         pc.save_if_changed();
         pc.prefs = crate::ui_state::PcPrefs::load(&pc.data_dir);
-        // The detail window closes with the app (it stays detached in `ui.json`).
-        let closing = pc.detail_win.id;
-        let detail_window = closing.map(|id| crate::detail_window::close_detail(pc, id));
-        pc.detail_win = Default::default();
-        pc.detail_win.closing = closing;
+        // The detail windows close with the app (they are kept in `ui.json`).
+        let detail_window = crate::detail_window::close_all(pc);
         self.link = None;
         let script = self.script.take();
         let shown = self.shown;
@@ -4892,7 +4971,7 @@ impl ServerApp {
         self.shown = shown;
         self.script = script;
         self.conn = Conn::Disconnected(tr::conn_closed());
-        detail_window.unwrap_or_else(Task::none)
+        detail_window
     }
 }
 
@@ -4956,6 +5035,25 @@ fn face_is_monospaced(db: &cosmic_text::fontdb::Database, face: &cosmic_text::fo
     })
     .flatten()
     .unwrap_or(false)
+}
+
+/// A message of a window's view that the person caused there on purpose (a click, a key in it):
+/// [`Message::In`] makes that window the one used last. Hover, layout and page events are not.
+fn acted_in_window(m: &Message) -> bool {
+    use crate::detail_rail::RailMsg;
+    match m {
+        Message::Detail(..)
+        | Message::ItemMenu(Some(_))
+        | Message::ItemAct(_)
+        | Message::ItemDrag(_)
+        | Message::DetailWindow(_)
+        | Message::ToggleOpenItems
+        | Message::Rail(RailMsg::Menu(true))
+        | Message::UTerm(crate::uterm::UTermMsg::NewMenu(true))
+        | Message::XDrag(crate::detail_drag::XMsg::Start(_)) => true,
+        Message::In(_, m) => acted_in_window(m),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -5060,3 +5158,4 @@ mod tests {
         assert!(!same_path("C:/src/a", "C:/src/b"));
     }
 }
+

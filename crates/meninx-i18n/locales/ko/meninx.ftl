@@ -115,21 +115,38 @@ no-session = 세션 없음
 ## Detail window (the detail area in a window of its own, like Hermes Desk's region window)
 
 detail-popout = 새 창으로 분리
+detail-drag-window = { $n }번 창
+detail-drag-many = { $name } 등 { $count }개
+detail-drag-new-window = 새 창으로 분리
+detail-drag-new-window-many = { $count }개를 새 창으로 분리
+detail-drag-reorder = 순서 바꾸기
+detail-drag-to-app = 앱 창에 붙이기
+detail-drag-to-window = { $n }번 창에 붙이기
+detail-drag-nowhere = 상세 영역 위에 놓아 주세요
+detail-drop-here-app = 놓으면 앱 창 상세 영역에 붙어요
+detail-drop-here-window = 놓으면 { $n }번 창에 붙어요
+detail-drop-strip = 여기에 놓으면 앱 창에 상세 영역이 생겨요
+detail-menu-tip = 상세 영역 창
+detail-menu-main = 앱 창 상세 패널
+detail-menu-empty = 비어 있음
+detail-menu-window = { $n }번 분리 창
+detail-menu-count = { $count }개
+detail-menu-hidden-count = { $count }개 · 숨김
+detail-menu-show-all = 모두 보이기
+detail-menu-merge-all = 분리 창 모두 앱으로 합치기
+item-move-new-window = 새 창으로 옮기기
+item-move-to-app = 앱 창으로 옮기기
+item-move-to-window = { $n }번 창으로 옮기기
 detail-window-title = 상세 · { $session }
 detail-window-title-idle = 상세 보기
 detail-window-pin = 앱 창 위에 항상 같이 띄우기
 detail-window-unpin = 고정 해제 (앱 위에 같이 뜨지 않음)
 detail-window-merge = 앱으로 합치기
 detail-window-merge-tip = 앱 창으로 합치기
-detail-window-hide = 분리된 상세 창 숨기기
-detail-window-show = 상세 영역을 분리된 창으로 보기
 window-minimize = 최소화
 window-maximize = 최대화
 window-restore = 이전 크기로 복원
 rail-settings = 열린 항목 설정
-rail-show-as = 열린 항목 표시
-rail-tabs = 세로 탭
-rail-popover = 팝오버
 rail-side = 탭 위치
 rail-left = 왼쪽
 rail-right = 오른쪽
@@ -283,7 +300,6 @@ scripts-favorite-remove = 즐겨찾기에서 빼기
 rail-pin = 탭 목록 고정
 rail-unpin = 탭 목록 고정 해제
 rail-empty = 열린 항목이 없어요.
-rail-to-tabs = 세로 탭으로 보기
 
 ## New-session dialog
 

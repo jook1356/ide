@@ -161,21 +161,21 @@ impl ServerApp {
     }
 
     /// Another server is shown: close this server's menus and hide its web views. The windows
-    /// are the PC's (`Pc::win`, `Pc::detail_win`): they stay and show the other server.
+    /// are the PC's (`Pc::win`, `Pc::detail_wins`): the app window shows the other server, the
+    /// detail windows are this server's and close (`detail_window.rs`).
     pub fn suspend(&mut self, pc: &mut Pc) {
         self.shown = false;
         pc.server_menu = false;
         self.session_menu = None;
         self.item_menu = None;
-        self.sync_browsers(pc, None);
+        self.sync_browsers(pc, Vec::new());
     }
 
     /// This server is shown again (after [`ServerApp::suspend`]): its web view, detail area and
     /// detail window.
     pub fn resume(&mut self, pc: &mut Pc) -> Task<Message> {
         self.shown = true;
-        let shown = self.shown_browser();
-        self.sync_browsers(pc, shown);
+        self.sync_web(pc);
         for l in &mut self.sessions {
             l.detail.stale = true;
         }

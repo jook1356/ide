@@ -19,15 +19,20 @@ impl Shell {
         let serial = s.serial;
         let app = &s.app;
         let mut app_window = false;
-        let el: El<'_> = if Some(window) == self.pc.detail_win.closing {
+        let el: El<'_> = if self.pc.detail_closing.iter().any(|(w, _)| *w == window) {
             // Its pages are moving back to the app window: nothing is placed in it again.
             space().boxed()
-        } else if Some(window) == self.pc.detail_win.id {
-            let d = self.detail_shows();
-            let toasts = over_page(self.pc.toast_layer(d.as_ref().map(|(s, id)| (*s, id.as_str())), true));
-            let el = app.detail_window_view(&self.pc, toasts);
+        } else if self.pc.ghost.is_some_and(|(g, _)| g == window) {
+            // The drag ghost (`detail_drag.rs`).
+            app.ghost_view()
+        } else if let Some(w) = self.pc.dwin_by_id(window) {
+            // Toasts about the session it shows, while it is the window used last.
+            let d = self.detail_shows().filter(|(_, _, n)| *n == w.no);
+            let toasts = over_page(self.pc.toast_layer(d.as_ref().map(|(s, id, _)| (*s, id.as_str())), true));
+            let host = crate::detail_hosts::Host::Win(w.no);
+            let el: El<'_> = app.detail_window_view(&self.pc, window, toasts).map(move |m| Message::In(host, Box::new(m))).boxed();
             // Its own host of windowed browsers: a page drawn here becomes its child.
-            match crate::browser::windowed_detail_parent(&self.pc) {
+            match crate::browser::windowed_detail_parent(w.hwnd) {
                 Some(hwnd) => meninx_web::WindowedHost::new(hwnd, el).into(),
                 None => el,
             }
@@ -44,7 +49,7 @@ impl Shell {
             }
         } else {
             app_window = true;
-            self.app_window(app)
+            self.app_window(app).map(|m| Message::In(crate::detail_hosts::Host::Main, Box::new(m))).boxed()
         };
         let mut el: Element<'_, ShellMsg> = el.map(move |m| ShellMsg::Server(serial, m)).boxed();
         if !app_window {
@@ -83,9 +88,9 @@ impl Shell {
         // app); dialogs cover pages themselves (`browser::dialog`).
         let mut root = stack![
             base,
-            over_page(pc.toast_layer(d.as_ref().map(|(s, id)| (*s, id.as_str())), false)),
+            over_page(pc.toast_layer(d.as_ref().map(|(s, id, _)| (*s, id.as_str())), false)),
             over_page(pc.notice_layer(&names)),
-            app.modal_layer(pc, false),
+            app.modal_layer(pc, crate::detail_hosts::Host::Main),
             self.pc_modal_layer(),
         ]
         .boxed();
@@ -96,27 +101,36 @@ impl Shell {
             // Menus are placed in window coordinates: layers over the whole window.
             let window = stack![
                 column![bar, root],
-                over_page(app.item_menu_layer(pc, false)),
+                over_page(app.item_menu_layer(pc, crate::detail_hosts::Host::Main)),
                 over_page(app.session_menu_layer(pc)),
                 // The ghost follows the pointer and takes no clicks: composited, no hole.
                 El::from(meninx_web::web_layer_no_input(app.drag_ghost())),
                 over_page(app.side_menu_layer(pc)),
                 over_page(pc.server_menu_layer()),
+                // Items dragged here while the pane is folded (`detail_drag.rs`).
+                over_page(app.drop_strip(pc).unwrap_or_else(|| space().boxed())),
             ]
             .width(Fill)
             .height(Fill);
-            root = crate::frame::with_grips(id, window.boxed(), max);
+            // The app window's drop zones (`detail_drag.rs`) are drawn in this scope.
+            let window = meninx_views::zone_scope(crate::detail_drag::scope_of(crate::detail_hosts::Host::Main), window.boxed());
+            root = crate::frame::with_grips(id, window, max);
         }
         // Windowed browsers: the window's `WindowedHost` is added in `view`, around the ssh
         // question too; the script's input injector goes around that host.
         if app.script.is_some() { crate::script::hover_pin(root) } else { root }
     }
 
-    /// The (server, session) the open detail window shows: its toasts go there.
-    fn detail_shows(&self) -> Option<(&str, String)> {
+    /// The (server, session, window) of the detail window used last, while open: toasts about
+    /// the session it shows go there.
+    fn detail_shows(&self) -> Option<(&str, String, crate::detail_hosts::WinNo)> {
         let app = &self.slots[self.cur].app;
-        self.pc.detail_win.id?;
-        Some((app.server_id.as_str(), app.shown_detail(&self.pc)?))
+        let crate::detail_hosts::Host::Win(n) = app.ui_host else {
+            return None;
+        };
+        self.pc.dwin(&app.server_id, n)?.id?;
+        let (owner, _) = app.win_active(n)?;
+        Some((app.server_id.as_str(), owner, n))
     }
 
     /// The name of the session a notice is about, from its server.

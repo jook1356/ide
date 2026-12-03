@@ -17,9 +17,10 @@ getrandom = "0.3"
 [target.'cfg(windows)'.dependencies]
 # MapVirtualKeyW (VK -> scan code for CEF's native_key_code) and the detail window's owner
 # (owner.rs), the snap layout hit-test of the frameless windows (caption.rs), its saved place
-# (placement.rs), windowed browsers (windowed_win.rs: place, region, PrintWindow capture, focus);
+# (placement.rs), windowed browsers (windowed_win.rs: place, region, PrintWindow capture, focus),
+# cross-window tab drag (drag.rs: pointer reads, window under the pointer, ghost window);
 # no input injection.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # The composited UI (plan ②): its start-up check (`composite.rs`: a D3D11 device, a premultiplied
 # composition swapchain, a topmost DirectComposition target) and its tests (`testing_wgc.rs`:
 # Windows.Graphics.Capture of one window, the only capture that shows DWM's composition). The

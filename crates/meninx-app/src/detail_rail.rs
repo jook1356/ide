@@ -16,12 +16,13 @@ use meninx_views::scroll;
 use iced::{Alignment, Border, Color, Element, Fill, Shadow, Task, Vector, Widget as _};
 
 use crate::app::{ServerApp, Live, Message};
-use crate::detail::{CloseSet, DetailMsg, Item, ItemKey, file_name};
+use crate::detail_hosts::{Entry, Host, WinNo};
+use crate::detail::{DetailMsg, Item, ItemKey, file_name};
 use crate::detail_view::{item_icon, item_names};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::style;
-use crate::ui_state::{RailMode, RailSide};
+use crate::ui_state::RailSide;
 use crate::view::{close_button, tip};
 
 type El<'a> = Element<'a, Message>;
@@ -40,7 +41,6 @@ const ICON_X: f32 = 7.0;
 
 #[derive(Debug, Clone)]
 pub enum RailMsg {
-    SetMode(RailMode),
     SetSide(RailSide),
     TogglePinned,
     /// The pointer entered the icon rail: open after [`OPEN_DELAY`] if it stays.
@@ -88,20 +88,8 @@ fn groups() -> [Group; 4] {
 }
 
 impl ServerApp {
-    /// 열린 항목 shows as the tab list in this pane (the detail window in tabs mode).
-    pub(crate) fn rail_shown(&self, pc: &Pc, in_window: bool) -> bool {
-        in_window && pc.prefs.detail_rail.mode == RailMode::Tabs
-    }
-
     pub(crate) fn on_rail(&mut self, pc: &mut Pc, m: RailMsg) -> Task<Message> {
         match m {
-            RailMsg::SetMode(mode) => {
-                pc.prefs.detail_rail.mode = mode;
-                self.rail_menu = false;
-                self.rail_open = false;
-                self.open_items = false;
-                self.save_ui();
-            }
             RailMsg::SetSide(side) => {
                 pc.prefs.detail_rail.side = side;
                 self.rail_menu = false;
@@ -144,12 +132,13 @@ impl ServerApp {
         Task::none()
     }
 
-    /// `body` (the pane under its header) with the tab list on its side.
-    pub(crate) fn with_rail<'a>(&'a self, pc: &'a Pc, live: &'a Live, body: El<'a>) -> El<'a> {
+    /// `body` (window `n`'s pane under its header) with the tab list on its side.
+    pub(crate) fn with_rail<'a>(&'a self, pc: &'a Pc, n: WinNo, body: El<'a>) -> El<'a> {
         let prefs = pc.prefs.detail_rail;
-        let open = !prefs.pinned && self.rail_open;
+        // The hover-opened list belongs to the window used last.
+        let open = !prefs.pinned && self.rail_open && self.ui_host == Host::Win(n);
         // The settings menu belongs to the list on show: the opened one while it is up.
-        let beside = self.rail_list(pc, live, prefs.pinned, !open);
+        let beside = self.rail_list(pc, n, prefs.pinned, !open);
         let mut slot = mouse_area(
             container(beside)
                 .width(if prefs.pinned { WIDE } else { NARROW })
@@ -173,7 +162,7 @@ impl ServerApp {
         };
         let overlay: El<'a> = if open {
             let list = mouse_area(
-                container(self.rail_list(pc, live, true, true))
+                container(self.rail_list(pc, n, true, true))
                     .width(WIDE)
                     .height(Fill)
                     .style(|_| container::Style {
@@ -199,21 +188,24 @@ impl ServerApp {
         stack![base, meninx_web::web_layer(overlay)].width(Fill).height(Fill).boxed()
     }
 
-    /// The list: settings and pin on top, then the groups. `wide`: names, labels and close
-    /// buttons (else icons and coloured group lines). `menu`: this one shows the settings menu.
-    fn rail_list<'a>(&'a self, pc: &'a Pc, live: &'a Live, wide: bool, menu: bool) -> El<'a> {
-        let d = &live.detail;
-        let sid = live.info.id.as_str();
+    /// Window `n`'s list: settings and pin on top, then its items by session (a heading per
+    /// session when it holds several) and group. `wide`: names, labels and close buttons
+    /// (else icons and coloured group lines). `menu`: this one shows the settings menu.
+    fn rail_list<'a>(&'a self, pc: &'a Pc, n: WinNo, wide: bool, menu: bool) -> El<'a> {
+        let host = Host::Win(n);
         let prefs = pc.prefs.detail_rail;
+        let used = self.ui_host == host;
+        let entries = self.win_entries(n);
+        let active = self.win_active(n);
         let settings = button(
             container(icons::icon(Icon::ChevronDown, 16.0, style::DIM)).center(28),
         )
         .width(28)
         .height(28)
         .padding(0)
-        .style(style::icon_toggle(self.rail_menu && menu))
-        .on_press(Message::Rail(RailMsg::Menu(!self.rail_menu)));
-        let popup = (self.rail_menu && menu).then(|| self.rail_menu_view(pc, sid));
+        .style(style::icon_toggle(self.rail_menu && menu && used))
+        .on_press(Message::Rail(RailMsg::Menu(!(self.rail_menu && used))));
+        let popup = (self.rail_menu && menu && used).then(|| self.rail_menu_view(pc, n));
         let settings = popover(tip(settings.boxed(), tr::rail_settings()), popup)
             .position(iced::widget::popover::Position::Bottom)
             .gap(4)
@@ -239,71 +231,62 @@ impl ServerApp {
         }
 
         let mut list = Column::new();
-        let shared = self.shared_sections(live, wide);
-        let mut listed = !shared.is_empty();
-        for e in shared {
-            list = list.push(e);
-        }
-        for g in groups() {
-            let mut rows: Vec<(ItemKey, bool)> = d
-                .items
-                .iter()
-                .filter(|(k, _)| (g.is)(k) && !self.is_common(sid, k))
-                .map(|(k, item)| (k.clone(), matches!(item, Item::File(f) if f.dirty())))
-                .collect();
-            // Browser tabs are not items: the group lists the session's tabs.
-            if (g.is)(&ItemKey::Browser(0)) {
-                rows.extend(
-                    live.browsers
-                        .iter()
-                        .map(|b| (ItemKey::Browser(b.id), false))
-                        .filter(|(k, _)| !self.is_common(sid, k)),
-                );
+        // Sessions in the order their first item comes.
+        let mut owners: Vec<&str> = Vec::new();
+        for (o, _) in &entries {
+            if !owners.contains(&o.as_str()) {
+                owners.push(o);
             }
-            if rows.is_empty() {
+        }
+        let several = owners.len() > 1;
+        for owner in owners {
+            // 공용 items (no session) are drawn with the shown session's data.
+            let Some(live) = self.live(owner).or_else(|| self.shown_live()) else {
                 continue;
+            };
+            let sid = live.info.id.as_str();
+            let mine: Vec<&ItemKey> = entries.iter().filter(|(o, _)| o == owner).map(|(_, k)| k).collect();
+            if several {
+                let label = if owner.is_empty() { tr::new_scope_global() } else { live.info.title.clone() };
+                let all = mine.iter().map(|k| (owner.to_owned(), (*k).clone())).collect();
+                list = list.push(group_drag(group_heading(label, mine.len(), style::ACCENT_TEXT, wide), host, all));
             }
-            listed = true;
-            list = list.push(group_heading(g.label, rows.len(), g.color, wide));
-            for (k, dirty) in &rows {
-                list = list.push(self.item_row(
-                    live,
-                    rail_row(self, sid, live, k, *k == d.active, *dirty, wide),
-                    k,
-                ));
+            let mut kinds: Vec<Group> = groups().into_iter().collect();
+            kinds.push(Group {
+                label: tr::group_terminal(),
+                color: crate::uterm::GROUP_COLOR,
+                is: |k| matches!(k, ItemKey::Terminal(_)),
+            });
+            for g in kinds {
+                let rows: Vec<&ItemKey> = mine.iter().copied().filter(|k| (g.is)(k)).collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                let all = rows.iter().map(|k| (owner.to_owned(), (*k).clone())).collect();
+                list = list.push(group_drag(group_heading(g.label, rows.len(), g.color, wide), host, all));
+                for k in rows {
+                    let dirty = matches!(live.detail.item(k), Some(Item::File(f)) if f.dirty());
+                    let on = active.as_ref().is_some_and(|(o, a)| o == owner && a == k);
+                    list = list.push(self.item_row(live, rail_row(self, sid, live, k, on, dirty, wide), k, host));
+                }
+                list = list.push(space().height(4).boxed());
             }
-            list = list.push(space().height(4).boxed());
         }
-        // The shown session's terminals (`uterm.rs`), then Desk's "+ 새로 열기" row.
-        let term_live = self.term_live(live);
-        let terms: Vec<ItemKey> = term_live
-            .uterms
-            .iter()
-            .map(|t| ItemKey::Terminal(t.info.id.clone()))
-            .filter(|k| !self.is_common(term_live.id(), k))
-            .collect();
-        if !terms.is_empty() {
-            listed = true;
-            list = list.push(group_heading(
-                tr::group_terminal(),
-                terms.len(),
-                crate::uterm::GROUP_COLOR,
-                wide,
-            ));
-            for k in &terms {
-                let row = rail_row(self, sid, live, k, *k == d.active, false, wide);
-                list = list.push(self.item_row(live, row, k));
-            }
-            list = list.push(space().height(4).boxed());
-        }
-        if !listed && wide {
+        if entries.is_empty() && wide {
             list = list.push(
                 container(text(tr::rail_empty()).size(12).color(style::DIM))
                     .padding(8)
                     .boxed(),
             );
         }
-        list = list.push(self.new_item_button(pc, live, wide, menu, false));
+        // Desk's "+ 새로 열기" row: new items open in this window.
+        if let Some(live) = active
+            .as_ref()
+            .and_then(|(o, _)| self.live(o))
+            .or_else(|| self.shown_live())
+        {
+            list = list.push(self.new_item_button(pc, live, wide, menu && used, false));
+        }
         column![
             container(top).padding([0, 2]),
             // Folded to icons the bar would crowd the rail: the wheel still scrolls it.
@@ -323,7 +306,7 @@ impl ServerApp {
     }
 
     /// The list's settings menu (Desk's 열린 항목 설정).
-    fn rail_menu_view<'a>(&'a self, pc: &'a Pc, sid: &str) -> El<'a> {
+    fn rail_menu_view<'a>(&'a self, pc: &'a Pc, n: WinNo) -> El<'a> {
         let prefs = pc.prefs.detail_rail;
         let label = |s: String| {
             container(text(s).size(11).color(style::DIM))
@@ -357,18 +340,6 @@ impl ServerApp {
         let rail = |m| Message::Rail(m);
         container(
             column![
-                label(tr::rail_show_as()),
-                item(
-                    tr::rail_tabs(),
-                    prefs.mode == RailMode::Tabs,
-                    rail(RailMsg::SetMode(RailMode::Tabs))
-                ),
-                item(
-                    tr::rail_popover(),
-                    prefs.mode == RailMode::Popover,
-                    rail(RailMsg::SetMode(RailMode::Popover))
-                ),
-                rule(),
                 label(tr::rail_side()),
                 item(
                     tr::rail_left(),
@@ -384,12 +355,12 @@ impl ServerApp {
                 item(
                     tr::close_all(),
                     false,
-                    Message::Detail(sid.to_owned(), DetailMsg::CloseSome(CloseSet::All))
+                    Message::CloseWindowItems(n, false)
                 ),
                 item(
                     tr::close_idle(),
                     false,
-                    Message::Detail(sid.to_owned(), DetailMsg::CloseSome(CloseSet::Idle))
+                    Message::CloseWindowItems(n, true)
                 ),
             ]
             .spacing(2),
@@ -518,6 +489,13 @@ fn rail_row<'a>(
     crate::changes_view::row_actions(main.boxed(), vec![close], 3.0)
 }
 
+/// A group heading that drags its whole group (`entries`, from `host`) to another window.
+pub(crate) fn group_drag<'a>(heading: El<'a>, host: Host, entries: Vec<Entry>) -> El<'a> {
+    meninx_views::Reorder::new(heading)
+        .on_start(crate::detail_drag::start_items(host, entries))
+        .into()
+}
+
 /// A group's heading: its name and count on the open list, a short line in its colour on the
 /// icon rail (one height, so rows stay put when the rail widens).
 fn group_heading<'a>(label: String, count: usize, color: Color, wide: bool) -> El<'a> {
@@ -567,7 +545,7 @@ impl ServerApp {
 
     /// The top of 열린 항목 (Desk): 공용 items (no session), then the 공통 tabs grouped by
     /// the session they come from ("현재" for this one). Rows as on the tab list.
-    pub(crate) fn shared_sections<'a>(&'a self, live: &'a Live, wide: bool) -> Vec<El<'a>> {
+    pub(crate) fn shared_sections<'a>(&'a self, live: &'a Live, wide: bool, host: Host) -> Vec<El<'a>> {
         let mut out: Vec<El<'a>> = Vec::new();
         let cur = live.info.id.as_str();
         let active = &live.detail.active;
@@ -576,6 +554,7 @@ impl ServerApp {
             .iter()
             .map(|b| ItemKey::Browser(b.id))
             .chain(self.global_uterms.iter().map(|t| ItemKey::Terminal(t.info.id.clone())))
+            .filter(|k| self.host_of("", k) == host)
             .collect();
         if !global.is_empty() {
             out.push(group_heading(tr::new_scope_global(), global.len(), style::FAINT, wide));
@@ -598,7 +577,7 @@ impl ServerApp {
             let keys: Vec<&ItemKey> = self
                 .common
                 .iter()
-                .filter(|(s, k)| s == owner && self.common_alive(ol, k))
+                .filter(|(s, k)| s == owner && self.common_alive(ol, k) && self.host_of(owner, k) == host)
                 .map(|(_, k)| k)
                 .collect();
             if keys.is_empty() {
@@ -612,7 +591,7 @@ impl ServerApp {
             out.push(group_heading(label, keys.len(), style::ACCENT_TEXT, wide));
             for k in keys {
                 let on = owner == cur && k == active;
-                out.push(self.item_row(ol, rail_row(self, owner, ol, k, on, false, wide), k));
+                out.push(self.item_row(ol, rail_row(self, owner, ol, k, on, false, wide), k, host));
             }
             out.push(space().height(4).boxed());
         }

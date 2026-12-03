@@ -168,6 +168,7 @@ impl ServerApp {
     /// The server's list replaces the one of `sid` (output kept per id); a pane showing a
     /// terminal that is gone shows nothing.
     fn set_uterms(&mut self, pc: &mut Pc, sid: &str, list: Vec<UserTerm>) {
+        self.uterms_listed.insert(sid.to_owned());
         let config = pc.term_config.clone();
         let Some(cur) = self.uterm_list_mut(sid) else {
             return;
@@ -308,6 +309,9 @@ impl ServerApp {
                     return self.attach_uterms(&sid);
                 };
                 pc.prefs.detail_collapsed = false;
+                // In the detached window used last, if that is where it was asked for.
+                let owner = self.entry_owner(&show_in, &ItemKey::Terminal(id.clone()));
+                self.place_new(&owner, &ItemKey::Terminal(id.clone()));
                 let show = self.activate(pc, &show_in, ItemKey::Terminal(id));
                 Task::batch([show, self.attach_uterms(&sid), self.sync_detail(pc)])
             }

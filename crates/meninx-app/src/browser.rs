@@ -182,6 +182,20 @@ impl ServerApp {
             .find(|b| b.id == id)
     }
 
+    /// Browser tab `id` of any session, or a 공용 one.
+    pub(crate) fn browser_by_id(&self, id: u32) -> Option<&Browser> {
+        self.sessions
+            .iter()
+            .flat_map(|l| l.browsers.iter())
+            .chain(self.global_browsers.iter())
+            .find(|b| b.id == id)
+    }
+
+    /// Where browser tab `id` is shown (its id is unique: any owner matches).
+    pub(crate) fn browser_host(&self, id: u32) -> crate::detail_hosts::Host {
+        self.host_of("", &ItemKey::Browser(id))
+    }
+
     /// The view of browser tab `id` (any session's or 공용), once created.
     pub(crate) fn browser_view_of(&self, id: u32) -> Option<WebView> {
         self.sessions
@@ -202,8 +216,22 @@ impl ServerApp {
             .find(|b| b.id == id)
     }
 
-    /// The browser tab shown in the selected session's pane, if one is.
+    /// The browser tab shown in the pane used last (a detached window's, else the selected
+    /// session's in the app window), if one is: its toolbar and the web shortcuts act on it.
     pub(crate) fn shown_browser(&self) -> Option<u32> {
+        if let crate::detail_hosts::Host::Win(n) = self.ui_host
+            && self.win_visible(n)
+        {
+            return match self.win_active(n) {
+                Some((_, ItemKey::Browser(id))) if self.browser_by_id(id).is_some() => Some(id),
+                _ => None,
+            };
+        }
+        self.main_browser()
+    }
+
+    /// The browser tab shown in the app window's pane, if one is.
+    fn main_browser(&self) -> Option<u32> {
         let live = self.shown_live()?;
         match &live.detail.active {
             ItemKey::Browser(id) if self.browser(live, *id).is_some() => Some(*id),
@@ -211,19 +239,35 @@ impl ServerApp {
         }
     }
 
-    /// Create the view of the shown browser tab and hide every other tab.
-    pub(crate) fn sync_browsers(&mut self, pc: &mut Pc, shown: Option<u32>) {
+    /// Every browser tab on screen: the app window pane's (when `main`) and each shown
+    /// detached window's.
+    pub(crate) fn shown_browsers(&self, main: bool) -> Vec<u32> {
+        let mut out: Vec<u32> = main.then(|| self.main_browser()).flatten().into_iter().collect();
+        for n in self.dwins.keys() {
+            if self.win_visible(*n)
+                && let Some((_, ItemKey::Browser(id))) = self.win_active(*n)
+                && self.browser_by_id(id).is_some()
+            {
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    /// Create the views of the shown browser tabs and hide every other one.
+    pub(crate) fn sync_browsers(&mut self, pc: &mut Pc, shown: Vec<u32>) {
         // Another server is shown: every tab of this one stays hidden (`shell.rs`).
-        let shown = shown.filter(|_| self.shown);
+        let shown: Vec<u32> = if self.shown { shown } else { Vec::new() };
         let runtime = pc.runtime.clone();
         // A remote server's tabs wait for its browser proxy (`remote_browser.rs`): created
         // now they would open on this PC's network.
         let context = self.web_context();
-        if let Some(id) = shown
-            && let Ok(context) = context
-            && let Some(b) = self.browser_mut(id)
-            && b.view.is_none()
-        {
+        for &id in &shown {
+            let Ok(context) = context.clone() else { break };
+            let Some(b) = self.browser_mut(id) else { continue };
+            if b.view.is_some() {
+                continue;
+            }
             let url = if b.widget.is_some() || b.preview.is_some() {
                 b.url_input.clone()
             } else {
@@ -250,10 +294,10 @@ impl ServerApp {
             .chain(self.global_browsers.iter());
         for b in all {
             if let Some(v) = &b.view {
-                v.set_hidden(Some(b.id) != shown);
+                v.set_hidden(!shown.contains(&b.id));
             }
             if let Some(d) = &b.devtools {
-                d.view.set_hidden(d.hidden(Some(b.id) == shown));
+                d.view.set_hidden(d.hidden(shown.contains(&b.id)));
             }
         }
     }
@@ -291,6 +335,9 @@ impl ServerApp {
         self.new_menu = false;
         self.rail_open = false;
         pc.prefs.detail_collapsed = false;
+        // In the detached window used last, if that is where it was asked for.
+        let owner = if global { String::new() } else { sid.clone() };
+        self.place_new(&owner, &ItemKey::Browser(id));
         let show = self.activate(pc, &sid, ItemKey::Browser(id));
         Task::batch([show, self.sync_detail(pc)])
     }
@@ -615,7 +662,7 @@ impl ServerApp {
                     WebViewWidget::new(v)
                         .width(Fill)
                         .height(Fill)
-                        .dimmed(self.web_covered(pc))
+                        .dimmed(self.web_covered(pc, self.browser_host(id)))
                         .boxed(),
                 );
                 // A remote server's tab whose page failed from this PC (`remote_browser.rs`).
@@ -642,8 +689,8 @@ pub(crate) fn windowed_parent(pc: &Pc) -> Option<isize> {
 /// The detail window's host of windowed browsers: a page drawn there becomes a child of it
 /// (`meninx_web::WindowedHost`, `docs/detail-window.md`); `None` while its HWND is unknown
 /// (a page drawn there meanwhile stays hidden).
-pub(crate) fn windowed_detail_parent(pc: &Pc) -> Option<isize> {
-    meninx_web::windowed_requested().then_some(pc.detail_win.hwnd).flatten()
+pub(crate) fn windowed_detail_parent(hwnd: Option<isize>) -> Option<isize> {
+    meninx_web::windowed_requested().then_some(hwnd).flatten()
 }
 
 /// Every dialog of the app: `card` centred on the window's dimmed backdrop; a click beside it

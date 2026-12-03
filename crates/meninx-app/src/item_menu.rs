@@ -7,6 +7,7 @@ use iced::widget::{Column, button, container, mouse_area, pin, space, stack, tex
 use iced::{Element, Fill, Point, Task, Widget as _};
 
 use crate::app::{ServerApp, Message};
+use crate::detail_hosts::Host;
 use crate::detail::{CloseSet, DetailMsg, ItemKey, SideTab, split_q};
 use crate::detail_view::commit_info;
 use crate::i18n::tr;
@@ -41,12 +42,16 @@ pub enum ItemAct {
     CopyCommand,
     /// 공통 탭으로 고정 / 공통 해제.
     ToggleCommon,
+    /// Move the item to another window (`None`: a new one; `detail_hosts.rs`).
+    MoveTo(Option<Host>),
 }
 
-/// Dragging an open item within its group (Desk's `useItemDrag`).
+/// Dragging an open item: within its group it reorders (Desk's `useItemDrag`); elsewhere it
+/// moves to another window (`detail_drag.rs`).
 #[derive(Debug, Clone)]
 pub enum DragMsg {
-    Start(String, ItemKey),
+    /// A row of `Host`'s list: session, item.
+    Start(String, ItemKey, Host),
     /// The pointer is over this item's top (`true`) or bottom half.
     Over(ItemKey, bool),
     End,
@@ -56,11 +61,12 @@ pub enum DragMsg {
 pub struct ItemDrag {
     pub session: String,
     pub key: ItemKey,
+    pub host: Host,
     pub over: Option<(ItemKey, bool)>,
 }
 
 /// The 열린 항목 group of an item (rows move only within their group).
-fn group(k: &ItemKey) -> u8 {
+pub(crate) fn group(k: &ItemKey) -> u8 {
     match k {
         ItemKey::Nothing | ItemKey::Browser(_) => 0,
         ItemKey::Diff { .. } | ItemKey::Compare(_) => 1,
@@ -71,11 +77,11 @@ fn group(k: &ItemKey) -> u8 {
 }
 
 impl ServerApp {
-    /// An item row of the tab list or the popover: right-click menu, drag within its group
-    /// (when the group has more than one item) and the drop line above / below it.
-    pub(crate) fn item_row<'a>(&self, live: &crate::app::Live, row: El<'a>, key: &ItemKey) -> El<'a> {
+    /// An item row of `host`'s tab list or the popover: right-click menu, drag (within its
+    /// group to reorder, out to another window) and the drop line above / below it.
+    pub(crate) fn item_row<'a>(&self, live: &crate::app::Live, row: El<'a>, key: &ItemKey, host: Host) -> El<'a> {
         let sid = live.info.id.as_str();
-        let drag = self.item_drag.as_ref().filter(|d| d.session == sid);
+        let drag = self.item_drag.as_ref().filter(|d| d.host == host);
         let active = drag.is_some_and(|d| group(&d.key) == group(key));
         let mark = drag
             .filter(|d| active && d.key != *key)
@@ -99,57 +105,88 @@ impl ServerApp {
             None => space().boxed(),
         };
         let k = key.clone();
-        let mut r = meninx_views::Reorder::new(stack![row, line].boxed())
+        let r = meninx_views::Reorder::new(stack![row, line].boxed())
             .active(active)
             .on_over(move |top| Message::ItemDrag(DragMsg::Over(k.clone(), top)))
-            .on_end(Message::ItemDrag(DragMsg::End));
-        let peers = live.detail.items.iter().filter(|(k, _)| group(k) == group(key)).count();
-        if peers > 1 {
-            r = r.on_start(Message::ItemDrag(DragMsg::Start(sid.to_owned(), key.clone())));
-        }
+            .on_end(Message::ItemDrag(DragMsg::End))
+            .on_start(Message::ItemDrag(DragMsg::Start(sid.to_owned(), key.clone(), host)));
         with_menu(r.into(), sid, key)
     }
 
-    pub(crate) fn on_item_drag(&mut self, m: DragMsg) -> Task<Message> {
+    pub(crate) fn on_item_drag(&mut self, pc: &mut Pc, m: DragMsg) -> Task<Message> {
         match m {
-            DragMsg::Start(session, key) => {
+            DragMsg::Start(session, key, host) => {
                 self.item_menu = None;
+                let owner = self.entry_owner(&session, &key);
                 self.item_drag = Some(ItemDrag {
                     session,
-                    key,
+                    key: key.clone(),
+                    host,
                     over: None,
                 });
+                // Also a drag that may leave the list for another window.
+                self.on_xdrag(
+                    pc,
+                    crate::detail_drag::XMsg::Start(crate::detail_drag::DragWhat::Items(host, vec![(owner, key)])),
+                )
             }
             DragMsg::Over(k, top) => {
                 if let Some(d) = &mut self.item_drag {
                     d.over = Some((k, top));
                 }
+                Task::none()
             }
+            // The button came up in the window the row is in: the drag ends where the pointer is
+            // (`detail_drag.rs`), a reorder when that is the row's own list.
             DragMsg::End => {
-                let Some(d) = self.item_drag.take() else {
-                    return Task::none();
-                };
-                let Some((target, top)) = d.over else {
-                    return Task::none();
-                };
-                if target == d.key || group(&target) != group(&d.key) {
-                    return Task::none();
+                if self.xdrag.is_some() {
+                    return self.on_xdrag(pc, crate::detail_drag::XMsg::ReleasedInWindow);
                 }
-                let Some(det) = self.detail_mut(&d.session) else {
-                    return Task::none();
-                };
-                let Some(from) = det.items.iter().position(|(k, _)| *k == d.key) else {
-                    return Task::none();
-                };
-                let item = det.items.remove(from);
-                let Some(at) = det.items.iter().position(|(k, _)| *k == target) else {
-                    det.items.insert(from, item);
-                    return Task::none();
-                };
-                det.items.insert(if top { at } else { at + 1 }, item);
-                self.persist_detail(&d.session);
+                match self.item_drag.take() {
+                    Some(d) => self.finish_reorder(d),
+                    None => Task::none(),
+                }
             }
         }
+    }
+
+    /// Drop row `d` above / below the row it is over, within its group of its list.
+    pub(crate) fn finish_reorder(&mut self, d: ItemDrag) -> Task<Message> {
+        let Some((target, top)) = d.over else {
+            return Task::none();
+        };
+        if target == d.key || group(&target) != group(&d.key) {
+            return Task::none();
+        }
+        if let Host::Win(n) = d.host {
+            let Some(w) = self.dwins.get_mut(&n) else {
+                return Task::none();
+            };
+            let Some(from) = w.items.iter().position(|(_, k)| *k == d.key) else {
+                return Task::none();
+            };
+            let item = w.items.remove(from);
+            let Some(at) = w.items.iter().position(|(_, k)| *k == target) else {
+                w.items.insert(from, item);
+                return Task::none();
+            };
+            w.items.insert(if top { at } else { at + 1 }, item);
+            self.persist_wins();
+            return Task::none();
+        }
+        let Some(det) = self.detail_mut(&d.session) else {
+            return Task::none();
+        };
+        let Some(from) = det.items.iter().position(|(k, _)| *k == d.key) else {
+            return Task::none();
+        };
+        let item = det.items.remove(from);
+        let Some(at) = det.items.iter().position(|(k, _)| *k == target) else {
+            det.items.insert(from, item);
+            return Task::none();
+        };
+        det.items.insert(if top { at } else { at + 1 }, item);
+        self.persist_detail(&d.session);
         Task::none()
     }
 }
@@ -184,6 +221,14 @@ impl ServerApp {
         let Some(m) = self.item_menu.take() else {
             return Task::none();
         };
+        // Where it goes: every OS (dragging between windows needs the OS pointer).
+        if let ItemAct::MoveTo(to) = act {
+            let entry = (self.entry_owner(&m.session, &m.key), m.key.clone());
+            return match to {
+                None => self.new_window(pc, vec![entry], None),
+                Some(h) => self.move_entries(pc, vec![entry], h, None),
+            };
+        }
         let sid = m.session.as_str();
         let Some(live) = self.live(sid) else {
             return Task::none();
@@ -272,6 +317,8 @@ impl ServerApp {
             ItemAct::CopySha => copy(self, sha, tr::item_copied_sha()),
             ItemAct::CopySubject => copy(self, subject, tr::item_copied_subject()),
             ItemAct::CopyUrl => copy(self, Some(url), tr::item_copied_url()),
+            // Handled above.
+            ItemAct::MoveTo(_) => Task::none(),
             ItemAct::ToggleCommon => {
                 self.toggle_common(m.session.clone(), m.key.clone());
                 Task::none()
@@ -314,13 +361,13 @@ impl ServerApp {
         }
     }
 
-    /// The open item menu as a layer over window content: `space()` when it is not shown in
-    /// this window (`detail_window`: the layer of the detail window, else of the app window).
-    pub(crate) fn item_menu_layer<'p>(&'p self, pc: &'p Pc, detail_window: bool) -> El<'p> {
+    /// The open item menu as a layer over the window of `host`: `space()` when it is not shown
+    /// there (it opens in the window it was asked from).
+    pub(crate) fn item_menu_layer<'p>(&'p self, pc: &'p Pc, host: Host) -> El<'p> {
         let Some(m) = &self.item_menu else {
             return space().boxed();
         };
-        if detail_window != pc.prefs.detail_detached {
+        if self.ui_host != host {
             return space().boxed();
         }
         let Some(live) = self.live(&m.session) else {
@@ -409,6 +456,19 @@ impl ServerApp {
         }
         let others = live.detail.items.iter().any(|(k, _)| *k != m.key);
         let any = !live.detail.items.is_empty();
+        // 창으로 옮기기: a new window, the app window, the other detached windows.
+        items.push(rule());
+        let here = self.host_of(&self.entry_owner(sid, &m.key), &m.key);
+        items.push(entry(tr::item_move_new_window(), Some(Message::ItemAct(ItemAct::MoveTo(None)))));
+        if here != Host::Main {
+            items.push(entry(tr::item_move_to_app(), Some(Message::ItemAct(ItemAct::MoveTo(Some(Host::Main))))));
+        }
+        for n in self.dwins.keys().copied().filter(|n| Host::Win(*n) != here) {
+            items.push(entry(
+                tr::item_move_to_window(&n.to_string()),
+                Some(Message::ItemAct(ItemAct::MoveTo(Some(Host::Win(n))))),
+            ));
+        }
         items.push(rule());
         if let ItemKey::Terminal(id) = &m.key {
             let running = live
@@ -437,10 +497,9 @@ impl ServerApp {
             .width(MENU_W)
             .style(style::modal_card);
         // Kept inside the window.
-        let win = if detail_window {
-            pc.detail_win.size
-        } else {
-            pc.win.size
+        let win = match host {
+            Host::Win(n) => pc.dwin(&self.server_id, n).map_or(pc.win.size, |w| w.size),
+            Host::Main => pc.win.size,
         };
         // Flipped to the left / upwards near an edge.
         let iced::Point { x, y } = meninx_views::menu_origin(m.at, iced::Size::new(MENU_W, h), win);

@@ -146,13 +146,23 @@ pub fn with_icon(settings: window::Settings) -> window::Settings {
 impl ServerApp {
     pub(crate) fn on_frame(&mut self, pc: &mut Pc, id: window::Id, m: FrameMsg) -> Task<Message> {
         match m {
-            FrameMsg::Drag => window::drag(id),
+            FrameMsg::Drag => {
+                // A detached window's title bar: dropped over another window, its items merge
+                // there (`detail_drag.rs`).
+                match self.win_no(pc, id) {
+                    Some(n) => {
+                        let start = self.on_xdrag(pc, crate::detail_drag::XMsg::Start(crate::detail_drag::DragWhat::Window(n)));
+                        start.chain(window::drag(id))
+                    }
+                    None => window::drag(id),
+                }
+            }
             FrameMsg::Resize(d) => window::drag_resize(id, d),
             FrameMsg::Minimize => window::minimize(id, true),
             FrameMsg::ToggleMaximize => window::toggle_maximize(id),
             FrameMsg::Maximized(m) => {
-                if Some(id) == pc.detail_win.id {
-                    pc.detail_win.maximized = m;
+                if let Some(w) = pc.dwin_by_id_mut(id) {
+                    w.maximized = m;
                 } else if Some(id) == pc.win.id {
                     pc.win.maximized = m;
                 }
@@ -165,17 +175,23 @@ impl ServerApp {
                 }
                 pc.win.minimized = now;
                 if now {
-                    // Remembered as the app goes away (the owned window's own state changes next).
-                    pc.detail_win.remaximize = pc.prefs.detail_pinned && pc.detail_win.maximized;
+                    // Remembered as the app goes away (the owned windows' own state changes next).
+                    for w in &mut pc.detail_wins {
+                        let pinned = self.dwins.get(&w.no).is_some_and(|d| d.pinned);
+                        w.remaximize = pinned && w.maximized && w.server == self.server_id;
+                    }
                     return Task::none();
                 }
-                match (std::mem::take(&mut pc.detail_win.remaximize), pc.detail_win.id) {
-                    (true, Some(detail)) => {
-                        Task::perform(tokio::time::sleep(REMAXIMIZE_AFTER), |()| ())
-                            .then(move |()| window::maximize(detail, true))
-                    }
-                    _ => Task::none(),
-                }
+                let again: Vec<window::Id> = pc
+                    .detail_wins
+                    .iter_mut()
+                    .filter_map(|w| std::mem::take(&mut w.remaximize).then_some(&*w))
+                    .filter_map(|w| w.id)
+                    .collect();
+                Task::batch(again.into_iter().map(|detail| {
+                    Task::perform(tokio::time::sleep(REMAXIMIZE_AFTER), |()| ())
+                        .then(move |()| window::maximize(detail, true))
+                }))
             }
         }
     }

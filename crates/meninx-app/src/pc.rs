@@ -59,8 +59,14 @@ pub struct Pc {
     pub boot_ui_font: String,
     /// The app window: one, whichever server it shows.
     pub win: AppWindow,
-    /// The detail area's own window (`detail_window.rs`): it shows the shown server's items.
-    pub detail_win: DetailWindow,
+    /// The detached detail windows (`detail_window.rs`, `detail_hosts.rs`): the shown
+    /// server's, plus ones of the server shown before while they close.
+    pub detail_wins: Vec<DetailWindow>,
+    /// Detail windows being closed (their pages move back to the app window first): they draw
+    /// nothing until they are gone.
+    pub detail_closing: Vec<(window::Id, crate::detail_hosts::WinNo)>,
+    /// The drag ghost's window (`detail_drag.rs`) and its HWND, while a drag shows one.
+    pub ghost: Option<(window::Id, Option<isize>)>,
     /// Edges of the layout being dragged (their sizes are in `prefs`).
     pub drag: Drags,
 }
@@ -104,7 +110,9 @@ impl Pc {
             boot_windowed: meninx_web::windowed_requested(),
             env_windowed: meninx_web::windowed_env().filter(|_| cfg!(windows)),
             win: AppWindow::default(),
-            detail_win: DetailWindow::default(),
+            detail_wins: Vec::new(),
+            detail_closing: Vec::new(),
+            ghost: None,
             drag: Drags::default(),
         };
         pc.apply_terminal_font();
@@ -176,7 +184,7 @@ impl Default for AppWindow {
     }
 }
 
-/// The detail area's own window while it is open (`detail_window.rs`).
+/// A detached detail window while it is open (`detail_window.rs`).
 #[derive(Debug)]
 pub struct DetailWindow {
     pub id: Option<window::Id>,
@@ -193,9 +201,9 @@ pub struct DetailWindow {
     pub remaximize: bool,
     /// Its HWND (Windows): the parent of windowed browsers drawn in it.
     pub hwnd: Option<isize>,
-    /// A detail window being closed (its pages move back to the app window first): it draws
-    /// nothing until it is gone.
-    pub closing: Option<window::Id>,
+    /// The server whose window it is, and its number there (`detail_hosts::WinNo`).
+    pub server: String,
+    pub no: crate::detail_hosts::WinNo,
 }
 
 impl Default for DetailWindow {
@@ -209,7 +217,43 @@ impl Default for DetailWindow {
             maximized: false,
             remaximize: false,
             hwnd: None,
-            closing: None,
+            server: String::new(),
+            no: 0,
+        }
+    }
+}
+
+impl Pc {
+    /// Detached window `no` of `server`, while open.
+    pub fn dwin(&self, server: &str, no: crate::detail_hosts::WinNo) -> Option<&DetailWindow> {
+        self.detail_wins.iter().find(|w| w.server == server && w.no == no)
+    }
+
+    pub fn dwin_mut(&mut self, server: &str, no: crate::detail_hosts::WinNo) -> Option<&mut DetailWindow> {
+        self.detail_wins.iter_mut().find(|w| w.server == server && w.no == no)
+    }
+
+    /// The first open detached window (or a closed default): the test scripts, which open one
+    /// window with "새 창으로 분리".
+    pub fn detail_win(&self) -> &DetailWindow {
+        static NONE: std::sync::OnceLock<DetailWindow> = std::sync::OnceLock::new();
+        self.detail_wins.first().unwrap_or_else(|| NONE.get_or_init(DetailWindow::default))
+    }
+
+    /// The detached window with iced id `id`.
+    pub fn dwin_by_id(&self, id: window::Id) -> Option<&DetailWindow> {
+        self.detail_wins.iter().find(|w| w.id == Some(id))
+    }
+
+    pub fn dwin_by_id_mut(&mut self, id: window::Id) -> Option<&mut DetailWindow> {
+        self.detail_wins.iter_mut().find(|w| w.id == Some(id))
+    }
+
+    /// The size of window `id` (the app window's otherwise).
+    pub fn window_size(&self, id: Option<window::Id>) -> Size {
+        match id.and_then(|id| self.dwin_by_id(id)) {
+            Some(w) => w.size,
+            None => self.win.size,
         }
     }
 }

@@ -237,7 +237,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: OStep, 
             }
         }
         OStep::Capture(name, only_tip) => capture(sc, pc.win.hwnd, pc.win.size.width, name, only_tip),
-        OStep::CaptureDetail(name) => capture(sc, pc.detail_win.hwnd, pc.detail_win.size.width, name, false),
+        OStep::CaptureDetail(name) => capture(sc, pc.detail_win().hwnd, pc.detail_win().size.width, name, false),
         OStep::CaptureDevTools(name) => {
             let hwnd = app.devtools_hwnds.first().map(|(_, h)| *h);
             // The window's logical width: its DevTools' view over the scale of the app window.
@@ -456,7 +456,7 @@ fn check_composited(sc: &mut Script, name: &str, reach: bool, view: &meninx_web:
 
 /// [`OStep::Grips`].
 fn check_grips(pc: &Pc, sc: &mut Script, must: bool, detail: bool, page: Rectangle) {
-    let (hwnd, size) = if detail { (pc.detail_win.hwnd, pc.detail_win.size) } else { (pc.win.hwnd, pc.win.size) };
+    let (hwnd, size) = if detail { (pc.detail_win().hwnd, pc.detail_win().size) } else { (pc.win.hwnd, pc.win.size) };
     let Some(hwnd) = hwnd else {
         sc.check(false, &format!("grips: no window handle (detail window: {detail})"));
         return;
@@ -614,7 +614,7 @@ pub(super) fn steps_composite_only() -> Vec<Step> {
         Log("--- composited UI in the detail window"),
         o(Grips(false, false)),
         Step::App(Message::DetailWindow(crate::detail_window::WinMsg::Popout)),
-        Step::Pop(super::detail_window_steps::PStep::WaitWindow(true, 10_000)),
+        Step::Pop(super::detail_window_steps::PStep::WaitWindows(1, 10_000)),
         Wait(3000),
         o(Grips(true, true)),
         o(CaptureDetail("cmp_40_detail_window")),
@@ -633,8 +633,8 @@ pub(super) fn steps_composite_only() -> Vec<Step> {
         o(CheckDialog("cmp_42_detail_dialog", "cmp_40_detail_window", false)),
         Step::Windowed(WStep::CloseModal),
         Wait(500),
-        Step::App(Message::DetailWindow(crate::detail_window::WinMsg::Merge)),
-        Step::Pop(super::detail_window_steps::PStep::WaitWindow(false, 5000)),
+        Step::App(Message::DetailWindow(crate::detail_window::WinMsg::Merge(None))),
+        Step::Pop(super::detail_window_steps::PStep::WaitWindows(0, 5000)),
         Wait(1000),
     ]);
     s.extend(tail.into_iter().skip(stop));
