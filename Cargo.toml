@@ -64,7 +64,7 @@ inherits = "release"
 debug = false
 strip = "symbols"
 
-# wgpu-hal 30.0.2 with two changes (`third_party/wgpu-hal/MENINX-PATCH.md`): its DirectComposition
+# wgpu-hal 30.0.2 with two changes (`third_party/wgpu-hal/MENINX_PATCHES.md`): its DirectComposition
 # swapchain (`WGPU_DX12_PRESENTATION_SYSTEM=Visual`) can sit on top of the window's child windows
 # (`WGPU_DX12_DCOMP_TOPMOST=1`), so iced's UI composites with per-pixel alpha over windowed
 # browsers (`docs/windowed-browser.md`, "Plan ②: composited UI"). Without both variables nothing

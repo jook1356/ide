@@ -59,7 +59,7 @@ mod windowed_win;
 
 pub use activation::{activation_changes, focus_in_child, watch_activation, window_active};
 pub use caption::enable_snap_layout;
-pub use composite::{composite, set_composite};
+pub use composite::{CompositeStatus, composite, composite_status, set_composite};
 pub use context::{BrowserContext, Proxy};
 pub use devtools::{Awake, ConsoleEntry, DevTools};
 pub use events::{ConsoleLevel, Favicon, RenderMode, ViewId, WebEvent, WebViewEvent, events};
@@ -76,9 +76,9 @@ pub use view::{FrameDump, RenderStats, ViewOptions, WebView};
 pub use widget::{DEFAULT_DIM, WebViewWidget, web_view};
 pub use windowed::{
     AppShortcut, AppliedView, ProbeCheck, PxRect, WindowedHost, WindowedState, applied_holes,
-    check_probe, covering_web, grip_over_web, layer_holes, over_web, overlay_bounds, release_windowed_pages, set_app_shortcuts,
-    set_overlay_shadow, set_probe_color, set_windowed, web_layer, windowed_env, windowed_requested,
-    windowed_state,
+    CompositedCheck, check_composited, check_probe, covering_web, grip_over_web, hiding_web, layer_holes, no_input, over_web, overlay_bounds,
+    release_windowed_pages, set_app_shortcuts, set_overlay_shadow, set_probe_color, set_windowed,
+    web_layer, web_layer_no_input, windowed_env, windowed_requested, windowed_state,
 };
 
 /// CEF log severity, for [`RuntimeSettings::log_severity`].

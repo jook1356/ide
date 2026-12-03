@@ -35,6 +35,10 @@ pub(super) enum WStep {
     ExpectSameAs(&'static str, u32),
     /// The last screenshot has exactly this many shown windowed pages, each composited.
     ExpectPages(usize),
+    /// A dialog is over `n` windowed page(s): with holes (plan ①) they froze (no page in the
+    /// composite); composited (plan ②) they stay shown and live with their windows disabled
+    /// (every click goes to the app) and composited in.
+    ExpectBlocked(usize),
     /// The shown page sits over its widget's rectangle (±1 px).
     ExpectPlaced,
     /// The shown page shows `rgb` (±40) at this offset (logical px) from its top-left corner
@@ -114,6 +118,12 @@ pub(super) enum WStep {
     /// Quit like the app's own quit (`Message::ExitApp`): the detail window's pages move back
     /// to the app window first, then the app exits (the script ends with it).
     QuitApp,
+}
+
+/// A windowed view's state as a step asks for it: `shown` true, shown and taking input; false
+/// (under a dialog), hidden, or with the composited UI (plan ②) shown under it but disabled.
+fn shown_as(s: &meninx_web::WindowedState, shown: bool) -> bool {
+    if shown { s.visible && (s.enabled || !meninx_web::composite()) } else { !s.visible || (meninx_web::composite() && !s.enabled) }
 }
 
 /// Where windowed DevTools are ([`WStep::DevToolsIn`]).
@@ -397,7 +407,7 @@ fn detail_steps() -> Vec<Step> {
         Wait(800),
         pop(PStep::Shot("w_24_detail_dialog")),
         Wait(200),
-        w(ExpectPages(0)),
+        w(ExpectBlocked(1)),
         w(CheckFrozen("24_detail_dialog")),
         w(CloseModal),
         Wait(800),
@@ -471,7 +481,8 @@ fn devtools_steps() -> Vec<Step> {
     }
     s.extend([
         // Opened under a dialog: hidden (CEF shows its DevTools window itself; nothing is
-        // left over the dialog), shown once the dialog closes.
+        // left over the dialog), or composited (plan ②) shown under it and disabled; shown and
+        // enabled once the dialog closes.
         w(QuickOpen),
         Wait(300),
         b(DevTools(DtAct::Dock(Bottom))),
@@ -628,7 +639,7 @@ fn b(x: BStep) -> Step {
 
 fn steps() -> Vec<Step> {
     use BStep::{Call, Expect, SaveTab, WaitDevTools};
-    use Step::{ExpectDarker, FillNew, Log, MarkP2, Shot, Submit, Wait, WaitCreated, WaitText};
+    use Step::{ExpectDarker, FillNew, GoPage, Log, MarkP2, Shot, Submit, Wait, WaitCreated, WaitText};
     use WStep::*;
     let t = 20_000;
     vec![
@@ -702,11 +713,22 @@ fn steps() -> Vec<Step> {
         w(QuickOpen),
         Wait(700),
         Shot("w_05_modal"),
-        w(ExpectPages(0)),
+        w(ExpectBlocked(1)),
         ExpectDarker("w_05_modal", "w_01_tab", 0.7),
         w(CloseModal),
         Wait(700),
         Shot("w_06_modal_closed"),
+        w(ExpectPages(1)),
+        w(ExpectPageColor(40.0, 110.0, RED)),
+        // Another page over the work page: no browser window shows (composited too: it hides
+        // instead of staying live under the opaque page), back on the work page it does.
+        GoPage(Page::Settings),
+        Wait(700),
+        Shot("w_06b_other_page"),
+        w(ExpectPages(0)),
+        GoPage(Page::Work),
+        Wait(700),
+        Shot("w_06c_work_again"),
         w(ExpectPages(1)),
         w(ExpectPageColor(40.0, 110.0, RED)),
         // A second tab: the first one hides; an agent still captures it over CDP.
@@ -806,8 +828,12 @@ fn shot_scale(_pc: &Pc, sc: &Script) -> f32 {
 
 /// The one shown composited page of the last screenshot.
 /// The shown pages of the last screenshot, not counting windowed DevTools.
+/// Composited pages on screen: visible, not DevTools, and not a ghost (visible with an empty
+/// region: kept painting for an agent, nothing of it shows).
 fn shown_pages(sc: &Script) -> impl Iterator<Item = &meninx_web::testing::ComposedPage> {
-    sc.last_pages.iter().filter(|p| p.visible && !sc.last_devtools.contains(&p.view))
+    sc.last_pages
+        .iter()
+        .filter(|p| p.visible && !sc.last_devtools.contains(&p.view) && p.shown.as_ref().is_none_or(|s| !s.is_empty()))
 }
 
 fn shown_page(sc: &Script) -> Option<&meninx_web::testing::ComposedPage> {
@@ -893,6 +919,27 @@ fn run_check(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: &WStep) -> T
                 shown.len() == n && ok,
                 &format!("{n} windowed page(s) composited: {} shown, all with pixels: {ok}", shown.len()),
             );
+        }
+        WStep::ExpectBlocked(n) => {
+            let shown: Vec<_> = shown_pages(sc).collect();
+            if meninx_web::composite() {
+                let views: Vec<_> = [pc.win.hwnd, pc.detail_win.hwnd]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(meninx_web::applied_holes)
+                    .filter(|v| v.visible)
+                    .collect();
+                // Every shown page of the app takes no input (a dialog in one window covers the
+                // pages of both); `n` of them are in the captured window.
+                let blocked = views.iter().filter(|v| !v.input).count();
+                let ok = shown.iter().all(|p| p.error.is_none() && p.page_px > 0);
+                sc.check(
+                    shown.len() == n && ok && blocked == views.len() && views.len() >= n,
+                    &format!("a dialog over {n} live page(s), composited: {} shown (pixels: {ok}), {blocked} of {} disabled", shown.len(), views.len()),
+                );
+            } else {
+                sc.check(shown.is_empty(), &format!("a dialog froze the page(s): {} shown", shown.len()));
+            }
         }
         WStep::ExpectPlaced => {
             let bounds = app.shown_browser().and_then(|id| app.browser_view_of(id)).and_then(|v| v.last_bounds());
@@ -1111,6 +1158,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
         | WStep::Keep(_)
         | WStep::ExpectSameAs(..)
         | WStep::ExpectPages(_)
+        | WStep::ExpectBlocked(_)
         | WStep::ExpectPlaced
         | WStep::ExpectPageColor(..)
         | WStep::ExpectHoleAt(..)
@@ -1230,7 +1278,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
             let alive = view.as_ref().is_some_and(|v| v.is_created());
             let ok = alive
                 && want.is_some()
-                && st.as_ref().is_some_and(|s| Some(s.parent) == want && shown.is_none_or(|v| s.visible == v));
+                && st.as_ref().is_some_and(|s| Some(s.parent) == want && shown.is_none_or(|v| shown_as(s, v)));
             let what = if detail { "detail" } else { "app" };
             if ok {
                 sc.check(true, &format!("the first tab's window is in the {what} window (shown {shown:?}): {st:?}"));
@@ -1312,7 +1360,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
             let dt = id.and_then(|id| app.browser_mut(id)).and_then(|b| b.devtools.as_ref()).map(|o| o.view.clone());
             let st = dt.as_ref().and_then(meninx_web::windowed_state);
             let placed = want.is_some()
-                && st.as_ref().is_some_and(|s| Some(s.parent) == want && shown.is_none_or(|v| s.visible == v));
+                && st.as_ref().is_some_and(|s| Some(s.parent) == want && shown.is_none_or(|v| shown_as(s, v)));
             // Painted: DevTools' UI has many colours, a blank window one.
             let colours = match (placed && shown == Some(true), &dt) {
                 (true, Some(v)) => meninx_web::testing::capture_windowed_view(v).map(|(_, _, rgba)| {
@@ -1396,9 +1444,13 @@ fn check_windows(sc: &mut Script, app: &ServerApp, name: &str, frozen: bool) {
         return;
     };
     log(&format!("{name}: first tab window {st:?}"));
-    if frozen {
+    if frozen && meninx_web::composite() {
+        // Plan ②: the page stays live under the dialog, its window shown and disabled.
+        sc.check(st.visible && !st.enabled && !st.frozen, &format!("{name}: first tab live under the dialog, its window shown and disabled"));
+    } else if frozen {
         sc.check(!st.visible && st.frozen, &format!("{name}: first tab frozen and its window hidden"));
     } else {
+        sc.check(st.enabled, &format!("{name}: first tab's window takes input"));
         sc.check(st.visible, &format!("{name}: first tab's window visible"));
         sc.check(st.asked == Some(st.rect), &format!("{name}: window at the frame's rectangle ({:?} vs {:?})", st.rect, st.asked));
         let full = st.region.is_none_or(|r| grips_only(r, st.rect.2, st.rect.3));
@@ -1432,7 +1484,8 @@ fn check_windows(sc: &mut Script, app: &ServerApp, name: &str, frozen: bool) {
     let pct = |k: u32| k as f32 * 100.0 / n.max(1) as f32;
     log(&format!("{name}: page area red pixels bright {:.1} %, dimmed {:.1} %", pct(bright), pct(dark)));
     if frozen {
-        sc.check(pct(dark) > 3.0 && pct(bright) < 1.0, &format!("{name}: the dimmed snapshot is shown"));
+        let what = if meninx_web::composite() { "the live page shows dimmed under the dialog" } else { "the dimmed snapshot is shown" };
+        sc.check(pct(dark) > 3.0 && pct(bright) < 1.0, &format!("{name}: {what}"));
     } else {
         sc.check(pct(bright) > 3.0, &format!("{name}: the live page is shown"));
     }

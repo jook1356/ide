@@ -99,13 +99,38 @@ pub(crate) fn parent_of(h: isize) -> isize {
     unsafe { GetParent(hwnd(h)) as isize }
 }
 
-/// Shows (without activating) or hides the browser window. CEF's UI thread.
 /// Whether the window is shown (`IsWindowVisible`: reads a style bit, sends nothing).
 pub(crate) fn visible(h: isize) -> bool {
     // SAFETY: `IsWindowVisible` accepts any value and only reads the window's state.
     alive(h) && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd(h)) } != 0
 }
 
+/// Whether the window takes input (`IsWindowEnabled`: reads a style bit, sends nothing).
+pub(crate) fn enabled(h: isize) -> bool {
+    // SAFETY: `IsWindowEnabled` accepts any value and only reads the window's state.
+    alive(h) && unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd(h)) } != 0
+}
+
+/// Lets the browser window (and its Chromium children, implicitly) take the mouse and keys
+/// again, or not (a dialog over a live page, plan ②). A disabled child window is skipped by the
+/// OS's hit test: its clicks go to `parent` (the app window: iced's dialog gets them). Before
+/// disabling, the keyboard focus moves from the page to `parent` ([`reclaim_focus`]). CEF's UI
+/// thread (`EnableWindow` sends `WM_ENABLE` / `WM_CANCELMODE` to the window).
+pub(crate) fn set_enabled(h: isize, parent: isize, on: bool) {
+    if !alive(h) {
+        return;
+    }
+    if !on {
+        reclaim_focus(parent);
+    }
+    // SAFETY: live window of this process owned by the calling thread; EnableWindow takes it and
+    // a flag by value.
+    unsafe {
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(hwnd(h), on as i32);
+    }
+}
+
+/// Shows (without activating) or hides the browser window. CEF's UI thread.
 pub(crate) fn show(h: isize, visible: bool) {
     if !alive(h) {
         return;
