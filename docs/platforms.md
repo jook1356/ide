@@ -16,7 +16,7 @@ page lists what each piece does there and what is still open.
 | iced backend (`meninx_web::backend`) | DX12 | Metal | Vulkan |
 | CEF frames (GPU) | D3D11 shared texture | IOSurface | dmabuf |
 | CEF frames (fallback) | software `on_paint` | same | same |
-| Windowed browser (trial: Settings 브라우저 방식 or `MENINX_BROWSER_WINDOWED=1`, `docs/windowed-browser.md`) | child HWND, holes with `SetWindowRgn`, `PrintWindow` snapshot | not built (off-screen only) | not built (off-screen only) |
+| Windowed browser (trial: Settings 브라우저 방식 or `MENINX_BROWSER_WINDOWED=1`, `docs/windowed-browser.md`) | child HWND; the app's UI composited on top through DirectComposition (plan ②, patched `wgpu-hal`), input-only holes with `SetWindowRgn`; plan ① (holes + `PrintWindow` freeze) as fallback | not built (off-screen only) | not built (off-screen only) |
 | Title bar (`frame.rs`) | frameless, drawn caption buttons, snap layout | native traffic lights over a transparent, full-size title bar; the app leaves 78 px for them and draws no caption buttons or grips | frameless, drawn caption buttons, grips |
 | Detail window pin | owned window (`set_window_owner`) | child window (`set_window_owner`, `addChildWindow:ordered:`) | always on top |
 | Detail window place (`app.json`) | restored rectangle in physical px + DPI + maximised (`meninx_web::window_placement` / `place_window`), clamped onto a monitor | logical px from `Moved` / resize | same as macOS |
@@ -37,6 +37,47 @@ linked, so link errors are not caught): `cargo clippy -p meninx-app -p meninx-we
 --target aarch64-apple-darwin --features cef/dox,meninx-app/mac-helper --target-dir <separate dir>`
 (after `rustup target add aarch64-apple-darwin`). The CI workflow `.github/workflows/unix-check.yml`
 builds the app and the server on macOS and Linux runners (see "CI" below).
+
+## Browser embedding: direction for macOS / Linux
+
+Notes from the 2026-12-03 review (after plan ② landed on Windows), for roadmap stages 9-11 of
+`docs/windowed-browser.md`.
+
+- **One engine everywhere: CEF (Chromium).** Off-screen (OSR) and windowed are two ways of
+  showing the same CEF browser; the engine does not change. OS web views (Tauri / wry: WebView2,
+  WKWebView, WebKitGTK) are not an option: browser control and the agent bridge are CDP
+  (`docs/browser-control.md`), which WebKit lacks; DevTools would differ per OS; WebKitGTK is
+  weak; and wry cannot embed a child web view on Wayland either.
+- **Why windowed by default, not OSR.** With OSR the app has to redo what Chromium does with the
+  OS, per OS: input forwarding, IME composition and candidate window, drag and drop (OS drag loop
+  in both directions; not built, so drag did not work), select pop-ups, cursors, tooltips,
+  touchpad gestures (momentum, pinch, overscroll). Some never match Chrome: frame pacing / latency
+  (an extra hop through iced; scroll measurement: Chromium DrawFrame p95 ~18 ms with plan ② vs
+  ~30 ms with plan ①), screen readers (practically none in OSR), and OS paths that expect a real
+  window (some hardware video, fullscreen, pen). A full "Chrome-equivalent" OSR layer
+  (cefclient's OSR code is the reference: drag, IME, accessibility per OS) would rebuild what the
+  windowed mode gets for free, and would need upkeep on every CEF update. CEF's Chrome style
+  (more Chrome features) is windowed only, too (to check on CEF 156).
+- **macOS (stage 9): windowed, likely easier than Windows.** The page is an `NSView`; iced's
+  Metal view goes on top as a transparent sibling and Core Animation composites it (plan ② without
+  a wgpu patch). Input passes to the page by overriding `hitTest:`. Risk: running CEF's message
+  loop with winit's.
+- **Linux (stage 10): the hard one.** X11: child window works, but composited transparency over it
+  depends on the compositor, ARGB visuals and the Shape extension. Wayland: CEF cannot embed into a
+  foreign window; run CEF as X11 (XWayland, losing e.g. sharp fractional scaling) or keep OSR. If
+  OSR stays there, show its frames as an OS layer (dmabuf + Wayland subsurface) instead of drawing
+  them through iced, and build only input, IME, drag and that display path.
+- **Stage 11: keep OSR as the fallback,** not removed: Linux Wayland and PCs where the windowed
+  start-up check fails.
+- **Other approaches considered:**
+  - Overlays as separate transparent top-level windows (how Chrome's own menus work): a
+    replacement for plan ② where OS composition is missing (Linux); every overlay becomes a window.
+  - UI rules so overlays never cross a page: cheapest, limits the UI.
+  - A real external Chrome (`--remote-debugging`) driven over CDP, placed beside Meninx: exactly
+    Chrome (extensions, logins, passwords), easy on every OS, but not inside the panel; worth an
+    optional mode.
+  - The whole app UI as web (Electron / VS Code style): no overlap problem at all, but a rewrite of
+    the iced app; a product decision, not a fix.
 
 ## Linux: to do
 
@@ -60,7 +101,7 @@ builds the app and the server on macOS and Linux runners (see "CI" below).
 - [ ] **Windowed browser** (`meninx-web/src/windowed.rs`, spike, `docs/windowed-browser.md`):
   Windows only; `ViewOptions::parent_window` is ignored here (`cfg!(windows)`), so the variable
   changes nothing. Assumption for a port: an X11 child window (`XReparentWindow`, holes with
-  `XShapeCombineRectangles`), Wayland only through XWayland. Check: nothing to check until it is
+  `XShapeCombineRectangles`), Wayland only through XWayland, else OSR (see "Browser embedding"). Check: nothing to check until it is
   built; `MENINX_BROWSER_WINDOWED=1` must still show the off-screen browser, and Settings -> 이 PC
   must not show 브라우저 방식 (`pc_settings.rs`, `cfg!(windows)`; `meninx_web::set_windowed`
   refuses windowed off Windows, an `app.json` from Windows with `browser_mode: windowed` included).
@@ -239,7 +280,8 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
 - [ ] **Windowed browser** (`meninx-web/src/windowed.rs`, spike, `docs/windowed-browser.md`):
   Windows only; `ViewOptions::parent_window` is ignored on macOS (`cfg!(windows)`), so
   `MENINX_BROWSER_WINDOWED=1` changes nothing. Assumption for a port: an `NSView` child
-  (`parent_view`), holes as a layer mask or an overlay window. Check: with the variable set the
+  (`parent_view`) with iced's view composited on top as a transparent sibling, input passed through
+  with `hitTest:` (see "Browser embedding"). Check: with the variable set the
   off-screen browser still shows, and Settings -> 이 PC has no 브라우저 방식 section (`cfg!(windows)`).
 - [ ] **Detail window place** (`meninx-app/src/detail_window.rs` `remember_detail_geometry`): logical
   position / size from `Moved` and resize events, not saved while maximised or at x / y below
@@ -438,6 +480,8 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   Check: run it once; fix what it finds, then make clippy blocking.
 
 ## Log
+- 2026-12-03: direction for browsers off Windows recorded ("Browser embedding"): CEF everywhere,
+  windowed by default, OSR kept as the fallback (Linux Wayland). Nothing built yet.
 - 2026-12-03: the branch badge's git / gh processes start at a lower priority on Windows only
   (`meninx_core::background`); normal priority on macOS / Linux (to do). Its watchers of every
   listed worktree and of each repository's `refs/` (`branch_badges/schedule.rs`) are unchecked on
