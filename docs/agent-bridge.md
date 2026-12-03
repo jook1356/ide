@@ -50,7 +50,9 @@ agent CLI (claude / codex, in the session's PTY)
   `--stdio --no-daemon` and in-process servers pass no bridge.
 - **App-carried tools**: the daemon sends `Notify::AgentRequest {request, session, tool,
   args}` to the user's connections and waits up to 60 s for the first `agent.reply {request,
-  result}`. No app connected = an immediate error for the agent. An app refuses tools it does
+  result}`. No app connected = an immediate error for the agent. With several apps connected,
+  browser tools, `meninx.open_url` and `meninx_show_message` go to chosen apps and a failure
+  waits for another app's success (`docs/browser-control.md`, "Several windows"). An app refuses tools it does
   not know, so an older app does not leave the agent waiting.
 
 ## Hooks (protocol 13)

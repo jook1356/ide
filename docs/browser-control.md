@@ -11,7 +11,8 @@ Code: `meninx-web/src/devtools.rs` (CDP channel, console log, `Awake`), `meninx-
 capabilities, `origin()`), daemon `meninx-server/src/service/browser.rs` (tool list, argument
 checks, approvals, screenshot -> image), app `meninx-app/src/browser_agent.rs` (carries the tools
 out). Tests: `meninx-web` `cdp::tests`, `meninx-proto` `browser::tests`, `meninx-server`
-`service::browser::tests` and `tests/browser_e2e.rs`, `meninx-app` `browser_agent::tests`, app
+`service::browser::tests`, `bridge::tests::questions_to_several_apps`, `tests/browser_e2e.rs` and
+`tests/browser_apps_e2e.rs` (several windows), `meninx-app` `browser_agent::tests`, app
 script `MENINX_APP_SCRIPT_ONLY=browser` (`script_browser.rs`, real CEF, screenshot
 `browser_01_tab`).
 
@@ -19,7 +20,7 @@ script `MENINX_APP_SCRIPT_ONLY=browser` (`script_browser.rs`, real CEF, screensh
 
 | Tool | Approval | What |
 |---|---|---|
-| `meninx_browser_list` | none | tabs this session can use: `tab-<n>` (its folder's browser tabs, 공용 tabs, widget tabs) with kind, address, title, shown, loading |
+| `meninx_browser_list` | none | tabs this session can use in every connected window: `tab-<n>@<window>` (its folder's browser tabs, 공용 tabs, widget tabs) with kind, address, title, shown, loading |
 | `meninx_browser_open {url}` | `browser.act` for the address's site | a new browser tab of the session (shown in its detail area); answers `{tab, url, loading}` after the page loaded (at most 15 s) |
 | `meninx_browser_read {tab, what, selector?, max_chars?, limit?}` | `browser.read` | `text` (`innerText`, default), `dom` (`outerHTML`) of the page or of the first element matching `selector` (cut at `max_chars`, default 20 000, at most 200 000); `console`: the last `limit` (default 100, at most 300) console messages |
 | `meninx_browser_act {tab, action, ...}` | `browser.act` (`wait`: `browser.read`; `navigate`: for the destination's site) | `navigate {url}`, `click {selector \| x, y}`, `type {text, selector?}`, `key {key}`, `scroll {selector \| dx?, dy?, x?, y?}`, `wait {selector \| text \| ms, timeout_ms?}` (at most 45 s), `evaluate {expression}` |
@@ -42,6 +43,44 @@ IPs) or `https://`; other schemes (`javascript:`) are refused.
 3. The daemon hands the call to the app with the approved `origin`; the app refuses when the
    tab shows another site by now ("call again": a new approval for the new site).
 4. The app runs it on the tab's `WebView` (created when the tab was never shown), within 55 s.
+
+## Several windows
+
+One daemon can have several apps (windows) connected: this PC's, and other PCs' through SSH
+(`docs/multi-server.md`). Each window has its own CEF tabs and counts their ids itself
+(`tab-<n>`), so the same id can name different tabs in two windows. Until 2026-12-03 the daemon
+sent every call to every window and took the first answer: a window without the tab answered
+"no tab" before the window with it, `open` opened a tab in every window that showed the
+session, and `list` returned whichever window was quickest (an `open` gave `tab-7`, the next
+`list` showed another window's `tab-2`).
+
+Now the daemon (`service/browser.rs::browser_tool`, `bridge.rs` `ask_apps` / `ask_apps_in_turn`)
+picks the windows:
+
+- **Window numbers**: each app connection gets a number (1, 2, ...) by its resume token, so a
+  reconnecting window keeps it (`BridgeState::app_connected`). The ids agents see are
+  `tab-<n>@<window>` (`public_tab`); the app still sees and answers its own `tab-<n>`.
+- **Tab calls** (`read`, `act`, `screenshot`, and the daemon's site question before them): only
+  the window in the id. An id without `@<window>` (older ids) goes to every window, and the
+  first window that knows the tab answers (its site question decides which window then gets the
+  call). The window is not connected: `no tab ...: the Meninx window that has it is not
+  connected`, no window asked.
+- **`list`**: every window's tabs together (the window typed in last first), each window at most
+  10 s; one window failing does not hide the others' tabs.
+- **`open`** (and `$BROWSER`'s `meninx.open_url`, `docs/remote-browser.md`): one window at a
+  time until one opens it, so the tab exists once. Order: the window the user typed in last (a
+  terminal's `term.write`, `BridgeState::app_input`), then the others in connection order. A
+  window that does not show the session declines and the next one is asked.
+- **Failures wait**: a "no tab" / "not open in this window" answer is final only when every
+  asked window failed or went away; the time limit may come after the failures (then the first
+  failure is the answer, not "timed out"). A window that disconnects is not waited for.
+- `Notify::AgentRequest` goes only to the asked windows (`UserCtx::addressed` in the
+  connection's notification forwarder); `AgentRequestEnded` still goes to all.
+- Approvals (`approval.request`) and the other app-carried tools keep "the first answer wins":
+  the user answers in whichever window they use. `meninx_show_message` waits for a window that
+  shows the session, like a tab call without a number.
+
+Daemon-only change: no protocol change, apps of any version work with it.
 
 ## CDP in the app
 

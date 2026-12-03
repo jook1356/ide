@@ -211,6 +211,7 @@ where
         return;
     }
     let (token, resumed) = server.resume(hello.resume.as_ref().map(|t| t.0.as_str()));
+    let app = ctx.app_connected(&token);
     tracing::info!(
         "client connected: user={} client={} resumed={resumed}",
         user.id,
@@ -255,7 +256,7 @@ where
         watches: Mutex::new(HashMap::new()),
         searches: Mutex::new(HashMap::new()),
     });
-    let forwarder = tokio::spawn(forward_notifications(mux.clone(), ctx.subscribe()));
+    let forwarder = tokio::spawn(forward_notifications(mux.clone(), ctx.subscribe(), ctx.clone(), app));
 
     while let Some(msg) = rx.recv().await {
         let (id, req) = match RpcMessage::decode(&msg) {
@@ -277,10 +278,10 @@ where
         match req {
             Request::Hello(_) => conn.reply(id, Err(ProtoError::new("bad-request"))),
             Request::Ping => conn.reply(id, Ok(Response::Pong)),
-            Request::TermWrite { session, bytes } => conn.reply(
-                id,
-                conn.ctx.term_write(&session, bytes).map(|_| Response::Unit),
-            ),
+            Request::TermWrite { session, bytes } => {
+                conn.ctx.app_input(app);
+                conn.reply(id, conn.ctx.term_write(&session, bytes).map(|_| Response::Unit));
+            }
             Request::TermResize {
                 session,
                 cols,
@@ -332,7 +333,7 @@ where
                 conn.reply(id, Ok(Response::Unit));
             }
             Request::AgentReply { request, result } => {
-                conn.ctx.agent_reply(request, result);
+                conn.ctx.agent_reply(request, app, result);
                 conn.reply(id, Ok(Response::Unit));
             }
             Request::WidgetCall { session, widget, tool, args } => {
@@ -371,6 +372,7 @@ where
     }
 
     forwarder.abort();
+    conn.ctx.app_left(app);
     for (_, h) in conn.attachments.lock().unwrap().drain() {
         h.abort();
     }
@@ -473,12 +475,15 @@ async fn serve_agent(
     tracing::info!("agent bridge disconnected: session {}", agent.session);
 }
 
-async fn forward_notifications(mux: Mux, mut rx: broadcast::Receiver<Notify>) {
+async fn forward_notifications(mux: Mux, mut rx: broadcast::Receiver<Notify>, ctx: Arc<UserCtx>, app: u64) {
     loop {
         tokio::select! {
             _ = mux.closed() => return,
             n = rx.recv() => match n {
                 Ok(n) => {
+                    if !ctx.addressed(&n, app) {
+                        continue;
+                    }
                     if mux.send_rpc(&RpcMessage::Notify(n).encode()).is_err() {
                         return;
                     }
