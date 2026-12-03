@@ -724,7 +724,19 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
                 got => {
                     *asked = false;
                     *CLIP_READ.lock().unwrap() = None;
-                    sc.check(matches!(&got, Some(Ok(s)) if s == want), &format!("the app reads the clipboard: {got:?}, want {want:?}"));
+                    let ok = matches!(&got, Some(Ok(s)) if s == want);
+                    // Chromium writes the clipboard a moment after `copy`: read again until then.
+                    if !ok && el < Duration::from_millis(ms) {
+                        return (false, task);
+                    }
+                    // Never the text itself: it may be the person's own clipboard.
+                    let what = match &got {
+                        Some(Ok(s)) if s == want => format!("{want:?}"),
+                        Some(Ok(s)) => format!("other text ({} chars)", s.chars().count()),
+                        Some(Err(e)) => format!("error {e}"),
+                        None => "no answer".into(),
+                    };
+                    sc.check(ok, &format!("the app reads the clipboard: {what}, want {want:?}"));
                     true
                 }
             }
