@@ -1327,6 +1327,9 @@ pub struct ServerApp {
     /// zone under the pointer.
     pub xdrag: Option<crate::detail_drag::XDrag>,
     pub drag_zone: Option<&'static str>,
+    /// Sessions (`""`: 공용) whose terminal list arrived: a window's terminal tab of another one
+    /// is not dead yet (`detail_hosts.rs` `entry_alive`).
+    pub uterms_listed: std::collections::HashSet<String>,
     /// The detail area used last (the window a message came from): its menus show there and
     /// new items open there.
     pub ui_host: crate::detail_hosts::Host,
@@ -1458,6 +1461,7 @@ impl ServerApp {
             dwins,
             xdrag: None,
             drag_zone: None,
+            uterms_listed: Default::default(),
             ui_host: crate::detail_hosts::Host::Main,
             detail_menu: false,
             new_menu: false,
@@ -4234,7 +4238,11 @@ impl ServerApp {
             Message::ItemDrag(m) => self.on_item_drag(pc, m),
             Message::XDrag(m) => self.on_xdrag(pc, m),
             Message::In(host, m) => {
-                self.ui_host = host;
+                // Something the person did in that window (not a hover, a resize or a page's
+                // event): it becomes the window used last, where menus, dialogs and new tabs go.
+                if acted_in_window(&m) {
+                    self.ui_host = host;
+                }
                 self.update_inner(pc, *m)
             }
             Message::UTerm(m) => self.on_uterm(pc, m),
@@ -5029,6 +5037,25 @@ fn face_is_monospaced(db: &cosmic_text::fontdb::Database, face: &cosmic_text::fo
     .unwrap_or(false)
 }
 
+/// A message of a window's view that the person caused there on purpose (a click, a key in it):
+/// [`Message::In`] makes that window the one used last. Hover, layout and page events are not.
+fn acted_in_window(m: &Message) -> bool {
+    use crate::detail_rail::RailMsg;
+    match m {
+        Message::Detail(..)
+        | Message::ItemMenu(Some(_))
+        | Message::ItemAct(_)
+        | Message::ItemDrag(_)
+        | Message::DetailWindow(_)
+        | Message::ToggleOpenItems
+        | Message::Rail(RailMsg::Menu(true))
+        | Message::UTerm(crate::uterm::UTermMsg::NewMenu(true))
+        | Message::XDrag(crate::detail_drag::XMsg::Start(_)) => true,
+        Message::In(_, m) => acted_in_window(m),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PickRootForm, crumbs, is_fs_root, same_path};
@@ -5131,3 +5158,4 @@ mod tests {
         assert!(!same_path("C:/src/a", "C:/src/b"));
     }
 }
+

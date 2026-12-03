@@ -24,10 +24,12 @@ static COLS: Mutex<u16> = Mutex::new(0);
 pub(super) enum PStep {
     /// Open a file of the phase 2 session.
     Open(&'static str),
+    /// The phase 2 session's repo is known (its worktree is ready).
+    WaitRepo(u64),
     /// This many detached windows are open (and created).
     WaitWindows(usize, u64),
     /// Saved: the app pane folded (`app.json`), and per window (`ui.json`) its number, tab count,
-    /// hidden and pinned.
+    /// hidden and pinned (browser tabs are not kept: a window of only those is not saved).
     ExpectSaved(bool, &'static [(WinNo, usize, bool, bool)]),
     /// The detail pane is drawn in the app window (`true`) or not.
     ExpectInApp(bool),
@@ -37,8 +39,8 @@ pub(super) enum PStep {
     DragFile(&'static str, Host, DropTarget),
     /// Drag window `n` by its title bar onto the target.
     DragWindow(WinNo, DropTarget),
-    /// Show session 0's web tab (a click on its tab: in the window that holds it).
-    ShowWeb,
+    /// Drag session 0's web tab from the app pane to the target.
+    DragWeb(DropTarget),
     /// Remember the selected session's terminal width (columns).
     MarkCols,
     /// The selected session's terminal is at least `n` columns wider than at `MarkCols`.
@@ -116,8 +118,8 @@ pub(super) fn steps_only() -> Vec<Step> {
 fn steps() -> Vec<Step> {
     use PStep::*;
     use Step::{
-        App as A, AskDelete, ConfirmDelete, ExpectLang, FillNew, Log, MarkP2, OpenChange, Pause,
-        Select, SetLang, Submit, Wait, WaitChange, WaitCreated, WaitDeleted, WaitDiff, WaitFile,
+        App as A, AskDelete, ConfirmDelete, ExpectLang, FillNew, Log, MarkP2, Pause,
+        Select, SetLang, Submit, Wait, WaitChange, WaitCreated, WaitDeleted, WaitFile,
         WaitReady, WaitText, WaitWebTitle, WriteP2,
     };
     let main = "src/main.ts";
@@ -136,12 +138,14 @@ fn steps() -> Vec<Step> {
         WaitCreated(30_000),
         MarkP2,
         WaitText(P2, ">", 15_000),
-        p(Open(main)),
-        WaitFile(main, 10_000),
+        p(WaitRepo(15_000)),
         Step::CdRepoP2,
         Wait(300),
         WriteP2("echo // detail window>> src\\main.ts\r"),
         WaitChange(main, 15_000),
+        // Once the repo is known (its path qualifies the file).
+        p(Open(main)),
+        WaitFile(main, 10_000),
         Select(0),
         Step::EnsureWebPage,
         WaitWebTitle(PAGE_TITLE, 15_000),
@@ -153,7 +157,7 @@ fn steps() -> Vec<Step> {
         win(WinMsg::Popout),
         p(WaitWindows(1, 10_000)),
         p(ExpectWin(1, 1)),
-        p(ExpectSaved(false, &[(1, 1, false, false)])),
+        p(ExpectSaved(false, &[])),
         p(ExpectInApp(false)),
         p(WaitWider(20, 5000)),
         p(ExpectTitle(1, "Detail · shell A")),
@@ -187,9 +191,7 @@ fn steps() -> Vec<Step> {
         p(WaitWindows(2, 10_000)),
         p(ExpectWin(1, 1)),
         p(ExpectWin(2, 1)),
-        p(ExpectSaved(false, &[(1, 1, false, false), (2, 1, false, false)])),
-        OpenChange(ChangeGroup::Unstaged, main),
-        WaitDiff(10_000),
+        p(ExpectSaved(false, &[(2, 1, false, false)])),
         Wait(800),
         p(Shot(2, "pop_06_window2_file")),
         Wait(200),
@@ -197,35 +199,35 @@ fn steps() -> Vec<Step> {
         p(DragWindow(2, to(Host::Win(1)))),
         p(WaitWindows(1, 10_000)),
         p(ExpectWin(1, 2)),
-        p(ExpectSaved(false, &[(1, 2, false, false)])),
+        p(ExpectSaved(false, &[(1, 1, false, false)])),
         Log("--- the 상세 영역 toggle hides every window and the pane; again shows them"),
         toggle(),
         p(WaitWindows(0, 5000)),
-        p(ExpectSaved(true, &[(1, 2, true, false)])),
+        p(ExpectSaved(true, &[(1, 1, true, false)])),
         Wait(300),
         Step::Shot("pop_07_hidden"),
         toggle(),
         p(WaitWindows(1, 10_000)),
-        p(ExpectSaved(false, &[(1, 2, false, false)])),
+        p(ExpectSaved(false, &[(1, 1, false, false)])),
         Log("--- a window's own close button hides it (its tabs stay in it)"),
         p(CloseButton(1)),
         p(WaitWindows(0, 5000)),
-        p(ExpectSaved(false, &[(1, 2, true, false)])),
+        p(ExpectSaved(false, &[(1, 1, true, false)])),
         win(WinMsg::SetHidden(1, false)),
         p(WaitWindows(1, 10_000)),
         Log("--- pin: the window becomes owned by the app window (Electron's setParentWindow)"),
         win(WinMsg::TogglePin(1)),
         p(WaitOwner(1, true, 5000)),
-        p(ExpectSaved(false, &[(1, 2, false, true)])),
+        p(ExpectSaved(false, &[(1, 1, false, true)])),
         Wait(400),
         p(Shot(1, "pop_08_window_pinned")),
         Wait(200),
         win(WinMsg::TogglePin(1)),
         p(WaitOwner(1, false, 5000)),
-        p(ExpectSaved(false, &[(1, 2, false, false)])),
+        p(ExpectSaved(false, &[(1, 1, false, false)])),
         win(WinMsg::TogglePin(1)),
         p(WaitOwner(1, true, 5000)),
-        Log("--- restart: the window, its tabs, pin and size come back"),
+        Log("--- restart: the window, its file tab, pin and size come back (browser tabs are not kept)"),
         p(Place(1, 160.0, 120.0, 820.0, 600.0)),
         p(WaitPlace(1, 160.0, 120.0, 820.0, 600.0, 5000)),
         p(CloseApp),
@@ -236,15 +238,16 @@ fn steps() -> Vec<Step> {
         p(WaitWindows(1, 15_000)),
         p(WaitPlace(1, 160.0, 120.0, 820.0, 600.0, 5000)),
         p(WaitOwner(1, true, 5000)),
-        p(ExpectWin(1, 2)),
-        p(ExpectSaved(false, &[(1, 2, false, true)])),
+        p(ExpectWin(1, 1)),
+        p(ExpectSaved(false, &[(1, 1, false, true)])),
         Log("--- Korean pass"),
         SetLang(LanguagePref::Fixed(Lang::Ko)),
         ExpectLang(Lang::Ko, "새 세션"),
         Select(0),
         Step::EnsureWebPage,
         WaitWebTitle(PAGE_TITLE, 15_000),
-        p(ShowWeb),
+        p(DragWeb(to(Host::Win(1)))),
+        p(ExpectWin(1, 2)),
         p(ExpectTitle(1, "상세 · shell A")),
         Wait(1500),
         Step::Shot("ko_pop_01_main_detached"),
@@ -346,6 +349,10 @@ pub(super) fn run(pc: &mut Pc,
             task = app.update(pc, Message::Detail(sid, DetailMsg::OpenAt(q, 1, 1)));
             true
         }
+        PStep::WaitRepo(ms) => {
+            let repo = p2_detail(sc, app).map(|d| d.repo.clone()).unwrap_or_default();
+            wait!(!repo.is_empty(), ms, format!("phase 2 repo known: {repo:?}"))
+        }
         PStep::WaitWindows(n, ms) => {
             let open = open_windows(pc, app);
             wait!(open == n, ms, format!("{open} detail windows open (want {n})"))
@@ -391,11 +398,12 @@ pub(super) fn run(pc: &mut Pc,
             task = app.update(pc, Message::XDrag(XMsg::Scripted(DragWhat::Window(n), t)));
             true
         }
-        PStep::ShowWeb => {
+        PStep::DragWeb(t) => {
             let sid = sc.id(0).unwrap_or_default();
             match app.live(&sid).and_then(|l| l.browsers.first()).map(|b| b.id) {
                 Some(id) => {
-                    task = app.update(pc, Message::Detail(sid, DetailMsg::Activate(ItemKey::Browser(id))));
+                    let what = DragWhat::Items(Host::Main, vec![(sid, ItemKey::Browser(id))]);
+                    task = app.update(pc, Message::XDrag(XMsg::Scripted(what, t)));
                 }
                 None => sc.check(false, "session 0 has no web tab"),
             }

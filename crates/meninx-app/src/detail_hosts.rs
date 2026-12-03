@@ -71,7 +71,7 @@ pub struct WinUi {
 
 impl DetachedWin {
     fn to_ui(&self) -> WinUi {
-        let enc = |(o, k): &Entry| k.encode().map(|k| (o.clone(), k));
+        let enc = |(o, k): &Entry| encode_entry(k).map(|k| (o.clone(), k));
         WinUi {
             items: self.items.iter().filter_map(enc).collect(),
             active: self.active.as_ref().and_then(enc),
@@ -82,7 +82,7 @@ impl DetachedWin {
     }
 
     fn from_ui(u: &WinUi) -> Self {
-        let dec = |(o, k): &(String, String)| ItemKey::decode(k).map(|k| (o.clone(), k));
+        let dec = |(o, k): &(String, String)| decode_entry(k).map(|k| (o.clone(), k));
         Self {
             items: u.items.iter().filter_map(dec).collect(),
             active: u.active.as_ref().and_then(dec),
@@ -142,7 +142,7 @@ impl ServerApp {
         match k {
             ItemKey::Nothing => false,
             ItemKey::Browser(id) => self.browser_by_id(*id).is_some(),
-            ItemKey::Terminal(id) => self.term_by_id(id).is_some(),
+            ItemKey::Terminal(id) => self.term_by_id(id).is_some() || !self.uterms_listed.contains(owner),
             _ => self.live(owner).is_some_and(|l| l.detail.item(k).is_some()),
         }
     }
@@ -229,6 +229,11 @@ impl ServerApp {
     /// neighbour), close windows left empty, and keep every area's shown item in the app
     /// window one of its own. Run after every update.
     pub(crate) fn tidy_hosts(&mut self) {
+        // Until the sessions (and their restored items and terminals) are loaded nothing is
+        // known dead (start-up, a reconnect).
+        if !self.loaded {
+            return;
+        }
         let mut changed = false;
         let alive: Vec<(WinNo, Vec<bool>)> = self
             .dwins
@@ -239,8 +244,6 @@ impl ServerApp {
             if flags.iter().all(|a| *a) {
                 continue;
             }
-            // A browser tab or terminal of a session that is not loaded yet (start-up) is not
-            // dead: only items of loaded sessions are dropped.
             let Some(w) = self.dwins.get_mut(&n) else { continue };
             let at = w.active.as_ref().and_then(|a| w.items.iter().position(|e| e == a));
             let mut i = 0;
@@ -320,6 +323,8 @@ impl ServerApp {
                 }
                 w.hidden = false;
                 w.show(first.clone());
+                // It gets the focus: the window used last (where new tabs open).
+                self.ui_host = Host::Win(n);
                 let (owner, k) = first;
                 tasks.push(self.ensure_loaded(&owner, &k));
                 if let Some(id) = pc.dwin(&self.server_id, n).and_then(|d| d.id) {
@@ -345,6 +350,7 @@ impl ServerApp {
                 }
                 let (owner, k) = first;
                 pc.prefs.detail_collapsed = false;
+                self.ui_host = Host::Main;
                 let shown = self.shown_live().map(|l| l.id().to_owned());
                 if !owner.is_empty() && shown.as_deref() != Some(owner.as_str()) {
                     self.selected = Some(owner.clone());
@@ -478,6 +484,7 @@ impl ServerApp {
         };
         w.hidden = false;
         w.show(e.clone());
+        self.ui_host = Host::Win(n);
         self.persist_wins();
         self.sync_web(pc);
         let focus = match pc.dwin(&self.server_id, n).and_then(|d| d.id) {
@@ -485,6 +492,22 @@ impl ServerApp {
             None => Task::none(),
         };
         Task::batch([self.ensure_loaded(&e.0, &e.1), self.sync_detail(pc), focus])
+    }
+}
+
+/// A window's tab in `ui.json`: the item's own encoding, terminals as `term:<id>` (they outlive
+/// the app); browser tabs are not kept (not restored after a restart).
+fn encode_entry(k: &ItemKey) -> Option<String> {
+    match k {
+        ItemKey::Terminal(id) => Some(format!("term:{id}")),
+        k => k.encode(),
+    }
+}
+
+fn decode_entry(s: &str) -> Option<ItemKey> {
+    match s.strip_prefix("term:") {
+        Some(id) => Some(ItemKey::Terminal(id.to_owned())),
+        None => ItemKey::decode(s),
     }
 }
 

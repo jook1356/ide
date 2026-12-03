@@ -168,6 +168,7 @@ impl ServerApp {
     /// The server's list replaces the one of `sid` (output kept per id); a pane showing a
     /// terminal that is gone shows nothing.
     fn set_uterms(&mut self, pc: &mut Pc, sid: &str, list: Vec<UserTerm>) {
+        self.uterms_listed.insert(sid.to_owned());
         let config = pc.term_config.clone();
         let Some(cur) = self.uterm_list_mut(sid) else {
             return;
