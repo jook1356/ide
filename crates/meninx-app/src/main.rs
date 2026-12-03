@@ -123,6 +123,10 @@ fn main() -> anyhow::Result<()> {
     // browsers are never mixed in one run (`docs/windowed-browser.md`, "Browser mode setting").
     let windowed = meninx_web::set_windowed(prefs.browser_windowed());
     tracing::info!(windowed, setting = ?prefs.browser_mode, env = ?meninx_web::windowed_env(), "browser mode");
+    // Plan ② prototype (`MENINX_BROWSER_COMPOSITE=1`): iced's UI composited over the windowed
+    // pages with per-pixel alpha (`docs/windowed-browser.md`); before CEF and iced start threads.
+    let composite = meninx_web::set_composite(windowed);
+    tracing::info!(composite, "composited UI over windowed pages");
     let mut web = meninx_web::RuntimeSettings::new(data.join("web"));
     // Windowed pages keep painting while other windows cover the app, as off-screen pages always
     // did: agents read, drive and capture tabs while the person works in another program, and

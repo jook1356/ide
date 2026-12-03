@@ -105,6 +105,10 @@ Chrome on macOS and Linux.
     24 px left / top / right and 32 px below). Around a card the hole shows the shadow on the
     app's background (the pane colour), not on the page: the price of plan ①. The drag ghost
     got the same shadow, so its hole is not larger than what is drawn.
+  - with plan ② (`MENINX_BROWSER_COMPOSITE=1`, a prototype) iced's UI is composited over the
+    browser windows instead and the holes only route the mouse: see "Plan ②: composited UI".
+  - the resize grips of frameless windows are holes of their exact rectangle
+    (`grip_over_web`), so a page at the window's edge does not take the press.
   - `meninx_web::over_web` still marks one widget by hand (UI over a page that is neither an
     overlay nor in a layer; nothing uses it now).
 - **Translucent backdrops** (dialogs) cannot be holes: every dialog is made by
@@ -263,6 +267,9 @@ Rules:
 - A floating card uses `style::modal_card` (or its shadow): holes grow by that shadow only.
 - New overlays and layers get a line in `script_overlays.rs` (`Ov`, opened over the page); the
   tooltip sweep there covers new buttons above the page by itself.
+- An invisible input area that may lie over a page (a frameless window's resize grip) is
+  `meninx_web::grip_over_web`: its exact rectangle becomes a hole (no shadow), so the press
+  reaches the app window.
 
 ## Overlay check (`MENINX_APP_SCRIPT_ONLY=overlays`, also at the end of `windowed`)
 
@@ -604,6 +611,121 @@ every event; a person uses the real mouse and keyboard, then presses Done), 2026
   한/영 switches;
 - Ctrl+P with the page focused: the page saw only the Ctrl key down, not P (the app took it).
 
+## Plan ②: composited UI (prototype, `MENINX_BROWSER_COMPOSITE=1`)
+
+Goal: everything iced draws over a page (menus, pop-overs, tooltips, toasts, the drag ghost, a
+dialog's backdrop, their shadows and rounded corners) blends over the live page per pixel, as
+in Chrome. Plan ①'s holes (`SetWindowRgn`) only switch pixels on or off, so they cannot.
+
+### How powered_ide does it (Electron, read only)
+
+`D:\repository\powered_ide`, `src/main/nativeOverlays.ts`: pages are `WebContentsView`s; a
+second, transparent `WebContentsView` (a same-origin `about:blank` popup document the main
+renderer opened) is added above them (`addChildView` again after every layout). The app's portals
+(Mantine menus, tooltips, popovers, modals, notifications) render into that document while React
+state stays in the main renderer. Main clips the overlay view to the bounding box of the visible
+surfaces (a `View` named `clip`, the inner view offset by minus the box), and a
+`before-mouse-event` hook forwards a click inside the box but off every surface to the view
+underneath (`sendInputEvent`). Limits written there: in those gaps only clicks are forwarded
+(no drag selection, arrow cursor), a false `mouseLeave` on the host had to be suppressed, outside
+clicks on pages are synthesised for the overlay. The resize border is the OS's (`thickFrame`),
+outside the client area, so pages at the client edge never block it. Its idea in our terms:
+a transparent surface with the overlays, kept above the pages, input split by geometry.
+
+### Candidates
+
+| | (a) a transparent window with the overlays | (b) all of iced on a transparent surface, pages under it as separate windows | (c) one DirectComposition visual over the child windows (prototype) |
+|---|---|---|---|
+| What | a layered / DComp popup window owned by the app window, drawing only iced's overlay layer | iced's window transparent (DComp, premultiplied), browsers in another window beneath (iced's window owned by it) | iced keeps its window; its swapchain is a DComp visual whose target is **topmost**, i.e. above the window's own child windows (the browser windows); the page widget writes transparent pixels |
+| Build cost | large: iced has one surface per window, so the overlays must be drawn by a second iced window with a widget tree split from the first (state, events, focus, layout per overlay), or iced patched to render its overlay layer elsewhere | large: two top-level windows per app window (main, detail), kept in step on move / resize / maximise / snap / minimise / DPI change, z-order, taskbar, Alt+Tab | small: wgpu-hal one line (`third_party/wgpu-hal`, `CreateTargetForHwnd(hwnd, topmost)`), wgpu chooses the visual (`WGPU_DX12_PRESENTATION_SYSTEM=Visual`), iced picks premultiplied alpha itself, a clear pipeline in `gpu.rs`, holes become input-only |
+| Risk | a window's events and focus in two places; overlay position lags the main window by a frame while moving | moving two windows lags (one paints after the other); click-through needs `WS_EX_TRANSPARENT` toggling or `HTTRANSPARENT` (same thread only: CEF's windows run on CEF's UI thread) | a patched dependency until upstream (or iced) lets the app choose the target; RenderDoc does not see DComp swapchains; the GDI surface under a hole is never shown only while the holes stay inside opaque UI (see below) |
+| Input | the overlay window takes clicks on its surfaces; gaps need forwarding (as powered_ide) or a per-frame region | region / transparency of the top window; gaps fall through only with a layered window or a region | unchanged: the OS routes by the browser windows' regions; holes are now only where the UI is opaque (card minus 3 px), so a click beside a card, on its shadow, goes to the page |
+| Focus, IME | the overlay window activates or must refuse activation (`WS_EX_NOACTIVATE`), typing in an overlay's input (address field of "+ 새로 열기") needs the focus moved there | as today for the pages; iced's window is a separate top-level: activation ping-pong between the two | unchanged (same windows, same focus code) |
+| DPI | second window per monitor, same scale | two windows, may straddle monitors | unchanged |
+| Move, resize, maximise, snap | overlay window follows (one frame late) | both windows follow; snap / maximise apply to one of them | unchanged: one window, DWM composes visual and children together |
+| Detail window | a second overlay window | a second pair | the same, per window (each window has its own surface) |
+| Performance | one more swapchain, partial redraws | one more top-level surface | the same swapchain; DWM composes one more visual (no copies); per-frame region changes as today |
+| Dialogs | backdrop in the overlay window: page live under it | page live under it | page could stay live under the backdrop (input: the page's region emptied or the window disabled); the prototype keeps the freeze |
+
+Others looked at: `Windows.UI.Composition` with CEF's own visual (CEF's windowed browser is an
+HWND; hosting it in a visual tree is the same airspace problem); DComp visuals for both (CEF
+off-screen rendering into a shared texture is what the off-screen mode already is; plan ② only
+matters for windowed browsers); a layered window over the whole app (`UpdateLayeredWindow` needs
+a CPU copy of every frame).
+
+**Recommended: (c).** It changes neither the window structure nor input, focus, DPI, moving or
+the detail window; everything iced draws over a page gets real per-pixel alpha.
+
+### Prototype
+
+- `meninx_web::set_composite` (`composite.rs`, `main.rs` right after `set_windowed`): with
+  `MENINX_BROWSER_COMPOSITE=1` and windowed browsers, sets `WGPU_DX12_PRESENTATION_SYSTEM=Visual`
+  and `WGPU_DX12_DCOMP_TOPMOST=1` before CEF or iced start a thread. wgpu then makes the
+  swapchain from a DirectComposition visual (`Dx12SwapchainKind::DxgiFromVisual`), and the patched
+  wgpu-hal creates its target topmost: the visual is composed above the window's child windows.
+  iced chooses `CompositeAlphaMode::PreMultiplied` when the surface offers it
+  (`iced_wgpu` compositor).
+- `gpu.rs`: a live windowed page's widget draws the `clear` pipeline (fragment `vec4(0)`, no
+  blending) over its rectangle: those pixels are transparent and the browser window shows. iced
+  draws overlays in later layers, blending over the transparent pixels, so the visual holds
+  premultiplied colour and DWM blends the card, its shadow and its anti-aliased corners over the
+  page. A frozen page (under a dialog) still draws its snapshot, opaque.
+- `windowed.rs` `add_holes`: with composition the holes route the mouse only: the overlay's box
+  inset by 3 logical px (`composite::input_hole`: past a radius 8 corner's arc and its
+  anti-aliasing), no shadow. Every pixel of such a hole is under opaque UI, so what lies under
+  the visual there (the window's own GDI surface) never shows; the page under the shadow keeps
+  its clicks. The resize grips keep their exact rectangle (input only, `grip_over_web`).
+- Not done in the prototype: the drag ghost's chip (translucent) still gets an inset hole (the
+  GDI surface could show under it: it should get none), a dialog over a live page (the freeze
+  stays), the overlay probe check (`overlays`, iced's screenshot) is plan ①'s.
+
+### Checking it
+
+iced's screenshot has no browser windows, `PrintWindow` has no DComp visuals, and a screen copy
+shows whatever is on top of the app. `meninx_web::testing::capture_composed` takes the app
+window as DWM composes it through Windows.Graphics.Capture (`testing_wgc.rs`): the browser
+windows and the visual over them, also while another window covers the app, nothing of other
+windows, no capture border. `MENINX_APP_SCRIPT_ONLY=composite` (`script_overlays.rs`
+`steps_composite_only`) captures the page alone, then the user's cases (a tooltip of the
+buttons above the page, the open-items pop-over, "+ 새로 열기" in it, the item menu) and checks
+for each hole: in a band 2-8 px outside the card, where the page alone is bright, at least 90 %
+of the pixels keep 40 % or more of the page's brightness (a shadow darkens, the app's background
+replaces); the card's middle is the card; a click on the card goes to the app, one 5 px beside
+it to the page (`testing::page_takes_click`: window rectangle and region, as the OS routes it).
+Run once with and once without `MENINX_BROWSER_COMPOSITE=1` for before / after pictures
+(`cmp_*.png`).
+
+Results (2026-12-03, release build, 150 % scale, Windows 11):
+
+- with `MENINX_BROWSER_COMPOSITE=1`: 39 passed, 0 failed. The surface offers
+  `[Auto, Inherit, Opaque, PreMultiplied]` and iced picks `PreMultiplied`. Around every card the
+  page keeps at least 75 % of its brightness 2-8 px out (the shadow darkens it by up to 25 %);
+  the rounded corners show the page outside the arc; clicks on cards go to the app, 5 px
+  beside them to the page; in the detail window the page reaches the right and bottom edges
+  and both resize grips stay the window's.
+- without it (plan ①, the same steps): 25 passed, 15 failed: for every card 0 px of the band
+  show the page (the app's background, the hole's shadow margin), and the click 5 px beside a
+  card reaches the app, not the page.
+- before the fix of `wgpu-hal`'s instance (first run) the surface stayed `Opaque`: iced builds
+  its wgpu instance without reading `WGPU_DX12_PRESENTATION_SYSTEM`, hence the second patch.
+- the grip check fails without `grip_over_web` (2 failed: the right and bottom grips of the
+  detail window went to the page) and passes with it.
+
+### Moving everything over (estimate)
+
+1. Upstream the topmost option (wgpu-hal: a field next to `Dx12SwapchainKind`, or iced: let the
+   app give the surface target) and drop `third_party/wgpu-hal` (or keep the patch pinned).
+2. Composition on whenever browsers are windowed; fall back to plan ① when the surface offers
+   no premultiplied alpha (log it).
+3. Input holes for every kind: overlays inset (done), layer cards inset, the drag ghost none,
+   grips exact (done); keep the overlay check but measure input holes against opaque UI.
+4. Dialogs over a live page: page region emptied or the browser window disabled while the
+   backdrop is up, instead of the freeze (the snapshot code stays for hidden-tab captures).
+5. Tests: the `composite` captures in `windowed`, an `overlays` variant on composed captures,
+   the detail window, DevTools windows (CEF's DevTools are child windows too).
+6. Off Windows: macOS / Linux have no plan ① either (`docs/platforms.md`); the same idea there
+   is a transparent layer above the native view (CALayer, a subsurface).
+
 ## Open (before moving everything over)
 
 - **DevTools**: done in stage 6 (CEF's own, windowed; see above and `docs/browser-devtools.md`).
@@ -655,13 +777,19 @@ every event; a person uses the real mouse and keyboard, then presses Done), 2026
   not waited for): a menu opened over the page can show under it for a few milliseconds; not
   seen in the captures. CEF's GPU process exits (`exit_code=-2147483645`) about three times per
   windowed run, as in the spike's runs before this change; Chromium restarts it.
-- **Plan ②** (an extra transparent top window drawing only iced's overlays): not needed so far.
-  Everything the app draws over a page is rectangular and opaque enough as a hole; what holes
-  cannot show is the page *under* translucent pixels (a card's shadow, the drag ghost's 30 %
-  chip, rounded card corners): there the app's background shows instead. No overlay animates
-  its size (the holes are taken every frame anyway). Plan ② is worth it only if translucent UI
-  over a live page becomes a requirement (a glass panel, a live page under a dialog instead of
-  the frozen snapshot).
+- **Plan ②**: holes cannot show the page under translucent pixels (shadows, rounded corners,
+  anti-aliased edges, the drag ghost's chip, a dialog's backdrop): trial use showed the app's
+  background as large dark rectangles around every tooltip and pop-over (the holes included the
+  24 / 32 px shadow). A region is on / off per pixel, so shrinking the holes to the card cannot
+  fix it either (stair-stepped corners, a dark rim, no shadow). See "Plan ②: composited UI".
+- **Resize grips over a page**: fixed. A page reaching an edge of a frameless window (the
+  detail window, the app window) took the presses on the 5 px resize grip there (`frame.rs`
+  `with_grips`, a plain stack layer, not an overlay nor a `web_layer`): its browser window covers
+  the grip. The grips are now `meninx_web::grip_over_web`: their exact rectangle (no shadow) is
+  a hole, so the press reaches the app window. That 5 px strip shows the app's pixels, not the
+  page (plan ① and ②). Checked by `OStep::Grips` (`overlays`; `composite` in the detail
+  window, whose page reaches its right and bottom edges: without the fix both presses went to
+  the page).
 
 ## Other systems (not started)
 

@@ -940,8 +940,17 @@ fn run_check(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: &WStep) -> T
         WStep::ExpectHoles(want) => {
             let has = shown_page(sc).map(|p| {
                 let (_, _, w, h) = p.rect;
-                // A region that is not the whole window.
-                p.shown.as_ref().is_some_and(|s| !(s.len() == 1 && s[0] == (0, 0, w, h)))
+                // A region that is not the whole window, apart from resize grips along the app
+                // window's edges (`frame.rs`, `grip_over_web`): a page at an edge loses a strip.
+                p.shown.as_ref().is_some_and(|s| {
+                    let area: u64 = s.iter().map(|r| r.2 as u64 * r.3 as u64).sum();
+                    let bbox = s.iter().fold(None, |b: Option<(i32, i32, i32, i32)>, r| {
+                        let (x1, y1) = (r.0 + r.2 as i32, r.1 + r.3 as i32);
+                        Some(b.map_or((r.0, r.1, x1, y1), |b| (b.0.min(r.0), b.1.min(r.1), b.2.max(x1), b.3.max(y1))))
+                    });
+                    let whole = bbox.is_some_and(|b| area == ((b.2 - b.0) as u64 * (b.3 - b.1) as u64));
+                    !(whole && bbox.is_some_and(|b| grips_only((b.0, b.1, (b.2 - b.0) as u32, (b.3 - b.1) as u32), w, h)))
+                })
             });
             sc.check(has == Some(want), &format!("the page window's region has holes: {has:?}, want {want}"));
         }
@@ -1392,8 +1401,8 @@ fn check_windows(sc: &mut Script, app: &ServerApp, name: &str, frozen: bool) {
     } else {
         sc.check(st.visible, &format!("{name}: first tab's window visible"));
         sc.check(st.asked == Some(st.rect), &format!("{name}: window at the frame's rectangle ({:?} vs {:?})", st.rect, st.asked));
-        let full = (0, 0, st.rect.2, st.rect.3);
-        sc.check(st.region.is_none() || st.region == Some(full), &format!("{name}: no hole left in the window ({:?})", st.region));
+        let full = st.region.is_none_or(|r| grips_only(r, st.rect.2, st.rect.3));
+        sc.check(full, &format!("{name}: no hole left in the window but resize grips ({:?} of {:?})", st.region, st.rect));
     }
     if let Some(second) = second {
         let s2 = app.browser_view_of(second).and_then(|v| meninx_web::windowed_state(&v));
@@ -1427,4 +1436,16 @@ fn check_windows(sc: &mut Script, app: &ServerApp, name: &str, frozen: bool) {
     } else {
         sc.check(pct(bright) > 3.0, &format!("{name}: the live page is shown"));
     }
+}
+
+/// A window region's bounding box `r` (window-relative) is the whole `w` x `h` window but for
+/// strips along its edges no wider than a resize grip (`frame.rs`: 5 logical px, here up to
+/// 10 px for scales up to 200 %): a page at the app window's edge leaves the grip to the app.
+fn grips_only(r: (i32, i32, u32, u32), w: u32, h: u32) -> bool {
+    const BAND: i32 = 10;
+    let (x0, y0, x1, y1) = (r.0, r.1, r.0 + r.2 as i32, r.1 + r.3 as i32);
+    (0..=BAND).contains(&x0)
+        && (0..=BAND).contains(&y0)
+        && (0..=BAND).contains(&(w as i32 - x1))
+        && (0..=BAND).contains(&(h as i32 - y1))
 }
