@@ -598,6 +598,10 @@ impl Script {
         // `overlays`: startup, every overlay over a windowed page checked against the browser
         // window's holes (`script_overlays.rs`, with `MENINX_BROWSER_WINDOWED=1`), server stop.
         let only_overlays = only == "overlays";
+        // `composite`: startup, the user's overlays over a windowed page captured as DWM composes
+        // the window, checked for the page around the cards (plan ②, `MENINX_BROWSER_COMPOSITE=1`;
+        // without it the "before" pictures; `script_overlays.rs`), server stop.
+        let only_composite = only == "composite";
         // `windowed-input`: startup, a session, the input checks of windowed pages (focus,
         // activation, mouse buttons, Ctrl+wheel, drag and drop; `script_windowed_input.rs`).
         let only_windowed_input = only == "windowed-input";
@@ -619,6 +623,8 @@ impl Script {
                     input_steps::steps_only()
                 } else if only_windowed_manual {
                     windowed_steps::steps_manual()
+                } else if only_composite {
+                    overlay_steps::steps_composite_only()
                 } else if only_overlays {
                     overlay_steps::steps_only()
                 } else if only_windowed_devtools {

@@ -671,7 +671,7 @@ fn add_holes(parent: isize, rects: impl IntoIterator<Item = Rectangle>) {
 }
 
 /// [`add_holes`]; `exact`: the rectangles as they are (input areas such as a window's resize
-/// grips: no shadow).
+/// grips: no shadow, no inset).
 fn add_holes_as(parent: isize, rects: impl IntoIterator<Item = Rectangle>, exact: bool) {
     let parent = if parent == 0 { CURRENT.load(SeqCst) } else { parent };
     if parent == 0 {
@@ -684,7 +684,12 @@ fn add_holes_as(parent: isize, rects: impl IntoIterator<Item = Rectangle>, exact
             rects
                 .into_iter()
                 .filter(|r| r.width > 0.0 && r.height > 0.0)
-                .map(|r| if exact { r } else { grown(r, s) }),
+                // Composited UI (plan ②): the hole only routes the mouse, alpha shows the rest.
+                .map(|r| match (exact, crate::composite::composite()) {
+                    (true, _) => r,
+                    (false, true) => crate::composite::input_hole(r),
+                    (false, false) => grown(r, s),
+                }),
         );
     }
 }

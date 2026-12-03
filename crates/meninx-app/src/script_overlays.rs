@@ -53,6 +53,9 @@ pub(super) enum Ov {
     Branch,
     /// The DevTools `▾` menu of the item header (an iced overlay).
     DevToolsMenu,
+    /// "+ 새로 열기" in the open-items pop-over (a nested iced overlay; open [`Ov::OpenItems`]
+    /// first).
+    NewMenu,
 }
 
 #[derive(Debug, Clone)]
@@ -76,10 +79,19 @@ pub(super) enum OStep {
     /// `true`: the session list hidden, so the page starts near the window's left edge (with
     /// [`Step::SetSplit`]) and the menus opening there reach it; `false`: shown again.
     Wide(bool),
+    /// Composited UI checks (`steps_composite_only`): capture the app window as DWM composes
+    /// it (`meninx_web::testing::capture_composed`, on a helper thread) under this name; with
+    /// `true` only when the browser window has holes (a tooltip showed) and fewer than 3
+    /// tooltips were captured.
+    Capture(&'static str, bool),
+    /// Check capture `.0` against the page-only capture `.1` (see [`check_composed`]).
+    CheckComposed(&'static str, &'static str),
     /// Where the shown page reaches an edge of the window, a press on the resize grip there
     /// goes to the app window, not to the page (`frame.rs` grips, `meninx_web::grip_over_web`);
     /// `.0`: some edge must be reached; `.1`: in the detail window (else the app window).
     Grips(bool, bool),
+    /// [`OStep::Capture`] of the detail window (no checks).
+    CaptureDetail(&'static str),
 }
 
 fn o(x: OStep) -> Step {
@@ -211,7 +223,13 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: OStep, 
                 task = app.update(pc, Message::DevTools(crate::devtools_ui::DevToolsMsg::Close(id)));
             }
         }
+        OStep::Capture(name, only_tip) => capture(pc, sc, name, only_tip),
+        OStep::CheckComposed(name, base) => check_composed(pc, sc, name, base),
         OStep::Grips(must, detail) => check_grips(pc, sc, must, detail, page),
+        OStep::CaptureDetail(name) => match pc.detail_win.hwnd {
+            Some(h) => capture_hwnd(sc, h, name),
+            None => sc.check(false, &format!("{name}: no detail window")),
+        },
         OStep::ExpectTooltips => {
             let n = TIPS_REACHED.load(Relaxed);
             sc.check(n > 0, &format!("tooltips of the buttons above the page reached it in {n} sweep shots"));
@@ -283,6 +301,7 @@ fn open(pc: &mut Pc, app: &mut ServerApp, sid: &str, ov: Ov, at: Point, on: bool
             let m = on.then(|| app.shown_browser()).flatten();
             app.update(pc, Message::DevTools(crate::devtools_ui::DevToolsMsg::Menu(m)))
         }
+        Ov::NewMenu => app.update(pc, Message::UTerm(crate::uterm::UTermMsg::NewMenu(on))),
         Ov::Branch => {
             let open = app.live_mut(sid).is_some_and(|l| l.detail.acts.branch.open);
             if open != on {
@@ -371,6 +390,240 @@ fn check_grips(pc: &Pc, sc: &mut Script, must: bool, detail: bool, page: Rectang
             !meninx_web::testing::page_takes_click(hwnd, *x, *y),
             &format!("grips: a press on the {edge} resize grip ({x},{y}) of the {window} goes to it, not to the page"),
         );
+    }
+}
+
+// ------------------------------------------------------------------ composited UI (plan ②)
+
+/// `MENINX_APP_SCRIPT_ONLY=composite`: the overlays of the user's report (a tooltip of a button
+/// above the page, the open-items pop-over, "+ 새로 열기" in it) over a windowed page, captured as
+/// DWM composes the window (`cmp_*.png`). With `MENINX_BROWSER_COMPOSITE=1` (plan ②) the page
+/// must show around each card (its shadow over the page, not the app's background), the card
+/// itself must be opaque, and clicks on the card go to the app, beside it to the page. Without
+/// it (plan ①, holes) the same steps record the "before" pictures, and the page checks fail.
+pub(super) fn steps_composite_only() -> Vec<Step> {
+    use OStep::*;
+    use Step::{Log, Wait};
+    let mut s = steps_only();
+    // `steps_only` = startup, a windowed tab, the overlay checks, server stop: keep the startup.
+    let start = s.iter().position(|x| matches!(x, Step::Log(l) if l.starts_with("--- overlays over"))).unwrap_or(s.len());
+    let tail = s.split_off(start);
+    let stop = tail.iter().position(|x| matches!(x, Step::GoPage(Page::Settings))).unwrap_or(tail.len());
+    s.extend([
+        Log("--- composited UI over a windowed page (plan ②): shadows and corners over the live page"),
+        o(CloseDevTools),
+        Wait(900),
+        o(Capture("cmp_00_page", false)),
+        Wait(1500),
+    ]);
+    for (row, dy) in [("a", -14.0), ("b", -44.0)] {
+        for i in 0..25 {
+            let fx = 0.02 + i as f32 * 0.04;
+            let name: &'static str = Box::leak(format!("cmp_tip_{row}{i:02}").into_boxed_str());
+            s.extend([o(HoverPage(fx, dy)), Wait(350), o(Capture(name, true)), Wait(2000), o(CheckComposed(name, "cmp_00_page"))]);
+        }
+    }
+    s.extend([o(Unhover), Wait(300)]);
+    s.extend([
+        o(Open(Ov::OpenItems)),
+        Wait(500),
+        o(Capture("cmp_01_open_items", false)),
+        Wait(1500),
+        o(CheckComposed("cmp_01_open_items", "cmp_00_page")),
+        o(Open(Ov::NewMenu)),
+        Wait(500),
+        o(Capture("cmp_02_new_menu", false)),
+        Wait(1500),
+        o(CheckComposed("cmp_02_new_menu", "cmp_00_page")),
+        o(Close(Ov::NewMenu)),
+        o(Close(Ov::OpenItems)),
+        Wait(300),
+        o(Open(Ov::ItemMenu)),
+        Wait(500),
+        o(Capture("cmp_03_item_menu", false)),
+        Wait(1500),
+        o(CheckComposed("cmp_03_item_menu", "cmp_00_page")),
+        o(Close(Ov::ItemMenu)),
+        Wait(300),
+       // The detail area in its own window (the user's report): the page reaches the window's
+        // edges there, whose resize grips stay the window's; the page composited there too.
+        o(Grips(false, false)),
+        Step::App(Message::DetailWindow(crate::detail_window::WinMsg::Popout)),
+        Step::Pop(super::detail_window_steps::PStep::WaitWindow(true, 10_000)),
+        Wait(3000),
+        o(Grips(true, true)),
+        o(CaptureDetail("cmp_04_detail_window")),
+        Wait(1500),
+        Step::App(Message::DetailWindow(crate::detail_window::WinMsg::Merge)),
+        Step::Pop(super::detail_window_steps::PStep::WaitWindow(false, 5000)),
+        Wait(1000),
+    ]);
+    s.extend(tail.into_iter().skip(stop));
+    s
+}
+
+/// Captures in flight or done: name -> (width, height, RGBA) or why not.
+/// (width, height, RGBA) of a composed capture, or why it failed.
+type Composed = Result<(u32, u32, Vec<u8>), String>;
+static CAPTURES: Mutex<Vec<(&'static str, Composed)>> = Mutex::new(Vec::new());
+/// The holes (window px) applied when each capture was asked for.
+static CAPTURE_HOLES: Mutex<Vec<(&'static str, Vec<meninx_web::PxRect>)>> = Mutex::new(Vec::new());
+static TIPS_CAPTURED: AtomicU64 = AtomicU64::new(0);
+
+/// [`OStep::Capture`].
+fn capture(pc: &Pc, sc: &mut Script, name: &'static str, only_tip: bool) {
+    let Some(hwnd) = pc.win.hwnd else {
+        sc.check(false, &format!("{name}: no app window handle"));
+        return;
+    };
+    let holes: Vec<meninx_web::PxRect> =
+        meninx_web::applied_holes(hwnd).into_iter().filter(|v| v.visible).flat_map(|v| v.holes).collect();
+    if only_tip && (holes.is_empty() || TIPS_CAPTURED.load(Relaxed) >= 3) {
+        return;
+    }
+    if only_tip {
+        TIPS_CAPTURED.fetch_add(1, Relaxed);
+    }
+    CAPTURE_HOLES.lock().unwrap().push((name, holes));
+    capture_hwnd(sc, hwnd, name);
+}
+
+/// Captures window `hwnd` as DWM composes it under `name` (`cmp_*.png`), on a helper thread.
+fn capture_hwnd(sc: &Script, hwnd: isize, name: &'static str) {
+    let evidence = sc.evidence.clone();
+    // Windows.Graphics.Capture waits for a frame: off the UI thread (AGENTS.md).
+    std::thread::spawn(move || {
+        let r = meninx_web::testing::capture_composed(hwnd);
+        if let Ok((w, h, rgba)) = &r {
+            let path = evidence.join(format!("{name}.png"));
+            let saved = (|| -> anyhow::Result<()> {
+                let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
+                let mut enc = png::Encoder::new(file, *w, *h);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                enc.write_header()?.write_image_data(rgba)?;
+                Ok(())
+            })();
+            log(&format!("composed capture {} ({w}x{h}) {saved:?}", path.display()));
+        }
+        CAPTURES.lock().unwrap().push((name, r));
+    });
+}
+
+fn luma(p: &[u8]) -> f32 {
+    0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+}
+
+/// [`OStep::CheckComposed`]: for each hole of capture `name` (the input hole, so the card is it
+/// grown by `meninx_web::composite`'s inset), the band 2..8 px outside the card shows the page
+/// (where the page-only capture `base` is bright, at least 40 % of its brightness: a shadow
+/// darkens, the app's background replaces), the card's middle is opaque UI, a click on the card
+/// goes to the app and one in the band to the page.
+fn check_composed(pc: &Pc, sc: &mut Script, name: &'static str, base: &'static str) {
+    let Some(holes) = CAPTURE_HOLES.lock().unwrap().iter().find(|(n, _)| *n == name).map(|(_, h)| h.clone()) else {
+        return; // not captured (a sweep point without a tooltip)
+    };
+    let caps = CAPTURES.lock().unwrap();
+    let get = |n: &str| caps.iter().find(|(m, _)| *m == n).map(|(_, r)| r.clone());
+    let (Some(Ok((w, h, shot))), Some(Ok((bw, bh, page)))) = (get(name), get(base)) else {
+        sc.check(false, &format!("{name}: composed captures ready ({:?} / {:?})", get(name).map(|r| r.err()), get(base).map(|r| r.err())));
+        return;
+    };
+    drop(caps);
+    if (w, h) != (bw, bh) {
+        sc.check(false, &format!("{name}: capture size {w}x{h} differs from {base} {bw}x{bh}"));
+        return;
+    }
+    let Some(hwnd) = pc.win.hwnd else { return };
+    let scale = w as f32 / pc.win.size.width.max(1.0);
+    let inset = (meninx_web::composite::INPUT_INSET * scale).round() as i32;
+    let composite = meninx_web::composite();
+    let px = |img: &[u8], x: i32, y: i32| -> Option<[u8; 4]> {
+        (x >= 0 && y >= 0 && x < w as i32 && y < h as i32).then(|| {
+            let i = (y as usize * w as usize + x as usize) * 4;
+            [img[i], img[i + 1], img[i + 2], img[i + 3]]
+        })
+    };
+    if holes.is_empty() {
+        sc.check(false, &format!("{name}: the UI reached the page (no holes)"));
+        return;
+    }
+    let page_rect = meninx_web::testing::windowed_page_rects(hwnd).first().copied();
+    // The card of each hole: plan ② insets it by `INPUT_INSET`; plan ①'s holes reach the shadow's
+    // extent past it (`main.rs`, `style::modal_card`: 24 px left / top / right, 32 px below),
+    // except on sides the page's edge clipped.
+    let (sl, st, sr, sb) = [24.0f32, 24.0, 24.0, 32.0].map(|v| (v * scale).round() as i32).into();
+    let cards: Vec<(i32, i32, i32, i32)> = holes
+        .iter()
+        .map(|h| {
+            let (x0, y0, x1, y1) = (h.x, h.y, h.x + h.width as i32, h.y + h.height as i32);
+            if composite {
+                return (x0 - inset, y0 - inset, x1 + inset, y1 + inset);
+            }
+            let Some((px, py, pw, ph)) = page_rect else { return (x0, y0, x1, y1) };
+            let clipped = |a: i32, b: i32| (a - b).abs() <= 1;
+            (
+                if clipped(x0, px) { x0 } else { x0 + sl },
+                if clipped(y0, py) { y0 } else { y0 + st },
+                if clipped(x1, px + pw as i32) { x1 } else { x1 - sr },
+                if clipped(y1, py + ph as i32) { y1 } else { y1 - sb },
+            )
+        })
+        .collect();
+    for (k, hole) in holes.iter().enumerate() {
+        // A band pixel under another card (a nested pop-over over its parent) shows that card.
+        let in_other = |x: i32, y: i32| {
+            cards.iter().enumerate().any(|(j, c)| j != k && x >= c.0 - 1 && y >= c.1 - 1 && x < c.2 + 1 && y < c.3 + 1)
+        };
+        let _ = hole;
+        let (cx0, cy0, cx1, cy1) = cards[k];
+        let on_page = |x: i32, y: i32| page_rect.is_some_and(|(px0, py0, pw, ph)| x >= px0 + 2 && y >= py0 + 2 && x < px0 + pw as i32 - 2 && y < py0 + ph as i32 - 2);
+        let (mut bright, mut shows_page, mut worst) = (0u32, 0u32, f32::MAX);
+        let mut band_click = None;
+        for d in 2..8 {
+            let ring: Vec<(i32, i32)> = (cx0 - d..cx1 + d)
+                .flat_map(|x| [(x, cy0 - d), (x, cy1 - 1 + d)])
+                .chain((cy0 - d..cy1 + d).flat_map(|y| [(cx0 - d, y), (cx1 - 1 + d, y)]))
+                .collect();
+            for (x, y) in ring {
+                if !on_page(x, y) || in_other(x, y) {
+                    continue;
+                }
+                let (Some(c), Some(b)) = (px(&shot, x, y), px(&page, x, y)) else { continue };
+                if luma(&b) < 150.0 {
+                    continue;
+                }
+                bright += 1;
+                let ratio = luma(&c) / luma(&b);
+                worst = worst.min(ratio);
+                if ratio >= 0.4 {
+                    shows_page += 1;
+                }
+                if band_click.is_none() && d == 5 {
+                    band_click = Some((x, y));
+                }
+            }
+        }
+        let (mx, my) = ((cx0 + cx1) / 2, (cy0 + cy1) / 2);
+        let middle = px(&shot, mx, my).zip(px(&page, mx, my));
+        log(&format!(
+            "{name}: card ({cx0},{cy0})-({cx1},{cy1}), band: {shows_page}/{bright} bright page px show the page (worst ratio {worst:.2}), middle {middle:?}, composite {composite}"
+        ));
+        if bright > 20 {
+            sc.check(
+                shows_page as f32 >= bright as f32 * 0.9,
+                &format!("{name}: the page shows right outside the card at ({cx0},{cy0})-({cx1},{cy1}) ({shows_page}/{bright} px, worst {worst:.2})"),
+            );
+        }
+        if let Some((c, b)) = middle
+            && luma(&b) >= 150.0
+        {
+            sc.check(luma(&c) < 0.6 * luma(&b), &format!("{name}: the card's middle is the card, not the page ({c:?} over {b:?})"));
+        }
+        sc.check(!meninx_web::testing::page_takes_click(hwnd, mx, my), &format!("{name}: a click on the card ({mx},{my}) goes to the app"));
+        if let Some((x, y)) = band_click {
+            sc.check(meninx_web::testing::page_takes_click(hwnd, x, y), &format!("{name}: a click right beside the card ({x},{y}) goes to the page"));
+        }
     }
 }
 

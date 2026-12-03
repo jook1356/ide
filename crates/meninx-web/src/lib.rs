@@ -30,6 +30,7 @@
 
 mod activation;
 mod caption;
+pub mod composite;
 pub mod cdp;
 mod context;
 mod devtools;
@@ -46,6 +47,8 @@ mod scheme;
 pub mod testing;
 #[cfg(windows)]
 mod testing_win;
+#[cfg(windows)]
+mod testing_wgc;
 mod view;
 mod widget;
 mod windowed;
@@ -54,6 +57,7 @@ mod windowed_win;
 
 pub use activation::{activation_changes, focus_in_child, watch_activation, window_active};
 pub use caption::enable_snap_layout;
+pub use composite::{composite, set_composite};
 pub use context::{BrowserContext, Proxy};
 pub use devtools::{Awake, ConsoleEntry, DevTools};
 pub use events::{ConsoleLevel, Favicon, RenderMode, ViewId, WebEvent, WebViewEvent, events};

@@ -112,10 +112,15 @@ struct ViewGpu {
     cpu_texture: Option<wgpu::Texture>,
     uniforms: wgpu::Buffer,
     last_used: u64,
+    /// Composited UI (`composite.rs`): this frame the view's live browser window shows under
+    /// iced's visual, so the widget writes transparent pixels instead of a frame.
+    punch: bool,
 }
 
 pub(crate) struct WebPipeline {
     pipeline: wgpu::RenderPipeline,
+    /// Writes (0, 0, 0, 0) over the widget, no blending (`composite.rs`).
+    clear: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     views: HashMap<ViewId, ViewGpu>,
     frame: u64,
@@ -187,6 +192,11 @@ fn texel(pos: vec4<f32>) -> vec4<f32> {
 // Target is a non-sRGB surface: CEF's gamma-encoded values pass through unchanged.
 @fragment fn fs_plain(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   return texel(pos);
+}
+
+// Composited UI: the widget's pixels become transparent (written, not blended).
+@fragment fn fs_clear(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+  return vec4(0.0);
 }
 
 // Target is an sRGB surface (it encodes on write): decode to linear first, so an opaque
@@ -271,8 +281,38 @@ impl shader::Pipeline for WebPipeline {
             multiview_mask: None,
             cache: None,
         });
+        let clear_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("meninx-web clear pl"),
+            bind_group_layouts: &[],
+            immediate_size: 0,
+        });
+        let clear = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("meninx-web clear"),
+            layout: Some(&clear_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_clear"),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         WebPipeline {
             pipeline,
+            clear,
             layout,
             views: HashMap::new(),
             frame: 0,
@@ -394,6 +434,7 @@ impl shader::Primitive for WebPrimitive {
         // the frame that first shows the new bounds.
         let rect = PhysRect::of(bounds, scale);
         let legacy = legacy_present();
+        let mut punch = false;
         if let Some(w) = &sh.windowed {
             // A windowed browser: its window goes over the widget's pixels, minus the app's UI
             // drawn above it in this pass; under a dialog's backdrop it freezes into a snapshot
@@ -413,6 +454,7 @@ impl shader::Primitive for WebPrimitive {
                 w.hide(awake);
             } else {
                 w.show_at(parent, rect, holes);
+                punch = crate::composite::composite();
             }
         } else {
             crate::widget::sync_geometry(sh, rect, scale, p.frame, legacy.then_some(bounds));
@@ -431,8 +473,10 @@ impl shader::Primitive for WebPrimitive {
                 mapped_at_creation: false,
             }),
             last_used: frame,
+            punch: false,
         });
         entry.last_used = frame;
+        entry.punch = punch;
         let current = entry.seq;
         let bg = sh.background;
         let uniforms = Uniforms {
@@ -549,7 +593,11 @@ impl shader::Primitive for WebPrimitive {
         // iced has set viewport = widget bounds and scissor = clip bounds: the full-viewport
         // quad covers exactly the widget's pixels (clipped by scrollables, covered by later
         // layers); the shader maps each pixel to one texel.
-        if let Some(bind) = p.views.get(&self.view.id).and_then(|v| v.bind.as_ref()) {
+        let view = p.views.get(&self.view.id);
+        if view.is_some_and(|v| v.punch) {
+            pass.set_pipeline(&p.clear);
+            pass.draw(0..4, 0..1);
+        } else if let Some(bind) = view.and_then(|v| v.bind.as_ref()) {
             pass.set_pipeline(&p.pipeline);
             pass.set_bind_group(0, bind, &[]);
             pass.draw(0..4, 0..1);

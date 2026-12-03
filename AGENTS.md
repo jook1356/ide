@@ -45,6 +45,7 @@ Rules for humans and coding agents working in this repo. Read docs/architecture.
   `windowed-devtools` (also run by `windowed`) check a windowed page in the detail window and
   its windowed DevTools (docked, their own window, the detail window, quitting),
   `overlays` (also run by `windowed`) checks that every menu, pop-over and tooltip over a windowed page is cut out of it,
+  `composite` captures the user's overlays over a windowed page as DWM composes the window (Windows.Graphics.Capture) and checks that the page shows around each card and clicks beside it reach the page (plan ②, `MENINX_BROWSER_COMPOSITE=1`: iced's UI composited over the browser windows; without it the "before" pictures, and the page checks fail), plus the detail window's resize grips,
   `windowed-input` (also run by `windowed`) checks focus, activation, mouse buttons, Ctrl+wheel and drag and drop in a windowed page without OS input,
   `browser-mode` checks the Settings 브라우저 방식 choice (saved to `app.json`, applied at the next start, `MENINX_BROWSER_WINDOWED` wins),
   `docs/windowed-browser.md` "Testing"). With `MENINX_BROWSER_WINDOWED=1` every script `Shot` composites the windowed

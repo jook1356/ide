@@ -224,6 +224,20 @@ pub fn capture_window_on_screen(parent: isize) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
+/// Composited UI (plan ②, `MENINX_BROWSER_COMPOSITE=1`): window `parent`'s client area as DWM
+/// composes it (Windows.Graphics.Capture of that window: its browser windows and the
+/// DirectComposition visual over them, also while other windows cover it, nothing of theirs).
+/// `(width, height, RGBA)`. Blocks up to 3 s: call it off the UI thread. No input.
+pub fn capture_composed(parent: isize) -> Result<(u32, u32, Vec<u8>), String> {
+    #[cfg(windows)]
+    return crate::testing_wgc::capture_client(parent);
+    #[cfg(not(windows))]
+    {
+        let _ = parent;
+        Err("only on Windows".into())
+    }
+}
+
 /// Where the OS sends a click at (`x`, `y`) (client pixels of window `parent`) among its shown
 /// windowed browsers: `true` when one takes it (the point is in its window and in its window
 /// region), `false` when the app window gets it. Reads the windows' state, sends nothing.
