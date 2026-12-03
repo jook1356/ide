@@ -188,13 +188,15 @@ Done 2026-12-01. CLIs open URLs with `$BROWSER` (gh, Python's `webbrowser`, many
   `MENINX_OPEN_*` variables (else the agent's) and calls `meninx.open_url {url}`; exit 0 when a
   window opened it, 1 otherwise (reason on stderr), at most 15 s.
 - **Daemon** (`bridge.rs::open_url`): `http(s)` only, at most 8 KiB, then
-  `Notify::AgentRequest` to the apps (at most 12 s); the first answer wins. No approval (it only
+  `Notify::AgentRequest` to one app at a time (at most 12 s in all), the one the user typed in
+  last first, until one opens it (`docs/browser-control.md`, "Several windows"). No approval (it only
   shows a page in the user's own window, like previews); audited as `agent.call`.
 - **App** (`remote_browser.rs::open_url_from_terminal`): a remote server's window with its
   browser proxy opens a tab of the session (a 공용 tab for `""` or a session it does not show;
   without a selected session the tab is added without switching to it) and answers; a window on
   the server's own machine declines at once, so the helper falls back to that desktop's
-  browser. With both a local and a remote window connected, whichever answers first decides.
+  browser. With both a local and a remote window connected, the local one's refusal no longer
+  decides (before 2026-12-03 the first answer did): the remote one is asked next.
 - Windows hosts: nothing is set (programs open URLs through ShellExecute, which cannot be
   redirected); `docs/platforms.md`.
 - Provider-specific env (a CLI that ignores `BROWSER` but has its own variable) would go in

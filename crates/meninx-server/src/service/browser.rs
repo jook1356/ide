@@ -293,14 +293,73 @@ fn screenshot_result(r: AgentToolResult) -> AgentToolResult {
     }
 }
 
+/// The tab id agents see: the app's own id (`tab-<n>`, counted per window) and the number of
+/// the app that has it (`tab-<n>@<app>`), so tabs of several windows never mix
+/// (`docs/browser-control.md`, "Several windows").
+fn public_tab(tab: &str, app: u32) -> String {
+    format!("{tab}@{app}")
+}
+
+/// An agent's tab id as (the app's id, the app's number); an id without a number (older
+/// ids, typed by hand) belongs to whichever app has that tab.
+fn split_tab(tab: &str) -> (&str, Option<u32>) {
+    match tab.rsplit_once('@') {
+        Some((t, n)) if !t.is_empty() => match n.parse() {
+            Ok(n) => (t, Some(n)),
+            Err(_) => (tab, None),
+        },
+        _ => (tab, None),
+    }
+}
+
+/// An app's answer with its `tab` (an object's, or each of its `tabs`') in the agents' form.
+fn publish_tabs(text: &str, app: u32) -> Option<Value> {
+    let mut v: Value = serde_json::from_str(text).ok()?;
+    let fix = |o: &mut Value| {
+        if let Some(t) = o.get("tab").and_then(Value::as_str) {
+            o["tab"] = json!(public_tab(t, app));
+        }
+    };
+    fix(&mut v);
+    if let Some(rows) = v.get_mut("tabs").and_then(Value::as_array_mut) {
+        rows.iter_mut().for_each(fix);
+    }
+    Some(v)
+}
+
+/// How long `meninx_browser_list` waits for every window (each answers at once; one that
+/// hangs does not hold the others' tabs back for long).
+const LIST_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl UserCtx {
-    async fn ask_browser(self: &Arc<Self>, session: &str, tool: &str, args: &Value) -> AgentToolResult {
-        let apps = self.subscriber_count() > 0;
-        crate::bridge::ask_app(&self.bridge, session, tool, args.to_string(), apps, |n| self.notify(n)).await
+    /// Ask the app connections `to`.
+    async fn ask_on(
+        self: &Arc<Self>,
+        session: &str,
+        tool: &str,
+        args: &Value,
+        to: Vec<u64>,
+        wait: crate::bridge::Wait,
+        timeout: std::time::Duration,
+    ) -> Result<Vec<(u64, Result<String, String>)>, AgentToolResult> {
+        crate::bridge::ask_apps(&self.bridge, session, tool, args.to_string(), to, wait, |n| self.notify(n), Some(timeout))
+            .await
+            .map_err(err)
+    }
+
+    /// The connected apps, the one the user typed in last first.
+    fn app_order(&self) -> Vec<u64> {
+        self.bridge.apps_by_use().into_iter().map(|(c, _)| c).collect()
     }
 
     /// An `meninx_browser_*` call of `session`'s agent (or of a widget shown in it).
+    ///
+    /// Which window answers (`docs/browser-control.md`, "Several windows"): a tab call goes to
+    /// the app that has the tab (the number in its id; an id without one: whichever app knows
+    /// the tab); `list` gathers every app's tabs; `open` asks one app after the other, the one
+    /// the user typed in last first, until one opened the tab.
     pub(crate) async fn browser_tool(self: &Arc<Self>, session: &str, tool: &str, args: &str) -> AgentToolResult {
+        use crate::bridge::{APP_TIMEOUT, Wait};
         let args: Value = match serde_json::from_str(if args.trim().is_empty() { "{}" } else { args }) {
             Ok(v) => v,
             Err(e) => return err(format!("invalid arguments: {e}")),
@@ -313,6 +372,39 @@ impl UserCtx {
             Ok(s) => s.id.as_str().to_owned(),
             Err(e) => return err(format!("session not available: {e}")),
         };
+        if self.subscriber_count() == 0 {
+            return err(crate::bridge::NO_WINDOW);
+        }
+        // A tab call: find the app that has the tab, and the site it shows.
+        let mut owner: Option<(u64, Value)> = None;
+        if let Some(tab) = args.get("tab").and_then(Value::as_str).map(str::to_owned) {
+            let (raw, number) = split_tab(&tab);
+            let raw = raw.to_owned();
+            let to = match number {
+                Some(n) => match self.bridge.app_conn(n) {
+                    Some(c) => vec![c],
+                    None => {
+                        return err(format!(
+                            "no tab `{tab}`: the Meninx window that has it is not connected (see meninx_browser_list)"
+                        ));
+                    }
+                },
+                None => self.app_order(),
+            };
+            let site = match self.ask_on(&me, TAB_SITE, &json!({"tab": raw}), to, Wait::FirstOk, APP_TIMEOUT).await {
+                Ok(mut a) => a.pop(),
+                Err(e) => return e,
+            };
+            match site {
+                Some((conn, Ok(text))) => {
+                    owner = Some((conn, serde_json::from_str(&text).unwrap_or(Value::Null)));
+                }
+                // The app's words name its own id: say the agent's.
+                Some((_, Err(e))) => return err(e.replace(&format!("`{raw}`"), &format!("`{tab}`"))),
+                None => return err(crate::bridge::GONE),
+            }
+            args["tab"] = json!(raw);
+        }
         match plan {
             Plan::Direct => {}
             Plan::Site { origin, detail } => {
@@ -320,12 +412,8 @@ impl UserCtx {
                     return err(why);
                 }
             }
-            Plan::Tab { tab, cap, detail } => {
-                let site = self.ask_browser(&me, TAB_SITE, &json!({"tab": tab})).await;
-                if site.is_error {
-                    return site;
-                }
-                let site: Value = serde_json::from_str(&site.text).unwrap_or(Value::Null);
+            Plan::Tab { cap, detail, .. } => {
+                let site = owner.as_ref().map(|(_, s)| s).unwrap_or(&Value::Null);
                 let Some(origin) = site.get("origin").and_then(Value::as_str).map(str::to_owned) else {
                     return err("the Meninx window did not say which site the tab shows");
                 };
@@ -339,8 +427,70 @@ impl UserCtx {
                 args["origin"] = json!(origin);
             }
         }
-        let r = self.ask_browser(&me, tool, &args).await;
-        if tool == TOOL_SCREENSHOT { screenshot_result(r) } else { r }
+        let number = |conn: u64| self.bridge.app_number(conn).unwrap_or(0);
+        let answer = |r: Result<String, String>| match r {
+            Ok(text) => AgentToolResult { text, is_error: false, image: None },
+            Err(e) => err(e),
+        };
+        match tool {
+            TOOL_LIST => {
+                let order = self.app_order();
+                let mut answers = match self.ask_on(&me, tool, &args, order.clone(), Wait::All, LIST_WAIT).await {
+                    Ok(a) => a,
+                    Err(e) => return e,
+                };
+                answers.sort_by_key(|(c, _)| order.iter().position(|o| o == c));
+                let mut rows = Vec::new();
+                let mut failed = None;
+                let mut any = false;
+                for (conn, r) in answers {
+                    match r.map(|t| publish_tabs(&t, number(conn))) {
+                        Ok(Some(v)) => {
+                            any = true;
+                            if let Some(t) = v.get("tabs").and_then(Value::as_array) {
+                                rows.extend(t.iter().cloned());
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            failed.get_or_insert(e);
+                        }
+                    }
+                }
+                match failed {
+                    Some(e) if !any => err(e),
+                    _ => AgentToolResult {
+                        text: serde_json::to_string_pretty(&json!({ "tabs": rows })).expect("json"),
+                        is_error: false,
+                        image: None,
+                    },
+                }
+            }
+            TOOL_OPEN => {
+                let order = self.app_order();
+                match crate::bridge::ask_apps_in_turn(&self.bridge, &me, tool, args.to_string(), order, |n| self.notify(n), APP_TIMEOUT).await {
+                    Ok((conn, Ok(text))) => match publish_tabs(&text, number(conn)) {
+                        Some(v) => answer(Ok(v.to_string())),
+                        None => answer(Ok(text)),
+                    },
+                    Ok((_, r)) => answer(r),
+                    Err(why) => err(why),
+                }
+            }
+            _ => {
+                let Some((conn, _)) = owner else {
+                    return err("`tab` is required");
+                };
+                let r = match self.ask_on(&me, tool, &args, vec![conn], Wait::FirstOk, APP_TIMEOUT).await {
+                    Ok(mut a) => match a.pop() {
+                        Some((_, r)) => answer(r),
+                        None => err(crate::bridge::GONE),
+                    },
+                    Err(e) => e,
+                };
+                if tool == TOOL_SCREENSHOT { screenshot_result(r) } else { r }
+            }
+        }
     }
 }
 
@@ -411,6 +561,20 @@ mod tests {
 
         let (_, plan) = p(TOOL_SCREENSHOT, json!({"tab": "tab-1"})).unwrap();
         assert!(matches!(plan, Plan::Tab { cap: CAP_READ, .. }));
+    }
+
+    #[test]
+    fn tab_ids_name_the_window() {
+        assert_eq!(split_tab("tab-7@2"), ("tab-7", Some(2)));
+        assert_eq!(split_tab("tab-7"), ("tab-7", None));
+        assert_eq!(split_tab("tab-7@x"), ("tab-7@x", None));
+        assert_eq!(split_tab("@3"), ("@3", None));
+        assert_eq!(public_tab("tab-7", 2), "tab-7@2");
+        let v = publish_tabs(r#"{"tabs":[{"tab":"tab-1","url":"u"},{"tab":"tab-4"}]}"#, 3).unwrap();
+        assert_eq!(v, json!({"tabs": [{"tab": "tab-1@3", "url": "u"}, {"tab": "tab-4@3"}]}));
+        let v = publish_tabs(r#"{"tab":"tab-9","loading":false}"#, 1).unwrap();
+        assert_eq!(v["tab"], "tab-9@1");
+        assert!(publish_tabs("not json", 1).is_none());
     }
 
     #[test]
