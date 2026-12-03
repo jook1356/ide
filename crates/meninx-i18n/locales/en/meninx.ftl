@@ -217,6 +217,7 @@ badge-repo-unmerged = { $count ->
 badge-repo-merged-local = Only in the local base branch
 badge-repo-in-parent = Not in the base branch yet
 badge-repo-pr-merged = Squash merge, or not fetched yet
+branch-refresh-tooltip = Check every session's status again
 group-terminal = Terminal
 browser-new-tab = New tab
 browser-route-tip-server = This page went through the server “{ $server }”.
@@ -362,6 +363,8 @@ stop-server-confirm = Stop server
 stop-server-title = Stop the server “{ $name }”?
 stop-server-body = Every session (agents and shells) is stopped and the background server exits. Worktrees stay on disk.
 stopping = Stopping…
+stop-server-slow = The server is not answering. Force stop ends its process right away; sessions that are still running are cut off.
+stop-server-force = Force stop
 
 conn-target = Server: { $target }
 ssh-host-placeholder = user@host
@@ -468,6 +471,7 @@ close-remember = Don't ask again (change it in Settings)
 err-web-view = Web view: { $detail }
 err-session-flags-failed = Could not change the session
 err-lists-failed = Could not load the lists from the server
+err-force-stop-failed = Could not end the server process: { $detail }
 err-choose-repo = Choose a repository.
 err-server-missing = The server program was not found: { $detail }
 

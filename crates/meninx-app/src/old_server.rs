@@ -24,7 +24,7 @@ pub enum OldServerMsg {
 }
 
 /// End the daemon of `data_dir` by its pid file (and its children: the sessions' processes).
-fn stop_daemon(data_dir: &std::path::Path) -> Result<(), String> {
+pub(crate) fn stop_daemon(data_dir: &std::path::Path) -> Result<(), String> {
     let pid: u32 = std::fs::read_to_string(data_dir.join("meninx-server.pid"))
         .map_err(|e| e.to_string())?
         .trim()

@@ -25,6 +25,7 @@ mod pipe_acl;
 pub mod pr;
 pub mod ports;
 pub mod pty;
+pub mod refs;
 pub mod ring;
 pub mod runner;
 pub mod scripts;

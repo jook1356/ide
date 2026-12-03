@@ -63,9 +63,20 @@ pub enum UpdateMsg {
 /// The update script of this OS (in `scripts/`, copied to `<data>/self-update/` for a run).
 const SCRIPT: &str = if cfg!(windows) { "meninx-update.ps1" } else { "meninx-update.sh" };
 
-/// The repository this app was built from (`crates/meninx-app/../..`).
+/// The repository this app was built from (`crates/meninx-app/../..`), or, when that checkout is
+/// gone (a worktree: the update's own `<target>-src`, a session's), the original repository it
+/// belonged to (`MENINX_REPO_ORIGIN`, `build.rs`). The first one that has this OS's script.
 fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let origin = env!("MENINX_REPO_ORIGIN");
+    let usable = |p: &Path| {
+        p.join(".git").exists() && p.join("Cargo.toml").is_file() && p.join("scripts").join(SCRIPT).is_file()
+    };
+    if usable(&built) || origin.is_empty() {
+        return built;
+    }
+    let origin = PathBuf::from(origin);
+    if usable(&origin) { origin } else { built }
 }
 
 /// Where the app runs from: `<target>/release` with `meninx[.exe]` (and `meninx-server[.exe]`).
@@ -129,12 +140,15 @@ pub fn confirm_started(data_dir: &Path) {
 /// Start a run: copy the script, start it detached; returns its run id.
 fn start(data_dir: &Path) -> Result<String, String> {
     let root = repo_root();
+    let src = root.join("scripts").join(SCRIPT);
+    if !src.is_file() {
+        return Err(format!("update script not found: {}", src.display()));
+    }
     let dir = app_dir().ok_or("not a release build")?;
     let target = dir.parent().ok_or("no target dir")?.to_path_buf();
     let (status, log, apply, script) = files(data_dir);
     std::fs::create_dir_all(status.parent().expect("dir")).map_err(|e| e.to_string())?;
-    std::fs::copy(root.join("scripts").join(SCRIPT), &script)
-        .map_err(|e| e.to_string())?;
+    std::fs::copy(&src, &script).map_err(|e| format!("{}: {e}", src.display()))?;
     let _ = std::fs::remove_file(&apply);
     let _ = std::fs::write(&log, "");
     let run = format!(

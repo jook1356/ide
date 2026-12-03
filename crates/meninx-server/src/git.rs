@@ -290,6 +290,13 @@ pub fn status(
     })
 }
 
+/// Whether the worktree at `root` has edits (staged, unstaged or untracked): one `git status`,
+/// for the session list's badge.
+pub(crate) fn dirty(root: &Path) -> Result<bool, ProtoError> {
+    let s = status_raw(root, None)?;
+    Ok(!(s.staged.is_empty() && s.unstaged.is_empty() && s.untracked.is_empty()))
+}
+
 /// Status badges for the children of `dir` (root-relative, `""` = root): child name ->
 /// kind. A directory gets `Modified` when anything below it changed. Empty if not a repo.
 pub fn badges(root: &Path, dir: &str) -> HashMap<String, ChangeKind> {

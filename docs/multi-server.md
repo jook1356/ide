@@ -98,6 +98,13 @@ another server is a later addition.
   Only a stop from this app is known for sure: a server that went away otherwise reconnects as
   before. The next app start connects again. Script check: `MENINX_APP_SCRIPT_ONLY=servers`
   (`stopped_local_steps`).
+  The stop dialog: a connection lost while waiting for the reply counts as stopped (the daemon
+  exits right after replying). No answer for 15 s (`STOP_SLOW_AFTER`): it says the server does not
+  answer, 취소 closes it (the stop goes on) and 강제 종료 (`Message::ForceStopServer`, `Target::force`)
+  ends the daemon by its pid file without asking it: Local with its process tree
+  (`old_server::stop_daemon`), a remote host through `remote_install::restart` (POSIX `kill`, or
+  `Stop-Process` on a `windows` entry). Seen 2026-12-03: a Windows host's daemon took 4 minutes to
+  start stopping its sessions and the dialog showed 중지하는 중… all along.
 - Approvals stay per server: their dialog shows over the asking server only (`docs/approvals.md`).
   A question of another server gives its tab the red count (blinking: bright / faded every
   600 ms, `Message::Blink`, a timer only while the window shows a server and another asks)

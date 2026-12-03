@@ -195,6 +195,7 @@ badge-repo-unmerged = 머지 안 된 커밋 { $count }개
 badge-repo-merged-local = 로컬 기준 브랜치에만 있어요
 badge-repo-in-parent = 기준 브랜치엔 아직 없어요
 badge-repo-pr-merged = squash 머지 또는 fetch 전
+branch-refresh-tooltip = 모든 세션 상태 다시 확인
 group-terminal = 터미널
 browser-new-tab = 새 탭
 browser-route-tip-server = 이 페이지는 “{ $server }” 서버를 거쳐 열렸어요.
@@ -334,6 +335,8 @@ stop-server-confirm = 서버 중지
 stop-server-title = “{ $name }” 서버를 중지할까요?
 stop-server-body = 모든 세션(에이전트와 셸)을 중지하고 백그라운드 서버를 종료해요. worktree는 디스크에 남아요.
 stopping = 중지하는 중…
+stop-server-slow = 서버가 응답하지 않아요. 강제 종료하면 서버 프로세스를 바로 끝내고, 아직 실행 중인 세션도 함께 끊겨요.
+stop-server-force = 강제 종료
 
 conn-target = 서버: { $target }
 ssh-host-placeholder = user@host
@@ -431,6 +434,7 @@ close-remember = 다시 묻지 않기 (설정에서 바꿀 수 있어요)
 err-web-view = 웹 뷰 오류: { $detail }
 err-session-flags-failed = 세션을 바꾸지 못했어요
 err-lists-failed = 서버에서 목록을 불러오지 못했어요
+err-force-stop-failed = 서버 프로세스를 끝내지 못했어요: { $detail }
 err-choose-repo = 레포를 선택하세요.
 err-server-missing = 서버 프로그램을 찾지 못했어요: { $detail }
 
