@@ -3163,6 +3163,14 @@ impl UserCtx {
                 self.notify(Notify::SessionsChanged);
                 Ok(Response::Unit)
             }
+            Request::BranchRefresh { sessions } => {
+                self.branch_badges.refresh(&sessions);
+                Ok(Response::Unit)
+            }
+            Request::BranchFocus => {
+                self.branch_badges.focus(false);
+                Ok(Response::Unit)
+            }
             Request::SessionRename { id, title } => {
                 let s = self.resolve_session(&id)?;
                 let title = title.trim().to_owned();
@@ -3507,7 +3515,22 @@ impl UserCtx {
             | Request::GitCreateBranch { .. }
             | Request::GitBranchRefreshInfo { .. }
             | Request::GitBranchRefreshCheck { .. }
-            | Request::GitRefreshBranch { .. }) => self.handle_git_actions(req),
+            | Request::GitRefreshBranch { .. }) => {
+                // A push (also a commit action's): the branch badge reads the PR again.
+                let pushed = match &req {
+                    Request::GitPush { session, repo, .. } | Request::GitCommitAction { session, repo, .. } => {
+                        Some((session.clone(), repo.clone()))
+                    }
+                    _ => None,
+                };
+                let r = self.handle_git_actions(req);
+                if let Some((s, repo)) = pushed
+                    && r.is_ok()
+                {
+                    self.branch_badges.pushed(&s, &repo);
+                }
+                r
+            }
             Request::DefLookup {
                 session,
                 repo,
@@ -3537,7 +3560,26 @@ impl UserCtx {
             | Request::PrUpdateBranch { .. }
             | Request::PromptCommit { .. }
             | Request::PromptPr { .. }
-            | Request::SessionSendPrompt { .. }) => crate::pr::handle(self, req),
+            | Request::SessionSendPrompt { .. }) => {
+                // The branch badge keeps a PR the app read, and reads it again after a PR
+                // action (`docs/branch-badge.md`).
+                let (read, acted) = match &req {
+                    Request::PrStatus { session, repo } => (Some((session.clone(), repo.clone())), None),
+                    Request::PrCreate { session, repo, .. }
+                    | Request::PrMerge { session, repo, .. }
+                    | Request::PrClose { session, repo, .. }
+                    | Request::PrUpdateBranch { session, repo, .. } => (None, Some((session.clone(), repo.clone()))),
+                    _ => (None, None),
+                };
+                let r = crate::pr::handle(self, req);
+                if let (Some((s, repo)), Ok(Response::PrStatus(pr))) = (&read, &r) {
+                    self.branch_badges.observe_pr(s, repo, pr);
+                }
+                if let Some((s, repo)) = acted {
+                    self.branch_badges.pushed(&s, &repo);
+                }
+                r
+            }
             other => Err(ProtoError::new("bad-request").arg("method", other.method())),
         }
     }

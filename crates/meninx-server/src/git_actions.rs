@@ -115,8 +115,8 @@ fn raw_env<S: AsRef<OsStr>>(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        // Lower priority inside `background::run` (the session list's checks).
+        cmd.creation_flags(meninx_core::background::no_window_flags());
     }
     let spawn_err = |e: std::io::Error| core_error(&meninx_core::Error::GitSpawn(e));
     let mut child = cmd.spawn().map_err(spawn_err)?;

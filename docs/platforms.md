@@ -40,6 +40,13 @@ builds the app and the server on macOS and Linux runners (see "CI" below).
 
 ## Linux: to do
 
+- [ ] **Background priority of the branch badge's checks** (`meninx-core/src/background.rs`,
+  `docs/branch-badge.md`). Windows starts their git / gh processes with
+  `BELOW_NORMAL_PRIORITY_CLASS`; other systems start them at normal priority (nothing lowers it
+  yet). Assumption: harmless, only slower to yield to builds. Check / do: lower it with `nice`
+  (e.g. a `pre_exec` `setpriority`, or `nice -n 10` around the command) and see a build with a
+  dozen sessions stay as fast. The badges' worktree and `refs/` watchers (`notify`) count against
+  `fs.inotify.max_user_watches` on Linux: check with many large worktrees on a remote server.
 - [ ] **Remote server on a real Linux host** (`docs/remote-install.md`). The static musl builds of
   `meninx-server` (x86_64, aarch64) were run only in WSL Ubuntu 22.04 (x86_64): `--version`, install
   over SSH, a connection from the app. Assumption: the daemon (Unix socket, `$XDG_DATA_HOME`) and
@@ -227,6 +234,8 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
 
 ### 2. Needs checking on a Mac (code exists, untested)
 
+- [ ] **Background priority of the branch badge's checks**: as on Linux (see there); the
+  processes start at normal priority on macOS.
 - [ ] **Windowed browser** (`meninx-web/src/windowed.rs`, spike, `docs/windowed-browser.md`):
   Windows only; `ViewOptions::parent_window` is ignored on macOS (`cfg!(windows)`), so
   `MENINX_BROWSER_WINDOWED=1` changes nothing. Assumption for a port: an `NSView` child
@@ -429,6 +438,10 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   Check: run it once; fix what it finds, then make clippy blocking.
 
 ## Log
+- 2026-12-03: the branch badge's git / gh processes start at a lower priority on Windows only
+  (`meninx_core::background`); normal priority on macOS / Linux (to do). Its watchers of every
+  listed worktree and of each repository's `refs/` (`branch_badges/schedule.rs`) are unchecked on
+  macOS / Linux.
 - 2026-12-03: 브라우저 방식 setting (`pc_settings.rs` `browser_mode_section`, `app.json`
   `browser_mode`): shown on Windows only; `meninx_web::set_windowed` keeps every other OS off-screen
   whatever the setting or `MENINX_BROWSER_WINDOWED` says. Assumed, unbuilt on macOS / Linux;

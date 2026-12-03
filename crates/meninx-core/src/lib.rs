@@ -38,6 +38,7 @@
 pub mod account;
 pub mod approval;
 pub mod auto_answer;
+pub mod background;
 pub mod base;
 pub mod bot;
 pub mod configuration;

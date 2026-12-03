@@ -52,8 +52,8 @@ pub fn git_raw<S: AsRef<OsStr>>(cwd: &Path, args: &[S], env: &[(&str, &str)]) ->
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        // Lower priority inside `background::run` (the session list's checks).
+        cmd.creation_flags(crate::background::no_window_flags());
     }
     tracing::debug!(
         cwd = %cwd.display(),
@@ -97,8 +97,8 @@ pub(crate) fn git_timeout<S: AsRef<OsStr>>(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        // Lower priority inside `background::run` (the session list's checks).
+        cmd.creation_flags(crate::background::no_window_flags());
     }
     let mut child = cmd.spawn().map_err(Error::GitSpawn)?;
     let mut out_pipe = child.stdout.take();

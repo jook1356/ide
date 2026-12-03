@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 28;
+pub const PROTO_VERSION: u32 = 29;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -861,6 +861,15 @@ pub enum Request {
         id: String,
         title: String,
     },
+    /// The session list's refresh: check every part of the branch badges of `sessions`
+    /// (all when empty) now (`docs/branch-badge.md`). Answers `Unit`; the badges follow as
+    /// `Notify::Branch`.
+    BranchRefresh {
+        sessions: Vec<String>,
+    },
+    /// A client's window got the focus: the server reads the open PRs again (merged or closed
+    /// on GitHub meanwhile?), at most once a minute. Answers `Unit`.
+    BranchFocus,
     /// Pin / unpin and archive / unarchive (`None` = unchanged); archiving unpins, an archived
     /// session cannot be pinned. Answers `Session`.
     SessionSetFlags {
@@ -1552,6 +1561,8 @@ impl Request {
             Request::UTermRerun { .. } => "uterm.rerun",
             Request::UTermRemove { .. } => "uterm.remove",
             Request::SessionRename { .. } => "session.rename",
+            Request::BranchRefresh { .. } => "branch.refresh",
+            Request::BranchFocus => "branch.focus",
             Request::SessionSetFlags { .. } => "session.set_flags",
             Request::SessionCreateChild { .. } => "session.create_child",
             Request::SessionGroup { .. } => "session.group",

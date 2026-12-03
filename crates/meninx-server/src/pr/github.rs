@@ -208,6 +208,10 @@ impl HttpApi {
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", "meninx-server");
+        let builder = match req.if_none_match {
+            Some(tag) => builder.header("If-None-Match", tag),
+            None => builder,
+        };
         let sent = match req.body {
             Some(body) => builder
                 .header("Content-Type", "application/json")
@@ -221,6 +225,11 @@ impl HttpApi {
         };
         let mut res = sent?;
         let status = res.status().as_u16();
+        let etag = res
+            .headers()
+            .get("etag")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
         // Desk `res.json().catch(() => null)`: an unreadable body is no body.
         let text = res
             .body_mut()
@@ -234,7 +243,7 @@ impl HttpApi {
         } else {
             serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
         };
-        Ok(GhResponse { status, body })
+        Ok(GhResponse { status, body, etag })
     }
 }
 
