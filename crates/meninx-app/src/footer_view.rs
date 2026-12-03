@@ -1,8 +1,8 @@
 //! View of the Changes / History footer and its dialogs (state and logic in `footer.rs`).
 //! Layout follows Hermes Desk's `.ai-actions` row: buttons — 커밋 맡기기 (accent
 //! light, sparkles, count badge when only some files are checked), the sync split button
-//! (`SyncButton`) and the "…" menu at the top end — with the PR strips and the PR job
-//! notice above it.
+//! (`SyncButton`) and the "…" menu at the top end — with the PR strips above it. The PR job
+//! is shown only in the notification centre (`notice_view.rs` `sync_state_notices`).
 
 use std::sync::LazyLock;
 
@@ -18,8 +18,8 @@ use meninx_client::{LeftoverMatch, PrMergeMethod, SyncStatus};
 
 use crate::app::{ServerApp, Live, Message};
 use crate::footer::{
-    ClosePrForm, ContinueForm, FooterMenu, FooterModal, FooterMsg, JobAction, JobStage, Load,
-    MergeForm, MoreKind, PrForm, PrJob, RecheckForm, RepoFooter, SyncConfirmForm, SyncOp, Tone,
+    ClosePrForm, ContinueForm, FooterMenu, FooterModal, FooterMsg, JobAction, Load,
+    MergeForm, MoreKind, PrForm, RecheckForm, RepoFooter, SyncConfirmForm, SyncOp,
     primary_op,
 };
 use crate::i18n::{self, tr};
@@ -208,15 +208,6 @@ fn strip_style(c: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
     }
 }
 
-fn tone_color(t: Tone) -> Color {
-    match t {
-        Tone::Info => style::ACCENT_TEXT,
-        Tone::Success => style::GREEN,
-        Tone::Warning => ORANGE,
-        Tone::Error => style::RED,
-    }
-}
-
 fn card_style(c: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(alpha(c, 0.08).into()),
@@ -327,9 +318,6 @@ impl ServerApp {
         let sid = live.info.id.as_str();
         let f = d.footer.repos.get(&d.repo);
         let mut col = Column::new().spacing(0);
-        if let Some(j) = f.and_then(|f| f.job.as_ref()) {
-            col = col.pb(self.job_card(sid, &d.repo, j));
-        }
         let open_pr = f.and_then(RepoFooter::open_pr).is_some();
         if f.and_then(RepoFooter::recheck).is_some() {
             col = col.pb(strip(
@@ -690,63 +678,6 @@ impl ServerApp {
             .padding(6)
             .width(MORE_MENU_W)
             .style(style::modal_card)
-            .boxed()
-    }
-
-    /// The PR job's notice (Desk shows it in its notification list).
-    fn job_card<'a>(&'a self, sid: &str, repo: &str, j: &'a PrJob) -> El<'a> {
-        let c = tone_color(j.tone);
-        let mut head = row![
-            dot(c),
-            text(j.title.as_str())
-                .size(12)
-                .font(style::bold())
-                .width(Fill)
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-        if !j.running() {
-            head = head.pb(button(text("×").size(12))
-                .padding([0, 5])
-                .style(style::icon)
-                .on_press(fm(sid, FooterMsg::JobDismiss(repo.to_owned()))));
-        }
-        let mut col = column![head].spacing(4);
-        if !j.message.is_empty() {
-            col = col.pb(text(j.message.as_str()).size(11).color(style::DIM));
-        }
-        if matches!(j.stage, JobStage::Writing)
-            && j.commit_text.is_none()
-            && !j.reuse
-            && let Some(p) = &j.pr_file
-        {
-            col = col.pb(text(tr::foot_job_file(p)).size(10).color(style::FAINT));
-        }
-        let mut acts = row![].spacing(4);
-        for a in &j.actions {
-            let (label, color_on) = match a {
-                JobAction::Retry => (tr::foot_job_retry(), true),
-                JobAction::Cancel => (tr::cancel(), false),
-                JobAction::CreateNow => (tr::foot_job_create_now(), true),
-                JobAction::Recheck => (tr::foot_recheck_strip_action(), true),
-                JobAction::Open(_) => (tr::foot_job_open(), true),
-            };
-            acts = acts.pb(button(text(label).size(11).color(if color_on {
-                style::ACCENT_TEXT
-            } else {
-                style::RED
-            }))
-            .padding([2, 8])
-            .style(link_btn)
-            .on_press(fm(sid, FooterMsg::JobAction(repo.to_owned(), a.clone()))));
-        }
-        if !j.actions.is_empty() {
-            col = col.pb(acts);
-        }
-        container(col)
-            .padding([6, 10])
-            .width(Fill)
-            .style(card_style(c))
             .boxed()
     }
 

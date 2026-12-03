@@ -181,7 +181,21 @@ impl ServerApp {
                 };
                 if let Some(j) = &f.job {
                     let running = j.running();
-                    let sig = format!("{:?}|{}|{}|{:?}|{running}", j.tone, j.title, j.message, j.actions);
+                    // The file the agent writes the PR text to (the footer has no card of its own).
+                    let pr_file = j
+                        .pr_file
+                        .as_deref()
+                        .filter(|_| {
+                            matches!(j.stage, crate::footer::JobStage::Writing)
+                                && j.commit_text.is_none()
+                                && !j.reuse
+                        });
+                    let body = match pr_file {
+                        Some(p) if j.message.is_empty() => tr::foot_job_file(p),
+                        Some(p) => format!("{}\n{}", j.message, tr::foot_job_file(p)),
+                        None => j.message.clone(),
+                    };
+                    let sig = format!("{:?}|{}|{}|{:?}|{running}", j.tone, j.title, body, j.actions);
                     let title_changed = self
                         .notice_sigs
                         .get(&key)
@@ -196,8 +210,8 @@ impl ServerApp {
                             (false, Tone::Error) => TaskState::Failed,
                             (false, _) => TaskState::Done,
                         });
-                    if !j.message.is_empty() {
-                        n = n.body(j.message.clone());
+                    if !body.is_empty() {
+                        n = n.body(body);
                     }
                     for a in &j.actions {
                         let (label, st): (fn() -> String, ActionStyle) = match a {
@@ -223,7 +237,8 @@ impl ServerApp {
                     }
                     want.push((key, sig, Some(n)));
                 } else if self.notice_sigs.contains_key(&key) {
-                    // The card was dismissed: the notice stays in the list.
+                    // The job is gone (e.g. the session's footer was reset): the notice stays in
+                    // the list.
                     want.push((key, String::new(), None));
                 }
                 let key = NoticeKey::PrInfo {
