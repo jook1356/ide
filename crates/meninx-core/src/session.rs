@@ -492,24 +492,46 @@ impl SessionStore {
     }
 
     /// Pin / unpin and archive / unarchive (`None` leaves a flag as it is). As Desk, archiving
-    /// unpins and an archived session cannot be pinned.
+    /// unpins and an archived session cannot be pinned. Archiving or unarchiving a session does the
+    /// same to its descendants, so a family moves to (and out of) the 보관함 as a whole and keeps
+    /// its tree there (`docs/session-family.md`).
     pub fn set_flags(
         &mut self,
         id: &SessionId,
         pinned: Option<bool>,
         archived: Option<bool>,
     ) -> Result<()> {
-        self.modify(id, |s| {
+        if !self.sessions.iter().any(|s| &s.id == id) {
+            return Err(Error::SessionNotFound(id.to_string()));
+        }
+        // The session and, when `archived` is set, its descendants (cycle-safe).
+        let mut ids = vec![id.clone()];
+        if archived.is_some() {
+            let mut i = 0;
+            while i < ids.len() {
+                let cur = ids[i].clone();
+                for s in &self.sessions {
+                    if s.parent.as_ref() == Some(&cur) && !ids.contains(&s.id) {
+                        ids.push(s.id.clone());
+                    }
+                }
+                i += 1;
+            }
+        }
+        for s in self.sessions.iter_mut().filter(|s| ids.contains(&s.id)) {
             if let Some(a) = archived {
                 s.archived = a;
             }
-            if let Some(p) = pinned {
+            if &s.id == id
+                && let Some(p) = pinned
+            {
                 s.pinned = p;
             }
             if s.archived {
                 s.pinned = false;
             }
-        })
+        }
+        self.save()
     }
 
     /// Sessions using an account.
@@ -699,6 +721,44 @@ mod tests {
         // Unset flags are not written.
         let json = std::fs::read_to_string(paths.sessions_file()).unwrap();
         assert!(!json.contains("pinned") && !json.contains("archived"), "{json}");
+    }
+
+    #[test]
+    fn archive_takes_the_family_along() {
+        let t = TempDir::new("sess-flags-family");
+        let paths = Paths::new(&t.0);
+        let mut store = SessionStore::open(&paths).unwrap();
+        let root = sample_session("claude", t.0.join("r"));
+        let mut child = sample_session("claude", t.0.join("c"));
+        child.parent = Some(root.id.clone());
+        child.pinned = true;
+        let mut grand = sample_session("claude", t.0.join("g"));
+        grand.parent = Some(child.id.clone());
+        let other = sample_session("claude", t.0.join("o"));
+        for s in [&root, &child, &grand, &other] {
+            store.upsert(s.clone()).unwrap();
+        }
+        let archived = |s: &SessionStore| {
+            [&root, &child, &grand, &other].map(|x| s.get(&x.id).unwrap().archived)
+        };
+
+        store.set_flags(&root.id, None, Some(true)).unwrap();
+        assert_eq!(archived(&store), [true, true, true, false]);
+        // Archiving unpins the descendants too.
+        assert!(!store.get(&child.id).unwrap().pinned);
+        assert_eq!(
+            archived(&SessionStore::open(&paths).unwrap()),
+            [true, true, true, false]
+        );
+        store.set_flags(&root.id, None, Some(false)).unwrap();
+        assert_eq!(archived(&store), [false, false, false, false]);
+        // A child takes only its own descendants along.
+        store.set_flags(&child.id, None, Some(true)).unwrap();
+        assert_eq!(archived(&store), [false, true, true, false]);
+        // Pinning stays on the one session.
+        store.set_flags(&other.id, Some(true), None).unwrap();
+        assert!(store.get(&other.id).unwrap().pinned);
+        assert!(!store.get(&root.id).unwrap().pinned);
     }
 
     #[test]
