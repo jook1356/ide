@@ -195,6 +195,7 @@ badge-repo-unmerged = 머지 안 된 커밋 { $count }개
 badge-repo-merged-local = 로컬 기준 브랜치에만 있어요
 badge-repo-in-parent = 기준 브랜치엔 아직 없어요
 badge-repo-pr-merged = squash 머지 또는 fetch 전
+branch-refresh-tooltip = 모든 세션 상태 다시 확인
 group-terminal = 터미널
 browser-new-tab = 새 탭
 browser-route-tip-server = 이 페이지는 “{ $server }” 서버를 거쳐 열렸어요.

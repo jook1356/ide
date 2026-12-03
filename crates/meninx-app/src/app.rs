@@ -890,6 +890,10 @@ pub enum Message {
     Footer(String, crate::footer::FooterMsg),
     ToggleOpenItems,
     CloseOpenItems,
+    /// The session list's refresh: the server checks every branch badge now.
+    BranchRefresh,
+    /// The answer of `branch.refresh` / `branch.focus` (the badges follow as notices).
+    BranchAsked(Result<(), ProtoError>),
     /// Session list sort menu (header button).
     ToggleSortMenu,
     CloseSortMenu,
@@ -3749,6 +3753,16 @@ impl ServerApp {
                 self.open_items = false;
                 Task::none()
             }
+            Message::BranchRefresh => match self.client() {
+                Some(c) => Task::perform(async move { c.branch_refresh(Vec::new()).await }, Message::BranchAsked),
+                None => Task::none(),
+            },
+            Message::BranchAsked(r) => {
+                if let Err(e) = r {
+                    tracing::debug!("branch badges: {e:?}");
+                }
+                Task::none()
+            }
             Message::ToggleSortMenu => {
                 self.sort_open = !self.sort_open;
                 Task::none()
@@ -4009,6 +4023,14 @@ impl ServerApp {
                         && let Some(sid) = self.selected.clone()
                     {
                         self.notices_seen(pc, &sid);
+                    }
+                    // PRs may have been merged or closed on GitHub meanwhile: the server reads
+                    // the open ones again (at most once a minute).
+                    if on
+                        && self.connected()
+                        && let Some(c) = self.client()
+                    {
+                        return Task::perform(async move { c.branch_focus().await }, Message::BranchAsked);
                     }
                 }
                 Task::none()

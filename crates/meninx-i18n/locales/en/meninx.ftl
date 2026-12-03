@@ -217,6 +217,7 @@ badge-repo-unmerged = { $count ->
 badge-repo-merged-local = Only in the local base branch
 badge-repo-in-parent = Not in the base branch yet
 badge-repo-pr-merged = Squash merge, or not fetched yet
+branch-refresh-tooltip = Check every session's status again
 group-terminal = Terminal
 browser-new-tab = New tab
 browser-route-tip-server = This page went through the server “{ $server }”.

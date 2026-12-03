@@ -1,38 +1,35 @@
 //! The session list's branch badge, checked by the server (`docs/branch-badge.md`; Hermes
 //! Desk's `SessionBranchBadge`, `lib/sessionIndicators.ts`, `lib/sessionBranchSync.ts`).
 //!
-//! Each repo of a session is checked (edits, commits to push, its PR, and where its commits
-//! are: git's answer only, see [`landing`]) and the repos are aggregated into one
-//! [`BranchState`]. The last result of every session is kept
-//! in `<data>/branch-badges.json`, so a server that starts again (and an app that opens again)
-//! shows the previous badges at once instead of 확인 중, and checks them again in the
-//! background. Checks run only while a client is connected: every [`FULL_EVERY`] all
-//! sessions, and sooner a session whose files or git state changed.
+//! Each repo of a session has three parts, each checked again only when something it depends
+//! on changed ([`schedule`]): its edits (`git status`), where its commits are (commits to
+//! push, and git's answer to what is merged, see [`landing`]) and its pull request (GitHub).
+//! The parts make one [`BranchState`] per repo, aggregated over the session's repos. The last
+//! result of every session is kept in `<data>/branch-badges.json`, so a server that starts
+//! again (and an app that opens again) shows the previous badges at once instead of 확인 중.
+
+mod schedule;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, Weak};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
 
 use meninx_core::{Session, SessionWorktree};
-use meninx_proto::{BranchBadge, BranchState, Landed, Notify, PrState, ProtoError, RepoBranch, Request, Response};
+use meninx_proto::{BranchBadge, BranchState, Landed, PrState, PrStatus, ProtoError, RepoBranch, Request, Response};
 
 use crate::git_actions::{succeeds, try_git};
 
 use super::UserCtx;
 
-/// How often every session is checked again while a client is connected (Desk: 30 s).
-pub(crate) const FULL_EVERY: Duration = Duration::from_secs(30);
-/// How often the loop looks for work (sessions that changed, a client that connected).
-const TICK: Duration = Duration::from_secs(2);
-/// A changed session is checked at most this often.
-const CHANGED_MIN_GAP: Duration = Duration::from_secs(5);
+pub(super) use schedule::spawn_branch_badges;
 
-/// The badges by session id, their file, and the sessions that changed since their check.
+/// The badges by session id, their file, and what the checks know of each repo.
 pub(super) struct BranchBadges {
     file: PathBuf,
     map: Mutex<HashMap<String, BranchBadge>>,
-    dirty: Mutex<HashSet<String>>,
+    work: Mutex<schedule::Work>,
+    /// Common git dirs whose refs moved, filled by their watchers ([`schedule`]).
+    moved: Arc<Mutex<HashSet<PathBuf>>>,
 }
 
 impl BranchBadges {
@@ -45,21 +42,13 @@ impl BranchBadges {
         BranchBadges {
             file,
             map: Mutex::new(map),
-            dirty: Mutex::new(HashSet::new()),
+            work: Mutex::new(schedule::Work::default()),
+            moved: Arc::default(),
         }
     }
 
     pub(super) fn get(&self, session: &str) -> Option<BranchBadge> {
         self.map.lock().unwrap().get(session).cloned()
-    }
-
-    /// A session's files or git state changed: check it again soon.
-    pub(super) fn mark(&self, session: &str) {
-        self.dirty.lock().unwrap().insert(session.to_owned());
-    }
-
-    fn take_dirty(&self) -> HashSet<String> {
-        std::mem::take(&mut *self.dirty.lock().unwrap())
     }
 
     /// Store `badge`; `true` when it changed.
@@ -139,6 +128,88 @@ fn with_repos<'a>(names: impl IntoIterator<Item = &'a str>, all: Vec<BranchState
         .map(|(name, state)| RepoBranch { name: name.to_owned(), state })
         .collect();
     b
+}
+
+/// Where a repo's commits are: commits to push and what git says is merged ([`landing`]).
+/// Local git only.
+#[derive(Debug, Clone, PartialEq)]
+struct Local {
+    ahead: u32,
+    unpublished: bool,
+    no_remote: bool,
+    unlanded: u32,
+    landed: Option<Landed>,
+    /// The nearest target is a parent session's branch (a child lands there, not on origin).
+    child: bool,
+    /// The head of the merged PR this was measured with (its commits count as delivered).
+    merged_head: Option<String>,
+    /// Work was committed on the branch since it was at that head ([`merged_pr_has_new_work`]).
+    new_work: bool,
+}
+
+/// What the checks know of one repo of a session (`None`: not checked yet).
+#[derive(Debug, Clone, Default)]
+struct Parts {
+    dirty: Option<Result<bool, ProtoError>>,
+    local: Option<Result<Local, ProtoError>>,
+    /// Its pull request (`Some(None)`: none; `None`: not asked yet, or GitHub did not answer).
+    pr: Option<Option<PrStatus>>,
+}
+
+/// The head of `pr` when it is merged (what [`Local::merged_head`] is measured with).
+fn merged_head(pr: Option<&PrStatus>) -> Option<String> {
+    pr.filter(|p| p.state == PrState::Merged && !p.head_sha.is_empty())
+        .map(|p| p.head_sha.clone())
+}
+
+/// One repo's [`BranchState`] from its parts (`None` until its edits and commits are known;
+/// a failed check: `Err`). A PR not known yet leaves `open_pr` unknown.
+fn repo_state(p: &Parts) -> Option<Result<BranchState, ProtoError>> {
+    let dirty = match p.dirty.as_ref()? {
+        Ok(d) => *d,
+        Err(e) => return Some(Err(e.clone())),
+    };
+    let l = match p.local.as_ref()? {
+        Ok(l) => l,
+        Err(e) => return Some(Err(e.clone())),
+    };
+    let mut b = BranchState {
+        dirty: Some(dirty),
+        ahead: l.ahead,
+        unpublished: l.unpublished,
+        unlanded: l.unlanded,
+        landed: l.landed,
+        ..Default::default()
+    };
+    // A branch not on the remote needs publishing only while it has work to land and lands
+    // through the remote: a child lands in its parent's local branch.
+    if b.unpublished && (l.child || l.unlanded == 0) {
+        b.ahead = 0;
+        b.unpublished = false;
+    }
+    if l.no_remote {
+        b.open_pr = Some(false);
+        return Some(Ok(b));
+    }
+    match &p.pr {
+        Some(Some(pr)) => {
+            b.open_pr = Some(pr.state == PrState::Open);
+            b.pr_conflict = pr.state == PrState::Open && pr.mergeable_state == "dirty";
+            // Merged on GitHub, yet git does not see the commits in a target (a squash, or
+            // not fetched yet): reported apart, while nothing was added since — no edits,
+            // nothing to push, and no commit on the branch after it was at the PR's head
+            // (rebases / syncs onto others' merges are not new work).
+            b.pr_merged = pr.state == PrState::Merged
+                && l.unlanded > 0
+                && !dirty
+                && l.ahead == 0
+                && l.merged_head.as_deref() == Some(pr.head_sha.as_str())
+                && !l.new_work;
+        }
+        Some(None) => b.open_pr = Some(false),
+        None => {}
+    }
+    Some(Ok(b))
 }
 
 /// The newest commit made on a branch, from its reflog (`%H<TAB>%gs`, newest first): commits,
@@ -258,24 +329,23 @@ impl UserCtx {
         out
     }
 
-    /// One repo of a session: edits and commits to push through the same requests the app's
-    /// footer uses, where its commits are ([`landing`]), and its PR (skipped without a remote;
-    /// a failing PR call leaves that part unknown). Blocking.
-    fn branch_repo(&self, list: &[Session], s: &Session, wt: &SessionWorktree) -> Result<BranchState, ProtoError> {
+    /// Where a repo's commits are ([`Local`]): commits to push through the request the app's
+    /// footer uses, and [`landing`]. `pr` is the repo's PR as last seen: once it is merged its
+    /// head is delivered (the footer does the same), since its branch is often deleted on the
+    /// remote then (`gone`) and every commit of the merged PR would count as one to publish.
+    /// Blocking.
+    fn local_part(
+        &self,
+        session: &str,
+        repo: &str,
+        root: &Path,
+        targets: &[(String, Landed)],
+        pr: Option<&PrStatus>,
+    ) -> Result<Local, ProtoError> {
         let unexpected = || ProtoError::new("internal").arg("detail", "unexpected response");
-        let call = |req: Request| self.handle_blocking(req);
-        let (session, repo) = (s.id.to_string(), wt.repo.to_string());
-        let Response::GitStatus(st) = call(Request::GitStatus {
-            session: session.clone(),
-            repo: repo.clone(),
-            base: None,
-        })?
-        else {
-            return Err(unexpected());
-        };
-        let sync_status = |merged_head: Option<String>| match call(Request::GitSyncStatus {
-            session: session.clone(),
-            repo: repo.clone(),
+        let sync_status = |merged_head: Option<String>| match self.handle_blocking(Request::GitSyncStatus {
+            session: session.to_owned(),
+            repo: repo.to_owned(),
             fetch: false,
             merged_head,
         })? {
@@ -283,174 +353,24 @@ impl UserCtx {
             _ => Err(unexpected()),
         };
         let mut sync = sync_status(None)?;
-        // The PR first: once it is merged, its head is delivered (the footer does the same).
-        // Its branch is often deleted on the remote then (`gone`): without this every commit
-        // of the merged PR counts as one to publish.
-        let pr = if sync.no_remote {
-            None
-        } else {
-            call(Request::PrStatus { session: session.clone(), repo: repo.clone() }).ok()
-        };
+        let merged = merged_head(pr);
         if sync.unpublished
-            && let Some(Response::PrStatus(Some(p))) = &pr
-            && p.state == PrState::Merged
-            && !p.head_sha.is_empty()
+            && let Some(head) = &merged
         {
-            sync = sync_status(Some(p.head_sha.clone()))?;
+            sync = sync_status(Some(head.clone()))?;
         }
-        let targets = self.targets(list, s, wt);
-        let (unlanded, landed) = landing(&wt.path, &targets);
-        let mut b = BranchState {
-            dirty: Some(!(st.staged.is_empty() && st.unstaged.is_empty() && st.untracked.is_empty())),
+        let (unlanded, landed) = landing(root, targets);
+        Ok(Local {
             ahead: sync.ahead,
             unpublished: sync.unpublished,
+            no_remote: sync.no_remote,
             unlanded,
             landed,
-            ..Default::default()
-        };
-        // A branch not on the remote needs publishing only while it has work to land and lands
-        // through the remote: a child lands in its parent's local branch.
-        let child = targets.first().is_some_and(|(_, l)| *l == Landed::Parent);
-        if b.unpublished && (child || unlanded == 0) {
-            b.ahead = 0;
-            b.unpublished = false;
-        }
-        if sync.no_remote {
-            b.open_pr = Some(false);
-            return Ok(b);
-        }
-        match pr {
-            Some(Response::PrStatus(Some(pr))) => {
-                b.open_pr = Some(pr.state == PrState::Open);
-                b.pr_conflict = pr.state == PrState::Open && pr.mergeable_state == "dirty";
-                // Merged on GitHub, yet git does not see the commits in a target (a squash, or
-                // not fetched yet): reported apart, while nothing was added since — no edits,
-                // nothing to push, and no commit on the branch after it was at the PR's head
-                // (rebases / syncs onto others' merges are not new work).
-                b.pr_merged = pr.state == PrState::Merged
-                    && unlanded > 0
-                    && b.dirty == Some(false)
-                    && sync.ahead == 0
-                    && !merged_pr_has_new_work(&wt.path, &pr.head_sha);
-            }
-            Some(Response::PrStatus(None)) => b.open_pr = Some(false),
-            _ => {}
-        }
-        Ok(b)
+            child: targets.first().is_some_and(|(_, l)| *l == Landed::Parent),
+            new_work: merged.as_deref().is_some_and(|h| merged_pr_has_new_work(root, h)),
+            merged_head: merged,
+        })
     }
-
-    /// Check one session's repos. Blocking.
-    fn check_branch(&self, list: &[Session], s: &Session) -> BranchBadge {
-        let mut all = Vec::with_capacity(s.worktrees.len());
-        for w in &s.worktrees {
-            match self.branch_repo(list, s, w) {
-                Ok(b) => all.push(b),
-                Err(e) => return BranchBadge::Failed(e),
-            }
-        }
-        BranchBadge::Known(with_repos(s.worktrees.iter().map(|w| w.name.as_str()), all))
-    }
-
-    /// Check the sessions `which` picks (all with `None`; with the children of each, whose
-    /// work may have landed in it); tells clients about changed badges and saves them.
-    /// Blocking.
-    fn check_branches(&self, which: Option<&HashSet<String>>) {
-        let list: Vec<Session> = self.sessions.lock().unwrap().list().to_vec();
-        let mut changed = false;
-        if which.is_none() {
-            let live: HashSet<String> = list.iter().map(|s| s.id.to_string()).collect();
-            changed |= self.branch_badges.retain(&live);
-        }
-        let which = which.map(|w| with_descendants(&list, w));
-        let which = which.as_ref();
-        for s in &list {
-            let id = s.id.to_string();
-            // Worktrees still being created have nothing to check yet; a shared child's are
-            // its parent's, whose badge already shows them (the app shows none for it).
-            if s.worktrees.is_empty() || s.shared || s.preparing() || which.is_some_and(|w| !w.contains(&id)) {
-                continue;
-            }
-            let badge = self.check_branch(&list, s);
-            if self.branch_badges.set(&id, badge.clone()) {
-                changed = true;
-                self.notify(Notify::Branch { session: id, badge });
-            }
-        }
-        if changed {
-            self.branch_badges.persist();
-        }
-    }
-}
-
-/// `ids` and every session below them.
-fn with_descendants(list: &[Session], ids: &HashSet<String>) -> HashSet<String> {
-    let mut out = ids.clone();
-    loop {
-        let more: Vec<String> = list
-            .iter()
-            .filter(|s| s.parent.as_ref().is_some_and(|p| out.contains(p.as_str())) && !out.contains(s.id.as_str()))
-            .map(|s| s.id.to_string())
-            .collect();
-        if more.is_empty() {
-            return out;
-        }
-        out.extend(more);
-    }
-}
-
-/// Keep the badges current while a client is connected (see the module doc).
-pub(super) fn spawn_branch_badges(ctx: Weak<UserCtx>) {
-    let Ok(rt) = tokio::runtime::Handle::try_current() else {
-        return;
-    };
-    rt.spawn(async move {
-        let mut last_full: Option<Instant> = None;
-        let mut last_check: HashMap<String, Instant> = HashMap::new();
-        loop {
-            tokio::time::sleep(TICK).await;
-            let Some(c) = ctx.upgrade() else {
-                return;
-            };
-            if c.subscriber_count() == 0 {
-                // The next client gets a full check when it connects.
-                last_full = None;
-                continue;
-            }
-            let now = Instant::now();
-            let which = if last_full.is_none_or(|t| now.duration_since(t) >= FULL_EVERY) {
-                c.branch_badges.take_dirty();
-                last_full = Some(now);
-                last_check.clear();
-                None
-            } else {
-                // Changed sessions (not checked within the gap; the rest stay marked) and
-                // sessions that have no badge yet (new sessions).
-                let mut due = c.branch_badges.take_dirty();
-                let early: Vec<String> = due
-                    .iter()
-                    .filter(|id| last_check.get(*id).is_some_and(|t| now.duration_since(*t) < CHANGED_MIN_GAP))
-                    .cloned()
-                    .collect();
-                for id in early {
-                    due.remove(&id);
-                    c.branch_badges.mark(&id);
-                }
-                for s in c.sessions.lock().unwrap().list() {
-                    if !s.worktrees.is_empty() && !s.shared && c.branch_badges.get(s.id.as_str()).is_none() {
-                        due.insert(s.id.to_string());
-                    }
-                }
-                if due.is_empty() {
-                    continue;
-                }
-                for id in &due {
-                    last_check.insert(id.clone(), now);
-                }
-                Some(due)
-            };
-            let _ = tokio::task::spawn_blocking(move || c.check_branches(which.as_ref())).await;
-        }
-    });
 }
 
 #[cfg(test)]
@@ -491,6 +411,68 @@ mod tests {
         let a = aggregate(&[b(|x| { x.unlanded = 2; x.pr_merged = true }), b(|x| x.unlanded = 1)]);
         assert_eq!((a.unlanded, a.pr_merged), (1, false));
         assert!(a.repos.is_empty());
+    }
+
+    #[test]
+    fn a_repo_state_from_its_parts() {
+        let local = |f: fn(&mut Local)| {
+            let mut l = Local {
+                ahead: 0,
+                unpublished: false,
+                no_remote: false,
+                unlanded: 0,
+                landed: None,
+                child: false,
+                merged_head: None,
+                new_work: false,
+            };
+            f(&mut l);
+            Some(Ok(l))
+        };
+        let pr = |state: PrState| PrStatus {
+            number: 1,
+            url: String::new(),
+            title: String::new(),
+            state,
+            draft: false,
+            head_ref: "b".into(),
+            head_sha: "h".into(),
+            base_ref: "main".into(),
+            mergeable: Some(false),
+            mergeable_state: "dirty".into(),
+            approved: false,
+            changes_requested: false,
+        };
+        // Not known until both the edits and the commits are.
+        assert!(repo_state(&Parts::default()).is_none());
+        assert!(repo_state(&Parts { dirty: Some(Ok(false)), ..Default::default() }).is_none());
+        let p = Parts { dirty: Some(Ok(true)), local: local(|_| {}), pr: None };
+        let s = repo_state(&p).unwrap().unwrap();
+        assert_eq!((s.dirty, s.open_pr), (Some(true), None), "a PR not read yet stays unknown");
+        // A failed check fails the repo.
+        let e = ProtoError::new("git-failed");
+        assert_eq!(repo_state(&Parts { dirty: Some(Err(e.clone())), local: local(|_| {}), pr: None }), Some(Err(e)));
+        // An open PR with a conflict; no remote means no PR.
+        let p = Parts { dirty: Some(Ok(false)), local: local(|_| {}), pr: Some(Some(pr(PrState::Open))) };
+        let s = repo_state(&p).unwrap().unwrap();
+        assert_eq!((s.open_pr, s.pr_conflict), (Some(true), true));
+        let p = Parts { dirty: Some(Ok(false)), local: local(|l| l.no_remote = true), pr: None };
+        assert_eq!(repo_state(&p).unwrap().unwrap().open_pr, Some(false));
+        // Merged on GitHub (squash): only when the commits were measured with that PR's head.
+        let merged = |m: Option<&str>, new_work: bool| {
+            let mut l = local(|l| l.unlanded = 2).unwrap().unwrap();
+            l.merged_head = m.map(str::to_owned);
+            l.new_work = new_work;
+            let p = Parts { dirty: Some(Ok(false)), local: Some(Ok(l)), pr: Some(Some(pr(PrState::Merged))) };
+            repo_state(&p).unwrap().unwrap().pr_merged
+        };
+        assert!(merged(Some("h"), false));
+        assert!(!merged(None, false), "not measured with the merged head yet");
+        assert!(!merged(Some("h"), true), "work since the merge");
+        // A child's unpublished branch does not ask to be published.
+        let p = Parts { dirty: Some(Ok(false)), local: local(|l| { l.ahead = 1; l.unpublished = true; l.unlanded = 1; l.child = true }), pr: None };
+        let s = repo_state(&p).unwrap().unwrap();
+        assert_eq!((s.ahead, s.unpublished), (0, false));
     }
 
     #[test]
