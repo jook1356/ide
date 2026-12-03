@@ -3,6 +3,17 @@ mod stamp;
 
 fn main() {
     stamp::emit();
+    // Self-update: the original repository (parent of the common git dir), also when this is
+    // built in a worktree that may be gone later (`self_update::repo_root`).
+    let origin = std::process::Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .and_then(|c| std::path::Path::new(&c).parent().map(|p| p.display().to_string()))
+        .unwrap_or_default();
+    println!("cargo:rustc-env=MENINX_REPO_ORIGIN={origin}");
     // The executable's icon (Explorer, shortcuts, a pinned taskbar button); the windows' own icon
     // is `assets/meninx.png` (`frame::with_icon`).
     println!("cargo:rerun-if-changed=assets/meninx.ico");
