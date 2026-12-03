@@ -8,6 +8,7 @@ use iced::widget::{
     popover, responsive,
     row, scrollable, space, stack, text, text_input, tooltip,
 };
+use meninx_views::scroll;
 use iced::{Alignment, Color, Element, Fill, FillPortion, Length, Widget as _, mouse};
 use meninx_client::BrowseEntry;
 
@@ -25,7 +26,7 @@ use crate::icons::{self, Icon};
 use crate::new_session_repos;
 use crate::session_sort::{SortDir, SortItem, SortKey};
 use crate::style;
-use crate::ui_state::{BOT_GROUP, LOGIN_GROUP, Page, SettingsTab};
+use crate::ui_state::{BOT_GROUP, LOGIN_GROUP, Page, SESSION_GROUP, SettingsTab};
 
 type El<'a> = Element<'a, Message>;
 
@@ -78,14 +79,14 @@ pub(crate) fn button_width(label: &str) -> f32 {
 }
 
 pub(crate) fn tip<'a>(content: impl Into<El<'a>>, label: String) -> El<'a> {
-    tooltip(
-        content.into(),
-        container(text(label).size(12))
-            .padding([3, 7])
-            .style(style::modal_card),
-    )
-    .position(tooltip::Position::Bottom)
-    .boxed()
+    tip_el(content, text(label).size(12).boxed())
+}
+
+/// [`tip`] with any element as its body (several lines, colours).
+pub(crate) fn tip_el<'a>(content: impl Into<El<'a>>, body: El<'a>) -> El<'a> {
+    tooltip(content.into(), container(body).padding([3, 7]).style(style::modal_card))
+        .position(tooltip::Position::Bottom)
+        .boxed()
 }
 
 /// Close (X) button with a tooltip: a vector X, since the ✕ glyph's font metrics sit it above
@@ -186,9 +187,19 @@ fn folder_entry_row(e: &BrowseEntry, tag: Option<String>) -> El<'_> {
     r.boxed()
 }
 
-/// What the session list sorts a session by.
-fn sort_item(l: &Live) -> SortItem<'_> {
+/// What a session list row shows besides the session (`ServerApp::row_note`).
+#[derive(Debug, Default)]
+pub(crate) struct RowNote {
+    /// The profile's name, at the end of the second line.
+    profile: Option<String>,
+    /// Only listed as a parent of a session of the picked profile: dimmed.
+    context: bool,
+}
+
+/// What the session list sorts a session by; `profile`: the rank of its family root's profile.
+fn sort_item(l: &Live, profile: usize) -> SortItem<'_> {
     SortItem {
+        profile,
         name: l.info.title.as_str(),
         updated: l.info.last_active,
         created: l.info.created_at,
@@ -209,6 +220,7 @@ fn sort_key_label(key: SortKey) -> String {
         SortKey::Updated => tr::sort_key_updated(),
         SortKey::Created => tr::sort_key_created(),
         SortKey::Activity => tr::sort_key_activity(),
+        SortKey::Profile => tr::sort_key_profile(),
     }
 }
 
@@ -358,15 +370,18 @@ impl ServerApp {
             Conn::Connecting => tr::rail_server(&target, &tr::conn_state_connecting()),
             Conn::Reconnecting => tr::rail_server(&target, &tr::conn_state_reconnecting()),
             Conn::Disconnected(_) => tr::rail_server(&target, &tr::conn_state_disconnected()),
+            Conn::Stopped => tr::rail_server(&target, &tr::server_state_stopped()),
         }
     }
 
-    /// Colour of the connection: green connected, amber (re)connecting, red disconnected.
+    /// Colour of the connection: green connected, amber (re)connecting, red disconnected, faint
+    /// stopped.
     pub(crate) fn conn_color(&self) -> Color {
         match &self.conn {
             Conn::Connected(_) => style::GREEN,
             Conn::Connecting | Conn::Reconnecting => style::AMBER,
             Conn::Disconnected(_) => style::RED,
+            Conn::Stopped => style::FAINT,
         }
     }
 
@@ -396,7 +411,8 @@ impl ServerApp {
         ]
         .align_y(Alignment::Center);
         let sessions_header = row![
-            text(tr::sessions_label()).size(13).font(style::bold()),
+            // The whole list (bots, sessions, login terminals): the page's name.
+            text(tr::nav_work()).size(13).font(style::bold()),
             space().width(Fill),
             self.sort_control(pc),
             self.edit_toggle(),
@@ -419,10 +435,10 @@ impl ServerApp {
 
         let mut list: Column<El<'_>> = Column::new().spacing(2);
         list = list.push(self.bots_section(pc));
-        let groups = self.sidebar_groups(pc);
-        let empty = groups.is_empty();
-        for (key, name, members) in groups {
+        for (key, name, members) in self.sidebar_groups(pc) {
             let folded = !key.is_empty() && self.ui.folded_groups.contains(&key);
+            // The sessions block shows even when empty (as the bots'), saying so.
+            let empty = members.is_empty();
             // Desk: each block is its live rows, then its 보관함 (archived rows, folded by default).
             let (archived, members): (Vec<&Live>, Vec<&Live>) =
                 members.into_iter().partition(|l| l.info.archived);
@@ -433,35 +449,54 @@ impl ServerApp {
                 });
                 list = list.push(group_divider(key.clone(), name, members.len(), folded, lead));
             }
+            if !folded && empty && self.loaded {
+                list = list.push(
+                    container(text(tr::no_sessions()).size(12).color(style::DIM))
+                        .padding([4, 4])
+                        .boxed(),
+                );
+            }
             if !folded {
                 // Children under their parent (docs/session-family.md).
                 for (l, depth) in self.family_order(members) {
-                    list = list.push(self.session_row(l, depth));
+                    list = list.push(self.session_row(l, depth, self.row_note(pc, l)));
                 }
                 if !archived.is_empty() {
                     let open = self.ui.archive_open.contains(&key);
                     list = list.push(archive_toggle(key, archived.len(), open));
                     if open {
                         for (l, depth) in self.family_order(archived) {
-                            list = list.push(self.session_row(l, depth));
+                            list = list.push(self.session_row(l, depth, self.row_note(pc, l)));
                         }
                     }
                 }
             }
         }
-        if empty && self.loaded {
-            list = list.push(
-                container(text(tr::no_sessions()).size(12).color(style::DIM))
-                    .padding([8, 4])
-                    .boxed(),
-            );
-        }
 
-        let mut col = column![sessions_header, profile].spacing(10).padding(10);
+        let mut top = column![sessions_header, profile].spacing(10);
         if self.session_edit.on {
-            col = col.push(self.edit_bar(pc));
+            top = top.push(self.edit_bar(pc));
         }
-        let col = col.push(scrollable(list).height(Fill).boxed());
+        // The list runs to the panel's right edge: its scrollbar sits there, in the room the
+        // list keeps on its right (no gap beside the bar, no bar over the rows).
+        let list = container(list).padding(iced::Padding {
+            right: meninx_views::BAR_ROOM,
+            ..iced::Padding::ZERO
+        });
+        let col = column![
+            container(top).padding(iced::Padding {
+                right: 10.0,
+                ..iced::Padding::ZERO
+            }),
+            scroll(list).height(Fill),
+        ]
+        .spacing(10)
+        .padding(iced::Padding {
+            top: 10.0,
+            right: 0.0,
+            bottom: 10.0,
+            left: 10.0,
+        });
         container(col)
             .width(self.list_w(pc))
             .height(Fill)
@@ -493,8 +528,8 @@ impl ServerApp {
         .boxed()
     }
 
-    /// Orca's sidebar Bots (`docs/bots.md`): a foldable 봇 block above the sessions with a +
-    /// for a new bot; each bot followed by its workers (and their children), indented.
+    /// Orca's sidebar Bots (`docs/bots.md`): a foldable 봇 block above the sessions (bots are made
+    /// on the profiles page); each bot followed by its workers (and their children), indented.
     fn bots_section<'a>(&'a self, pc: &'a Pc) -> El<'a> {
         let mut bots: Vec<&Live> = self
             .sessions
@@ -503,36 +538,14 @@ impl ServerApp {
                 l.info.mode == meninx_client::SessionMode::Bot && !self.deleting.contains(&l.info.id)
             })
             .collect();
-        crate::session_sort::sort_by(&mut bots, &pc.prefs.session_sort, |l| sort_item(l));
+        crate::session_sort::sort_by(&mut bots, &pc.prefs.session_sort, |l| {
+            sort_item(l, self.family_profile_rank(l))
+        });
         bots.sort_by_key(|l| !l.info.pinned);
         let folded = self.ui.folded_groups.contains(BOT_GROUP);
-        let add = tip(
-            button(icons::icon(
-                Icon::Plus,
-                14.0,
-                if self.connected() { style::DIM } else { style::FAINT },
-            ))
-            .padding([6, 3])
-            .style(style::icon)
-            .on_press_maybe(self.when_connected(Message::Bot(crate::bot_profile_ui::BotMsg::New)))
-            .boxed(),
-            tr::new_bot(),
-        );
-        let mut col: Column<El<'_>> = Column::new().spacing(2).push(
-            row![
-                container(group_divider(
-                    BOT_GROUP.to_owned(),
-                    tr::bots_label(),
-                    bots.len(),
-                    folded,
-                    None,
-                ))
-                .width(Fill),
-                add,
-            ]
-            .align_y(Alignment::End)
-            .boxed(),
-        );
+        let mut col: Column<El<'_>> = Column::new()
+            .spacing(2)
+            .push(group_divider(BOT_GROUP.to_owned(), tr::bots_label(), bots.len(), folded, None));
         if folded {
             return col.boxed();
         }
@@ -544,20 +557,13 @@ impl ServerApp {
             );
         }
         for b in bots {
-            // The bot's face, its row, and ⚙ for its profile (`bot_profile_ui.rs`).
+            // The bot's face and its row; its profile is in the row's menu (`session_menu.rs`).
             let slug = b.info.configuration.clone();
             col = col.push(
                 row![
-                    text(self.bot_avatar(&slug).unwrap_or("🤖").to_owned()).size(14),
-                    container(self.session_row(b, 0)).width(Fill),
-                    tip(
-                        button(icons::icon(Icon::Settings, 13.0, style::DIM))
-                            .padding([6, 3])
-                            .style(style::icon)
-                            .on_press(Message::Bot(crate::bot_profile_ui::BotMsg::OpenProfile(slug)))
-                            .boxed(),
-                        tr::bot_settings_tooltip(),
-                    ),
+                    self.bot_face(&slug, 20.0)
+                        .unwrap_or_else(|| icons::icon(Icon::Robot, 16.0, style::DIM)),
+                    container(self.session_row(b, 0, RowNote::default())).width(Fill),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center)
@@ -572,49 +578,140 @@ impl ServerApp {
                         && self.bot_owner(&l.info).as_deref() == Some(b.info.id.as_str())
                 })
                 .collect();
-            crate::session_sort::sort_by(&mut workers, &pc.prefs.session_sort, |l| sort_item(l));
+            crate::session_sort::sort_by(&mut workers, &pc.prefs.session_sort, |l| {
+                sort_item(l, self.family_profile_rank(l))
+            });
             for (l, depth) in self.family_order(workers) {
-                col = col.push(self.session_row(l, depth + 1));
+                col = col.push(self.session_row(l, depth + 1, self.worker_note(l)));
             }
         }
         col.boxed()
     }
 
+    /// The session's family root (up the parents the app knows).
+    fn family_root<'a>(&'a self, l: &'a Live) -> &'a Live {
+        let mut cur = l;
+        // Families are at most three levels deep; the bound only guards against a cycle.
+        for _ in 0..8 {
+            match cur.info.parent.as_deref().and_then(|p| self.live(p)) {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        cur
+    }
+
+    /// Rank of the session's family root's profile on the profiles page (`usize::MAX` when the
+    /// profile is gone): the 프로필 sort keeps a family together.
+    fn family_profile_rank(&self, l: &Live) -> usize {
+        let slug = &self.family_root(l).info.configuration;
+        self.configs
+            .iter()
+            .position(|c| &c.slug == slug)
+            .unwrap_or(usize::MAX)
+    }
+
+    /// A profile's name (its slug when it is gone).
+    fn configuration_name(&self, slug: &str) -> String {
+        self.configs
+            .iter()
+            .find(|c| c.slug == slug)
+            .map_or_else(|| slug.to_owned(), |c| c.name.clone())
+    }
+
+    /// What a list row adds to the session: its profile at the end of the second line when it
+    /// tells something (a root under 전체, a root of another profile than the picked one, a
+    /// child whose parent uses another profile), and whether the row is only there to show a
+    /// picked session's parents (dimmed).
+    fn row_note(&self, pc: &Pc, l: &Live) -> RowNote {
+        let info = &l.info;
+        if info.kind != meninx_client::SessionKind::Agent {
+            return RowNote::default();
+        }
+        let differs = match info.parent.as_deref().and_then(|p| self.live(p)) {
+            Some(parent) => parent.info.configuration != info.configuration,
+            None => pc.prefs.sessions_all || info.configuration != self.current_configuration(),
+        };
+        RowNote {
+            profile: differs.then(|| self.configuration_name(&info.configuration)),
+            context: !self.in_filter(pc, info),
+        }
+    }
+
+    /// A row under a bot (`docs/bots.md`): a worker shows its profile (never the bot's), its
+    /// children theirs when it differs from their parent's.
+    fn worker_note(&self, l: &Live) -> RowNote {
+        let info = &l.info;
+        let same_as_parent = info
+            .parent
+            .as_deref()
+            .and_then(|p| self.live(p))
+            .is_some_and(|p| p.info.configuration == info.configuration);
+        RowNote {
+            profile: (!same_as_parent).then(|| self.configuration_name(&info.configuration)),
+            context: false,
+        }
+    }
+
     /// The session list's groups in display order: (key, divider label, sessions sorted by
-    /// the sort criteria). As Hermes Desk: under 전체 one block per configuration (in the
-    /// configurations page's order, empty ones left out); one configuration is a single block
-    /// with key "" (no divider). Login terminals always form their own last block. Bots and
-    /// their workers are left out (`bots_section`).
+    /// the sort criteria). The 세션 block (`SESSION_GROUP`, folds like the bots', shown when
+    /// empty too) of every session family, its members in their
+    /// own profiles (parents and children may use different ones; the 프로필 sort orders
+    /// families by their root's); one picked profile lists its sessions and, dimmed, their
+    /// parents of other profiles (`row_note`), so a family never falls apart. Login terminals
+    /// always form their own last block. Bots and their workers are left out (`bots_section`).
     pub(crate) fn sidebar_groups(&self, pc: &Pc) -> Vec<(String, String, Vec<&Live>)> {
+        let listed =
+            |l: &Live| !self.deleting.contains(&l.info.id) && self.bot_owner(&l.info).is_none();
+        let mut ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for l in self
+            .sessions
+            .iter()
+            .filter(|l| listed(l) && self.in_filter(pc, &l.info))
+        {
+            ids.insert(l.info.id.as_str());
+            // Its parents, for the tree (dimmed when not in the filter).
+            let mut cur = l;
+            for _ in 0..8 {
+                match cur
+                    .info
+                    .parent
+                    .as_deref()
+                    .and_then(|p| self.live(p))
+                    .filter(|p| listed(p))
+                {
+                    Some(p) => {
+                        ids.insert(p.info.id.as_str());
+                        cur = p;
+                    }
+                    None => break,
+                }
+            }
+        }
         let mut mine: Vec<&Live> = self
             .sessions
             .iter()
-            // Bots and their workers have their own section (`bots_section`).
-            .filter(|l| self.in_filter(pc, &l.info) && self.bot_owner(&l.info).is_none())
+            .filter(|l| ids.contains(l.info.id.as_str()))
             .collect();
-        crate::session_sort::sort_by(&mut mine, &pc.prefs.session_sort, |l| sort_item(l));
+        crate::session_sort::sort_by(&mut mine, &pc.prefs.session_sort, |l| {
+            sort_item(l, self.family_profile_rank(l))
+        });
         // Desk: pinned sessions first in their block (a stable sort keeps the order otherwise).
         mine.sort_by_key(|l| !l.info.pinned);
-        let mut groups: Vec<(String, String, Vec<&Live>)> = Vec::new();
-        if pc.prefs.sessions_all {
-            for c in &self.configs {
-                groups.push((c.slug.clone(), c.name.clone(), Vec::new()));
-            }
-        }
+        let mut groups: Vec<(String, String, Vec<&Live>)> =
+            vec![(SESSION_GROUP.to_owned(), tr::sessions_label(), Vec::new())];
         for l in mine {
             let (key, name) = if l.info.kind == meninx_client::SessionKind::Login {
                 (LOGIN_GROUP.to_owned(), tr::group_login())
-            } else if pc.prefs.sessions_all {
-                (l.info.configuration.clone(), l.info.configuration.clone())
             } else {
-                (String::new(), String::new())
+                (SESSION_GROUP.to_owned(), tr::sessions_label())
             };
             match groups.iter_mut().find(|(k, _, _)| *k == key) {
                 Some((_, _, v)) => v.push(l),
                 None => groups.push((key, name, vec![l])),
             }
         }
-        groups.retain(|(_, _, v)| !v.is_empty());
+        groups.retain(|(k, _, v)| k == SESSION_GROUP || !v.is_empty());
         groups.sort_by_key(|(k, _, _)| k == LOGIN_GROUP);
         groups
     }
@@ -760,10 +857,11 @@ impl ServerApp {
     /// version), reconnecting, disconnected with a retry button.
     fn connection_status(&self) -> El<'_> {
         let (msg, retry) = match &self.conn {
-            Conn::Connecting => (tr::conn_connecting(), false),
-            Conn::Connected(w) => (tr::conn_connected(&w.server_version), false),
-            Conn::Reconnecting => (tr::conn_reconnecting(), true),
-            Conn::Disconnected(why) => (tr::conn_disconnected(why), true),
+            Conn::Connecting => (tr::conn_connecting(), None),
+            Conn::Connected(w) => (tr::conn_connected(&w.server_version), None),
+            Conn::Reconnecting => (tr::conn_reconnecting(), Some(tr::conn_retry())),
+            Conn::Disconnected(why) => (tr::conn_disconnected(why), Some(tr::conn_retry())),
+            Conn::Stopped => (tr::conn_stopped(), Some(tr::server_start())),
         };
         let mut r = row![
             text(I_DOT).size(10).color(self.conn_color()),
@@ -783,9 +881,12 @@ impl ServerApp {
         .spacing(6)
         .align_y(Alignment::Center);
         // An incompatible server: its row in Settings -> servers offers 서버 재시작 instead.
-        if retry && !self.server_outdated && self.target.transport.is_ok() {
+        if let Some(label) = retry
+            && !self.server_outdated
+            && self.target.transport.is_ok()
+        {
             r = r.push(
-                button(text(tr::conn_retry()).size(12))
+                button(text(label).size(12))
                     .padding([4, 10])
                     .style(style::secondary)
                     .on_press(Message::Retry)
@@ -808,7 +909,7 @@ impl ServerApp {
         }
     }
 
-    fn session_row<'a>(&'a self, live: &'a Live, depth: usize) -> El<'a> {
+    fn session_row<'a>(&'a self, live: &'a Live, depth: usize, note: RowNote) -> El<'a> {
         let s = &live.info;
         let selected = self.selected.as_deref() == Some(s.id.as_str());
         let (glyph, gcolor) = provider_glyph(self, &s.provider);
@@ -828,7 +929,11 @@ impl ServerApp {
             s.term_title.clone()
         };
         let title = text(s.title.as_str())
-            .color(if s.archived { style::DIM } else { style::TEXT })
+            .color(if s.archived || note.context {
+                style::DIM
+            } else {
+                style::TEXT
+            })
             .size(13)
             .wrapping(text::Wrapping::None)
             .ellipsis(text::Ellipsis::End)
@@ -885,6 +990,7 @@ impl ServerApp {
         if let Some(b) = self.branch_badge(s.branch.as_ref(), !s.repos.is_empty() && !s.shared) {
             sub = sub.push(b);
         }
+        let has_phase = phase.is_some();
         if let Some((label, color)) = phase {
             sub = sub.push(
                 text(label)
@@ -894,15 +1000,42 @@ impl ServerApp {
                     .boxed(),
             );
         }
-        let sub = sub.push(
+        // The profile (`row_note`) right after the text, faint, never cut: the text gives way.
+        let profile = note.profile.map(|p| {
+            const MAX: usize = 16;
+            let p = if p.chars().count() > MAX {
+                format!("{}…", p.chars().take(MAX - 1).collect::<String>())
+            } else {
+                p
+            };
+            if subtitle.is_empty() && !has_phase {
+                p
+            } else {
+                format!("· {p}")
+            }
+        });
+        let mut sub = sub.push(
             text(subtitle)
                 .size(11)
                 .color(style::DIM)
                 .wrapping(text::Wrapping::None)
                 .ellipsis(text::Ellipsis::End)
-                .width(Fill)
+                .width(if profile.is_some() {
+                    fit_up_to_room()
+                } else {
+                    Fill
+                })
                 .boxed(),
         );
+        if let Some(p) = profile {
+            sub = sub.push(
+                text(p)
+                    .size(11)
+                    .color(style::FAINT)
+                    .wrapping(text::Wrapping::None)
+                    .boxed(),
+            );
+        }
         // Desk: a pinned row shows a filled pin before the rest.
         let editing = self.session_edit.on;
         let mut content = row![].spacing(6).align_y(Alignment::Center);
@@ -1035,6 +1168,26 @@ impl ServerApp {
         } else {
             FillPortion(portion.max(1))
         };
+        // A stopped server: it is off until the user starts it (nothing connects on its own).
+        if self.conn == Conn::Stopped {
+            let can_start = !self.server_outdated && self.target.transport.is_ok();
+            return container(
+                column![
+                    text(tr::server_off_title(&self.display_name())).size(18),
+                    text(tr::server_off_body()).size(13).color(style::DIM),
+                    button(text(tr::server_off_start()).size(13))
+                        .padding([6, 14])
+                        .style(style::primary)
+                        .on_press_maybe(can_start.then_some(Message::Retry)),
+                ]
+                .spacing(12)
+                .align_x(Alignment::Center),
+            )
+            .center(Fill)
+            .width(width)
+            .style(style::bg(style::BG))
+            .boxed();
+        }
         let Some(live) = self.selected_live() else {
             return container(
                 column![
@@ -1413,7 +1566,7 @@ impl ServerApp {
             }
             // At most `REPO_LIST_MAX_H` tall; longer lists scroll inside the dialog.
             c = c.push(
-                scrollable(list)
+                scroll(list)
                     .width(Fill)
                     .height(Length::Fit.max(REPO_LIST_MAX_H))
                     .spacing(6)
@@ -1744,7 +1897,7 @@ impl ServerApp {
         }
         let head = row![
             svg_button(Icon::CornerLeftUp, style::DIM, up, tr::browse_up()),
-            scrollable(path_row)
+            scroll(path_row)
                 .direction(scrollable::Direction::Horizontal(
                     scrollable::Scrollbar::new().width(3).scroller_width(3)
                 ))
@@ -1790,7 +1943,7 @@ impl ServerApp {
             right: 12.0,
             ..iced::Padding::ZERO
         });
-        let mut body = column![head, scrollable(list).id(PICK_LIST_ID).height(320)].spacing(6);
+        let mut body = column![head, scroll(list).id(PICK_LIST_ID).height(320)].spacing(6);
         if current.is_some_and(|l| l.truncated) {
             body = body.push(
                 text(tr::pick_truncated())
@@ -1907,7 +2060,7 @@ impl ServerApp {
                 .size(14)
                 .padding([7, 10])
                 .style(style::input),
-            scrollable(list).height(Length::Shrink),
+            scroll(list).height(Length::Shrink),
         ]
         .spacing(8);
         if let Some(e) = &f.error {
@@ -1994,7 +2147,7 @@ impl ServerApp {
         }
         let avail = pc.win.size.width - RAIL_W;
         let width = (avail - 64.0).clamp(320.0, 896.0);
-        container(scrollable(
+        container(scroll(
             container(c.width(width)).center_x(Fill).padding([32, 0]),
         ))
         .width(Fill)
@@ -2094,7 +2247,7 @@ impl ServerApp {
         }
         let bar = editing.then(|| self.list_edit_bar(ListKind::Repos));
         container(
-            column![head, add, bar, scrollable(list).height(Fill)]
+            column![head, add, bar, scroll(list).height(Fill)]
                 .spacing(10)
                 .padding(10),
         )
@@ -2217,7 +2370,7 @@ impl ServerApp {
         }
         let avail = pc.win.size.width - self.left_w(pc);
         let width = (avail - 64.0).clamp(320.0, 896.0);
-        container(scrollable(
+        container(scroll(
             container(c.width(width)).center_x(Fill).padding([32, 0]),
         ))
         .width(Fill)
@@ -2541,7 +2694,7 @@ impl ServerApp {
                     text(tr::new_session())
                         .size(18)
                         .font(style::bold()),
-                    scrollable(body).height(fit_up_to_room()).spacing(6),
+                    scroll(body).height(fit_up_to_room()).spacing(6),
                 ]
                 .spacing(8);
                 if let Some(e) = &f.error {
@@ -2693,7 +2846,7 @@ impl ServerApp {
                 }
                 column![
                     text(tr::def_pick_title(&f.name)).size(16).font(style::bold()),
-                    scrollable(list).height(Length::Shrink),
+                    scroll(list).height(Length::Shrink),
                 ]
                 .spacing(10)
                 .width(560)

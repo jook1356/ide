@@ -12,6 +12,7 @@ use std::time::Duration;
 use iced::widget::{
     Column, button, column, container, mouse_area, popover, row, scrollable, space, stack, text,
 };
+use meninx_views::scroll;
 use iced::{Alignment, Border, Color, Element, Fill, Shadow, Task, Vector, Widget as _};
 
 use crate::app::{ServerApp, Live, Message};
@@ -306,9 +307,9 @@ impl ServerApp {
         column![
             container(top).padding([0, 2]),
             // Folded to icons the bar would crowd the rail: the wheel still scrolls it.
-            scrollable(list)
+            scroll(list)
                 .direction(scrollable::Direction::Vertical(if wide {
-                    scrollable::Scrollbar::new()
+                    meninx_views::scroll_bar()
                 } else {
                     scrollable::Scrollbar::hidden()
                 }))

@@ -49,6 +49,12 @@ where copied files came from).
   it was last at the PR's head (a rebase or sync onto others' merges is not new work; a reflog
   that never had the head, a PR pushed from elsewhere, counts as none). New work after a merged
   PR shows as 커밋 보유 until a new PR opens.
+- **Which PR** (`pr.rs::status`, also the footer's): the PR of the branch's name; else of its
+  upstream's name on origin; else the PR (from this repository) whose head is exactly HEAD
+  (`commits/<HEAD>/pulls`), only when HEAD was made on the branch (its reflog has it from a
+  commit, amend, cherry-pick, revert, `am` or rebase): a PR pushed under another name
+  (`git push origin HEAD:<other>`, no upstream) still shows as PR 머지됨, while a branch only
+  created at another branch's PR head does not take that PR.
 
 ## Aggregation and display
 
@@ -60,12 +66,21 @@ The app (`meninx-app` `branch_badge.rs::kind`) shows the most pressing state:
 PR 충돌 / PR 열림, 커밋 필요, 푸시 필요 / 게시 필요, 커밋 보유 (unlanded), PR 머지됨,
 부모에 머지됨 (`Parent`), 머지됨 (`LocalBase` / `Base`; the tooltip says which), else 변경 없음.
 
+Hovering the badge lists each repo (Desk's `SessionRepositoryTooltip`): the server sends every
+repo's own state with the aggregate (`BranchState::repos`, `RepoBranch`), and the tooltip shows the
+repo's name, every state it is in (`branch_badge.rs::repo_kinds`: 커밋 필요, 푸시 / 게시 필요, then
+its PR, or else 커밋 보유 / PR 머지됨 / 부모에 머지됨 / 머지됨; none: 변경 없음) and a short line
+for each that has more to say (counts, where it was merged; `short_detail`, `badge-repo-*`
+messages, so the tooltip stays narrow). A server from before `repos` sends none:
+the tooltip then shows the aggregate's single line. A failed check is still one 조회 실패 with the
+error.
+
 ## Mechanics
 
 | Piece | Where |
 |---|---|
 | Per repo check (`git.status`, `git.sync_status`, `pr.status`, targets and [`landing`]) | `meninx-server` `service/branch_badges.rs::branch_repo` (through `handle_blocking`, the same requests the app's footer uses) |
-| Repos aggregated | `branch_badges.rs::aggregate` -> `meninx_proto::BranchState` |
+| Repos aggregated | `branch_badges.rs::aggregate` -> `meninx_proto::BranchState`; `with_repos` adds each repo's state (`repos`) |
 | Last result per session, kept across restarts | `<data>/branch-badges.json` (`BranchBadge::Known` / `Failed`); badges of deleted sessions are dropped on the next full check |
 | Sent to clients | `SessionInfo::branch` (`None` = not checked yet) and `Notify::Branch { session, badge }` when a check changes it |
 | When | Only while a client is connected: a full check right after a client connects and every 30 s (`FULL_EVERY`); a session whose files or git state changed (`FsChanged` / `GitChanged`) sooner (at most every 5 s), **with its children** (their work may have landed in it); new sessions as soon as they have repos. Sessions still creating worktrees are skipped. |

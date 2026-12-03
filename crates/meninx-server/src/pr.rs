@@ -736,26 +736,16 @@ fn to_status(pr: &Value, review: (bool, bool)) -> PrStatus {
     }
 }
 
-/// Desk `pullRequestStatus`: the branch's PR (open first, else the latest), `None` = none.
-pub fn status(dir: &Path, gh: Gh<'_>) -> Result<Option<PrStatus>, ProtoError> {
-    status_with_retry(dir, gh, MERGEABLE_RETRY)
-}
-
-fn status_with_retry(
-    dir: &Path,
-    gh: Gh<'_>,
-    retry: Duration,
-) -> Result<Option<PrStatus>, ProtoError> {
-    let head = branch_or_detached(dir)?;
-    let (r, gh) = github(dir, &gh)?;
+/// The number of `branch`'s PR from this repository (open first, else the latest).
+fn pr_of_branch(gh: &dyn GhApi, r: &RemoteRepo, branch: &str) -> Result<Option<u64>, ProtoError> {
     let list = call(
         gh,
-        &r,
+        r,
         "GET",
         &r.api("pulls"),
         &[
             ("state", "all".into()),
-            ("head", format!("{}:{head}", r.owner)),
+            ("head", format!("{}:{branch}", r.owner)),
             ("per_page", "20".into()),
             ("sort", "created".into()),
             ("direction", "desc".into()),
@@ -769,7 +759,7 @@ fn status_with_retry(
     let mine: Vec<&Value> = items
         .iter()
         .filter(|p| {
-            s(p, &["head", "ref"]) == Some(&head)
+            s(p, &["head", "ref"]) == Some(branch)
                 && s(p, &["head", "repo", "full_name"]).is_some_and(|n| n.to_lowercase() == full)
         })
         .collect();
@@ -777,7 +767,99 @@ fn status_with_retry(
         .iter()
         .find(|p| s(p, &["state"]) == Some("open"))
         .or(mine.first());
-    let Some(number) = pick.and_then(|p| p.get("number")).and_then(Value::as_u64) else {
+    Ok(pick.and_then(|p| p.get("number")).and_then(Value::as_u64))
+}
+
+/// The branch name `branch` tracks on origin (`branch.<b>.remote` = origin,
+/// `branch.<b>.merge` = `refs/heads/<name>`), if any.
+fn upstream_branch(dir: &Path, branch: &str) -> Option<String> {
+    if git_or_empty(dir, &["config", "--get", &format!("branch.{branch}.remote")]) != "origin" {
+        return None;
+    }
+    let merge = git_or_empty(dir, &["config", "--get", &format!("branch.{branch}.merge")]);
+    merge.strip_prefix("refs/heads/").filter(|n| !n.is_empty()).map(str::to_owned)
+}
+
+/// Reflog subjects of a commit made on the branch itself (and rebases of such work).
+const OWN_COMMIT: [&str; 7] = ["commit:", "commit (amend):", "commit (initial):", "cherry-pick:", "revert:", "am:", "rebase"];
+
+/// `branch`'s HEAD was made on it (its reflog has HEAD from a commit, amend, cherry-pick,
+/// revert, `am` or rebase): not a commit it was only created at or fast-forwarded to, which
+/// may be another branch's PR head.
+fn head_is_own_work(dir: &Path, branch: &str, sha: &str) -> bool {
+    git_or_empty(dir, &["reflog", "show", "--format=%H%x09%gs", &format!("refs/heads/{branch}")])
+        .lines()
+        .filter_map(|l| l.trim().split_once('\t'))
+        .any(|(h, subject)| h == sha && OWN_COMMIT.iter().any(|p| subject.starts_with(p)))
+}
+
+/// The PR (from this repository) whose head is exactly HEAD, found by the commit
+/// (`commits/<sha>/pulls`), when HEAD is work made on `branch` ([`head_is_own_work`]): a PR
+/// pushed under another branch name without an upstream. Open first, else the newest.
+/// A refused lookup counts as none (the branch-name lookup already answered).
+fn pr_of_own_head(
+    dir: &Path,
+    gh: &dyn GhApi,
+    r: &RemoteRepo,
+    branch: &str,
+) -> Result<Option<u64>, ProtoError> {
+    let sha = git_or_empty(dir, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+    if sha.is_empty() || !head_is_own_work(dir, branch, &sha) {
+        return Ok(None);
+    }
+    let res = call(
+        gh,
+        r,
+        "GET",
+        &r.api(&format!("commits/{sha}/pulls")),
+        &[("per_page", "20".into())],
+        None,
+    )?;
+    let Some(items) = res.body.as_array().filter(|_| ok(&res)) else {
+        return Ok(None);
+    };
+    let full = r.full_name();
+    let mut mine: Vec<&Value> = items
+        .iter()
+        .filter(|p| {
+            s(p, &["head", "sha"]).is_some_and(|h| h.eq_ignore_ascii_case(&sha))
+                && s(p, &["head", "repo", "full_name"]).is_some_and(|n| n.to_lowercase() == full)
+        })
+        .collect();
+    let num = |p: &&Value| p.get("number").and_then(Value::as_u64).unwrap_or(0);
+    mine.sort_by_key(|p| std::cmp::Reverse(num(p)));
+    let pick = mine
+        .iter()
+        .find(|p| s(p, &["state"]) == Some("open"))
+        .or(mine.first());
+    Ok(pick.map(num).filter(|n| *n != 0))
+}
+
+/// Desk `pullRequestStatus`: the branch's PR (open first, else the latest), `None` = none.
+/// Found by the branch's name, else its upstream's name on origin, else by its own HEAD commit.
+pub fn status(dir: &Path, gh: Gh<'_>) -> Result<Option<PrStatus>, ProtoError> {
+    status_with_retry(dir, gh, MERGEABLE_RETRY)
+}
+
+fn status_with_retry(
+    dir: &Path,
+    gh: Gh<'_>,
+    retry: Duration,
+) -> Result<Option<PrStatus>, ProtoError> {
+    let head = branch_or_detached(dir)?;
+    let (r, gh) = github(dir, &gh)?;
+    let mut number = pr_of_branch(gh, &r, &head)?;
+    // Pushed under another name (`git push origin HEAD:<other>`): the upstream's name, then
+    // the PR whose head is this branch's own HEAD commit.
+    if number.is_none()
+        && let Some(up) = upstream_branch(dir, &head).filter(|u| *u != head)
+    {
+        number = pr_of_branch(gh, &r, &up)?;
+    }
+    if number.is_none() {
+        number = pr_of_own_head(dir, gh, &r, &head)?;
+    }
+    let Some(number) = number else {
         return Ok(None);
     };
     let path = r.api(&format!("pulls/{number}"));

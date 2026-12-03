@@ -33,7 +33,6 @@ sessions-label = Sessions
 new-session = New session
 no-sessions = No sessions yet. Click + to start one.
 bots-label = Bots
-new-bot = New bot
 no-bots = No bots yet. A bot works across every session's workspace.
 bot-scope-note = A bot has no workspace of its own: it works in the folder that holds every session's workspace. It reads them all, messages the other sessions and starts worker sessions; writing into a session's folder asks you first.
 profile-kind-label = Kind
@@ -48,11 +47,14 @@ bot-state-stopped = Stopped
 bot-start = ▶ Start bot
 bot-open = Open conversation →
 bot-banner = Write what this bot does and save, then start the bot.
-bot-settings-tooltip = Bot settings
+bot-settings = Bot settings
 bot-section = Bot
 bot-avatar-label = Avatar
-bot-purpose-label = What it does
-bot-purpose-note = The bot gets this as its job every time it starts.
+bot-avatar-change = Change
+bot-avatar-search = Find an icon (e.g. bug, review)
+bot-avatar-none = No icon matches.
+bot-job-section = What it does
+bot-job-note = Who this bot is and what it does, in your words. The bot gets it every time it starts; it can also keep it up to date itself (meninx_profile_edit).
 bot-run-section = Run
 bot-run-note = A changed agent or account applies from the next start (a new conversation).
 bot-autostart = Start again when the app opens
@@ -61,10 +63,6 @@ bot-policy-note = Writing in another session's workspace. The bot's own folder i
 bot-policy-read-only = Read only
 bot-policy-ask = Ask every time
 bot-policy-allow = Allow without asking
-bot-workers-section = Work session defaults
-bot-workers-note = Used when the bot starts a session without choosing these itself.
-bot-worker-same = Same as the bot
-bot-worker-repos = Repositories
 bot-automation-section = Automation
 bot-automation-note = Schedules and triggers come in a later step.
 session-title-placeholder = Session title
@@ -204,6 +202,21 @@ badge-in-parent = Merged to parent
 badge-in-parent-tip = Merged into the parent session's branch · not in the base branch yet
 badge-pr-merged = PR merged
 badge-pr-merged-tip = The PR was merged on GitHub · git does not see this branch's commits in the base branch (a squash merge, or not fetched yet)
+badge-repo-ahead = { $count ->
+    [one] 1 commit to push
+   *[other] { $count } commits to push
+}
+badge-repo-publish = { $count ->
+    [one] 1 commit to publish
+   *[other] { $count } commits to publish
+}
+badge-repo-unmerged = { $count ->
+    [one] 1 unmerged commit
+   *[other] { $count } unmerged commits
+}
+badge-repo-merged-local = Only in the local base branch
+badge-repo-in-parent = Not in the base branch yet
+badge-repo-pr-merged = Squash merge, or not fetched yet
 group-terminal = Terminal
 browser-new-tab = New tab
 browser-route-tip-server = This page went through the server “{ $server }”.
@@ -335,7 +348,6 @@ old-server-note = Not connected: the running server is from another Meninx build
 old-server-confirm = Restart server
 old-server-failed = Could not stop the server: { $error }
 conn-retry = Reconnect
-conn-server-stopped = The server was stopped. Sessions are not running.
 conn-closed = Connection closed.
 conn-read-only = Not connected: the terminal is read-only.
 conn-local = Local
@@ -357,6 +369,12 @@ ssh-command-placeholder = Empty: the host's newest Meninx server (Linux or Windo
 server-env-override = MENINX_REMOTE={ $value } replaces the server list.
 conn-off = Not connected (auto-connect is off).
 server-state-off = not connected
+server-state-stopped = stopped
+server-start = Start
+server-off-title = The { $server } server is off
+server-off-body = Start the server to load its sessions.
+server-off-start = Start server
+conn-stopped = The server is off.
 server-count-working = { NUMBER($n) } working
 server-count-waiting = { NUMBER($n) } waiting
 server-count-fresh = { NUMBER($n) } new
@@ -1152,6 +1170,7 @@ sort-key-name = Name
 sort-key-updated = Last activity
 sort-key-created = Created
 sort-key-activity = Run state
+sort-key-profile = Profile
 sort-asc = Ascending
 sort-desc = Descending
 sort-move-up = Raise priority

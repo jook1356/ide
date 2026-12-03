@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 27;
+pub const PROTO_VERSION: u32 = 28;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -463,6 +463,19 @@ pub struct BranchState {
     /// in a target (a squash or rebase merge, or not fetched yet).
     #[serde(default)]
     pub pr_merged: bool,
+    /// Each repo's own state, in the session's repo order, for the badge's tooltip (only on
+    /// the aggregate; empty in a repo's own state and from servers before this field).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<RepoBranch>,
+}
+
+/// One repo's part of a session's [`BranchState`] (Hermes Desk's `SessionRepositoryTooltip`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoBranch {
+    /// The repo's folder name in the session (`SessionWorktree::name`).
+    pub name: String,
+    /// Its state (`repos` empty).
+    pub state: BranchState,
 }
 
 /// The farthest target that contains a session's work ([`BranchState::landed`]).
@@ -977,6 +990,12 @@ pub enum Request {
         repo: String,
         dir: String,
         include_ignored: bool,
+        /// Leave [`FsEntry::git`](crate::FsEntry) empty: no `git status` for the listing
+        /// (each one starts a git process, 0.1-1 s on Windows). The app marks entries from
+        /// its own `git.status` ([`path_marks`](crate::path_marks)). Missing = `false`, so
+        /// older clients still get the marks.
+        #[serde(default)]
+        no_git: bool,
     },
     FsStat {
         session: String,
@@ -2004,10 +2023,9 @@ mod tests {
                     default_repos: Some(vec!["0a1b2c3d".into()]),
                     created_at: 1,
                     bot: Some(crate::BotInfo {
-                        avatar: "🦉".into(),
-                        purpose: "Watch.".into(),
+                        avatar: "eye".into(),
+                        color: "teal".into(),
                         provider: "claude".into(),
-                        worker_repos: vec!["0a1b2c3d".into()],
                         session: Some("0mx5abc".into()),
                         ..Default::default()
                     }),

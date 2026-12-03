@@ -1526,12 +1526,37 @@ impl Client {
         dir: &str,
         include_ignored: bool,
     ) -> Result<Vec<FsEntry>, ProtoError> {
+        self.fs_list_with(session, repo, dir, include_ignored, false).await
+    }
+
+    /// [`Client::fs_list`] without the git marks (`FsEntry::git` stays `None`; no `git status`
+    /// on the server): the caller marks entries from its own `git.status`
+    /// ([`meninx_proto::path_marks`]). An older server still sends the marks.
+    pub async fn fs_list_plain(
+        &self,
+        session: &str,
+        repo: &str,
+        dir: &str,
+        include_ignored: bool,
+    ) -> Result<Vec<FsEntry>, ProtoError> {
+        self.fs_list_with(session, repo, dir, include_ignored, true).await
+    }
+
+    async fn fs_list_with(
+        &self,
+        session: &str,
+        repo: &str,
+        dir: &str,
+        include_ignored: bool,
+        no_git: bool,
+    ) -> Result<Vec<FsEntry>, ProtoError> {
         expect(
             self.call(Request::FsList {
                 session: session.into(),
                 repo: repo.into(),
                 dir: dir.into(),
                 include_ignored,
+                no_git,
             })
             .await,
             |r| match r {

@@ -30,7 +30,7 @@ pub use files::{
     AheadBehind, BrowseEntry, BrowseListing, ByteRange, ChangeKind, CommitInfo, DefResult,
     DefTarget, DiffAgainst, DiffFile, DiffHunk, DiffLine, EntryKind, FileContent, FileMatch, PathMatch, PathMatches,
     FsEntry, FsStat, GIT_LOG_PAGE, GIT_UNPUSHED_MAX, GitChange, GitLog, GitRev, GitStatus,
-    LineKind, SearchMatch, SearchSummary, TextEncoding, TextSearch,
+    LineKind, SearchMatch, SearchSummary, TextEncoding, TextSearch, path_marks,
 };
 pub use git_actions::{
     BranchCheckout, BranchCommit, BranchRefreshCheck, BranchRefreshInfo, BranchRefreshOptions,
@@ -45,7 +45,7 @@ pub use mux::{
 };
 pub use rpc::{
     AGENT_TOOL_SESSION, AGENT_TOOL_SHOW_MESSAGE, AGENT_TOOL_WIDGET, AGENT_TOOL_PREVIEW, APPROVAL_REQUEST, ApprovalInfo, WidgetDataOp, WidgetInfo, AgentActivity, MergeResult, RepoMerge, AgentHello, AgentHookEvent, AgentTool, AgentToolResult, Attached, ChildAgent, HandoffMethod, HandoffPhase, HandoffResult, HandoffStatus, Hello, NewSession, Notify, PROTO_VERSION, ATTACH_CHUNK, ATTACH_MAX, RepoFailureInfo, Request, Response,
-    BranchBadge, BranchState, Elevation, Landed, ResumeToken, RpcMessage, PortInfo, ScriptGroup, ScriptItem, SessionInfo, ShellInfo, SessionState, UserInfo, UserTerm, Welcome,
+    BranchBadge, BranchState, Elevation, RepoBranch, Landed, ResumeToken, RpcMessage, PortInfo, ScriptGroup, ScriptItem, SessionInfo, ShellInfo, SessionState, UserInfo, UserTerm, Welcome,
 };
 pub use term::{ChunkDecoder, TermChunk, encode_chunk};
 // --- pull requests and agent prompts

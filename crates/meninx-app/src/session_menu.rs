@@ -234,11 +234,22 @@ impl ServerApp {
         }
         items.extend([
             rule(),
-            entry(
-                tr::session_settings(),
-                online.then(|| Message::SessionMenuThen(Box::new(Message::SessionRepos(sid.to_owned())))),
-                false,
-            ),
+            // A bot has no repositories: its settings are its profile (`docs/bots.md`).
+            if s.mode == meninx_client::SessionMode::Bot {
+                entry(
+                    tr::bot_settings(),
+                    Some(Message::SessionMenuThen(Box::new(Message::Bot(
+                        crate::bot_profile_ui::BotMsg::OpenProfile(s.configuration.clone()),
+                    )))),
+                    false,
+                )
+            } else {
+                entry(
+                    tr::session_settings(),
+                    online.then(|| Message::SessionMenuThen(Box::new(Message::SessionRepos(sid.to_owned())))),
+                    false,
+                )
+            },
             entry(
                 tr::delete(),
                 online.then(|| Message::SessionMenuThen(Box::new(Message::AskDelete(sid.to_owned())))),

@@ -7,9 +7,10 @@
 
 use crate::pc::Pc;
 use iced::widget::{
-    Column, button, checkbox, column, container, row, scrollable, space, text, text_editor,
+    Column, button, checkbox, column, container, row, space, text, text_editor,
     text_input,
 };
+use meninx_views::scroll;
 use iced::{Alignment, Element, Fill, Widget as _};
 
 use meninx_client::{ConfigurationInfo, Support};
@@ -92,7 +93,7 @@ impl ServerApp {
             let (total, _) = self.sessions_in_configuration(&c.slug);
             let selected = shown == Some(c.slug.as_str());
             let face: El<'_> = match &c.bot {
-                Some(b) => text(b.avatar.as_str()).size(15).boxed(),
+                Some(b) => crate::bot_profile_ui::face(&b.avatar, &b.color, 20.0),
                 None => icons::icon(
                     Icon::Stack2,
                     16.0,
@@ -137,7 +138,7 @@ impl ServerApp {
         }
         let bar = editing.then(|| self.list_edit_bar(ListKind::Profiles));
         container(
-            column![head, add, bar, scrollable(list).height(Fill)]
+            column![head, add, bar, scroll(list).height(Fill)]
                 .spacing(10)
                 .padding(10),
         )
@@ -196,7 +197,7 @@ impl ServerApp {
             }
         }
         container(
-            scrollable(container(c.width(width)).center_x(Fill).padding([32, 0]))
+            scroll(container(c.width(width)).center_x(Fill).padding([32, 0]))
                 .id(crate::app::PROFILE_PAGE_ID),
         )
         .width(Fill)
@@ -212,7 +213,7 @@ impl ServerApp {
         let dirty = e.dirty();
         let can = online && !f.busy;
         let mut title = row![
-            p.bot.as_ref().map(|b| text(b.avatar.as_str()).size(22)),
+            p.bot.as_ref().map(|b| crate::bot_profile_ui::face(&b.avatar, &b.color, 32.0)),
             text(e.base.name.as_str())
                 .size(22)
                 .font(style::bold())
@@ -320,9 +321,10 @@ impl ServerApp {
             .boxed(),
         );
 
+        // A bot's instructions are what it does (`docs/bots.md`).
         let instructions = section(
-            tr::configuration_instructions(),
-            Some(tr::profile_instructions_note()),
+            if e.bot.is_some() { tr::bot_job_section() } else { tr::configuration_instructions() },
+            Some(if e.bot.is_some() { tr::bot_job_note() } else { tr::profile_instructions_note() }),
             None,
             text_editor(&e.instructions)
                 .on_action(Message::CfgInstructions)
@@ -410,10 +412,13 @@ impl ServerApp {
             self.profile_history_view(&e.base.slug, online),
         );
 
-        // A bot profile: its own sections, then the ordinary ones but 기본 and 기본 레포.
+        // A bot profile: 봇, 하는 일 (its instructions), its own sections, then the ordinary ones
+        // but 기본 and 기본 레포.
         if let Some(b) = &e.bot {
-            let mut v = self.bot_sections(e, b);
-            v.extend([instructions, skills, mcp, secrets, history]);
+            let (head, rest) = self.bot_sections(e, b);
+            let mut v = vec![head, instructions];
+            v.extend(rest);
+            v.extend([skills, mcp, secrets, history]);
             return v;
         }
         vec![basic, instructions, skills, mcp, secrets, repos, history]

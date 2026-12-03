@@ -458,6 +458,9 @@ pub const LOGIN_GROUP: &str = ":login";
 /// Key of the bots section in [`ServerUi::folded_groups`] (not a valid slug; `docs/bots.md`).
 pub const BOT_GROUP: &str = ":bots";
 
+/// Key of the sessions block (every family but the bots') in [`ServerUi::folded_groups`].
+pub const SESSION_GROUP: &str = ":sessions";
+
 impl Default for PcPrefs {
     fn default() -> Self {
         Self {

@@ -567,7 +567,8 @@ impl UserCtx {
                             "parent"
                         } else if x.parent.as_ref() == Some(&s.id) {
                             "child"
-                        } else if s.bot.as_ref() == Some(&x.id) {
+                        } else if s.bot.as_ref() == Some(&x.id) || x.is_bot() {
+                            // Its own bot, or any bot (every session reaches the bots).
                             "bot"
                         } else if x.bot.as_ref() == Some(&s.id) {
                             "worker"
@@ -2742,7 +2743,7 @@ impl UserCtx {
     }
 
     /// The settings of a new bot profile: the first usable agent (else the first one) with
-    /// its CLI's own login, asking before writes, workers of the first ordinary profile.
+    /// its CLI's own login, asking before writes (the face comes from the name).
     fn default_bot_settings(&self) -> meninx_core::BotSettings {
         let providers = self.providers.list();
         let provider = providers
@@ -2751,17 +2752,8 @@ impl UserCtx {
             .or_else(|| providers.first())
             .map(|p| p.id().to_owned())
             .unwrap_or_default();
-        let worker_configuration = self
-            .configs
-            .lock()
-            .unwrap()
-            .list()
-            .iter()
-            .find(|c| c.bot.is_none())
-            .map(|c| c.slug.clone());
         meninx_core::BotSettings {
             provider,
-            worker_configuration,
             ..Default::default()
         }
     }
@@ -3211,10 +3203,15 @@ impl UserCtx {
                 repo,
                 dir,
                 include_ignored,
+                no_git,
             } => {
                 let (_, _, j) = self.worktree_root(&session, &repo)?;
                 let rel = normalize_rel(&dir)?;
-                let badges = git::badges(j.root(), &rel);
+                let badges = if no_git {
+                    Default::default()
+                } else {
+                    git::badges(j.root(), &rel)
+                };
                 fsops::list(&j, &rel, include_ignored, &badges).map(Response::Entries)
             }
             Request::FsStat {
@@ -3711,38 +3708,27 @@ impl UserCtx {
         first_prompt: Option<&str>,
     ) -> Result<(Response, bool), ProtoError> {
         let core = |e: meninx_core::Error| core_error(&e);
-        // The bot profile's worker defaults (`docs/bots.md`); a worker never runs the bot
-        // profile itself.
-        let settings = self.bot_settings(bot).unwrap_or_default();
-        let worker_configuration = {
+        // The bot picks repositories, agent and profile per task (`docs/bots.md`); by default its
+        // own agent and the first ordinary profile: a worker never runs a bot profile.
+        let (worker_configuration, picked_ok) = {
             let store = self.configs.lock().unwrap();
-            settings
-                .worker_configuration
-                .clone()
-                .filter(|w| store.get(w).is_some_and(|c| c.bot.is_none()))
-                .or_else(|| store.list().iter().find(|c| c.bot.is_none()).map(|c| c.slug.clone()))
-                .unwrap_or_else(|| meninx_core::DEFAULT_CONFIGURATION.to_owned())
+            let plain = |slug: &str| store.get(slug).is_some_and(|c| c.bot.is_none());
+            (
+                store
+                    .list()
+                    .iter()
+                    .find(|c| c.bot.is_none())
+                    .map(|c| c.slug.clone())
+                    .unwrap_or_else(|| meninx_core::DEFAULT_CONFIGURATION.to_owned()),
+                agent.as_ref().is_some_and(|a| plain(&a.configuration)),
+            )
         };
-        let mut target = agent.unwrap_or_else(|| {
-            let provider = settings.worker_provider.clone().unwrap_or_else(|| bot.provider.clone());
-            SessionTarget {
-                account: if provider == bot.provider { bot.account.clone() } else { None },
-                provider,
-                configuration: worker_configuration.clone(),
-            }
+        let mut target = agent.unwrap_or_else(|| SessionTarget {
+            configuration: worker_configuration.clone(),
+            ..bot.target()
         });
-        if target.configuration == bot.configuration {
+        if !picked_ok {
             target.configuration = worker_configuration;
-        }
-        let mut ids = ids;
-        if ids.is_empty() {
-            let registry = self.repos.lock().unwrap();
-            ids = settings
-                .worker_repos
-                .iter()
-                .filter(|r| registry.get(r).is_some())
-                .map(|r| r.to_string())
-                .collect();
         }
         let background = !ids.is_empty();
         let created = self.session_create(NewSession {
@@ -5201,7 +5187,7 @@ fn usage_info(u: meninx_agents::Usage) -> meninx_proto::UsageInfo {
 fn bot_info(b: &meninx_core::BotSettings) -> meninx_proto::BotInfo {
     meninx_proto::BotInfo {
         avatar: b.avatar.clone(),
-        purpose: b.purpose.clone(),
+        color: b.color.clone(),
         provider: b.provider.clone(),
         account: b.account.clone(),
         autostart: b.autostart,
@@ -5210,9 +5196,6 @@ fn bot_info(b: &meninx_core::BotSettings) -> meninx_proto::BotInfo {
             meninx_core::BotWritePolicy::ReadOnly => meninx_proto::BotWritePolicy::ReadOnly,
             meninx_core::BotWritePolicy::Allow => meninx_proto::BotWritePolicy::Allow,
         },
-        worker_configuration: b.worker_configuration.clone(),
-        worker_provider: b.worker_provider.clone(),
-        worker_repos: b.worker_repos.iter().map(|r| r.to_string()).collect(),
         session: None,
     }
 }
@@ -5221,7 +5204,8 @@ fn bot_from_info(b: meninx_proto::BotInfo) -> meninx_core::BotSettings {
     let none_if_empty = |v: Option<String>| v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     meninx_core::BotSettings {
         avatar: b.avatar.trim().to_owned(),
-        purpose: b.purpose,
+        color: b.color.trim().to_owned(),
+        purpose: String::new(),
         provider: b.provider.trim().to_owned(),
         account: none_if_empty(b.account),
         autostart: b.autostart,
@@ -5230,12 +5214,5 @@ fn bot_from_info(b: meninx_proto::BotInfo) -> meninx_core::BotSettings {
             meninx_proto::BotWritePolicy::ReadOnly => meninx_core::BotWritePolicy::ReadOnly,
             meninx_proto::BotWritePolicy::Allow => meninx_core::BotWritePolicy::Allow,
         },
-        worker_configuration: none_if_empty(b.worker_configuration),
-        worker_provider: none_if_empty(b.worker_provider),
-        worker_repos: b
-            .worker_repos
-            .iter()
-            .filter_map(|r| meninx_core::RepoId::parse(r).ok())
-            .collect(),
     }
 }

@@ -1,18 +1,18 @@
 //! Bot profiles (`docs/bots.md`): a profile of the kind 봇 holds one bot's settings. The
 //! profile add dialog only picks the kind and the name; the rest is set on the profile page
-//! (sections 봇 / 실행 / 권한 / 작업 세션 기본값 / 자동화 before the ordinary ones), where the title
-//! row starts the bot ("▶ 봇 시작", then "대화 열기 →"). The sidebar's 봇 block lists the started
-//! bots; their ⚙ opens the profile and its ＋ the add dialog with 봇 picked.
+//! (봇, then 하는 일 = the profile's instructions, 실행, 권한, 자동화, then the ordinary sections),
+//! where the title row starts the bot ("▶ 봇 시작", then "대화 열기 →"). A bot's face is a Tabler
+//! icon in one of eight colours, picked in a popup under "변경". The sidebar's 봇 block lists the
+//! started bots; their row menu's 봇 설정 opens the profile.
 
-use iced::widget::{
-    Column, button, checkbox, column, container, pick_list, row, text, text_editor, text_input,
-};
-use iced::{Alignment, Element, Fill, Task, Widget as _};
+use iced::widget::{Column, Row, button, checkbox, column, container, pick_list, row, space, text, text_input};
+use iced::{Alignment, Border, Color, Element, Fill, Task, Widget as _};
 
 use meninx_client::{BotInfo, BotWritePolicy, ConfigurationInfo, ProtoError, SessionInfo};
 
-use crate::app::{ServerApp, Choice, ConfigEdit, Message, RunState};
+use crate::app::{Choice, ConfigEdit, Message, RunState, ServerApp};
 use crate::i18n::tr;
+use crate::icons::{self, Icon};
 use crate::pc::Pc;
 use crate::style;
 use crate::ui_state::Page;
@@ -20,33 +20,56 @@ use crate::view::{card, provider_glyph};
 
 type El<'a> = Element<'a, Message>;
 
-/// The faces offered for a bot (the server's `meninx_core::bot::AVATARS`).
-const AVATARS: &[&str] = &[
-    "🦉", "🐙", "🌱", "🔭", "🦊", "🐝", "🧭", "🐋", "🦔", "🛰️", "🍀", "🔥",
+/// The face colours (`meninx_core::bot::AVATAR_COLORS`) and how they are drawn.
+const COLORS: [(&str, Color); 8] = [
+    ("blue", style::ACCENT_TEXT),
+    ("green", style::GREEN),
+    ("amber", color(0xe3b341)),
+    ("red", style::RED),
+    ("purple", color(0xbc8cff)),
+    ("pink", color(0xf778ba)),
+    ("teal", color(0x39c5cf)),
+    ("gray", style::DIM),
 ];
+
+const fn color(rgb: u32) -> Color {
+    Color::from_rgb(
+        ((rgb >> 16) & 0xff) as f32 / 255.0,
+        ((rgb >> 8) & 0xff) as f32 / 255.0,
+        (rgb & 0xff) as f32 / 255.0,
+    )
+}
+
+/// Icons per row of the face popup.
+const FACE_COLUMNS: usize = 8;
 
 #[derive(Debug, Clone)]
 pub enum BotMsg {
     /// The add dialog's kind: 봇 (`true`) or 일반.
     Kind(bool),
-    /// The sidebar's ＋: the add dialog on the profiles page with 봇 picked.
-    New,
-    /// The sidebar's ⚙: the bot's profile.
+    /// A bot row menu's 봇 설정: the bot's profile.
     OpenProfile(String),
+    /// The face popup open / closed (closing clears its search).
+    FaceOpen(bool),
+    FaceQuery(String),
+    /// A face picked (closes the popup).
     Avatar(String),
-    Purpose(text_editor::Action),
+    Color(String),
     Provider(String),
     /// `""`: the CLI's own login.
     Account(String),
     Autostart(bool),
     Policy(BotWritePolicy),
-    WorkerProfile(String),
-    /// `""`: the bot's own agent.
-    WorkerProvider(String),
-    WorkerRepo(String, bool),
     /// Start the profile's bot (or open it when it runs).
     Start(String),
     Started(Box<Result<SessionInfo, ProtoError>>),
+}
+
+/// The face popup of the profile page.
+#[derive(Debug, Default)]
+pub struct FacePicker {
+    pub open: bool,
+    pub query: String,
 }
 
 /// Bot settings equal but for the bot session (which the server fills in).
@@ -60,6 +83,28 @@ pub(crate) fn same_bot(a: Option<&BotInfo>, b: Option<&BotInfo>) -> bool {
     strip(a) == strip(b)
 }
 
+/// The colour of a face colour name (an unknown one is blue).
+fn face_color(name: &str) -> Color {
+    COLORS.iter().find(|(n, _)| *n == name).map_or(COLORS[0].1, |(_, c)| *c)
+}
+
+/// A bot's face: its icon in its colour on a tint of it, `size` square.
+pub(crate) fn face<'a>(avatar: &str, color: &str, size: f32) -> El<'a> {
+    let c = face_color(color);
+    container(icons::avatar(avatar, (size * 0.6).round(), c))
+        .center(size)
+        .style(move |_| container::Style {
+            background: Some(Color { a: 0.16, ..c }.into()),
+            border: Border {
+                color: Color { a: 0.45, ..c },
+                width: 1.0,
+                radius: (size * 0.27).into(),
+            },
+            ..Default::default()
+        })
+        .boxed()
+}
+
 impl ServerApp {
     pub(crate) fn on_bot(&mut self, pc: &mut Pc, m: BotMsg) -> Task<Message> {
         match m {
@@ -67,47 +112,35 @@ impl ServerApp {
                 self.settings.cfg_bot = bot;
                 Task::none()
             }
-            BotMsg::New => {
-                let go = self.go_profiles(pc);
-                let open = self.update(pc, Message::ProfileAdding(true));
-                self.settings.cfg_bot = true;
-                Task::batch([go, open])
-            }
             BotMsg::OpenProfile(slug) => {
                 let go = self.go_profiles(pc);
                 Task::batch([go, self.update(pc, Message::CfgEdit(slug))])
             }
-            BotMsg::Avatar(v) => self.with_bot(|b, _| b.avatar = v),
-            BotMsg::Purpose(a) => self.with_bot(|_, e| e.purpose.perform(a)),
+            BotMsg::FaceOpen(open) => {
+                self.settings.face = FacePicker { open, query: String::new() };
+                Task::none()
+            }
+            BotMsg::FaceQuery(q) => {
+                self.settings.face.query = q;
+                Task::none()
+            }
+            BotMsg::Avatar(v) => {
+                self.settings.face = FacePicker::default();
+                self.with_bot(|b| b.avatar = v)
+            }
+            BotMsg::Color(v) => self.with_bot(|b| b.color = v),
             BotMsg::Provider(p) => {
                 let account = self.default_account(&p);
-                self.with_bot(|b, _| {
+                self.with_bot(|b| {
                     if b.provider != p {
                         b.account = account;
                     }
                     b.provider = p;
                 })
             }
-            BotMsg::Account(a) => self.with_bot(|b, _| b.account = (!a.is_empty()).then_some(a)),
-            BotMsg::Autostart(v) => self.with_bot(|b, _| b.autostart = v),
-            BotMsg::Policy(p) => self.with_bot(|b, _| b.write_policy = p),
-            BotMsg::WorkerProfile(v) => {
-                self.with_bot(|b, _| b.worker_configuration = (!v.is_empty()).then_some(v))
-            }
-            BotMsg::WorkerProvider(v) => {
-                self.with_bot(|b, _| b.worker_provider = (!v.is_empty()).then_some(v))
-            }
-            BotMsg::WorkerRepo(id, on) => {
-                let order: Vec<String> = self.repos.iter().map(|r| r.id.clone()).collect();
-                self.with_bot(|b, _| {
-                    b.worker_repos.retain(|r| *r != id);
-                    if on {
-                        b.worker_repos.push(id);
-                    }
-                    b.worker_repos
-                        .sort_by_key(|r| order.iter().position(|o| o == r).unwrap_or(usize::MAX));
-                })
-            }
+            BotMsg::Account(a) => self.with_bot(|b| b.account = (!a.is_empty()).then_some(a)),
+            BotMsg::Autostart(v) => self.with_bot(|b| b.autostart = v),
+            BotMsg::Policy(p) => self.with_bot(|b| b.write_policy = p),
             BotMsg::Start(slug) => {
                 let Some(c) = self.online() else {
                     return Task::none();
@@ -145,23 +178,20 @@ impl ServerApp {
         }
     }
 
-    fn with_bot(&mut self, f: impl FnOnce(&mut BotInfo, &mut ConfigEdit)) -> Task<Message> {
-        if let Some(e) = self.settings.cfg_edit.as_deref_mut()
-            && let Some(mut b) = e.bot.take()
-        {
-            f(&mut b, e);
-            e.bot = Some(b);
+    fn with_bot(&mut self, f: impl FnOnce(&mut BotInfo)) -> Task<Message> {
+        if let Some(b) = self.settings.cfg_edit.as_deref_mut().and_then(|e| e.bot.as_mut()) {
+            f(b);
         }
         Task::none()
     }
 
-    /// The bot profile `slug`'s face (sidebar rows, profile list).
-    pub(crate) fn bot_avatar(&self, slug: &str) -> Option<&str> {
+    /// The bot profile `slug`'s face at `size` (sidebar rows); `None`: not a bot profile.
+    pub(crate) fn bot_face(&self, slug: &str, size: f32) -> Option<El<'_>> {
         self.configs
             .iter()
             .find(|c| c.slug == slug)
             .and_then(|c| c.bot.as_ref())
-            .map(|b| b.avatar.as_str())
+            .map(|b| face(&b.avatar, &b.color, size))
     }
 
     /// The run state of a bot profile's bot (`None`: not started yet).
@@ -210,36 +240,98 @@ impl ServerApp {
         })
     }
 
-    /// The bot profile's own sections: 봇, 실행, 권한, 작업 세션 기본값, 자동화.
-    pub(crate) fn bot_sections<'a>(&'a self, e: &'a ConfigEdit, b: &'a BotInfo) -> Vec<El<'a>> {
-        let label = |t: String| -> El<'a> { text(t).size(11).color(style::DIM).boxed() };
-        let faces = AVATARS.iter().fold(row![].spacing(4), |r, a| {
+    /// The face row of the 봇 section: the face and "변경", which opens the icon popup.
+    fn face_row<'a>(&'a self, b: &'a BotInfo) -> El<'a> {
+        let picker = &self.settings.face;
+        let change = button(
+            row![
+                text(tr::bot_avatar_change()).size(12),
+                icons::icon(Icon::ChevronDown, 12.0, style::DIM),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([5, 10])
+        .style(style::secondary)
+        // Open: a press on the button counts as outside and closes it (`side_popover.rs`).
+        .on_press_maybe((!picker.open).then_some(Message::Bot(BotMsg::FaceOpen(true))));
+        let trigger = row![face(&b.avatar, &b.color, 44.0), change]
+            .spacing(12)
+            .align_y(Alignment::Center);
+        let popup = picker.open.then(|| self.face_popup(b));
+        crate::side_popover::start_popover(trigger, popup, 6.0, Message::Bot(BotMsg::FaceOpen(false)))
+    }
+
+    /// The face popup: search, the icons (those matching the search), the colours.
+    fn face_popup<'a>(&'a self, b: &'a BotInfo) -> impl iced::advanced::Widget<Message, iced::Theme, iced::Renderer> + 'a {
+        let q = self.settings.face.query.trim().to_lowercase();
+        let c = face_color(&b.color);
+        let shown: Vec<&str> = icons::AVATARS
+            .iter()
+            .filter(|(n, _, words)| q.is_empty() || n.contains(&q) || words.contains(&q))
+            .map(|(n, _, _)| *n)
+            .collect();
+        let mut grid = Column::<El<'a>>::new().spacing(4);
+        for chunk in shown.chunks(FACE_COLUMNS) {
+            let mut r = Row::<El<'a>>::new().spacing(4);
+            for n in chunk {
+                let on = b.avatar == *n;
+                r = r.push(
+                    button(container(icons::avatar(n, 18.0, if on { c } else { style::DIM })).center(30))
+                        .padding(0)
+                        .style(style::choice(on))
+                        .on_press(Message::Bot(BotMsg::Avatar((*n).to_owned())))
+                        .boxed(),
+                );
+            }
+            grid = grid.push(r.boxed());
+        }
+        if shown.is_empty() {
+            grid = grid.push(text(tr::bot_avatar_none()).size(12).color(style::FAINT).boxed());
+        }
+        let colors = COLORS.iter().fold(row![].spacing(8), |r, (n, c)| {
+            let on = b.color == *n;
             r.push(
-                button(text(*a).size(16))
-                    .padding([3, 6])
-                    .style(style::choice(b.avatar == *a))
-                    .on_press(Message::Bot(BotMsg::Avatar((*a).to_owned())))
+                button(container(space()).width(18).height(18).style(style::dot(*c)))
+                    .padding(2)
+                    .style(style::icon_toggle(on))
+                    .on_press(Message::Bot(BotMsg::Color((*n).to_owned())))
                     .boxed(),
             )
         });
+        container(
+            column![
+                text_input(tr::bot_avatar_search(), &self.settings.face.query)
+                    .on_input(|v| Message::Bot(BotMsg::FaceQuery(v)))
+                    .size(12)
+                    .padding([5, 8])
+                    .style(style::input),
+                grid,
+                colors,
+            ]
+            .spacing(10),
+        )
+        .padding(12)
+        .width(320)
+        .style(style::modal_card)
+    }
+
+    /// The bot profile's own sections: 봇 (face, name), then (after the caller's 하는 일) 실행,
+    /// 권한 and 자동화.
+    pub(crate) fn bot_sections<'a>(&'a self, e: &'a ConfigEdit, b: &'a BotInfo) -> (El<'a>, Vec<El<'a>>) {
+        let label = |t: String| -> El<'a> { text(t).size(11).color(style::DIM).boxed() };
         let bot = section(
             tr::bot_section(),
             None,
             column![
                 label(tr::bot_avatar_label()),
-                faces,
+                self.face_row(b),
                 label(tr::configuration_name_label()),
                 text_input(tr::configuration_name_placeholder(), &e.name)
                     .on_input(Message::CfgEditName)
                     .size(12)
                     .padding([5, 8])
                     .style(style::input),
-                label(tr::bot_purpose_label()),
-                text(tr::bot_purpose_note()).size(11).color(style::FAINT),
-                text_editor(&e.purpose)
-                    .on_action(|a| Message::Bot(BotMsg::Purpose(a)))
-                    .size(12)
-                    .height(120),
             ]
             .spacing(6)
             .boxed(),
@@ -314,69 +406,12 @@ impl ServerApp {
         });
         let policy = section(tr::bot_policy_section(), Some(tr::bot_policy_note()), policies.boxed());
 
-        let profiles = self.config_choices();
-        let profile_sel = profiles
-            .iter()
-            .find(|c| Some(&c.key) == b.worker_configuration.as_ref())
-            .or_else(|| profiles.first())
-            .cloned();
-        let worker_agents = std::iter::once(Choice {
-            key: String::new(),
-            label: tr::bot_worker_same(),
-        })
-        .chain(self.providers.iter().filter(|p| p.detection.usable).map(|p| Choice {
-            key: p.id.clone(),
-            label: p.name.clone(),
-        }))
-        .collect::<Vec<_>>();
-        let agent_sel = worker_agents
-            .iter()
-            .find(|c| c.key == b.worker_provider.clone().unwrap_or_default())
-            .cloned();
-        let mut repos = Column::<El<'a>>::new().spacing(4);
-        for r in &self.repos {
-            let id = r.id.clone();
-            repos = repos.push(
-                checkbox(b.worker_repos.contains(&r.id))
-                    .label(format!("{}  ·  {}", r.name, r.path))
-                    .on_toggle(move |v| Message::Bot(BotMsg::WorkerRepo(id.clone(), v)))
-                    .size(14)
-                    .text_size(12)
-                    .boxed(),
-            );
-        }
-        if self.repos.is_empty() {
-            repos = repos.push(text(tr::repos_none()).size(11).color(style::FAINT).boxed());
-        }
-        let workers = section(
-            tr::bot_workers_section(),
-            Some(tr::bot_workers_note()),
-            column![
-                label(tr::configuration_label()),
-                pick_list(profile_sel, profiles, |c: &Choice| c.label.clone())
-                    .on_select(|c: Choice| Message::Bot(BotMsg::WorkerProfile(c.key)))
-                    .text_size(12)
-                    .padding([5, 8])
-                    .width(Fill),
-                label(tr::agent_label()),
-                pick_list(agent_sel, worker_agents, |c: &Choice| c.label.clone())
-                    .on_select(|c: Choice| Message::Bot(BotMsg::WorkerProvider(c.key)))
-                    .text_size(12)
-                    .padding([5, 8])
-                    .width(Fill),
-                label(tr::bot_worker_repos()),
-                repos,
-            ]
-            .spacing(6)
-            .boxed(),
-        );
-
         let automation = section(
             tr::bot_automation_section(),
             Some(tr::bot_automation_note()),
-            iced::widget::space().height(0).boxed(),
+            space().height(0).boxed(),
         );
-        vec![bot, run, policy, workers, automation]
+        (bot, vec![run, policy, automation])
     }
 }
 
@@ -392,17 +427,22 @@ fn section<'a>(title: String, note: Option<String>, body: El<'a>) -> El<'a> {
 
 /// The add dialog's kind row: 일반 / 봇, with what the picked kind is.
 pub(crate) fn kind_picker<'a>(bot: bool) -> El<'a> {
-    let pick = |on: bool, t: String| {
-        button(text(t).size(13))
-            .padding([5, 14])
-            .style(style::choice(bot == on))
-            .on_press(Message::Bot(BotMsg::Kind(on)))
+    let pick = |on: bool, icon: Icon, t: String| {
+        let c = if bot == on { style::ACCENT_TEXT } else { style::DIM };
+        button(
+            row![icons::icon(icon, 15.0, c), text(t).size(13)]
+                .spacing(6)
+                .align_y(Alignment::Center),
+        )
+        .padding([5, 14])
+        .style(style::choice(bot == on))
+        .on_press(Message::Bot(BotMsg::Kind(on)))
     };
     column![
         text(tr::profile_kind_label()).size(11).color(style::DIM),
         row![
-            pick(false, format!("◈ {}", tr::profile_kind_plain())),
-            pick(true, format!("🤖 {}", tr::profile_kind_bot())),
+            pick(false, Icon::Stack2, tr::profile_kind_plain()),
+            pick(true, Icon::Robot, tr::profile_kind_bot()),
         ]
         .spacing(6)
         .align_y(Alignment::Center),

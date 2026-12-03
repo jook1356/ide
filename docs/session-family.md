@@ -127,7 +127,15 @@ family tools); checks every 0.5 s.
 ## App
 
 - Session list: children under their parent (indented per level, the parent folds them with a
-  count), as Desk's tree.
+  count), as Desk's tree, in a 세션 block that folds like the bots' (shown when empty too).
+- Profiles in the list (`view.rs` `sidebar_groups` / `row_note`): a family's members may use
+  different profiles, so the list is not split into profile blocks (unlike Desk): under 전체
+  it is one tree of every family. The profile shows as faint text at the end of a row's
+  second line ("· work") on a root, and on a child only when its parent uses another one.
+  One picked profile lists its sessions and, dimmed, their parents of other profiles (the
+  tree stays whole; their profile shows). The 프로필 sort criterion orders families by
+  their root's profile (the profiles page's order; a deleted one last), members by the
+  other criteria.
 - Row menu: 하위 세션 만들기 (title; agent, account and profile, the parent's at first, as in
   the new-session dialog; 분리 / 공유; the parent's repos for 분리). The parent's agent is sent
   as no `agent`.

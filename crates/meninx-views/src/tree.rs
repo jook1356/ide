@@ -296,6 +296,29 @@ impl FileTree {
         }
     }
 
+    /// The git status of listed entry `path` (`None`: clean, or not listed).
+    pub fn status_of(&self, path: &str) -> Option<GitStatus> {
+        let (dir, name) = split(path);
+        self.dirs.get(dir)?.iter().find(|e| e.name == name)?.status
+    }
+
+    /// Sets the git status of every listed entry to `status_of(path)` (one rebuild).
+    pub fn set_statuses(&mut self, status_of: impl Fn(&str) -> Option<GitStatus>) {
+        let mut changed = false;
+        for (dir, entries) in &mut self.dirs {
+            for e in entries {
+                let status = status_of(&join(dir, &e.name));
+                if e.status != status {
+                    e.status = status;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.rebuild();
+        }
+    }
+
     /// Forgets the listing of `dir` and everything below it (e.g. after the folder was deleted).
     pub fn forget(&mut self, dir: &str) {
         let prefix = format!("{dir}/");
@@ -1112,6 +1135,30 @@ mod tests {
         assert_eq!(names(&t), ["assets", "src", "<loading src>", "A.md", "b.rs"]);
         t.set_children("src", vec![TreeEntry::file("main.rs")]);
         assert_eq!(names(&t), ["assets", "src", "src/main.rs", "A.md", "b.rs"]);
+    }
+
+    #[test]
+    fn set_statuses_marks_every_listed_entry() {
+        let mut t = FileTree::new();
+        t.set_children(
+            "",
+            vec![TreeEntry::dir("src"), TreeEntry::file("a.txt").with_status(GitStatus::Added)],
+        );
+        // A collapsed folder's listing is marked too.
+        t.set_children("src", vec![TreeEntry::file("main.rs")]);
+        t.set_statuses(|p| match p {
+            "src" => Some(GitStatus::Modified),
+            "src/main.rs" => Some(GitStatus::Untracked),
+            _ => None,
+        });
+        let status = |dir: &str, name: &str| {
+            t.dirs[dir].iter().find(|e| e.name == name).unwrap().status
+        };
+        assert_eq!(status("", "src"), Some(GitStatus::Modified));
+        assert_eq!(status("", "a.txt"), None);
+        assert_eq!(status("src", "main.rs"), Some(GitStatus::Untracked));
+        let row = t.rows.iter().find(|r| r.path == "src").unwrap();
+        assert!(matches!(&row.kind, RowKind::Entry(e) if e.status == Some(GitStatus::Modified)));
     }
 
     #[test]

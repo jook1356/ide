@@ -333,7 +333,7 @@ Implemented in `meninx-proto` (`files.rs` wire types + `Request`/`Response`/`Not
 | Approval wait (protocol 20) | `approval.wait` / `set_wait`; `Notify::AgentRequestEnded {request, timed_out}` when the daemon stops waiting for an app. See `docs/approvals.md`. |
 | Account integration (protocol 15) | `account.integration{provider, slug, action}` -> `Integration{state, approve_with}`; `ProviderCaps.integration`. See `docs/agent-bridge.md`. |
 | Session handoff (protocol 23) | `session.handoff {id, method, agent?}` / `handoff_cancel`, `SessionInfo.handoff`, `Notify::Handoff`; `Session.previous_conversations`. See `docs/session-handoff.md`. |
-| Bots (protocol 27) | Bot profiles: `configuration.create {name, bot}`, `ConfigurationInfo.bot` (`BotInfo`); `bot.start {configuration, cols, rows}` -> `SessionCreated`; `SessionMode::Bot`, `SessionInfo.bot` (a worker's bot). See `docs/bots.md`. |
+| Bots (protocol 27; 28: `BotInfo` has `color`, no purpose or worker defaults) | Bot profiles: `configuration.create {name, bot}`, `ConfigurationInfo.bot` (`BotInfo`); `bot.start {configuration, cols, rows}` -> `SessionCreated`; `SessionMode::Bot`, `SessionInfo.bot` (a worker's bot). See `docs/bots.md`. |
 | Session families (protocol 14) | `session.create_child` / `merge_child` / `sync_parent`, `SessionInfo.parent` / `.shared`; bridge tools `meninx_list_related_sessions`, `meninx_create_child_session`, `meninx_send_to_session`, `meninx_merge_child`, `meninx_sync_from_parent`. See `docs/session-family.md`. |
 | Agent hooks (protocol 13) | `agent.hook{event}` from `meninx-server hook` -> `AgentHookDecision`; `SessionInfo.activity` / `Notify::Activity` (Unknown / Idle / Working / NeedsInput). See `docs/agent-bridge.md`. |
 | Agent bridge (protocol 12) | `Hello.agent{session, token}` opens an agent connection (only `agent.tools`, `agent.call`); `Notify::AgentRequest` / `agent.reply` let an app carry out a tool; `meninx-server mcp` is the MCP server every agent session gets. See `docs/agent-bridge.md`. |
@@ -370,6 +370,8 @@ only (no file contents), and every other RPC stays jailed. Choosing a folder in 
 goes through `repo.register` (git top level required, audited).
 
 Known gaps (phase 2): no file-list cache for `search.files` (walks per call); text search is
-single-threaded; diff lines strip a trailing `\r` (CRLF is not shown); `fs.list` badges run one
-`git status` per listing; no trash/recycle bin; the watcher does not follow links; writes are not
+single-threaded; diff lines strip a trailing `\r` (CRLF is not shown); `fs.list` git marks run one
+`git status` per listing (0.1-1 s on Windows, mostly starting git), so the app asks with `no_git`
+and marks Explore's tree from its own `git.status` (`meninx_proto::path_marks`, the same rule as
+the server's marks), and re-lists only expanded folders on changes; no trash/recycle bin; the watcher does not follow links; writes are not
 atomic (in-place, like the editor in Hermes Desk); git runs outside `Runner`.

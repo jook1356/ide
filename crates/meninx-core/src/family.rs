@@ -36,14 +36,15 @@ pub fn children<'a>(sessions: &'a [Session], id: &SessionId) -> Vec<&'a Session>
 }
 
 /// Related sessions of `s`: its parent, its siblings and its children (in list order); for a
-/// bot every other agent session, for a bot's worker also its bot.
+/// bot every other agent session; for every session also every bot (so it can report back).
 pub fn related<'a>(sessions: &'a [Session], s: &Session) -> Vec<&'a Session> {
     sessions
         .iter()
         .filter(|x| x.id != s.id)
         .filter(|x| {
-            // A bot reaches every agent session (`docs/bots.md`); a worker reaches its bot.
+            // A bot reaches every agent session, and every session reaches the bots (`docs/bots.md`).
             (s.is_bot() && x.kind == crate::session::SessionKind::Agent)
+                || x.is_bot()
                 || s.bot.as_ref() == Some(&x.id)
                 || s.parent.as_ref() == Some(&x.id)
                 || x.parent.as_ref() == Some(&s.id)

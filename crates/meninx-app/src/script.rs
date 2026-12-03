@@ -39,7 +39,7 @@ use crate::app::{ALL_CONFIGURATIONS, ServerApp, Conn, McpField, Message, Modal, 
 use crate::detail::{DetailMsg, FileBar, Item, ItemKey, SideTab};
 use crate::list_edit::{ListEditMsg, ListKind};
 use crate::session_sort::SortKey;
-use crate::ui_state::{CloseAction, LOCAL_SERVER, LOGIN_GROUP, Page, SettingsTab};
+use crate::ui_state::{CloseAction, LOCAL_SERVER, LOGIN_GROUP, Page, SESSION_GROUP, SettingsTab};
 use meninx_client::{AccountState, SessionKind};
 
 /// Changes / History tab action steps (`script_changes.rs`).
@@ -278,6 +278,8 @@ enum Step {
     ExpectShown(&'static str),
     /// Wait until the server menu shows this server not connected (lost or off).
     WaitServerDown(&'static str, u64),
+    /// The server menu shows this server stopped (`LinkState::Stopped`: it stays off).
+    ExpectStopped(&'static str),
     /// `ui.json` lists this many SSH servers.
     ExpectSavedServers(usize),
     /// The footer names this server.
@@ -358,6 +360,8 @@ enum Step {
     WaitBar(&'static str, Option<FileBar>, u64),
     WaitActive(ItemKey, u64),
     WaitChange(&'static str, u64),
+    /// Explore's tree marks the listed entry so (marks come from `git.status`, not `fs.list`).
+    WaitMark(&'static str, Option<meninx_views::GitStatus>, u64),
     OpenChange(ChangeGroup, &'static str),
     WaitDiff(u64),
     WaitSearch(usize, u64),
@@ -573,6 +577,9 @@ impl Script {
         let only_servers = only == "servers";
         // `MENINX_APP_SCRIPT_ONLY=secrets`: startup, the profile secrets section and the server stop.
         let only_secrets = only == "secrets";
+        // `MENINX_APP_SCRIPT_ONLY=bots`: startup, a bot profile (add dialog, page, face popup) and
+        // the server stop.
+        let only_bots = only == "bots";
         // `MENINX_APP_SCRIPT_ONLY=osc52`: startup, the terminal OSC 52 copy checks and the server stop.
         let only_osc52 = only == "osc52";
         // `MENINX_APP_SCRIPT_ONLY=rbrowser`: startup, the remote browser checks and the server stop.
@@ -628,6 +635,8 @@ impl Script {
                     steps_servers_only()
                 } else if only_secrets {
                     steps_secrets_only()
+                } else if only_bots {
+                    steps_bots_only()
                 } else if only_new_repos {
                     new_repos_steps::steps_only()
                 } else if only_preview {
@@ -643,7 +652,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode {
+                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -936,16 +945,16 @@ fn steps(claude: bool) -> Vec<Step> {
         Shot("09c_accounts"),
         Pause("accounts"),
         GoPage(Page::Work),
-        Log("--- session list: 전체 groups by configuration, sort criteria, folding"),
+        Log("--- session list: 전체 is one block of families, sort criteria, folding"),
         App(Message::ConfigurationPicked(ALL_CONFIGURATIONS.into())),
-        ExpectSidebar(&[("default", &["shell A", "shell B"]), (LOGIN_GROUP, &[])]),
+        ExpectSidebar(&[(SESSION_GROUP, &["shell A", "shell B"]), (LOGIN_GROUP, &[])]),
         App(Message::Sort(SortChange::Add(SortKey::Name))),
         App(Message::Sort(SortChange::Flip(SortKey::Name))),
-        ExpectSidebar(&[("default", &["shell B", "shell A"]), (LOGIN_GROUP, &[])]),
+        ExpectSidebar(&[(SESSION_GROUP, &["shell B", "shell A"]), (LOGIN_GROUP, &[])]),
         App(Message::Sort(SortChange::Add(SortKey::Created))),
         App(Message::Sort(SortChange::Move(SortKey::Created, -1))),
         App(Message::Sort(SortChange::Flip(SortKey::Created))),
-        ExpectSidebar(&[("default", &["shell A", "shell B"]), (LOGIN_GROUP, &[])]),
+        ExpectSidebar(&[(SESSION_GROUP, &["shell A", "shell B"]), (LOGIN_GROUP, &[])]),
         App(Message::ToggleSortMenu),
         Wait(400),
         Shot("09d_session_sort_menu"),
@@ -958,7 +967,7 @@ fn steps(claude: bool) -> Vec<Step> {
         App(Message::ToggleGroupFold(LOGIN_GROUP.into())),
         App(Message::Sort(SortChange::Reset)),
         App(Message::ConfigurationPicked("default".into())),
-        ExpectSidebar(&[("", &["shell A", "shell B"]), (LOGIN_GROUP, &[])]),
+        ExpectSidebar(&[(SESSION_GROUP, &["shell A", "shell B"]), (LOGIN_GROUP, &[])]),
         AskDelete(2),
         ConfirmDelete,
         WaitDeleted(2, 15_000),
@@ -1408,6 +1417,42 @@ fn askpass_steps(host: &'static str, pass: &'static str) -> Vec<Step> {
     ]
 }
 
+/// Local stopped from Settings -> 이 PC stays stopped while another server is shown and when Local
+/// is shown again (nothing starts its daemon); 서버 시작 starts it.
+fn stopped_local_steps() -> Vec<Step> {
+    use Step::*;
+    vec![
+        Log("--- stop Local, show another server and Local again: Local stays stopped"),
+        App(Message::SettingsTab(SettingsTab::Pc)),
+        SettingsServer("ssh", UNREACHABLE),
+        ApplyServer,
+        GoPage(Page::Settings),
+        AskStopServer,
+        ConfirmStopServer,
+        WaitDisconnected(15_000),
+        WaitDaemonGone(10_000),
+        ExpectStopped(LOCAL_SERVER),
+        ShowServer(UNREACHABLE_ID),
+        Wait(1500),
+        ExpectShown(UNREACHABLE_ID),
+        ExpectStopped(LOCAL_SERVER),
+        ShowServer(LOCAL_SERVER),
+        Wait(1500),
+        ExpectShown(LOCAL_SERVER),
+        ExpectStopped(LOCAL_SERVER),
+        WaitDaemonGone(500),
+        GoPage(Page::Work),
+        Wait(300),
+        Shot("25_local_stopped"),
+        Pause("local_stopped"),
+        Log("--- 서버 시작: Local's daemon starts again"),
+        App(Message::Retry),
+        WaitReady(30_000),
+        MarkDaemon,
+        App(Message::ServerRemove(UNREACHABLE_ID.into())),
+    ]
+}
+
 /// Startup, the server list and the server stop (`MENINX_APP_SCRIPT_ONLY=servers`).
 fn steps_servers_only() -> Vec<Step> {
     use Step::*;
@@ -1424,6 +1469,7 @@ fn steps_servers_only() -> Vec<Step> {
     if let Some((host, pass)) = test_askpass() {
         s.extend(askpass_steps(host, pass));
     }
+    s.extend(stopped_local_steps());
     s.extend([
         GoPage(Page::Settings),
         AskStopServer,
@@ -1472,6 +1518,49 @@ fn steps_secrets_only() -> Vec<Step> {
         Wait(300),
         Shot("secrets_04_ko_empty"),
         SetLang(LanguagePref::Fixed(Lang::En)),
+        GoPage(Page::Settings),
+        AskStopServer,
+        ConfirmStopServer,
+        WaitDisconnected(15_000),
+        WaitDaemonGone(10_000),
+        Exit,
+    ]
+}
+
+/// Startup, a bot profile in Korean (the add dialog with 봇 picked, the new profile's page, its
+/// face popup: all, searched, picked) and the server stop (`MENINX_APP_SCRIPT_ONLY=bots`).
+fn steps_bots_only() -> Vec<Step> {
+    use crate::bot_profile_ui::BotMsg as B;
+    use Step::*;
+    let bot = |m: B| App(Message::Bot(m));
+    vec![
+        Log("--- startup (bots only)"),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        WaitReady(30_000),
+        MarkDaemon,
+        GoPage(Page::Configurations),
+        Wait(800),
+        App(Message::ProfileAdding(true)),
+        bot(B::Kind(true)),
+        Wait(300),
+        Shot("bots_01_add_dialog"),
+        CfgCreate("Watcher"),
+        WaitConfig("watcher", true, 10_000),
+        Wait(800),
+        Shot("bots_02_profile"),
+        bot(B::FaceOpen(true)),
+        Wait(400),
+        Shot("bots_03_face_popup"),
+        bot(B::FaceQuery("버그".into())),
+        Wait(300),
+        Shot("bots_04_face_search"),
+        bot(B::Color("green".into())),
+        bot(B::Avatar("bug".into())),
+        Wait(300),
+        Shot("bots_05_face_picked"),
+        App(Message::CfgEdit("default".into())),
+        Wait(500),
+        Shot("bots_06_default_profile"),
         GoPage(Page::Settings),
         AskStopServer,
         ConfirmStopServer,
@@ -1581,6 +1670,8 @@ fn phase2() -> Vec<Step> {
         WaitBuffer(main, "external-1", 10_000),
         D(DetailMsg::Side(SideTab::Changes)),
         WaitChange(main, 10_000),
+        WaitMark(main, Some(meninx_views::GitStatus::Modified), 10_000),
+        WaitMark("src", Some(meninx_views::GitStatus::Modified), 10_000),
         Wait(400),
         Shot("35_external_change_reloaded"),
         Log("--- external change on a dirty buffer: 'changed on disk' bar"),
@@ -3072,6 +3163,10 @@ fn step_p2(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: Step, el: Dura
             });
             wait!(ok, ms, format!("changes list has {path} ({total} changed)"))
         }
+        Step::WaitMark(path, want, ms) => {
+            let got = p2_detail(sc, app).and_then(|d| d.tree.status_of(path));
+            wait!(got == want, ms, format!("tree mark of {path}: {got:?}, want {want:?}"))
+        }
         Step::OpenChange(g, path) => {
             let i = p2_detail(sc, app)
                 .and_then(|d| d.changes.entries(g).iter().position(|e| e.path == path));
@@ -4406,11 +4501,22 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 let shown = &pc.prefs.current_server;
                 sc.check(shown == id, &format!("shown server {shown:?}"));
             }
+            Step::ExpectStopped(id) => {
+                let state = pc.servers.iter().find(|b| b.id == id).map(|b| b.state);
+                sc.check(
+                    state == Some(crate::shell::LinkState::Stopped),
+                    &format!("server {id} stays stopped ({state:?})"),
+                );
+            }
             Step::WaitServerDown(id, ms) => {
                 let state = pc.servers.iter().find(|b| b.id == id).map(|b| b.state);
                 let down = matches!(
                     state,
-                    Some(crate::shell::LinkState::Lost | crate::shell::LinkState::Off)
+                    Some(
+                        crate::shell::LinkState::Lost
+                            | crate::shell::LinkState::Off
+                            | crate::shell::LinkState::Stopped
+                    )
                 );
                 if down {
                     sc.check(true, &format!("server {id} not connected ({state:?})"));
@@ -4491,6 +4597,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             | Step::WaitBar(..)
             | Step::WaitActive(..)
             | Step::WaitChange(..)
+            | Step::WaitMark(..)
             | Step::OpenChange(..)
             | Step::WaitDiff(_)
             | Step::WaitSearch(..)
