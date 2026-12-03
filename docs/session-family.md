@@ -35,6 +35,9 @@ its own worktrees branched from the parent's, and the parent merges them back.
 - A parent cannot detach a repo its separate children use (`repo-used-by-children`).
 - Deleting a separate child removes its worktrees like any session (with the dialog's choice);
   deleting a shared child never touches the shared folder or worktrees.
+- Archiving (보관함) or unarchiving a session does the same to its descendants
+  (`SessionStore::set_flags`), so a family moves to and out of the 보관함 whole and keeps its
+  tree there. A child archived on its own takes only its own descendants along.
 
 ## Integration
 
