@@ -340,8 +340,10 @@ static ANSWER: Mutex<Option<Result<serde_json::Value, String>>> = Mutex::new(Non
 static ASKED: Mutex<bool> = Mutex::new(false);
 /// The answer of the `Fire`d evaluation.
 static FIRED: Mutex<Option<Result<serde_json::Value, String>>> = Mutex::new(None);
-/// Samples of `WatchStart`: (ms since the start, visible, frozen, asked).
-static WATCH: Mutex<Option<(Instant, Vec<(u128, bool, bool, bool)>)>> = Mutex::new(None);
+/// One sample of `WatchStart`: (ms since the start, visible, frozen, asked).
+type Sample = (u128, bool, bool, bool);
+/// The samples of `WatchStart` and when it started.
+static WATCH: Mutex<Option<(Instant, Vec<Sample>)>> = Mutex::new(None);
 /// `KeepPicture`.
 static PICTURE: Mutex<Option<(u32, u32, Vec<u8>)>> = Mutex::new(None);
 /// The tabs at `MarkTabs`.
@@ -633,7 +635,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
             let kept = PICTURE.lock().unwrap().clone();
             let diff = match (&kept, &now) {
                 (Some((w0, h0, a)), Some((w1, h1, b))) if w0 == w1 && h0 == h1 => {
-                    let n = a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(p, q)| p[..3] != q[..3]).count();
+                    let n = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(p, q)| p[..3] != q[..3]).count();
                     Some(n as u64 * 1000 / (u64::from(*w0) * u64::from(*h0)).max(1))
                 }
                 _ => None,
