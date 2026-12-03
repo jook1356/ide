@@ -583,7 +583,7 @@ impl ServerApp {
         if !from_elsewhere || self.detail_in_app(pc) || !self.on_work_page(pc) {
             return None;
         }
-        let side = if self.shown_live().is_some() && !pc.prefs.detail_collapsed {
+        let side = if self.shown_live().is_some() {
             self.side_w(pc) + crate::app::DIVIDER_W
         } else {
             0.0

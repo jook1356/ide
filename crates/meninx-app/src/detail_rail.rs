@@ -535,7 +535,7 @@ impl ServerApp {
     }
 
     /// A 공통 tab still exists in its session.
-    fn common_alive(&self, owner: &Live, k: &ItemKey) -> bool {
+    pub(crate) fn common_alive(&self, owner: &Live, k: &ItemKey) -> bool {
         match k {
             ItemKey::Terminal(id) => owner.uterm(id).is_some(),
             ItemKey::Browser(id) => owner.browsers.iter().any(|b| b.id == *id),

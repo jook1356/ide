@@ -1326,6 +1326,9 @@ pub struct ServerApp {
     /// Sessions (`""`: 공용) whose terminal list arrived: a window's terminal tab of another one
     /// is not dead yet (`detail_hosts.rs` `entry_alive`).
     pub uterms_listed: std::collections::HashSet<String>,
+    /// The shown session and how many tabs the app window's pane had after the last update: the
+    /// pane hides itself when its last tab goes (`auto_hide_main`).
+    pub main_seen: Option<(String, usize)>,
     /// The detail area used last (the window a message came from): its menus show there and
     /// new items open there.
     pub ui_host: crate::detail_hosts::Host,
@@ -1458,6 +1461,7 @@ impl ServerApp {
             xdrag: None,
             drag_zone: None,
             uterms_listed: Default::default(),
+            main_seen: None,
             ui_host: crate::detail_hosts::Host::Main,
             detail_menu: false,
             new_menu: false,
@@ -1592,7 +1596,8 @@ impl ServerApp {
     /// Width shared by the terminal and the detail pane (the divider's range): the window
     /// minus the rail, the session list, the divider and the side panel.
     pub fn split_avail(&self, pc: &Pc) -> f32 {
-        let side = if pc.prefs.detail_collapsed || self.selected.is_none() {
+        // The side panel stays while the detail pane is hidden (they are not one area).
+        let side = if self.selected.is_none() {
             0.0
         } else {
             self.side_w(pc) + DIVIDER_W
@@ -2405,6 +2410,7 @@ impl ServerApp {
         // Items closed or gone leave the windows; the detail windows follow the state, and so
         // do the DevTools windows.
         self.tidy_hosts();
+        self.auto_hide_main(pc);
         Task::batch([task, usage, self.sync_detail_window(pc), self.sync_devtools_windows(pc)])
     }
 
