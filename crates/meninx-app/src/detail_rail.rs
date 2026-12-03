@@ -303,7 +303,7 @@ impl ServerApp {
                     .boxed(),
             );
         }
-        list = list.push(self.new_item_button(pc, live, wide, menu));
+        list = list.push(self.new_item_button(pc, live, wide, menu, false));
         column![
             container(top).padding([0, 2]),
             // Folded to icons the bar would crowd the rail: the wheel still scrolls it.

@@ -160,14 +160,12 @@ fn steps() -> Vec<Step> {
         Pause("ko_widget_02_page"),
         SetLang(LanguagePref::Fixed(Lang::En)),
         GoPage(Page::Work),
-        // 열린 항목 -> "+ 새로 열기": the registered widgets are listed under the web part.
-        A(Message::ToggleOpenItems),
+        // "+ 새로 열기" (beside 열린 항목): the registered widgets are listed under the web part.
         A(Message::UTerm(crate::uterm::UTermMsg::NewMenu(true))),
         Wait(800),
         Shot("widget_00_menu"),
         Wait(300),
         A(Message::UTerm(crate::uterm::UTermMsg::NewMenu(false))),
-        A(Message::CloseOpenItems),
         Log("--- widgets: open, window.meninx, remembered, agent open / close, delete"),
         w(WStep::Open),
         w(WStep::WaitTab(true, 10_000)),

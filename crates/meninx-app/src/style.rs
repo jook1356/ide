@@ -359,6 +359,28 @@ pub fn ghost_choice(active: bool) -> impl Fn(&Theme, button::Status) -> button::
     }
 }
 
+/// The left part of a split button (열린 항목 | +): square right corners.
+pub fn split_start(
+    f: impl Fn(&Theme, button::Status) -> button::Style,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let mut s = f(theme, status);
+        s.border.radius = s.border.radius.top_right(0).bottom_right(0);
+        s
+    }
+}
+
+/// The right part of a split button: square left corners.
+pub fn split_end(
+    f: impl Fn(&Theme, button::Status) -> button::Style,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let mut s = f(theme, status);
+        s.border.radius = s.border.radius.top_left(0).bottom_left(0);
+        s
+    }
+}
+
 /// Side panel tab (the active one is underlined by the caller).
 pub fn tab_flat(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {

@@ -104,7 +104,8 @@ alone), see
   external browser, terminal command / stop, 닫기 / 다른 항목 닫기 / 작업 중 아닌 항목 닫기 /
   탭 모두 닫기), drag within a group (`meninx_views::Reorder`; the order is the session's item order,
   kept in `servers/<id>/ui.json`), one 저장하지 않은 변경 question for all unsaved files, user terminals and
-  "+ 새로 열기" (`uterm.rs`: 이 세션 | 공용 (Alt+click / Alt+Enter: 공용), the server's shells with
+  "+ 새로 열기" (the "+" joined to 열린 항목 in the header, its menu below and right-aligned; in tabs mode the
+  tab list's last row, its menu to the right; `uterm.rs`: 이 세션 | 공용 (Alt+click / Alt+Enter: 공용), the server's shells with
   the default ☆ (`servers/<id>/ui.json` `default_shell`), the start folder (a repo / the session folder; 공용:
   home, recent folders, 폴더 선택… with the server folder picker), 실행 중인 서버 (ports listening in
   the scope's terminal process trees, asked every 3 s while the menu is open), a terminal per repo / the session folder / the home

@@ -53,8 +53,7 @@ pub(super) enum Ov {
     Branch,
     /// The DevTools `▾` menu of the item header (an iced overlay).
     DevToolsMenu,
-    /// "+ 새로 열기" in the open-items pop-over (a nested iced overlay; open [`Ov::OpenItems`]
-    /// first).
+    /// "+ 새로 열기", the "+" beside 열린 항목 in the detail header (an iced overlay).
     NewMenu,
 }
 
@@ -531,12 +530,12 @@ pub(super) fn steps_composite_only() -> Vec<Step> {
         }
     }
     s.extend([o(Unhover), Wait(300)]);
-    // The user's report: the open-items pop-over and "+ 새로 열기" in it.
+    // The user's report: the open-items pop-over and "+ 새로 열기" beside it.
     s.push(o(Open(Ov::OpenItems)));
     check(&mut s, "cmp_01_open_items", "cmp_00_page");
-    s.push(o(Open(Ov::NewMenu)));
+    s.extend([o(Close(Ov::OpenItems)), o(Open(Ov::NewMenu))]);
     check(&mut s, "cmp_02_new_menu", "cmp_00_page");
-    s.extend([o(Close(Ov::NewMenu)), o(Close(Ov::OpenItems)), Wait(300)]);
+    s.extend([o(Close(Ov::NewMenu)), Wait(300)]);
     // Every other menu, pop-over and layer that reaches the page, the drag ghost included.
     for (ov, name) in [
         (Ov::ItemMenu, "cmp_03_item_menu"),
