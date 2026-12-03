@@ -46,6 +46,8 @@ pub enum WinMsg {
     TogglePin,
     /// The window exists (apply the pin).
     Opened(window::Id),
+    /// Its HWND (Windows): the parent of windowed browsers drawn in it.
+    Hwnd(window::Id, Option<isize>),
     /// Where the window was placed (by the OS or from `ui.json`).
     Placed(window::Id, Option<Point>),
     /// The detail window's owner after a pin change: (app window, owner) handles.
@@ -71,6 +73,29 @@ fn read_placement(id: window::Id, then: fn(Option<meninx_web::Placement>) -> Win
 /// Remember the detail window's place (Windows), e.g. before it closes.
 pub(crate) fn save_placement(id: window::Id) -> Task<Message> {
     read_placement(id, WinMsg::Saved)
+}
+
+/// Move the windowed browsers that are children of the detail window back to the app window,
+/// hidden (`meninx_web::release_windowed_pages`): the OS would destroy them with it. Completes
+/// once CEF's UI thread moved them (at most 2 s); nothing without windowed browsers.
+fn release_pages(pc: &Pc) -> Task<Message> {
+    let (Some(main), Some(detail)) = (crate::browser::windowed_parent(pc), pc.detail_win.hwnd) else {
+        return Task::none();
+    };
+    Task::future(meninx_web::release_windowed_pages(detail, main))
+        .map(|n| match n {
+            Some(n) => crate::script::log(&format!("detail window: {n} page(s) moved to the app window")),
+            None => crate::script::log("detail window: moving its pages timed out"),
+        })
+        .discard()
+}
+
+/// Close the detail window `id` (`pc.detail_win` is already reset or about to be): its pages
+/// move to the app window first, then its place is saved and it closes. Until it is gone it
+/// draws nothing (`pc.detail_win.closing`, `chrome.rs`), so no page is placed in it again.
+/// Set `closing` after resetting `pc.detail_win`.
+pub(crate) fn close_detail(pc: &Pc, id: window::Id) -> Task<Message> {
+    release_pages(pc).chain(save_placement(id)).chain(window::close(id))
 }
 
 /// A placement saved on Windows (physical pixels).
@@ -120,9 +145,12 @@ impl ServerApp {
             (true, None) => self.open_detail_window(pc),
             (false, Some(id)) => {
                 crate::script::log("detail window: close");
+                let close = close_detail(pc, id);
                 pc.detail_win.id = None;
                 pc.detail_win.ready = false;
-                save_placement(id).chain(window::close(id))
+                pc.detail_win.hwnd = None;
+                pc.detail_win.closing = Some(id);
+                close
             }
             _ => Task::none(),
         }
@@ -197,9 +225,11 @@ impl ServerApp {
                 crate::script::log("detail window: opened");
                 pc.detail_win.ready = true;
                 let size = Task::batch([
+                    window::run(id, frame::hwnd_of).map(move |h| Message::DetailWindow(WinMsg::Hwnd(id, h))),
                     window::size(id).map(move |s| Message::WindowResized(id, s)),
                     window::position(id).map(move |p| Message::DetailWindow(WinMsg::Placed(id, p))),
                     frame::enable_snap_layout(id),
+                    frame::watch_activation(id),
                 ]);
                 let then = if pc.prefs.detail_pinned {
                     Task::batch([size, self.apply_pin(pc)])
@@ -212,9 +242,18 @@ impl ServerApp {
                 self.remember_placement(pc, p);
                 Task::none()
             }
+            WinMsg::Hwnd(id, h) => {
+                if Some(id) == pc.detail_win.id {
+                    crate::script::log(&format!("detail window: hwnd {}", h.is_some()));
+                    pc.detail_win.hwnd = h;
+                }
+                Task::none()
+            }
             WinMsg::SavedThenExit(p) => {
                 self.remember_placement(pc, p);
-                iced::exit()
+                // Its pages go back to the app window before the windows close
+                // (`docs/detail-window.md`, Quitting).
+                Task::batch([release_pages(pc), self.release_devtools_windows(pc)]).chain(iced::exit())
             }
             WinMsg::Placed(id, p) => {
                 if Some(id) == pc.detail_win.id
@@ -283,7 +322,7 @@ impl ServerApp {
     pub(crate) fn exit_after_saving_detail(&self, pc: &Pc) -> Task<Message> {
         match pc.detail_win.id {
             Some(id) if cfg!(windows) => read_placement(id, WinMsg::SavedThenExit),
-            _ => iced::exit(),
+            _ => self.release_devtools_windows(pc).chain(iced::exit()),
         }
     }
 
@@ -336,11 +375,15 @@ impl ServerApp {
     /// A window is gone. The detail window closing by itself (not through the app) counts as
     /// hiding it.
     pub(crate) fn on_window_closed(&mut self, pc: &mut Pc, id: window::Id) -> Task<Message> {
+        if Some(id) == pc.detail_win.closing {
+            pc.detail_win.closing = None;
+        }
         if Some(id) != pc.detail_win.id {
             return Task::none();
         }
         pc.detail_win.id = None;
         pc.detail_win.ready = false;
+        pc.detail_win.hwnd = None;
         self.on_detail_window_close(pc)
     }
 
@@ -434,11 +477,13 @@ impl ServerApp {
         .width(Fill)
         .height(Fill)
         .style(style::bg(style::PANEL));
-        // The item menu is placed in window coordinates: a layer over the whole window.
+        // The item menu is placed in window coordinates: a layer over the whole window, which
+        // windowed browsers leave to the app (`meninx_web::web_layer`); dialogs cover pages
+        // themselves (`browser::dialog`).
         let window = iced::widget::stack![
             content,
             toasts,
-            self.item_menu_layer(pc, true),
+            meninx_web::web_layer(self.item_menu_layer(pc, true)),
             self.modal_layer(pc, true)
         ]
             .width(Fill)

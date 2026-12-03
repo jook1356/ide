@@ -195,7 +195,8 @@ impl ServerApp {
             space().boxed()
         };
         // Always a stack, so opening the list keeps the content's widget tree.
-        stack![base, overlay].width(Fill).height(Fill).boxed()
+        // Windowed browsers leave the list over the page to the app (`meninx_web::web_layer`).
+        stack![base, meninx_web::web_layer(overlay)].width(Fill).height(Fill).boxed()
     }
 
     /// The list: settings and pin on top, then the groups. `wide`: names, labels and close

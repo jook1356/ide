@@ -4,7 +4,7 @@
 
 use crate::pc::Pc;
 use iced::widget::{
-    Column, Row, button, center, checkbox, column, container, mouse_area, opaque, pick_list,
+    Column, Row, button, checkbox, column, container, mouse_area, opaque, pick_list,
     popover, responsive,
     row, scrollable, space, stack, text, text_input, tooltip,
 };
@@ -2972,21 +2972,10 @@ impl ServerApp {
                 .boxed()
             }
         };
-        let backdrop = mouse_area(
-            // The margin keeps a dialog clear of the window's edges when it is as tall as
-            // the window allows (the new-session dialog then scrolls its fields).
-            center(opaque(container(card).padding(20).style(style::modal_card)))
-                .padding(24)
-                .style(style::backdrop),
-        );
         // Closing an approval or a widget registration refuses it: a stray click beside the
         // dialog must not answer it, only its buttons (or Escape) do.
-        let backdrop = if matches!(modal, Modal::Approval(_) | Modal::WidgetRegister(_)) {
-            backdrop
-        } else {
-            backdrop.on_press(Message::CloseModal)
-        };
-        opaque(backdrop).into()
+        let close = (!matches!(modal, Modal::Approval(_) | Modal::WidgetRegister(_))).then_some(Message::CloseModal);
+        crate::browser::dialog(card, close)
     }
 }
 

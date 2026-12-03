@@ -159,6 +159,12 @@ pub(crate) struct ViewShared {
     pub counters: Counters,
     /// DevTools requests and the console log (`devtools.rs`).
     pub cdp: crate::devtools::CdpState,
+    /// A windowed browser (a child window of the app window, `windowed.rs`) instead of an
+    /// off-screen one.
+    pub windowed: Option<crate::windowed::Windowed>,
+    /// CEF's own DevTools of this page (a windowed view only): the browser is made with
+    /// `BrowserHost::show_dev_tools` of that page instead of a browser of its own.
+    pub inspects: Option<Weak<ViewShared>>,
 }
 
 impl ViewShared {
@@ -184,8 +190,16 @@ impl ViewShared {
 
     /// Tells CEF whether it is hidden: by the app or while frozen under a modal.
     pub fn apply_hidden(&self) {
-        let hidden = (self.app_hidden.load(SeqCst) || self.frozen.load(SeqCst))
-            && self.cdp.awake.load(SeqCst) == 0;
+        let awake = self.cdp.awake.load(SeqCst) > 0;
+        let hidden = (self.app_hidden.load(SeqCst) || self.frozen.load(SeqCst)) && !awake;
+        if let Some(w) = &self.windowed {
+            // A windowed browser shows again when its widget is drawn (`gpu.rs`); a frozen one
+            // hides there, after its snapshot.
+            if self.app_hidden.load(SeqCst) {
+                w.hide(awake);
+            }
+            return;
+        }
         if let Some(host) = self.host() {
             host.was_hidden(hidden as _);
         }
@@ -214,11 +228,17 @@ impl ViewShared {
     /// Creates (or re-creates after a GPU fallback) the CEF browser.
     fn create_browser(self: &Arc<Self>, url: &str) -> bool {
         let generation = self.generation.fetch_add(1, SeqCst) + 1;
+        if let Some(page) = &self.inspects {
+            return self.show_dev_tools_of(page.clone(), generation);
+        }
         let gpu = self.gpu_mode.load(SeqCst);
-        let window_info = WindowInfo {
-            windowless_rendering_enabled: true as _,
-            shared_texture_enabled: gpu as _,
-            ..Default::default()
+        let window_info = match &self.windowed {
+            Some(w) => windowed_info(w.parent(), self),
+            None => WindowInfo {
+                windowless_rendering_enabled: true as _,
+                shared_texture_enabled: gpu as _,
+                ..Default::default()
+            },
         };
         let browser_settings = BrowserSettings {
             windowless_frame_rate: runtime::options().frame_rate as _,
@@ -233,6 +253,8 @@ impl ViewShared {
             RenderHandlerBuilder::new(handler.clone()),
             DisplayHandlerBuilder::new(handler.clone()),
             LoadHandlerBuilder::new(handler.clone()),
+            KeyboardHandlerBuilder::new(handler.clone()),
+            FocusHandlerBuilder::new(handler.clone()),
             LifeSpanHandlerBuilder::new(handler),
         );
         let created = browser_host_create_browser(
@@ -244,6 +266,17 @@ impl ViewShared {
             self.context.as_ref().map(|c| c.raw()).as_mut(),
         );
         created == 1
+    }
+
+    /// CEF's own DevTools of `page` in this view's browser window (a child of the view's
+    /// window, like a windowed page): asked on CEF's UI thread, where the page's host is.
+    fn show_dev_tools_of(self: &Arc<Self>, page: Weak<ViewShared>, generation: u64) -> bool {
+        if self.windowed.is_none() {
+            return false;
+        }
+        let me = self.clone();
+        crate::devtools::on_ui(move || show_dev_tools_task(me, page, generation, 0));
+        true
     }
 
     /// Too many failed GPU imports: recreate the browser with software frames.
@@ -269,6 +302,72 @@ impl ViewShared {
         };
         self.create_browser(&url);
     }
+}
+
+/// CEF's UI thread: shows the DevTools of `page` in `me`'s browser window. While the page's
+/// previous DevTools are still closing (closed and opened again quickly) CEF would only focus
+/// those and ignore this view's client: try again a moment later (for 5 s at most).
+fn show_dev_tools_task(me: Arc<ViewShared>, page: Weak<ViewShared>, generation: u64, tries: u32) {
+    if me.closed.load(SeqCst) || me.generation.load(SeqCst) != generation {
+        return;
+    }
+    let Some(host) = page.upgrade().and_then(|p| p.host()) else {
+        tracing::warn!(view = me.id.0, "DevTools: the inspected page has no browser");
+        return;
+    };
+    if host.has_dev_tools() == 1 {
+        if tries < 100 {
+            crate::devtools::on_ui_later(50, move || show_dev_tools_task(me, page, generation, tries + 1));
+        } else {
+            tracing::warn!(view = me.id.0, "DevTools: the page's previous DevTools did not close");
+        }
+        return;
+    }
+    let Some(w) = &me.windowed else { return };
+    let window_info = windowed_info(w.parent(), &me);
+    let browser_settings = BrowserSettings {
+        background_color: argb(me.background),
+        ..Default::default()
+    };
+    let handler = Handler { shared: me.clone(), generation };
+    let mut client = ClientBuilder::new(
+        RenderHandlerBuilder::new(handler.clone()),
+        DisplayHandlerBuilder::new(handler.clone()),
+        LoadHandlerBuilder::new(handler.clone()),
+        KeyboardHandlerBuilder::new(handler.clone()),
+        FocusHandlerBuilder::new(handler.clone()),
+        LifeSpanHandlerBuilder::new(handler),
+    );
+    host.show_dev_tools(Some(&window_info), Some(&mut client), Some(&browser_settings), None);
+}
+
+/// `WindowInfo` of a windowed browser: a child of `parent`, hidden until its widget places it.
+#[cfg(windows)]
+fn windowed_info(parent: isize, sh: &ViewShared) -> WindowInfo {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY, WS_TABSTOP,
+    };
+    let scale = sh.scale();
+    let (w, h) = sh.logical_size();
+    WindowInfo {
+        style: WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_TABSTOP,
+        // No WM_PARENTNOTIFY sent to the app window when CEF's UI thread creates or destroys
+        // it: one wait for iced's thread less (`docs/windowed-browser.md`, Threads).
+        ex_style: WS_EX_NOPARENTNOTIFY,
+        parent_window: cef::sys::HWND(parent as *mut _),
+        bounds: Rect {
+            x: 0,
+            y: 0,
+            width: (w as f32 * scale) as i32,
+            height: (h as f32 * scale) as i32,
+        },
+        ..Default::default()
+    }
+}
+
+#[cfg(not(windows))]
+fn windowed_info(_parent: isize, _sh: &ViewShared) -> WindowInfo {
+    unreachable!("windowed browsers are Windows only")
 }
 
 fn argb(c: Color) -> u32 {
@@ -582,7 +681,8 @@ wrap_display_handler! {
             _custom_cursor_info: Option<&CursorInfo>,
         ) -> ::std::os::raw::c_int {
             self.h.shared.cursor.store(crate::widget::cursor_index(type_), Relaxed);
-            1
+            // A windowed browser's own window sets the cursor.
+            self.h.shared.windowed.is_none() as _
         }
     }
 }
@@ -673,18 +773,45 @@ wrap_life_span_handler! {
             LIVE_BROWSERS.fetch_add(1, SeqCst);
             let sh = &self.h.shared;
             if !self.h.current() || sh.closed.load(SeqCst) {
-                if let Some(host) = browser.host() {
-                    host.close_browser(1);
-                }
+                // The view was closed (or re-created) before CEF made this browser. Closed after
+                // this callback, not inside it: closing a browser from its own OnAfterCreated
+                // crashed CEF a moment later (access violation in libcef.dll; DevTools opened
+                // and closed at once, `docs/browser-devtools.md`, "Closed before created").
+                // `on_ui_later`, not `on_ui`: that would run it here and now.
+                let late = SendBrowser(browser.clone());
+                crate::devtools::on_ui_later(0, move || {
+                    let late = late;
+                    if let Some(host) = late.0.host() {
+                        host.close_browser(1);
+                    }
+                });
                 return;
             }
             *sh.browser.lock().unwrap() = Some(SendBrowser(browser.clone()));
-            if let Some(host) = browser.host() {
+            if let Some(w) = &sh.windowed {
+                let hwnd = browser.host().map(|h| h.window_handle().0 as isize).unwrap_or(0);
+                w.hwnd.store(hwnd, SeqCst);
+                // The window it was created in (the view's window when `create_browser` ran).
+                #[cfg(windows)]
+                w.created_in(crate::windowed_win::parent_of(hwnd));
+                w.unplaced.store(true, SeqCst);
+                w.settle_created();
+                tracing::info!(view = sh.id.0, hwnd, style = ?browser.host().map(|h| h.runtime_style()), "windowed browser created");
+                // Read before: focusing the browser window waits for the app window's thread,
+                // which may want `input` meanwhile (no app lock across such a call).
+                let focused = sh.input.lock().unwrap().focused;
+                if focused && let Some(host) = browser.host() {
+                    host.set_focus(1);
+                }
+                // Placed and shown by its widget's next frame.
+                sh.wake();
+            } else if let Some(host) = browser.host() {
                 host.was_resized();
                 if sh.app_hidden.load(SeqCst) || sh.frozen.load(SeqCst) {
                     host.was_hidden(1);
                 }
-                if sh.input.lock().unwrap().focused {
+                let focused = sh.input.lock().unwrap().focused;
+                if focused {
                     host.set_focus(1);
                 }
             }
@@ -707,11 +834,79 @@ wrap_life_span_handler! {
     }
 }
 
+wrap_keyboard_handler! {
+    struct KeyboardHandlerBuilder {
+        h: Handler,
+    }
+
+    impl KeyboardHandler {
+        fn on_pre_key_event(
+            &self,
+            _browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            os_event: Option<&mut cef::sys::MSG>,
+            _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            // A windowed page gets the keys from the OS: the app's shortcuts go to the app.
+            let (Some(w), Some(event)) = (&self.h.shared.windowed, event) else { return 0 };
+            if event.type_ != KeyEventType::RAWKEYDOWN
+                || !crate::windowed::is_app_shortcut(event.windows_key_code, event.modifiers)
+            {
+                return 0;
+            }
+            #[cfg(windows)]
+            if let Some(msg) = os_event {
+                crate::windowed_win::forward_key(w.os_parent(), msg.message, msg.wParam as _, msg.lParam as _);
+                return 1;
+            }
+            let _ = (w, os_event);
+            0
+        }
+    }
+}
+
+wrap_focus_handler! {
+    struct FocusHandlerBuilder {
+        h: Handler,
+    }
+
+    impl FocusHandler {
+        fn on_set_focus(&self, _browser: Option<&mut Browser>, source: FocusSource) -> ::std::os::raw::c_int {
+            // A windowed browser asks for the OS focus when it is created and when it navigates:
+            // it would take the keys from whatever the person types in (the terminal, an agent
+            // opening a tab). An off-screen page never took them that way: refused unless the app
+            // gave the view the focus (`WebView::set_focus`). A click into the page still focuses
+            // it (Chromium sets that focus itself, not through this request).
+            let sh = &self.h.shared;
+            if sh.windowed.is_none() {
+                return 0;
+            }
+            // Read before deciding: no lock is held across anything here.
+            let wanted = sh.input.lock().unwrap().focused;
+            let navigation = source.get_raw() == FocusSource::NAVIGATION.get_raw();
+            tracing::info!(view = sh.id.0, navigation, wanted, "windowed browser asks for the focus");
+            (navigation && !wanted) as ::std::os::raw::c_int
+        }
+
+        fn on_got_focus(&self, _browser: Option<&mut Browser>) {
+            // A windowed page took the keyboard focus from the OS (a click into it, `set_focus`):
+            // the app's widgets give theirs up, as a click on an off-screen page's widget makes
+            // them (`docs/windowed-browser.md`, Focus). Off-screen pages get the focus from that
+            // click, the app knows it already.
+            if self.h.current() && self.h.shared.windowed.is_some() {
+                emit(self.h.shared.id, WebEvent::PageFocused);
+            }
+        }
+    }
+}
+
 wrap_client! {
     struct ClientBuilder {
         render: RenderHandler,
         display: DisplayHandler,
         load: LoadHandler,
+        keyboard: KeyboardHandler,
+        focus: FocusHandler,
         life_span: LifeSpanHandler,
     }
 
@@ -724,6 +919,12 @@ wrap_client! {
         }
         fn load_handler(&self) -> Option<cef::LoadHandler> {
             Some(self.load.clone())
+        }
+        fn keyboard_handler(&self) -> Option<cef::KeyboardHandler> {
+            Some(self.keyboard.clone())
+        }
+        fn focus_handler(&self) -> Option<cef::FocusHandler> {
+            Some(self.focus.clone())
         }
         fn life_span_handler(&self) -> Option<cef::LifeSpanHandler> {
             Some(self.life_span.clone())
@@ -751,6 +952,28 @@ pub(crate) fn view_of_browser(id: i32) -> Option<ViewId> {
                 .is_some_and(|b| b.0.identifier() == id)
         })
         .map(|v| v.id)
+}
+
+/// Every live windowed view, whatever its window.
+pub(crate) fn windowed_views_any() -> Vec<Arc<ViewShared>> {
+    REGISTRY
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.upgrade())
+        .filter(|v| v.windowed.is_some() && !v.closed.load(SeqCst))
+        .collect()
+}
+
+/// The live windowed views that belong to window `parent` (drawn there last).
+pub(crate) fn windowed_views(parent: isize) -> Vec<Arc<ViewShared>> {
+    REGISTRY
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|w| w.upgrade())
+        .filter(|v| v.windowed.as_ref().is_some_and(|w| w.parent() == parent) && !v.closed.load(SeqCst))
+        .collect()
 }
 
 /// Closes every live browser (used by `WebRuntime::shutdown`).
@@ -795,6 +1018,10 @@ pub struct ViewOptions {
     /// Request context of its own (cookies, cache, proxy; `docs/remote-browser.md`). `None`:
     /// CEF's global context.
     pub context: Option<crate::BrowserContext>,
+    /// Windows: create a windowed browser, a child window of this window (HWND), instead of an
+    /// off-screen one (spike, `windowed.rs`). Its widget must be drawn inside a
+    /// [`crate::WindowedHost`] of the same window. Ignored on other systems.
+    pub parent_window: Option<isize>,
 }
 
 impl Default for ViewOptions {
@@ -805,6 +1032,7 @@ impl Default for ViewOptions {
             caret_probe: true,
             background: Color::WHITE,
             context: None,
+            parent_window: None,
         }
     }
 }
@@ -857,12 +1085,25 @@ impl WebView {
         url: &str,
         options: ViewOptions,
     ) -> anyhow::Result<Self> {
+        Self::create(runtime, url, options, None)
+    }
+
+    /// `inspects`: a windowed view showing CEF's own DevTools of that page
+    /// ([`WebView::open_dev_tools_view`]).
+    fn create(
+        runtime: &crate::WebRuntime,
+        url: &str,
+        options: ViewOptions,
+        inspects: Option<&WebView>,
+    ) -> anyhow::Result<Self> {
         if let Some(reason) = runtime.unavailable_reason() {
             anyhow::bail!("web views are off: {reason}");
         }
         let id = ViewId(NEXT_ID.fetch_add(1, Relaxed));
-        let gpu = !runtime::options().force_cpu;
-        let shared = Arc::new(ViewShared {
+        let windowed = options.parent_window.filter(|_| cfg!(windows));
+        // A windowed browser has no frames to import: only frozen snapshots, as CPU frames.
+        let gpu = !runtime::options().force_cpu && windowed.is_none();
+        let shared = Arc::new_cyclic(|me| ViewShared {
             id,
             browser: Mutex::new(None),
             background: Color {
@@ -900,6 +1141,10 @@ impl WebView {
             counters: Counters::default(),
             cdp: Default::default(),
             context: options.context.clone(),
+            windowed: windowed.map(|parent| crate::windowed::Windowed::new(parent, me.clone())),
+            inspects: inspects
+                .filter(|_| windowed.is_some())
+                .map(|p| Arc::downgrade(p.shared())),
         });
         if !shared.create_browser(url) {
             anyhow::bail!("browser_host_create_browser failed");
@@ -969,6 +1214,7 @@ impl WebView {
         let old_w = sh.width.swap(w, Relaxed);
         let old_h = sh.height.swap(h, Relaxed);
         if (old_w, old_h) != (w, h)
+            && sh.windowed.is_none()
             && let Some(host) = sh.host()
         {
             host.was_resized();
@@ -980,6 +1226,7 @@ impl WebView {
         let sh = self.shared();
         let scale = scale.max(0.25);
         if sh.scale_bits.swap(scale.to_bits(), Relaxed) != scale.to_bits()
+            && sh.windowed.is_none()
             && let Some(host) = sh.host()
         {
             host.notify_screen_info_changed();
@@ -1025,15 +1272,26 @@ impl WebView {
     }
 
     /// Opens DevTools of this page in a view of their own (show it with
-    /// [`crate::WebViewWidget`]: docked beside the page, in a window of the app;
-    /// `inspector.rs`). Closing or dropping that view disconnects them. CEF's own DevTools
-    /// window (`BrowserHost::show_dev_tools`) is not used: next to accelerated off-screen
-    /// rendering its GPU process kept crashing until CEF ended the app.
+    /// [`crate::WebViewWidget`]: docked beside the page, in a window of the app). Closing or
+    /// dropping that view closes them.
+    ///
+    /// - Windowed (`options.parent_window`): CEF's own DevTools
+    ///   (`BrowserHost::show_dev_tools`) in a child window of their own, placed, cut out,
+    ///   frozen and moved between windows like a windowed page.
+    /// - Off screen: Chrome's front end in an off-screen view talking to the page through
+    ///   `inspector.rs`. CEF cannot draw its own DevTools off screen, and its native DevTools
+    ///   window next to accelerated off-screen views crashed CEF's GPU process until CEF ended
+    ///   the app.
     pub fn open_dev_tools_view(
         runtime: &crate::WebRuntime,
         page: &WebView,
         options: ViewOptions,
     ) -> anyhow::Result<WebView> {
+        if options.parent_window.is_some() && cfg!(windows) && native_dev_tools() {
+            // Windowed: CEF's own DevTools, a child window like a windowed page.
+            let options = ViewOptions { caret_probe: false, ..options };
+            return Self::create(runtime, "about:blank", options, Some(page));
+        }
         let url = crate::inspector::front_end_url(page.shared())?;
         Self::with_options(runtime, &url, options)
     }
@@ -1080,6 +1338,11 @@ impl WebView {
     /// Text of the IME composition currently shown in the page, if any.
     pub fn composition(&self) -> Option<String> {
         self.shared().input.lock().unwrap().composing.clone()
+    }
+
+    /// `true` for a windowed browser ([`ViewOptions::parent_window`]).
+    pub fn is_windowed(&self) -> bool {
+        self.shared().windowed.is_some()
     }
 
     pub fn render_mode(&self) -> RenderMode {
@@ -1136,4 +1399,11 @@ impl WebView {
 
 pub(crate) fn unpack(v: u64) -> (u32, u32) {
     ((v >> 32) as u32, v as u32)
+}
+
+/// Windowed DevTools are CEF's own (`docs/browser-devtools.md`); `MENINX_DEVTOOLS_NATIVE=0`
+/// shows the inspector front end (`inspector.rs`) in a windowed view instead, the fallback if
+/// CEF's own ever break.
+fn native_dev_tools() -> bool {
+    std::env::var("MENINX_DEVTOOLS_NATIVE").map_or(true, |v| v != "0")
 }

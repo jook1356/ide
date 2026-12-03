@@ -121,10 +121,12 @@ impl ServerApp {
         let context = self
             .web_context()
             .map_err(|()| "the browser is still connecting to the server; call again".to_owned())?;
+        let parent_window = crate::browser::windowed_parent(pc);
         let make = |url: &str| {
             let options = meninx_web::ViewOptions {
                 size: Size::new(800.0, 600.0),
                 context: context.clone(),
+                parent_window,
                 ..Default::default()
             };
             WebView::with_options(&runtime, url, options).map_err(|e| format!("could not open the page: {e:#}"))

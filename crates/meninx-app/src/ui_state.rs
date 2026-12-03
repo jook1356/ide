@@ -31,6 +31,18 @@ pub enum CloseAction {
     Stop,
 }
 
+/// How browser tabs draw their pages (Settings -> 이 PC -> 브라우저 방식, Windows only;
+/// `docs/windowed-browser.md`). Read once at start: a change applies after a restart;
+/// `MENINX_BROWSER_WINDOWED` overrides it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BrowserMode {
+    /// A native child window per page (Chromium's own drag and drop, pop-ups, dialogs).
+    Windowed,
+    /// The off-screen texture drawn by the app (the default for now).
+    Offscreen,
+}
+
 /// Font families picked in Settings (blank = the default). The UI font applies at the next
 /// start; the code and terminal fonts at once.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -275,6 +287,10 @@ pub struct PcPrefs {
     /// Where a browser tab's 개발자 도구 open, and their share of the pane when docked.
     #[serde(deserialize_with = "lenient")]
     pub devtools: DevToolsPrefs,
+    /// 브라우저 방식 as picked in Settings; `None` (never picked) is the default,
+    /// [`PcPrefs::browser_windowed`].
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub browser_mode: Option<BrowserMode>,
 }
 
 /// What the app keeps for one server (`<data>/servers/<id>/ui.json`, Local's id is `local`;
@@ -474,6 +490,7 @@ impl Default for PcPrefs {
             explore_hide_ignored: true,
             bookmarks: Vec::new(),
             devtools: DevToolsPrefs::default(),
+            browser_mode: None,
         }
     }
 }
@@ -537,6 +554,12 @@ impl PcPrefs {
 
     pub fn save(&self, data_dir: &Path) {
         write_json(self, &Self::file(data_dir));
+    }
+
+    /// The setting asks for windowed browsers: picked, else the default (off-screen until
+    /// windowed becomes the default, roadmap stage 8).
+    pub fn browser_windowed(&self) -> bool {
+        self.browser_mode == Some(BrowserMode::Windowed)
     }
 
     /// The one server of an older file becomes the list's entry, shown; entries that are
@@ -732,10 +755,12 @@ mod tests {
                 code: "D2Coding".into(),
                 terminal: String::new(),
             },
+            browser_mode: Some(BrowserMode::Windowed),
             ..Default::default()
         };
         p.save(&base);
         assert_eq!(PcPrefs::load(&base), p);
+        assert!(PcPrefs::load(&base).browser_windowed());
 
         let mut s = ServerUi {
             selected: Some("abc".into()),
@@ -768,6 +793,15 @@ mod tests {
         assert_eq!((l.language, l.split_ratio), (LanguagePref::System, 0.5));
         std::fs::write(&file, r#"{"language": "en"}"#).unwrap();
         assert_eq!(PcPrefs::load(&base).language, LanguagePref::Fixed(meninx_i18n::Lang::En));
+        // 브라우저 방식: unset (older files) and unknown values are the default; unset is not
+        // written, so the default can change later (roadmap stage 8).
+        assert_eq!((l.browser_mode, l.browser_windowed()), (None, false));
+        assert!(serde_json::to_value(&l).unwrap().get("browser_mode").is_none());
+        std::fs::write(&file, r#"{"browser_mode": "sideways"}"#).unwrap();
+        assert_eq!(PcPrefs::load(&base).browser_mode, None);
+        std::fs::write(&file, r#"{"browser_mode": "offscreen"}"#).unwrap();
+        let l2 = PcPrefs::load(&base);
+        assert_eq!((l2.browser_mode, l2.browser_windowed()), (Some(BrowserMode::Offscreen), false));
 
         // Invalid values of the new fields fall back to their defaults only.
         std::fs::write(

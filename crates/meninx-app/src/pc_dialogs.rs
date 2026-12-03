@@ -10,7 +10,7 @@
 //!
 //! and the rest of settings -> 이 PC (language, fonts, what closing the window does).
 
-use iced::widget::{button, center, checkbox, column, container, mouse_area, opaque, row, space, text};
+use iced::widget::{button, checkbox, column, row, space, text};
 use iced::{Element, Fill, Task, Widget as _};
 
 use crate::app::{CloseForm, Message, StopServerForm};
@@ -161,6 +161,19 @@ impl Shell {
                     crate::ui_state::FontSlot::Code => meninx_views::theme::set_code_font(&name),
                     crate::ui_state::FontSlot::Terminal => pc.apply_terminal_font(),
                 }
+            }
+            // Fixed for the run (`meninx_web::set_windowed` at start): saved now, applied by the
+            // next start; ignored while `MENINX_BROWSER_WINDOWED` fixes the mode.
+            Message::SetBrowserMode(mode) => {
+                if pc.env_windowed.is_none() {
+                    pc.prefs.browser_mode = Some(mode);
+                }
+                crate::script::log(&format!(
+                    "browser mode setting {:?} (in effect {}, env {:?})",
+                    pc.prefs.browser_mode,
+                    if pc.boot_windowed { "windowed" } else { "offscreen" },
+                    pc.env_windowed
+                ));
             }
             // The window's close.
             Message::CloseRequested => return Ok(self.on_close_requested()),
@@ -325,13 +338,7 @@ impl Shell {
             PcModal::StopServer(f) => stop_server_card(f),
             PcModal::Close(f) => close_card(f, self.local_running()),
         };
-        let backdrop = mouse_area(
-            center(opaque(container(card).padding(20).style(style::modal_card)))
-                .padding(24)
-                .style(style::backdrop),
-        )
-        .on_press(Message::CloseModal);
-        opaque(backdrop).into()
+        crate::browser::dialog(card, Some(Message::CloseModal))
     }
 }
 

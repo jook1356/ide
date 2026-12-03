@@ -411,6 +411,12 @@ font-reset = 기본값
 font-placeholder = 글꼴 이름을 입력하거나 고르세요
 font-restart-note = UI 글꼴은 앱을 다시 시작하면 적용돼요.
 font-system = 시스템
+browser-mode-label = 브라우저 방식
+browser-mode-windowed = 창 모드
+browser-mode-offscreen = 기존 방식(오프스크린)
+browser-mode-note = 창 모드는 페이지를 크롬처럼 자체 창으로 그려요(드래그 앤 드롭, 선택 목록, 대화상자, 우클릭 메뉴). 시범 기능이에요. 바꾸면 앱을 다시 시작한 뒤 적용돼요.
+browser-mode-restart-note = 앱을 다시 시작하면 바뀐 브라우저 방식이 적용돼요.
+browser-mode-env = MENINX_BROWSER_WINDOWED={ $value } 환경 변수로 고정되어 있어요.
 on-close-label = 창을 닫을 때
 on-close-ask = 매번 묻기
 on-close-keep = 에이전트 계속 실행
