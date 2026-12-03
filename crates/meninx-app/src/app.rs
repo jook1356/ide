@@ -3857,6 +3857,9 @@ impl ServerApp {
             Message::Footer(sid, m) => self.on_footer(pc, sid, m),
             Message::ToggleOpenItems => {
                 self.open_items = !self.open_items;
+                if self.open_items {
+                    self.new_menu = false;
+                }
                 Task::none()
             }
             Message::CloseOpenItems => {

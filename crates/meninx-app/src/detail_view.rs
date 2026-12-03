@@ -315,7 +315,17 @@ impl ServerApp {
         if !rail {
             header_row = header_row
                 .push(vline_short())
-                .push(self.open_items_button(pc, live, in_window));
+                // 열린 항목 | + as one split button: the "+" used to be the list's last row,
+                // a menu inside a menu.
+                .push(
+                    row![
+                        self.open_items_button(live, in_window),
+                        self.new_item_button(pc, live, false, true, true),
+                    ]
+                    .spacing(1)
+                    .align_y(Alignment::Center)
+                    .boxed(),
+                );
         }
         if !in_window {
             header_row = header_row
@@ -407,7 +417,7 @@ impl ServerApp {
 
     /// "Open items": every item of the session, grouped like Hermes Desk's list. In the detail
     /// window the list ends with Desk's "세로 탭으로 보기" (back to the tab list).
-    fn open_items_button<'a>(&'a self, pc: &'a Pc, live: &'a Live, in_window: bool) -> El<'a> {
+    fn open_items_button<'a>(&'a self, live: &'a Live, in_window: bool) -> El<'a> {
         let d = &live.detail;
         let total = d.items.len();
         let trigger = button(
@@ -430,7 +440,7 @@ impl ServerApp {
             .align_y(Alignment::Center),
         )
         .padding([4, 8])
-        .style(style::choice(self.open_items))
+        .style(style::split_start(style::choice(self.open_items)))
         // While open, a press on the button closes the list through `end_popover`'s `on_close`.
         .on_press_maybe((!self.open_items).then_some(Message::ToggleOpenItems));
         let popup = self.open_items.then(|| {
@@ -575,7 +585,6 @@ impl ServerApp {
                     list = list.push(self.item_row(live, r.boxed(), &k));
                 }
             }
-            list = list.push(container(self.new_item_button(pc, live, true, true)).padding([4, 0]).boxed());
             if total <= 1 {
                 list = list.push(
                     container(text(tr::open_items_none()).size(12).color(style::DIM))

@@ -115,7 +115,7 @@ The base instructions mention widgets in one sentence; the guide is fetched on d
   grouped 세션 가족별 / 세션별 / 공용 데이터, each row with a dot when open in the selected
   session and its version; the picked widget's 설명, 데이터, Meninx 기능, 등록한 세션 (a link), 버전,
   수정, 열린 곳, "이 세션에서 열기" / "여기서 닫기" and 위젯 삭제 (confirmed).
-- 열린 항목 -> "+ 새로 열기" lists the registered widgets too: 공용 the global ones, 이 세션 the
+- "+ 새로 열기" (the "+" beside 열린 항목, or the tab list's last row) lists the registered widgets too: 공용 the global ones, 이 세션 the
   session / family ones.
 - A widget tab is a browser tab (`Browser.widget`): name instead of the address, reload, and
   developer tools in its header. Open tabs are remembered by the server

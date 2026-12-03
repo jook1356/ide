@@ -341,6 +341,10 @@ impl ServerApp {
             }
             UTermMsg::NewMenu(open) => {
                 self.new_menu = open;
+                if open {
+                    // One menu of the detail header at a time.
+                    self.open_items = false;
+                }
                 self.bookmark_edit = None;
                 if open {
                     Task::batch([self.load_shells(), self.load_ports(), self.load_widgets()])
@@ -489,7 +493,16 @@ impl ServerApp {
     /// the session's repos or its folder; 공용: the home folder), then the web: 즐겨찾기 (open,
     /// rename, delete) and an address field. `wide`: with its label. `menu`: this copy shows
     /// the menu (the unpinned rail draws its list twice while it is opened: only one may).
-    pub(crate) fn new_item_button<'a>(&'a self, pc: &'a Pc, live: &'a Live, wide: bool, menu: bool) -> El<'a> {
+    /// `header`: the "+" joined to 열린 항목 in the detail header (`detail_view.rs`), its menu
+    /// below it and right-aligned, opening towards the body (the rail's opens to its right).
+    pub(crate) fn new_item_button<'a>(
+        &'a self,
+        pc: &'a Pc,
+        live: &'a Live,
+        wide: bool,
+        menu: bool,
+        header: bool,
+    ) -> El<'a> {
         use crate::browser::{BOOKMARK_EDIT_ID, BrowserMsg};
         let sid = live.info.id.as_str();
         let global = self.new_global;
@@ -501,11 +514,20 @@ impl ServerApp {
         } else {
             container(text("+").size(15)).center_x(Fill).boxed()
         };
-        let trigger = button(label)
-            .padding([5, 8])
-            .width(Fill)
-            .style(style::ghost_choice(self.new_menu))
-            .on_press(Message::UTerm(UTermMsg::NewMenu(!self.new_menu)));
+        let trigger = if header {
+            // `end_popover`: while open, a press on the button closes the menu through its
+            // `on_close`, so the button itself only opens it.
+            button(text("+").size(14).boxed())
+                .padding([3, 8])
+                .style(style::split_end(style::choice(self.new_menu)))
+                .on_press_maybe((!self.new_menu).then_some(Message::UTerm(UTermMsg::NewMenu(true))))
+        } else {
+            button(label)
+                .padding([5, 8])
+                .width(Fill)
+                .style(style::ghost_choice(self.new_menu))
+                .on_press(Message::UTerm(UTermMsg::NewMenu(!self.new_menu)))
+        };
         let popup = (self.new_menu && menu).then(|| {
             let row_btn = |content: El<'a>, msg: Message| -> El<'a> {
                 button(content)
@@ -816,15 +838,13 @@ impl ServerApp {
                 .width(290)
                 .style(style::modal_card)
         });
-        tip(
-            crate::side_popover::side_popover(
-                trigger,
-                popup,
-                4.0,
-                Message::UTerm(UTermMsg::NewMenu(false)),
-            ),
-            tr::new_item_tip(),
-        )
+        let close = Message::UTerm(UTermMsg::NewMenu(false));
+        let anchored = if header {
+            crate::side_popover::end_popover(trigger, popup, 4.0, close)
+        } else {
+            crate::side_popover::side_popover(trigger, popup, 4.0, close)
+        };
+        tip(anchored, tr::new_item_tip())
     }
 }
 
