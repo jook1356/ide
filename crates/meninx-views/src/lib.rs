@@ -15,6 +15,7 @@
 pub mod changes;
 pub mod code;
 pub mod diff;
+pub mod drop_zone;
 pub mod editor;
 pub mod icons;
 mod interact;
@@ -27,6 +28,7 @@ mod vlist;
 pub use changes::{ChangeEntry, ChangeGroup, ChangesEvent, ChangesList, ChangesMessage};
 pub use code::{CodeEvent, CodeMessage, CodeView};
 pub use diff::{DiffFile, DiffLine, DiffMode, DiffView, DiffViewEvent, DiffViewMessage, Hunk, LineKind};
+pub use drop_zone::{drop_zone, zone_at, zone_scope};
 pub use interact::Interact;
 pub use reorder::Reorder;
 pub use vlist::{BAR_ROOM, bar as scroll_bar, scroll, scroll_style};
