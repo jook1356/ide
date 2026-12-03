@@ -19,7 +19,7 @@
 //!     title: String::new(),
 //!     provider_name: "Shell".into(),
 //!     repos: vec![repo.id.clone()],
-//!     original_repo: None,
+//!     original: false,
 //!     refresh_base: true, // 기준 브랜치 최신화
 //!     background: false,
 //!     bases: Default::default(),

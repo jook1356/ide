@@ -364,6 +364,27 @@ impl Session {
         self.kind == SessionKind::Agent && self.mode == SessionMode::Workspace
     }
 
+    /// The folders the session works in: its root, then attached repositories outside it (an
+    /// original-repo session's checkouts). Previews may show files from any of them.
+    pub fn area(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.root.clone()];
+        for w in &self.worktrees {
+            if !w.path.starts_with(&self.root) && !out.iter().any(|o| crate::repo::same_path(o, &w.path)) {
+                out.push(w.path.clone());
+            }
+        }
+        out
+    }
+
+    /// An original-repo session whose cwd is its own session folder (`workspaces/<id>`), with
+    /// the repositories worked on in place outside it. Original-repo sessions made before that
+    /// ran in the repository itself (`root` = its path) and get no files written into it.
+    pub fn is_original_in_folder(&self) -> bool {
+        self.kind == SessionKind::Agent
+            && self.mode == SessionMode::OriginalRepo
+            && !self.worktrees.iter().any(|w| crate::repo::same_path(&w.path, &self.root))
+    }
+
     /// The provider, account and configuration of this session.
     pub fn target(&self) -> SessionTarget {
         SessionTarget {

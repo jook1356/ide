@@ -36,8 +36,8 @@ async fn widgets_end_to_end() {
             provider: "shell".into(),
             account: None,
             configuration: "default".into(),
-            repos: Vec::new(),
-            original_repo: Some(repo_id),
+            repos: vec![repo_id],
+            original: true,
             refresh_base: false,
             background: false,
             bases: Default::default(),
@@ -49,8 +49,9 @@ async fn widgets_end_to_end() {
         .await
         .unwrap();
     let sid = s.id.as_str();
-    // The session folder of an original-repo session is the repository.
-    let widgets = repo.join(".meninx").join("widgets");
+    // An original-repo session keeps its widget drafts in its own session folder.
+    let root = std::path::PathBuf::from(&s.root);
+    let widgets = root.join(".meninx").join("widgets");
     write(
         &widgets.join("board").join("widget.json"),
         r#"{"name":"Board","description":"Tasks","tools":["meninx_session"],"scope":"family"}"#,
@@ -60,7 +61,7 @@ async fn widgets_end_to_end() {
     write(&widgets.join("broken").join("widget.json"), "{");
     write(&widgets.join("ghost").join("widget.json"), r#"{"name":"G","tools":["meninx_nope"]}"#);
     write(&widgets.join("ghost").join("index.html"), "");
-    write(&repo.join("secret.txt"), "no");
+    write(&root.join("secret.txt"), "no");
 
     // Drafts: the agent's list shows them with their problems; nothing is registered yet.
     let ctx = server.authorize(server.user()).unwrap();
@@ -214,8 +215,8 @@ async fn widget_host_api() {
             provider: "shell".into(),
             account: None,
             configuration: "default".into(),
-            repos: Vec::new(),
-            original_repo: Some(repo_id),
+            repos: vec![repo_id],
+            original: true,
             refresh_base: false,
             background: false,
             bases: Default::default(),
@@ -227,7 +228,8 @@ async fn widget_host_api() {
         .await
         .unwrap();
     let sid = s.id.as_str();
-    let widgets = repo.join(".meninx").join("widgets");
+    let root = std::path::PathBuf::from(&s.root);
+    let widgets = root.join(".meninx").join("widgets");
     write(
         &widgets.join("ops").join("widget.json"),
         r#"{"name":"Ops","tools":["exec","fs","terminal","sessions"],"scope":"global"}"#,
@@ -250,7 +252,7 @@ async fn widget_host_api() {
 
     // Files: relative paths are under the session folder.
     host("fs.write", serde_json::json!({ "path": "out/state.json", "text": "{\"a\":1}" })).await;
-    assert_eq!(std::fs::read_to_string(repo.join("out").join("state.json")).unwrap(), "{\"a\":1}");
+    assert_eq!(std::fs::read_to_string(root.join("out").join("state.json")).unwrap(), "{\"a\":1}");
     assert_eq!(host("fs.read", serde_json::json!({ "path": "out/state.json" })).await["text"], "{\"a\":1}");
     // Programs: in the session folder by default.
     let v = host("exec", serde_json::json!({ "command": "echo widget-exec" })).await;
@@ -260,7 +262,7 @@ async fn widget_host_api() {
     assert!(v["sessions"].as_array().unwrap().iter().any(|x| x["id"] == sid), "{v}");
     assert_eq!(host("sessions.get", serde_json::json!({})).await["id"], sid);
     // Terminals: a command in a chosen folder, listed, read, removed.
-    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    std::fs::create_dir_all(root.join("sub")).unwrap();
     let t = host(
         "term.open",
         serde_json::json!({ "command": "echo from-term", "cwd": "sub", "title": "probe" }),

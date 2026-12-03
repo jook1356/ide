@@ -44,7 +44,7 @@ fn shell(repos: Vec<String>) -> NewSession {
         account: None,
         configuration: "default".into(),
         repos,
-        original_repo: None,
+        original: false,
         refresh_base: false,
         background: false,
         bases: Default::default(),
@@ -175,22 +175,30 @@ async fn registry_workspaces_attach_detach_delete() {
     // Original-repo sessions run in the repo itself and cannot attach.
     let (o, _) = c
         .create_session(NewSession {
-            original_repo: Some(rx.id.clone()),
+            original: true,
             refresh_base: false,
             background: false,
             bases: Default::default(),
-            ..shell(Vec::new())
+            ..shell(vec![rx.id.clone()])
         })
         .await
         .unwrap();
     assert_eq!(o.mode, SessionMode::OriginalRepo);
-    assert!(meninx_core::same_path(Path::new(&o.root), &extra));
+    // Its cwd is its own session folder; the repo is worked on in place, on its branch.
+    let o_root = PathBuf::from(&o.root);
+    assert!(o_root.is_dir() && !meninx_core::same_path(&o_root, &extra));
+    assert_eq!(o.repos.len(), 1);
+    assert!(meninx_core::same_path(Path::new(&o.repos[0].path), &extra));
+    let worktrees_before = git_out(&extra, &["worktree", "list"]);
     assert_eq!(
         c.attach_repo(&o.id, &ra.id).await.unwrap_err().id,
         "not-a-workspace-session"
     );
+    // Deleting it removes the session folder only: the original repo stays as it was.
     c.delete_session(&o.id, true).await.unwrap();
+    assert!(!o_root.exists());
     assert!(extra.join("README.md").is_file());
+    assert_eq!(git_out(&extra, &["worktree", "list"]), worktrees_before);
 
     // Delete: every worktree, branch and the folder go; the originals stay.
     c.delete_session(&s.id, true).await.unwrap();

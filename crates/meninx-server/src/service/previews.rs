@@ -40,7 +40,7 @@ impl UserCtx {
     /// `preview.file`.
     pub(crate) fn preview_file(&self, session: &str, id: &str, path: &str) -> Result<Response, ProtoError> {
         let s = self.resolve_session(session)?;
-        let (data, mime) = preview::read(&self.paths, s.id.as_str(), &s.root, id, path).map_err(proto)?;
+        let (data, mime) = preview::read(&self.paths, s.id.as_str(), &s.area(), id, path).map_err(proto)?;
         Ok(Response::WidgetFile {
             mime: mime.to_owned(),
             data,
@@ -138,7 +138,7 @@ impl UserCtx {
                 };
                 preview::put_content(&self.paths, sid, &id, title, kind, content)
             }
-            Kind::File => preview::put_file(&self.paths, sid, &s.root, &id, title, field("path")),
+            Kind::File => preview::put_file(&self.paths, sid, &s.area(), &id, title, field("path")),
             Kind::Url => {
                 let url = [field("url"), field("path"), field("content")]
                     .into_iter()
@@ -189,7 +189,7 @@ things in the user's own Meninx window.
 |---|---|---|
 | `html` | `content`: a whole HTML page (or a fragment) | your page |
 | `markdown` | `content`: Markdown (GFM tables, task lists, footnotes) | it rendered, Meninx's dark style |
-| `file` | `path`: relative to the session folder, or absolute inside it | `.html` / `.htm`, `.md`, `.txt`, images (`.png`, `.jpg`, `.gif`, `.webp`, `.svg`, `.ico`, `.bmp`) |
+| `file` | `path`: relative to the session folder, or absolute inside it or one of the session's repositories outside it (original-repo sessions) | `.html` / `.htm`, `.md`, `.txt`, images (`.png`, `.jpg`, `.gif`, `.webp`, `.svg`, `.ico`, `.bmp`) |
 | `url` | `url` (or `path`): `http://` or `https://` | a normal browser tab (e.g. your dev server, `http://localhost:5173`) |
 
 - `id` (optional, 1-40 of a-z, 0-9 and `-`): the same id replaces the preview and reloads its

@@ -79,7 +79,7 @@ async fn real_cli_launch() {
                 account: Some(acct.slug.clone()),
                 configuration: cfg.slug.clone(),
                 repos: vec![repo_id.clone()],
-                original_repo: None,
+                original: false,
                 refresh_base: false,
                 background: false,
                 bases: Default::default(),

@@ -106,8 +106,9 @@ is the profile migration in `meninx-core::migrate` (the legacy format had exactl
 4. **Provider-specific details stay inside the provider.** No `match provider` outside `meninx-agents`;
    mode-dependent behaviour goes through `SessionContext` + the trait (`prepare_root`, `apply_dirs`,
    `account_home`, `after_exit`, `Caps::mode`), never through server branches.
-5. **Workspace sessions** may get generated files in the session folder (outside every repo);
-   **original-repo sessions** never get a file in their cwd.
+5. **Workspace sessions** and **original-repo sessions** may get generated files in the session
+   folder (outside every repo); an original-repo session made before it had a session folder (its
+   cwd is the repository itself) and bots never get a file in their cwd.
 
 ## Provider mapping
 | Common | Claude Code (v 2.1.329) | Codex (v 0.160.1) | Shell | Declarative (TOML) |
@@ -152,7 +153,8 @@ pub struct RepoInfo { name: String, path: PathBuf /* worktree or repo */, git_di
 pub struct SessionContext {
     mode: SessionMode,
     root: PathBuf,        // workspace: <data>/workspaces/<id> (the cwd, outside every repo);
-                          // original repo: the repository itself
+                          // original repo: also <data>/workspaces/<id>, the repos are
+                          // outside it (older ones: the repository itself)
     repos: Vec<RepoInfo>,
     scratch: PathBuf,     // <data>/sessions/<id>/agent (generated files, never in a repo)
     guidance: Option<String>, // session guidance text (Hermes Desk's HERMES.md role)
@@ -161,13 +163,15 @@ pub struct SessionContext {
 - `prepare_root` materializes project-level files into `ctx.root`, where the CLI discovers them
   from its cwd. `assemble()` only calls it for `Workspace`; writes go through
   `LaunchPlan::write_root_file` / `root_dir`, which return an error in `OriginalRepo` mode, so a
-  provider cannot write into a repository even by mistake. It returns `RootPrepared { skills,
+  provider cannot write into a repository even by mistake. An original-repo session with a session
+  folder (`Session::is_original_in_folder`) gets `mode: Workspace` in its context
+  (`SessionInput::for_session`): it launches exactly like a workspace session. It returns `RootPrepared { skills,
   guidance }`: what it covered (the skills / guidance are then not passed again by the apply steps).
   The files are regenerated on every start (a configuration change applies on the next start,
   attach/detach regenerates the guidance right away); the previous generated `skills` folder and
   guidance file are removed first (`LaunchPlan::clear_root_path`).
-- `apply_dirs` gets `ctx.outside_dirs()`: worktrees outside the root (migrated legacy sessions)
-  and every repo's shared git dir (commits on the worktree branch write there). Claude and Codex
+- `apply_dirs` gets `ctx.outside_dirs()`: repositories outside the root (an original-repo
+  session's checkouts) and every repo's shared git dir (commits on the worktree branch write there). Claude and Codex
   pass them with `--add-dir` (both listed in `analysis/*-help.txt`). Codex takes them only with a
   writable sandbox: a session folder is no trusted project, so it would start `read-only` and
   refuse them ("the effective permissions do not allow additional writable roots", (v) 0.172.0);
@@ -179,7 +183,8 @@ pub struct SessionContext {
   Default no-op; no built-in provider needs it now (see "Codex overlay" below).
 - `Caps` reports per mode: the top-level `skills`/`mcp`/`instructions` are for workspace
   sessions, `original_repo: ModeSupport { skills, mcp, instructions }` for original-repo
-  sessions; `Caps::mode(m)` picks one. Sent to the UI as `ProviderCaps { .., original_repo:
+  sessions that run in the repository itself (made before they had a session folder) and bots;
+  `Caps::mode(m)` picks one. Sent to the UI as `ProviderCaps { .., original_repo:
   ModeCaps }` and shown on the configurations page (two support lines per provider).
 
 | | Claude workspace | Claude original repo | Codex workspace | Codex original repo |

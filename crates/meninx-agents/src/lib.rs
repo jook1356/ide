@@ -663,7 +663,14 @@ impl<'a> SessionInput<'a> {
             title: &session.title,
             auto_title: !session.auto_title.is_off(),
             ctx: SessionContext {
-                mode: session.mode,
+                // An original-repo session with its own session folder launches like a
+                // workspace session: its files (guidance, skills) go into that folder and its
+                // repositories, outside it, are passed as outside dirs.
+                mode: if session.is_original_in_folder() {
+                    SessionMode::Workspace
+                } else {
+                    session.mode
+                },
                 root: session.root.clone(),
                 repos,
                 scratch: paths.session_agent_dir(session.id.as_str()),
@@ -768,8 +775,8 @@ pub fn assemble(
     }
     let cfg = input.configuration;
     let skills = skills::load(&cfg.skills, &mut plan.notes);
-    // Files go into the session folder only when it is known: a legacy session migrated
-    // without one has an empty root, which would mean the server's working directory.
+    // Files go into the session folder only when it is known: an empty (relative) root would
+    // mean the server's working directory.
     let prepared = if ctx.mode == SessionMode::Workspace && ctx.root.is_absolute() && !ctx.shared_root
     {
         provider.prepare_root(&mut plan, ctx, cfg, &skills)?

@@ -1,4 +1,4 @@
-//! Services: providers, accounts, configurations, sessions and terminals of one user, behind
+//! Sevices: providers, accounts, configurations, sessions and terminals of one user, behind
 //! the authorization layer.
 
 use std::collections::{HashMap, HashSet};
@@ -3631,18 +3631,13 @@ impl UserCtx {
             .iter()
             .map(|r| self.parse_repo(r))
             .collect::<Result<Vec<_>, _>>()?;
-        let original = req
-            .original_repo
-            .as_deref()
-            .map(|r| self.parse_repo(r))
-            .transpose()?;
         let core_req = meninx_core::NewSession {
             target,
             title: req.title.clone(),
             provider_name: p.display_name().to_owned(),
             repos: repo_ids,
-            original_repo: original,
-            refresh_base: req.refresh_base,
+            original: req.original,
+            refresh_base: req.refresh_base && !req.original,
             bases: req
                 .bases
                 .iter()
@@ -3786,7 +3781,7 @@ impl UserCtx {
             account: target.account,
             configuration: target.configuration,
             repos: ids,
-            original_repo: None,
+            original: false,
             refresh_base: false,
             bases: Default::default(),
             background,
