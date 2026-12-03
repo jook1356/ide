@@ -28,6 +28,7 @@
 //! delivers the new one. [`WebViewWidget::dimmed`] freezes the view as a dimmed snapshot (for
 //! modal dialogs).
 
+mod activation;
 mod caption;
 pub mod cdp;
 mod context;
@@ -43,9 +44,15 @@ mod placement;
 mod runtime;
 mod scheme;
 pub mod testing;
+#[cfg(windows)]
+mod testing_win;
 mod view;
 mod widget;
+mod windowed;
+#[cfg(windows)]
+mod windowed_win;
 
+pub use activation::{activation_changes, focus_in_child, watch_activation, window_active};
 pub use caption::enable_snap_layout;
 pub use context::{BrowserContext, Proxy};
 pub use devtools::{Awake, ConsoleEntry, DevTools};
@@ -53,14 +60,20 @@ pub use events::{ConsoleLevel, Favicon, RenderMode, ViewId, WebEvent, WebViewEve
 pub use owner::{set_window_owner, window_owner};
 pub use placement::{Placement, place_window, window_placement};
 pub use scheme::{
-    Responder, SchemeHandler, SchemeRequest, SchemeResponse, register_custom_schemes,
+    Responder, SchemeHandler, SchemeRequest, SchemeResponse, origin_of, register_custom_schemes,
     set_scheme_handler,
 };
-pub use runtime::{RuntimeSettings, WebRuntime, initialize, maybe_run_subprocess};
+pub use runtime::{RuntimeSettings, WebRuntime, initialize, live_browsers, maybe_run_subprocess};
 #[cfg(target_os = "macos")]
 pub use runtime::run_mac_helper;
 pub use view::{FrameDump, RenderStats, ViewOptions, WebView};
 pub use widget::{DEFAULT_DIM, WebViewWidget, web_view};
+pub use windowed::{
+    AppShortcut, AppliedView, ProbeCheck, PxRect, WindowedHost, WindowedState, applied_holes,
+    check_probe, covering_web, layer_holes, over_web, overlay_bounds, release_windowed_pages, set_app_shortcuts,
+    set_overlay_shadow, set_probe_color, set_windowed, web_layer, windowed_env, windowed_requested,
+    windowed_state,
+};
 
 /// CEF log severity, for [`RuntimeSettings::log_severity`].
 pub use cef::LogSeverity;

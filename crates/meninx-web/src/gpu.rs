@@ -394,7 +394,29 @@ impl shader::Primitive for WebPrimitive {
         // the frame that first shows the new bounds.
         let rect = PhysRect::of(bounds, scale);
         let legacy = legacy_present();
-        crate::widget::sync_geometry(sh, rect, scale, p.frame, legacy.then_some(bounds));
+        if let Some(w) = &sh.windowed {
+            // A windowed browser: its window goes over the widget's pixels, minus the app's UI
+            // drawn above it in this pass; under a dialog's backdrop it freezes into a snapshot
+            // (this frame's CPU frame) and hides (`windowed.rs`).
+            sh.widget_px
+                .store(((rect.width as u64) << 32) | rect.height as u64, Relaxed);
+            // The host window of this draw pass: the app window or the detail window (0: none
+            // usable, e.g. a window that is closing: hidden).
+            let parent = w.drawn_in();
+            let (holes, covered) = crate::windowed::frame_of(parent, rect, scale);
+            let awake = sh.cdp.awake.load(SeqCst) > 0;
+            if parent == 0 {
+                w.hide(awake);
+            } else if sh.frozen.load(SeqCst) || covered {
+                w.freeze(sh, awake);
+            } else if sh.app_hidden.load(SeqCst) {
+                w.hide(awake);
+            } else {
+                w.show_at(parent, rect, holes);
+            }
+        } else {
+            crate::widget::sync_geometry(sh, rect, scale, p.frame, legacy.then_some(bounds));
+        }
 
         let frame = p.frame;
         let entry = p.views.entry(sh.id).or_insert_with(|| ViewGpu {

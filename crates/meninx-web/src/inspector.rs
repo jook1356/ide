@@ -1,6 +1,8 @@
-//! Docked DevTools ([`crate::WebView::open_dev_tools_view`]): Chrome's DevTools front end
+//! DevTools of off-screen pages ([`crate::WebView::open_dev_tools_view`]; windowed pages get
+//! CEF's own DevTools in a child window instead): Chrome's DevTools front end
 //! (`devtools://devtools/bundled/devtools_app.html`) in an ordinary off-screen view, talking
-//! the DevTools protocol to the inspected page over a WebSocket this process serves.
+//! the DevTools protocol to the inspected page over a WebSocket this process serves. Goes with
+//! the off-screen browser (stage 11 of the windowed browser plan, `docs/windowed-browser.md`).
 //!
 //! CEF 156 cannot render its own DevTools off screen (`ShowDevTools` with a windowless
 //! `WindowInfo` logs "Windowless rendering is not supported for this DevTools window"), so the

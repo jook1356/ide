@@ -61,6 +61,8 @@ pub enum ShellMsg {
     /// A widget or preview page's request (`Message::Widget` / `Message::Preview`).
     Routed(Message),
     WindowOpened(window::Id),
+    /// The app window's HWND, for windowed browsers (`MENINX_BROWSER_WINDOWED`).
+    AppHwnd(Option<isize>),
     /// ssh's questions (`askpass_ui.rs`), from the broker.
     Ask(crate::askpass_ui::AskMsg),
     /// Read the self-update's status file (`self_update.rs`; while a run is going).
@@ -175,7 +177,15 @@ impl Shell {
         match m {
             ShellMsg::WindowOpened(id) => {
                 self.pc.win.id = Some(id);
-                self.deliver(self.cur, Message::WindowOpened(Some(id)))
+                let hwnd = window::run(id, crate::frame::hwnd_of).map(ShellMsg::AppHwnd);
+                Task::batch([self.deliver(self.cur, Message::WindowOpened(Some(id))), hwnd])
+            }
+            ShellMsg::AppHwnd(hwnd) => {
+                self.pc.win.hwnd = hwnd;
+                // Tabs waiting for the parent of windowed browsers.
+                let cur = self.cur;
+                self.slots[cur].app.sync_web(&mut self.pc);
+                Task::none()
             }
             ShellMsg::Ask(m) => self.on_ask(m),
             ShellMsg::Pc(m) => self.pc_msg(m),
@@ -186,7 +196,10 @@ impl Shell {
             ShellMsg::UpdateTick => {
                 // This app's run swaps: it quits (the servers and their sessions stay).
                 if self.pc.update.tick(&self.pc.data_dir) {
-                    return iced::exit();
+                    // Like quitting: the detail window's place is kept, its pages move back first.
+                    let s = &self.slots[self.cur];
+                    let serial = s.serial;
+                    return s.app.exit_after_saving_detail(&self.pc).map(move |m| ShellMsg::Server(serial, m));
                 }
                 self.after_update()
             }

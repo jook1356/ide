@@ -3,6 +3,10 @@
 //! CEF runs with `multi_threaded_message_loop`: it owns its own UI thread, so iced's event loop is
 //! never re-entered (calling `do_message_loop_work()` from iced's `update()` hangs, see spike 001b).
 //! All CEF callbacks therefore arrive on the CEF UI thread and only touch `Mutex`/atomic state.
+//! Windowed browsers add native windows on that thread: the app thread never waits for it
+//! (their placement is posted there) and callbacks never wait for the app thread or hold an app
+//! lock across a call that may (`docs/windowed-browser.md`, Threads). Only shutdown waits, with
+//! a time limit.
 //!
 //! macOS has no `multi_threaded_message_loop`: there CEF's UI thread is the main thread and
 //! `crate::mac` pumps it from the main dispatch queue (`external_message_pump`), still outside
@@ -21,6 +25,12 @@ static INITIALIZED: AtomicBool = AtomicBool::new(false);
 /// Number of live CEF browsers (incremented in `on_after_created`, decremented in `on_before_close`).
 pub(crate) static LIVE_BROWSERS: AtomicUsize = AtomicUsize::new(0);
 
+/// How many CEF browsers exist now (pages, DevTools, and ones CEF made for views closed before
+/// that, until CEF closed them). Tests: nothing is left behind.
+pub fn live_browsers() -> usize {
+    LIVE_BROWSERS.load(Ordering::SeqCst)
+}
+
 #[derive(Clone)]
 struct MeninxApp;
 
@@ -38,6 +48,19 @@ wrap_app! {
             let Some(command_line) = command_line else { return };
             for switch in ["no-startup-window", "noerrdialogs", "hide-crash-restore-bubble", "use-mock-keychain"] {
                 command_line.append_switch(Some(&switch.into()));
+            }
+            // [`RuntimeSettings::paint_when_covered`]: Chromium's native window occlusion
+            // tracking marks a windowed browser hidden (no frames) while other windows cover the
+            // app; tests capture pages whatever covers the app.
+            if PAINT_WHEN_COVERED.load(Ordering::SeqCst) {
+                let name: cef::CefString = "disable-features".into();
+                let old = cef::CefString::from(&command_line.switch_value(Some(&name))).to_string();
+                let value = if old.is_empty() {
+                    "CalculateNativeWinOcclusion".to_string()
+                } else {
+                    format!("{old},CalculateNativeWinOcclusion")
+                };
+                command_line.append_switch_with_value(Some(&name), Some(&value.as_str().into()));
             }
         }
 
@@ -142,6 +165,10 @@ pub struct RuntimeSettings {
     pub frame_rate: u32,
     /// CEF log severity (`LogSeverity::WARNING` by default).
     pub log_severity: LogSeverity,
+    /// Windowed browsers keep painting while other windows cover the app (Chromium's native
+    /// window occlusion tracking off), as off-screen browsers do. Off by default (Chrome's
+    /// behaviour); the app turns it on with windowed browsers and in its test script.
+    pub paint_when_covered: bool,
 }
 
 impl RuntimeSettings {
@@ -153,6 +180,7 @@ impl RuntimeSettings {
             force_cpu: false,
             frame_rate: 60,
             log_severity: LogSeverity::WARNING,
+            paint_when_covered: false,
         }
     }
 }
@@ -165,6 +193,9 @@ pub(crate) struct RuntimeOptions {
 }
 
 pub(crate) static OPTIONS: std::sync::OnceLock<RuntimeOptions> = std::sync::OnceLock::new();
+
+/// [`RuntimeSettings::paint_when_covered`], for the command line handler.
+static PAINT_WHEN_COVERED: AtomicBool = AtomicBool::new(false);
 
 /// CEF's `root_cache_path` (`<data>/cef`); request contexts keep their caches below it.
 static CACHE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -212,6 +243,7 @@ pub fn initialize(settings: RuntimeSettings) -> Result<WebRuntime> {
 
     let force_cpu = settings.force_cpu
         || std::env::var("MENINX_WEB_FORCE_CPU").is_ok_and(|v| !v.is_empty() && v != "0");
+    PAINT_WHEN_COVERED.store(settings.paint_when_covered, Ordering::SeqCst);
     let _ = OPTIONS.set(RuntimeOptions {
         force_cpu,
         frame_rate: settings.frame_rate.clamp(1, 60),
@@ -295,6 +327,11 @@ impl RuntimeInner {
         if self.shut_down.swap(true, Ordering::SeqCst) {
             return;
         }
+        // Windows: a windowed browser closing on CEF's UI thread waits for the app window's
+        // thread (this one) and `cef::shutdown` waits for CEF's UI thread. The loops below answer
+        // those waits; should CEF still hang, the process ends instead of hanging at exit.
+        #[cfg(windows)]
+        let _watchdog = Watchdog::start(Duration::from_secs(15));
         view::close_all();
         let t = Instant::now();
         while LIVE_BROWSERS.load(Ordering::SeqCst) > 0 && t.elapsed() < Duration::from_secs(3) {
@@ -302,6 +339,9 @@ impl RuntimeInner {
             // iced, so the browsers close only while this loop runs CEF's work.
             #[cfg(target_os = "macos")]
             crate::mac::pump_once();
+            // Windows: a windowed browser's teardown waits for the app window's thread.
+            #[cfg(windows)]
+            crate::windowed_win::answer_sent_messages();
             std::thread::sleep(Duration::from_millis(20));
         }
         // Give CEF a moment to run the final close tasks on its UI thread.
@@ -311,7 +351,11 @@ impl RuntimeInner {
             std::thread::sleep(Duration::from_millis(20));
         }
         #[cfg(not(target_os = "macos"))]
-        std::thread::sleep(Duration::from_millis(100));
+        for _ in 0..5 {
+            #[cfg(windows)]
+            crate::windowed_win::answer_sent_messages();
+            std::thread::sleep(Duration::from_millis(20));
+        }
         #[cfg(target_os = "macos")]
         crate::mac::stop_pump();
         cef::shutdown();
@@ -320,6 +364,44 @@ impl RuntimeInner {
         crate::mac::unload_framework();
         INITIALIZED.store(false, Ordering::SeqCst);
         tracing::info!(left = LIVE_BROWSERS.load(Ordering::SeqCst), "CEF shut down");
+    }
+}
+
+/// Ends the process when shutdown takes longer than `limit` (Windows: `RuntimeInner::shutdown`).
+/// Dropping it disarms it.
+#[cfg(windows)]
+struct Watchdog(std::sync::Arc<AtomicBool>);
+
+#[cfg(windows)]
+impl Watchdog {
+    fn start(limit: Duration) -> Self {
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        let spawned = std::thread::Builder::new().name("cef-shutdown-watchdog".into()).spawn(move || {
+            let t = Instant::now();
+            while t.elapsed() < limit {
+                if flag.load(Ordering::SeqCst) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            tracing::error!(
+                left = LIVE_BROWSERS.load(Ordering::SeqCst),
+                "CEF shutdown hung for {limit:?}: ending the process"
+            );
+            std::process::exit(0);
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("no shutdown watchdog: {e}");
+        }
+        Self(done)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
     }
 }
 

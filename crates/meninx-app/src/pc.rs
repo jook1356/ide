@@ -50,6 +50,11 @@ pub struct Pc {
     pub term_config: TermConfig,
     /// Settings page: the font pickers (UI, code, terminal), listing the installed families.
     pub font_pickers: [iced::widget::combo_box::State<String>; 3],
+    /// The browser mode in effect (`meninx_web::windowed_requested`, fixed at start: a change
+    /// of 브라우저 방식 applies after a restart).
+    pub boot_windowed: bool,
+    /// `MENINX_BROWSER_WINDOWED` fixes the browser mode (Settings says so).
+    pub env_windowed: Option<bool>,
     /// The UI font in effect (read at start; a change applies after a restart).
     pub boot_ui_font: String,
     /// The app window: one, whichever server it shows.
@@ -96,6 +101,8 @@ impl Pc {
             term_config: TermConfig::default(),
             font_pickers,
             boot_ui_font,
+            boot_windowed: meninx_web::windowed_requested(),
+            env_windowed: meninx_web::windowed_env().filter(|_| cfg!(windows)),
             win: AppWindow::default(),
             detail_win: DetailWindow::default(),
             drag: Drags::default(),
@@ -145,10 +152,14 @@ pub struct AppWindow {
     /// Minimised; while it is, the pinned detail window's maximised flag is in
     /// [`DetailWindow::remaximize`].
     pub minimized: bool,
-    /// It has the keyboard focus (agent notices also flash the taskbar without).
-    pub focused: bool,
+    /// It is the active window, also while one of its windowed pages has the keyboard focus
+    /// (`ServerApp::window_focus`): the person looks at it (agent notices of the selected session
+    /// count as seen, without it they also flash the taskbar).
+    pub active: bool,
     /// The keyboard's modifiers (Alt+클릭 = 공용).
     pub modifiers: keyboard::Modifiers,
+    /// Its HWND (Windows): the parent of windowed browsers (`MENINX_BROWSER_WINDOWED`).
+    pub hwnd: Option<isize>,
 }
 
 impl Default for AppWindow {
@@ -158,7 +169,8 @@ impl Default for AppWindow {
             size: Size::new(1400.0, 860.0),
             maximized: false,
             minimized: false,
-            focused: true,
+            hwnd: None,
+            active: true,
             modifiers: keyboard::Modifiers::default(),
         }
     }
@@ -179,6 +191,11 @@ pub struct DetailWindow {
     pub maximized: bool,
     /// The app window was minimised while this one was maximised: maximise it again.
     pub remaximize: bool,
+    /// Its HWND (Windows): the parent of windowed browsers drawn in it.
+    pub hwnd: Option<isize>,
+    /// A detail window being closed (its pages move back to the app window first): it draws
+    /// nothing until it is gone.
+    pub closing: Option<window::Id>,
 }
 
 impl Default for DetailWindow {
@@ -191,6 +208,8 @@ impl Default for DetailWindow {
             pos: None,
             maximized: false,
             remaximize: false,
+            hwnd: None,
+            closing: None,
         }
     }
 }

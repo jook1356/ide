@@ -644,6 +644,16 @@ where
             *self.view.waker.lock().unwrap() = Some(shell.waker().clone());
         }
         sync_frozen(&self.view, self.dimmed);
+        if self.view.windowed.is_some() {
+            // A windowed page takes its input from the OS itself (`windowed.rs`).
+            if let Event::Waken = event
+                && (self.view.frame_seq.load(Acquire) != self.view.drawn_seq.load(Acquire)
+                    || self.view.windowed.as_ref().is_some_and(|w| w.wants_frame()))
+            {
+                shell.request_redraw();
+            }
+            return;
+        }
         if self.dimmed {
             // Frozen snapshot: nothing reaches the page; a drag in progress ends.
             match event {
@@ -691,7 +701,7 @@ where
         _viewport: &Rectangle,
         _renderer: &Renderer,
     ) -> mouse::Interaction {
-        if !self.dimmed && cursor.is_over(layout.bounds()) {
+        if !self.dimmed && self.view.windowed.is_none() && cursor.is_over(layout.bounds()) {
             interaction(self.view.cursor.load(Relaxed))
         } else {
             mouse::Interaction::None
@@ -712,10 +722,26 @@ where
         // `renderer.draw_primitive(bounds, program.draw(..))`.
         *self.view.last_bounds.lock().unwrap() = Some(layout.bounds());
         sync_frozen(&self.view, self.dimmed);
+        if self.view.windowed.is_some() {
+            crate::windowed::mark_drawn(&self.view);
+        }
         let shader = Shader::new(&self.program);
         Widget::<Message, Theme, Renderer>::draw(
             &shader, tree, renderer, theme, style, layout, cursor, viewport,
         );
+        // Tests: a live windowed page shows the probe colour in iced's pixels (under its
+        // window), so anything else there in iced's screenshot is UI drawn over the page.
+        if self.view.windowed.is_some()
+            && !self.view.frozen.load(SeqCst)
+            && let Some(c) = crate::windowed::probe_color()
+        {
+            // A layer of its own: in one layer iced draws the shader (a stale snapshot) over
+            // quads. The UI over the page comes in later layers, above it.
+            let bounds = layout.bounds();
+            renderer.with_layer(bounds, |r| {
+                r.fill_quad(renderer::Quad { bounds, ..renderer::Quad::default() }, c);
+            });
+        }
     }
 }
 

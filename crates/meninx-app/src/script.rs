@@ -69,6 +69,19 @@ mod osc52_steps;
 /// The browser of a remote server (`script_remote_browser.rs`).
 #[path = "script_remote_browser.rs"]
 mod rbrowser_steps;
+/// Windowed browsers (spike, `script_windowed.rs`).
+#[path = "script_windowed.rs"]
+mod windowed_steps;
+/// Input to windowed pages: focus, activation, mouse buttons, drag and drop (`script_windowed_input.rs`).
+#[path = "script_windowed_input.rs"]
+mod input_steps;
+/// Overlays over windowed pages: every one cut out of the browser window (`script_overlays.rs`).
+#[path = "script_overlays.rs"]
+mod overlay_steps;
+pub(crate) use overlay_steps::hover_pin;
+/// The 브라우저 방식 setting (`script_browser_mode.rs`).
+#[path = "script_browser_mode.rs"]
+mod browser_mode_steps;
 
 /// Session index meaning "the phase 2 session" (created through the folder browser).
 const P2: usize = 99;
@@ -130,6 +143,10 @@ enum Step {
     ExpectLines(usize, &'static str, usize),
     ExpectSelected(usize),
     Navigate(String),
+    /// The selected session shows the script's web page ([`PAGE`]): open it again (like
+    /// `Navigate`) when it does not. Browser tabs are not kept across a restart
+    /// (`docs/detail-window.md`), so a step after `ReopenApp` that needs the page asks for it.
+    EnsureWebPage,
     WaitWebTitle(&'static str, u64),
     SetSplit(f32),
     Shot(&'static str),
@@ -415,7 +432,11 @@ enum Step {
     Browser(browser_steps::BStep),
     Osc52(osc52_steps::OStep),
     RBrowser(rbrowser_steps::RStep),
+    Windowed(windowed_steps::WStep),
+    Input(input_steps::IStep),
+    Overlays(overlay_steps::OStep),
     NewRepos(new_repos_steps::NStep),
+    BrowserMode(browser_mode_steps::MStep),
 }
 
 /// SSH host that never resolves (`.invalid` is reserved).
@@ -463,6 +484,17 @@ pub struct Script {
     cleanup: Option<(PathBuf, Vec<PathBuf>, String)>,
     /// The last screenshot (name, pixels).
     last_shot: Option<(String, window::Screenshot)>,
+    /// The same screenshot as iced drew it, before windowed pages were composited in (the
+    /// overlay check reads its probe colour where the page is).
+    pub(crate) last_iced_shot: Option<(String, window::Screenshot)>,
+    /// Windowed browsers: the window (HWND) the pending screenshot is of; its browser windows
+    /// are composited into it ([`composite_shot`]).
+    shot_hwnd: Option<isize>,
+    /// Windowed browsers: the pages composited into the last screenshot.
+    last_pages: Vec<meninx_web::testing::ComposedPage>,
+    /// The views of browser tabs' DevTools when `last_pages` was taken (windowed DevTools are
+    /// composited like pages; the page checks leave them out).
+    last_devtools: Vec<meninx_web::ViewId>,
 }
 
 fn data_url(html: &str) -> String {
@@ -495,6 +527,8 @@ const PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Me
 @keyframes p{to{opacity:.3}}</style></head><body><div class="c"><h1><span class="dot"></span>Per-session web tab</h1>
 <p>This page is a <code>data:</code> URL loaded in the session's own CEF view.</p>
 <p>Switching sessions hides this view; its URL is remembered in <code>ui.json</code>.</p></div></body></html>"#;
+/// The title of [`PAGE`].
+const PAGE_TITLE: &str = "Meninx detail tab";
 
 impl Script {
     pub fn from_env(data: &Path) -> Option<Script> {
@@ -550,6 +584,26 @@ impl Script {
         let only_osc52 = only == "osc52";
         // `MENINX_APP_SCRIPT_ONLY=rbrowser`: startup, the remote browser checks and the server stop.
         let only_rbrowser = only == "rbrowser";
+        // `MENINX_APP_SCRIPT_ONLY=windowed`: startup, the windowed browser checks (spike; run with
+        // `MENINX_BROWSER_WINDOWED=1`) and the server stop.
+        let only_windowed = only == "windowed";
+        // `windowed-detail`: startup, a windowed tab in the detail window and quitting with it
+        // (`script_windowed.rs`).
+        let only_windowed_detail = only == "windowed-detail";
+        // `windowed-manual`: the manual check page, waiting for a person (`script_windowed.rs`).
+        let only_windowed_manual = only == "windowed-manual";
+        // `windowed-devtools`: startup, windowed DevTools (docked, own window, detail window) and
+        // quitting with them in a window of their own (`script_windowed.rs`).
+        let only_windowed_devtools = only == "windowed-devtools";
+        // `overlays`: startup, every overlay over a windowed page checked against the browser
+        // window's holes (`script_overlays.rs`, with `MENINX_BROWSER_WINDOWED=1`), server stop.
+        let only_overlays = only == "overlays";
+        // `windowed-input`: startup, a session, the input checks of windowed pages (focus,
+        // activation, mouse buttons, Ctrl+wheel, drag and drop; `script_windowed_input.rs`).
+        let only_windowed_input = only == "windowed-input";
+        // `browser-mode`: startup, the 브라우저 방식 setting (saved, the mode in effect, a new tab;
+        // `script_browser_mode.rs`), server stop.
+        let only_browser_mode = only == "browser-mode";
         log(&format!(
             "script {mode:?}: data dir {}, repo {}, evidence {}, claude {claude}",
             data.display(),
@@ -559,7 +613,21 @@ impl Script {
         Some(Script {
             ask_answered: None,
             steps: {
-                let mut s = if only_osc52 {
+                let mut s = if only_browser_mode {
+                    browser_mode_steps::steps_only()
+                } else if only_windowed_input {
+                    input_steps::steps_only()
+                } else if only_windowed_manual {
+                    windowed_steps::steps_manual()
+                } else if only_overlays {
+                    overlay_steps::steps_only()
+                } else if only_windowed_devtools {
+                    windowed_steps::steps_devtools_only()
+                } else if only_windowed_detail {
+                    windowed_steps::steps_detail_only()
+                } else if only_windowed {
+                    windowed_steps::steps_only()
+                } else if only_osc52 {
                     osc52_steps::steps_only()
                 } else if only_rbrowser {
                     rbrowser_steps::steps_only()
@@ -584,7 +652,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_bots {
+                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -614,6 +682,10 @@ impl Script {
             repo2,
             cleanup: None,
             last_shot: None,
+            last_iced_shot: None,
+            shot_hwnd: None,
+            last_pages: Vec::new(),
+            last_devtools: Vec::new(),
         })
     }
 
@@ -1031,7 +1103,9 @@ fn steps(claude: bool) -> Vec<Step> {
         ExpectReloaded,
         WaitText(0, "PING-Windows_NT", 20_000),
         ExpectLines(0, "TTL=", 6),
-        WaitWebTitle("Meninx detail tab", 30_000),
+        // Browser tabs are not kept across a restart (`docs/detail-window.md`): open the page again.
+        EnsureWebPage,
+        WaitWebTitle(PAGE_TITLE, 30_000),
         Wait(800),
         Shot("11_reopened_replayed"),
         Log("--- kill the transport: automatic reconnect + exact resume"),
@@ -3249,6 +3323,14 @@ pub fn tick(pc: &mut Pc, app: &mut ServerApp) -> Task<Message> {
     task
 }
 
+/// `app.json` as the app saved it. Script steps call `ServerApp::update` directly, not through
+/// the shell, whose `after_update` saves the PC's prefs: save them first, as the shell would after
+/// this message.
+fn saved_prefs(pc: &mut Pc) -> crate::ui_state::PcPrefs {
+    pc.save_if_changed();
+    crate::ui_state::PcPrefs::load(&pc.data_dir)
+}
+
 /// Mean luma of the detail pane (between the divider and the side panel, below the header and
 /// right of the centred modal card) of a screenshot.
 fn detail_luma(pc: &Pc, app: &ServerApp, shot: &window::Screenshot) -> f32 {
@@ -3278,11 +3360,51 @@ fn detail_luma(pc: &Pc, app: &ServerApp, shot: &window::Screenshot) -> f32 {
     if n == 0 { 0.0 } else { (sum / n as f64) as f32 }
 }
 
+/// Windowed browsers (`MENINX_BROWSER_WINDOWED=1`): iced's screenshot has no browser windows;
+/// each shown one of window `hwnd` is captured from itself and copied in where the OS shows it
+/// (`meninx_web::testing::composite_windowed_pages`), so the shot looks like the window on screen
+/// whatever covers it. Off-screen browsers: the shot as it is.
+fn composite_shot(
+    hwnd: Option<isize>,
+    shot: &window::Screenshot,
+) -> (window::Screenshot, Vec<meninx_web::testing::ComposedPage>) {
+    let Some(hwnd) = hwnd.filter(|_| meninx_web::windowed_requested()) else {
+        return (shot.clone(), Vec::new());
+    };
+    let mut rgba = shot.rgba.to_vec();
+    let pages = meninx_web::testing::composite_windowed_pages(hwnd, shot.size.width, shot.size.height, &mut rgba);
+    if pages.is_empty() {
+        return (shot.clone(), pages);
+    }
+    (window::Screenshot::new(rgba, shot.size, shot.scale_factor), pages)
+}
+
 pub fn save_shot(pc: &mut Pc, app: &mut ServerApp, name: &str, shot: &window::Screenshot) {
+    let hwnd = app.script.as_mut().and_then(|s| s.shot_hwnd.take());
+    let iced_shot = shot.clone();
+    let (composed, pages) = composite_shot(hwnd, shot);
+    let shot = &composed;
     let luma = detail_luma(pc, app, shot);
+    let devtools = app.devtools_view_ids();
     let Some(script) = app.script.as_mut() else {
         return;
     };
+    for p in &pages {
+        let (x, y, w, h) = p.rect;
+        let holes = p.shown.as_ref().map_or("none".to_string(), |s| format!("{} shown part(s)", s.len()));
+        log(&format!(
+            "  windowed {} {w}x{h} at ({x},{y}) visible {}: {} page px, region {holes}{}",
+            if devtools.contains(&p.view) { "DevTools" } else { "page" },
+            p.visible,
+            p.page_px,
+            p.error.as_ref().map(|e| format!(", NOT composited: {e}")).unwrap_or_default()
+        ));
+        if let Some(e) = &p.error {
+            script.check(false, &format!("{name}: windowed page composited ({e})"));
+        }
+    }
+    script.last_pages = pages;
+    script.last_devtools = devtools;
     let path = script.evidence.join(format!("{name}.png"));
     let result = (|| -> anyhow::Result<()> {
         let file = std::io::BufWriter::new(std::fs::File::create(&path)?);
@@ -3294,6 +3416,7 @@ pub fn save_shot(pc: &mut Pc, app: &mut ServerApp, name: &str, shot: &window::Sc
     })();
     script.luma.insert(name.to_owned(), luma);
     script.last_shot = Some((name.to_owned(), shot.clone()));
+    script.last_iced_shot = Some((name.to_owned(), iced_shot));
     match result {
         Ok(()) => log(&format!(
             "screenshot {} ({}x{}, detail luma {luma:.1})",
@@ -3317,6 +3440,20 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
         return Task::none();
     }
     let mut tasks = Vec::new();
+    // A minimized window draws nothing (its screenshots are 237x39 and every pixel check fails):
+    // a test run started minimized (seen while the person was away) restores its own window. A
+    // state change of the app's own window, not OS input; at most every 2 s.
+    static RESTORED: Mutex<Option<Instant>> = Mutex::new(None);
+    if let Some(id) = pc.win.id
+        && (pc.win.minimized || pc.win.size.width < 400.0 || pc.win.size.height < 300.0)
+    {
+        let mut last = RESTORED.lock().unwrap();
+        if last.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            log(&format!("window is {:?}: restoring it (minimized?)", pc.win.size));
+            *last = Some(Instant::now());
+            tasks.push(window::minimize(id, false));
+        }
+    }
     // Several instant steps per tick; stop at the first one that waits.
     for _ in 0..8 {
         let Some(st) = sc.steps.get(sc.pc).cloned() else {
@@ -3406,7 +3543,12 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                     next = false;
                 }
             }
-            Step::CloseModal => tasks.push(app.update(pc, Message::CloseModal)),
+            Step::CloseModal => {
+                tasks.push(app.update(pc, Message::CloseModal));
+                // An app dialog (the stop-server question) is the shell's: closed as Escape
+                // closes it. Left open it covered every page for the rest of the run.
+                pc.modal = None;
+            }
             Step::WaitText(i, needle, ms) => {
                 let Some(sid) = sc.id(i) else {
                     sc.check(false, &format!("no session #{i}"));
@@ -3557,6 +3699,20 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                     tasks.push(app.footer_open_url(pc, &sid, &url));
                 }
             }
+            Step::EnsureWebPage => {
+                let title = app
+                    .selected_live()
+                    .zip(app.shown_browser())
+                    .and_then(|(l, id)| app.browser(l, id))
+                    .map(|b| b.title.clone())
+                    .unwrap_or_default();
+                if title.contains(PAGE_TITLE) {
+                    log("the web page is shown already");
+                } else if let Some(sid) = app.selected.clone() {
+                    log(&format!("the web page is not shown (tab {title:?}): open it again"));
+                    tasks.push(app.footer_open_url(pc, &sid, &data_url(PAGE)));
+                }
+            }
             Step::WaitWebTitle(needle, ms) => {
                 let title = app
                     .selected_live()
@@ -3586,6 +3742,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             Step::Shot(name) => {
                 if let Some(w) = pc.win.id {
                     sc.waiting_shot = true;
+                    sc.shot_hwnd = pc.win.hwnd;
                     let name = name.to_string();
                     tasks.push(window::screenshot(w).map(move |s| Message::Shot(name.clone(), s)));
                     sc.pc += 1;
@@ -3836,7 +3993,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 );
             }
             Step::ExpectSavedRail(p, open) => {
-                let s = crate::ui_state::PcPrefs::load(&pc.data_dir);
+                let s = saved_prefs(pc);
                 sc.check(
                     s.page == p && s.sessions_open == open,
                     &format!(
@@ -4153,14 +4310,21 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             Step::ExpectLang(lang, new_session) => {
                 let now = meninx_i18n::current();
                 let shown = tr::new_session();
-                sc.check(
-                    now == lang && shown == new_session,
-                    &format!("UI language {} shows {shown:?}", now.code()),
-                );
+                let ok = now == lang && shown == new_session;
+                // The shell applies `SetLanguage` (a message it gets back): wait for it.
+                if ok || timeout(3000) {
+                    sc.check(ok, &format!("UI language {} shows {shown:?}", now.code()));
+                } else {
+                    next = false;
+                }
             }
             Step::ExpectSavedLang(pref) => {
-                let saved = crate::ui_state::PcPrefs::load(&pc.data_dir).language;
-                sc.check(saved == pref, &format!("ui.json language {saved:?}"));
+                let saved = saved_prefs(pc).language;
+                if saved == pref || timeout(3000) {
+                    sc.check(saved == pref, &format!("ui.json language {saved:?}"));
+                } else {
+                    next = false;
+                }
             }
             Step::MarkDaemon => {
                 let pid = std::fs::read_to_string(sc.data.join("meninx-server.pid"))
@@ -4363,8 +4527,12 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 }
             }
             Step::ExpectSavedServers(n) => {
-                let saved = crate::ui_state::PcPrefs::load(&pc.data_dir).servers;
-                sc.check(saved.len() == n, &format!("ui.json servers {saved:?}"));
+                let saved = saved_prefs(pc).servers;
+                if saved.len() == n || timeout(3000) {
+                    sc.check(saved.len() == n, &format!("ui.json servers {saved:?}"));
+                } else {
+                    next = false;
+                }
             }
             Step::ExpectFooter(needle) => {
                 let l = app.server_label();
@@ -4372,16 +4540,23 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             }
             Step::CloseWindow => tasks.push(app.update(pc, Message::CloseRequested)),
             Step::ExpectCloseDialog => {
-                sc.check(
-                    matches!(pc.modal, Some(crate::pc_dialogs::PcModal::Close(_))),
-                    "close dialog shown (local server, session running)",
-                );
+                // The shell opens it (`CloseRequested` comes back to it): wait for it.
+                let shown = matches!(pc.modal, Some(crate::pc_dialogs::PcModal::Close(_)));
+                if shown || timeout(3000) {
+                    sc.check(shown, "close dialog shown (local server, session running)");
+                } else {
+                    next = false;
+                }
             }
             Step::CloseRemember(v) => tasks.push(app.update(pc, Message::CloseRemember(v))),
             Step::CloseStop => tasks.push(app.update(pc, Message::CloseStop)),
             Step::ExpectSavedOnClose(a) => {
-                let saved = crate::ui_state::PcPrefs::load(&pc.data_dir).on_close;
-                sc.check(saved == a, &format!("ui.json on_close {saved:?}"));
+                let saved = saved_prefs(pc).on_close;
+                if saved == a || timeout(3000) {
+                    sc.check(saved == a, &format!("ui.json on_close {saved:?}"));
+                } else {
+                    next = false;
+                }
             }
             Step::Retry => tasks.push(app.update(pc, Message::Retry)),
             st @ (Step::WaitPickStart(_)
@@ -4500,8 +4675,28 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 next = n;
                 tasks.push(t);
             }
+            Step::Windowed(x) => {
+                let (n, t) = windowed_steps::run(pc, sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
+            Step::Input(x) => {
+                let (n, t) = input_steps::run(pc, sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
+            Step::Overlays(x) => {
+                let (n, t) = overlay_steps::run(pc, sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
             Step::NewRepos(x) => {
                 let (n, t) = new_repos_steps::run(pc, sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
+            Step::BrowserMode(x) => {
+                let (n, t) = browser_mode_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }

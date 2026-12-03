@@ -14,7 +14,7 @@ use crate::pc::Pc;
 use crate::server_menu::{DOT, state_color};
 use crate::shell::LinkState;
 use crate::style;
-use crate::ui_state::{CloseAction, FontSlot, LOCAL_SERVER, SettingsTab};
+use crate::ui_state::{BrowserMode, CloseAction, FontSlot, LOCAL_SERVER, SettingsTab};
 use crate::view::label;
 
 type El<'a> = Element<'a, Message>;
@@ -22,13 +22,65 @@ type El<'a> = Element<'a, Message>;
 impl Pc {
     /// The 이 PC tab's sections, under the tabs' header.
     pub(crate) fn settings_pc_tab(&self) -> Vec<El<'_>> {
-        vec![
+        let mut v = vec![
             self.settings_tabs(),
             crate::view::card(self.language_section()),
             crate::view::card(self.font_section()),
-            crate::view::card(self.server_section()),
-            crate::view::card(self.on_close_section()),
+        ];
+        // Windowed browsers exist only on Windows so far (roadmap stages 9 / 10).
+        if cfg!(windows) {
+            v.push(crate::view::card(self.browser_mode_section()));
+        }
+        v.push(crate::view::card(self.server_section()));
+        v.push(crate::view::card(self.on_close_section()));
+        v
+    }
+
+    /// Settings page: 브라우저 방식, windowed or off-screen (`docs/windowed-browser.md`). Fixed
+    /// for a run: a change applies after a restart; `MENINX_BROWSER_WINDOWED` fixes it.
+    fn browser_mode_section(&self) -> El<'_> {
+        let picked = match self.env_windowed {
+            Some(true) => BrowserMode::Windowed,
+            Some(false) => BrowserMode::Offscreen,
+            None if self.prefs.browser_windowed() => BrowserMode::Windowed,
+            None => BrowserMode::Offscreen,
+        };
+        let choices = [
+            (BrowserMode::Windowed, tr::browser_mode_windowed()),
+            (BrowserMode::Offscreen, tr::browser_mode_offscreen()),
         ]
+        .into_iter()
+        .fold(row![].spacing(6), |r, (m, name)| {
+            r.push(
+                button(text(name).size(13))
+                    .padding([5, 12])
+                    .style(style::choice(picked == m))
+                    .on_press_maybe(self.env_windowed.is_none().then_some(Message::SetBrowserMode(m)))
+                    .boxed(),
+            )
+        });
+        let mut c = column![
+            label(tr::browser_mode_label()),
+            choices,
+            text(tr::browser_mode_note())
+                .size(12)
+                .color(style::DIM)
+                .wrapping(text::Wrapping::WordOrGlyph),
+        ]
+        .spacing(10);
+        let in_effect = if self.boot_windowed { BrowserMode::Windowed } else { BrowserMode::Offscreen };
+        if let Some(on) = self.env_windowed {
+            c = c.push(
+                text(tr::browser_mode_env(if on { "1" } else { "0" }))
+                    .size(12)
+                    .color(style::AMBER)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .boxed(),
+            );
+        } else if picked != in_effect {
+            c = c.push(text(tr::browser_mode_restart_note()).size(12).color(style::AMBER).boxed());
+        }
+        c.boxed()
     }
 
     /// The shown server's name (the server tab's label).

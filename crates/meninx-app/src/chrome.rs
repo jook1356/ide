@@ -18,12 +18,29 @@ impl Shell {
         let s = &self.slots[self.cur];
         let serial = s.serial;
         let app = &s.app;
-        let el: El<'_> = if Some(window) == self.pc.detail_win.id {
+        let el: El<'_> = if Some(window) == self.pc.detail_win.closing {
+            // Its pages are moving back to the app window: nothing is placed in it again.
+            space().boxed()
+        } else if Some(window) == self.pc.detail_win.id {
             let d = self.detail_shows();
-            let toasts = self.pc.toast_layer(d.as_ref().map(|(s, id)| (*s, id.as_str())), true);
-            app.detail_window_view(&self.pc, toasts)
+            let toasts = over_page(self.pc.toast_layer(d.as_ref().map(|(s, id)| (*s, id.as_str())), true));
+            let el = app.detail_window_view(&self.pc, toasts);
+            // Its own host of windowed browsers: a page drawn here becomes its child.
+            match crate::browser::windowed_detail_parent(&self.pc) {
+                Some(hwnd) => meninx_web::WindowedHost::new(hwnd, el).into(),
+                None => el,
+            }
+        } else if app.devtools_closing.contains(&window) {
+            // Its DevTools are moving to the app window: nothing is placed in it again (it
+            // would otherwise fall through to the app window's content and host).
+            space().boxed()
         } else if app.devtools_window_tab(window).is_some() {
-            app.devtools_window_view(window)
+            let el = app.devtools_window_view(window);
+            // Windowed DevTools drawn here become a child of this window.
+            match app.devtools_window_hwnd(window) {
+                Some(hwnd) => meninx_web::WindowedHost::new(hwnd, el).into(),
+                None => el,
+            }
         } else {
             self.app_window(app)
         };
@@ -49,10 +66,12 @@ impl Shell {
         let names = |n: &AppNotice| self.notice_session(n);
         let d = self.detail_shows();
         // Always a stack so opening / closing a dialog keeps the widget tree (terminal).
+        // Layers over the content are `over_page` (windowed browsers leave their cards to the
+        // app); dialogs cover pages themselves (`browser::dialog`).
         let mut root = stack![
             base,
-            pc.toast_layer(d.as_ref().map(|(s, id)| (*s, id.as_str())), false),
-            pc.notice_layer(&names),
+            over_page(pc.toast_layer(d.as_ref().map(|(s, id)| (*s, id.as_str())), false)),
+            over_page(pc.notice_layer(&names)),
             app.modal_layer(pc, false),
             self.pc_modal_layer(),
         ]
@@ -64,18 +83,22 @@ impl Shell {
             // Menus are placed in window coordinates: layers over the whole window.
             let window = stack![
                 column![bar, root],
-                app.item_menu_layer(pc, false),
-                app.session_menu_layer(pc),
-                app.drag_ghost(),
-                app.side_menu_layer(pc),
-                pc.server_menu_layer(),
+                over_page(app.item_menu_layer(pc, false)),
+                over_page(app.session_menu_layer(pc)),
+                over_page(app.drag_ghost()),
+                over_page(app.side_menu_layer(pc)),
+                over_page(pc.server_menu_layer()),
             ]
             .width(Fill)
             .height(Fill);
             root = crate::frame::with_grips(id, window.boxed(), max);
         }
+        // Windowed browsers (spike, `MENINX_BROWSER_WINDOWED=1`): placed and cut out per frame.
+        if let Some(hwnd) = crate::browser::windowed_parent(pc) {
+            root = meninx_web::WindowedHost::new(hwnd, root).into();
+        }
         if app.script.is_some() {
-            meninx_web::testing::Injector::new(root).into()
+            meninx_web::testing::Injector::new(crate::script::hover_pin(root)).into()
         } else {
             root
         }
@@ -97,4 +120,13 @@ impl Shell {
         };
         app.session_name(sid)
     }
+}
+
+/// A layer stacked over the app window's content (a menu at a point, toasts, the notification
+/// centre, the drag ghost): windowed browsers leave its visible parts to the app
+/// (`meninx_web::web_layer`, `docs/windowed-browser.md`). Every such layer goes through here;
+/// iced overlays (pop-overs, tooltips, `pick_list`) need nothing, the window's
+/// `WindowedHost` takes them all.
+fn over_page(layer: El<'_>) -> El<'_> {
+    meninx_web::web_layer(layer).into()
 }

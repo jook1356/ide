@@ -28,6 +28,15 @@ pub(super) enum BStep {
     /// Wait until the shown tab's DevTools are at this place (`None`: closed); docked ones must
     /// sit below / right of the page and have painted their UI.
     WaitDevTools(Option<DevToolsDock>, u64),
+    /// Open and close the shown tab's DevTools this many times in one step, then open them
+    /// again: each closed one is gone before CEF created its browser, which CEF then reports
+    /// to a closed view (`docs/browser-devtools.md`, "Closed before created").
+    DevToolsChurn(u32),
+    /// Note how many CEF browsers exist (`meninx_web::live_browsers`) once that count stayed
+    /// the same for half a second (closing ones are gone), waiting at most this long.
+    MarkBrowsers(u64),
+    /// Wait until as many CEF browsers exist as noted: none is left of closed views.
+    WaitBrowsers(u64),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -42,8 +51,27 @@ fn b(x: BStep) -> Step {
     Step::Browser(x)
 }
 
+/// CEF browsers noted by [`BStep::MarkBrowsers`]; while marking, the count and since when.
+static BROWSERS: Mutex<usize> = Mutex::new(0);
+static BROWSERS_SEEN: Mutex<Option<(usize, Duration)>> = Mutex::new(None);
+
 /// The fixture's address and the opened tab.
 static STATE: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
+
+/// Sets `$URL` (the windowed steps' own fixture, `script_windowed.rs`).
+pub(super) fn set_url(url: String) {
+    STATE.lock().unwrap().0 = url;
+}
+
+/// Sets `$TAB` (the windowed input steps put the windowed checks' tab back, `script_windowed_input.rs`).
+pub(super) fn set_tab(tab: String) {
+    STATE.lock().unwrap().1 = tab;
+}
+
+/// `$TAB`: the tab id kept by `SaveTab`.
+pub(super) fn tab() -> String {
+    STATE.lock().unwrap().1.clone()
+}
 
 const FIXTURE: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>Browser fixture</title></head>
@@ -192,6 +220,17 @@ fn steps() -> Vec<Step> {
         b(WaitDevTools(Some(DevToolsDock::Bottom), t)),
         b(DevTools(DtAct::Key)),
         b(WaitDevTools(None, t)),
+        Log("--- browser developer tools: closed before created, opened again at once"),
+        b(MarkBrowsers(t)),
+        b(DevToolsChurn(8)),
+        b(WaitDevTools(Some(DevToolsDock::Bottom), t)),
+        // The closed ones' browsers are created (and closed) meanwhile.
+        Wait(2_000),
+        b(WaitDevTools(Some(DevToolsDock::Bottom), t)),
+        b(DevToolsChurn(8)),
+        b(DevTools(DtAct::Close)),
+        b(WaitDevTools(None, t)),
+        b(WaitBrowsers(t)),
     ]
 }
 
@@ -260,6 +299,45 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: BStep, 
             }
             true
         }
+        BStep::DevToolsChurn(n) => {
+            let id = app.shown_browser();
+            sc.check(id.is_some(), &format!("devtools churn {n}: a browser tab is shown"));
+            if let Some(id) = id {
+                for _ in 0..n {
+                    let _ = app.on_devtools(pc, DevToolsMsg::Dock(id, DevToolsDock::Bottom));
+                    let _ = app.on_devtools(pc, DevToolsMsg::Close(id));
+                }
+                task = app.on_devtools(pc, DevToolsMsg::Dock(id, DevToolsDock::Bottom));
+            }
+            true
+        }
+        BStep::MarkBrowsers(ms) => {
+            let n = meninx_web::live_browsers();
+            let mut seen = BROWSERS_SEEN.lock().unwrap();
+            let since = match *seen {
+                Some((m, since)) if m == n => since,
+                _ => el,
+            };
+            *seen = Some((n, since));
+            let steady = el.saturating_sub(since) >= Duration::from_millis(500);
+            if steady || el > Duration::from_millis(ms) {
+                *seen = None;
+                *BROWSERS.lock().unwrap() = n;
+                sc.check(steady, &format!("CEF browsers steady: {n}"));
+                true
+            } else {
+                false
+            }
+        }
+        BStep::WaitBrowsers(ms) => {
+            let (want, now) = (*BROWSERS.lock().unwrap(), meninx_web::live_browsers());
+            if now == want || el > Duration::from_millis(ms) {
+                sc.check(now == want, &format!("CEF browsers back to {want}: {now}"));
+                true
+            } else {
+                false
+            }
+        }
         BStep::WaitDevTools(want, ms) => match devtools_state(app, want) {
             Ok(what) => {
                 sc.check(true, &format!("devtools {want:?}: {what}"));
@@ -305,18 +383,26 @@ fn devtools_state(app: &mut ServerApp, want: Option<DevToolsDock>) -> Result<Str
     if !placed {
         return Err(format!("page {p:?}, devtools {d:?}"));
     }
-    // DevTools' UI has many colours; a blank or still loading front end has a few.
-    let colours = dt.take_frame_dump().map(|f| {
+    // DevTools' UI has many colours; a blank or still loading front end has a few. Windowed
+    // ones are read from their own browser window (they have no off-screen frames).
+    let count = |px: &[[u8; 4]]| {
         let mut seen = std::collections::HashSet::new();
-        for px in f.bgra.as_chunks::<4>().0.iter().step_by(7) {
+        for px in px.iter().step_by(7) {
             seen.insert([px[0], px[1], px[2]]);
         }
         seen.len()
-    });
-    dt.request_frame_dump();
+    };
+    let colours = if dt.is_windowed() {
+        meninx_web::testing::capture_windowed_view(dt).map(|(_, _, rgba)| count(rgba.as_chunks::<4>().0))
+    } else {
+        let n = dt.take_frame_dump().map(|f| count(f.bgra.as_chunks::<4>().0));
+        dt.request_frame_dump();
+        n
+    };
     match colours {
         Some(n) if n >= 24 => Ok(format!("page {p:?}, devtools {d:?}, {n} colours")),
         Some(n) => Err(format!("only {n} colours painted")),
+        None if dt.is_windowed() => Err(format!("not shown: {:?}", meninx_web::windowed_state(dt))),
         None => Err("no frame yet".into()),
     }
 }

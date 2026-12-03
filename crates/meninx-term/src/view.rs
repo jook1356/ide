@@ -139,6 +139,9 @@ struct State {
     model: ModelId,
     focused: bool,
     window_focused: bool,
+    /// The focus the program was last told (`ESC [ I` / `ESC [ O`, mode 1004): `focused &&
+    /// window_focused`, also after a widget operation changed `focused` (`sync_focus`).
+    focus_told: bool,
     preedit: String,
     dragging: bool,
     paste_pending: bool,
@@ -158,11 +161,12 @@ struct State {
 }
 
 impl State {
-    fn new(model: ModelId, focused: bool) -> Self {
+    fn new(model: ModelId, focused: bool, window_focused: bool) -> Self {
         State {
             model,
             focused,
-            window_focused: true,
+            window_focused,
+            focus_told: focused && window_focused,
             preedit: String::new(),
             dragging: false,
             paste_pending: false,
@@ -473,10 +477,23 @@ impl<'a, Message> TerminalView<'a, Message> {
         if !focused {
             state.preedit.clear();
         }
-        if self.model.lock_term().mode().contains(TermMode::FOCUS_IN_OUT) {
-            self.input(shell, if focused { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() });
-        }
+        self.sync_focus(state, shell);
         self.emit(shell, if focused { ViewEvent::Focused } else { ViewEvent::Unfocused });
+        shell.request_redraw();
+    }
+
+    /// Tells the program (focus reporting, mode 1004) when it gains or loses the keyboard: the
+    /// widget focused in a focused window. Also catches a focus change made by a widget operation
+    /// (focus / unfocus: the app giving the keys to a windowed browser page) at the next event.
+    fn sync_focus(&self, state: &mut State, shell: &mut Shell<'_, Message>) {
+        let now = state.focused && state.window_focused;
+        if now == state.focus_told {
+            return;
+        }
+        state.focus_told = now;
+        if self.model.lock_term().mode().contains(TermMode::FOCUS_IN_OUT) {
+            self.input(shell, if now { b"\x1b[I".to_vec() } else { b"\x1b[O".to_vec() });
+        }
         shell.request_redraw();
     }
 
@@ -508,17 +525,13 @@ impl<'a, Message> TerminalView<'a, Message> {
             }
             Event::Window(window::Event::Focused) => {
                 state.window_focused = true;
-                if state.focused && self.model.lock_term().mode().contains(TermMode::FOCUS_IN_OUT) {
-                    self.input(shell, b"\x1b[I".to_vec());
-                }
+                self.sync_focus(state, shell);
             }
             Event::Window(window::Event::Unfocused) => {
                 // The preedit is not cleared here: the OS IME commits or cancels it and reports
                 // that through `input_method::Event`s.
                 state.window_focused = false;
-                if state.focused && self.model.lock_term().mode().contains(TermMode::FOCUS_IN_OUT) {
-                    self.input(shell, b"\x1b[O".to_vec());
-                }
+                self.sync_focus(state, shell);
             }
             Event::InputMethod(ev) if state.focused => {
                 match ev {
@@ -719,7 +732,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalView<'_, Message> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(State::new(self.model.id(), self.autofocus))
+        tree::State::new(State::new(self.model.id(), self.autofocus, true))
     }
 
     fn diff(&mut self, tree: &mut Tree) {
@@ -728,8 +741,8 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalView<'_, Message> {
         // re-reports the grid size for the new model).
         let state = tree.state.downcast_mut::<State>();
         if state.model != self.model.id() {
-            let focused = state.focused;
-            *state = State::new(self.model.id(), focused);
+            let (focused, window_focused) = (state.focused, state.window_focused);
+            *state = State::new(self.model.id(), focused, window_focused);
         }
     }
 
@@ -842,6 +855,7 @@ impl<Message> Widget<Message, Theme, Renderer> for TerminalView<'_, Message> {
         }
         let (ev, cur) = fitted(event, cursor);
         self.handle(state, &ev, grid_bounds, cur, shell);
+        self.sync_focus(state, shell);
     }
 
     fn mouse_interaction(&self, _t: &Tree, layout: Layout, cursor: mouse::Cursor, _v: &Rectangle, _r: &Renderer) -> mouse::Interaction {

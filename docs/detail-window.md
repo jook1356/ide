@@ -25,13 +25,49 @@ script steps in `script_detail_window.rs`.
 | Pin remembered (`region-pinned:detail`), applied on open | `app.json` `detail_pinned`, applied after `window::open` completes and on toggle. |
 | `region:pin` = `win.setParentWindow(pinned ? mainWindow : null)` (Electron on Windows: owner via `GWLP_HWNDPARENT`, then hide/show + `BringWindowToTop`) | `meninx_web::set_window_owner(child, owner)`: the same Win32 calls on the HWNDs from `window::run` (raw-window-handle). Owned window: in front of the app window, minimises / restores with it, destroyed with it. macOS: an `NSWindow` child window (`addChildWindow:ordered:` on the `NSView`s' windows; it also moves with the app window); Linux: always on top (`docs/platforms.md`). |
 | What the main window shows while detached: the conversation takes the room | The terminal takes the detail pane's width (`detail_in_app()` false -> `centre()` fills, the divider is a 1 px line). |
-| Closing the app closes region windows | `exit_app` -> `iced::exit()` closes both; the main window's close button still runs the existing close dialog. `close_for_reopen` (script restart) closes the detail window; a server switch keeps it open and the shown server's `ServerApp` draws its tabs in it (`docs/multi-server.md`). |
+| Closing the app closes region windows | `exit_app` (also the update swap) reads the detail window's place, moves its windowed browsers back to the app window (see below), then `iced::exit()` closes both; the main window's close button still runs the existing close dialog. `close_for_reopen` (script restart) closes the detail window; a server switch keeps it open and the shown server's `ServerApp` draws its tabs in it (`docs/multi-server.md`). |
 | Window size 960 x 640, min 420 x 240 | Same defaults; the last place is kept in `app.json` `detail_window` and reused. Windows: the restored rectangle in physical px with the monitor's DPI and the maximised flag (`meninx_web::window_placement`, read when the window loses focus, hides, closes for a reopen or the app quits; no `Moved` subscription, so a drag does not rebuild the views at every step). The window opens hidden, is placed by `meninx_web::place_window` (clamped into the nearest monitor's work area, size scaled if that monitor's DPI changed; moved first, then sized, so a DPI change on the way does not leave winit's rescaled size), then shown and maximised if it was. A logical place saved by an older version is ignored. Elsewhere: logical px from `Moved` / resize events, not while maximised. |
 
 The side panel (Changes / History / Explore with its footer) stays in the app window: in Desk the
 Changes panel is not part of the detail region (it has its own toggle, `mod+b`). In Meninx the side
 panel's visibility is still tied to the detail toggle (as before), so hiding the detached window
 also hides the side panel; files opened from it show in the detail window.
+
+## Windowed browsers in the detail window (`MENINX_BROWSER_WINDOWED=1`, `docs/windowed-browser.md`)
+
+A windowed browser tab is a native child window. The detail window wraps its content in a
+`meninx_web::WindowedHost` of its own HWND (`chrome.rs`, `browser::windowed_detail_parent`; the
+HWND comes with `WinMsg::Hwnd` once the window opened, a page drawn there before stays hidden),
+so the page follows the pane:
+
+- **Pop-out / merge / session switch**: a page drawn in the detail window becomes its child
+  (`SetParent` on CEF's UI thread, inside the posted placement task: the app thread never waits),
+  and goes back to the app window when it is drawn there again. Holes (the item menu, toasts, the
+  rail's hover list: `meninx_web::web_layer`; iced overlays through the host), the freeze under the
+  detail window's dialogs (unsaved-file close, definition picker) and the focus reclaim are per
+  window: a dialog of the app window does not freeze the page in the detail window.
+- **App shortcuts** pressed in the page (the table in `shortcuts.rs`: Ctrl+P, Ctrl+Shift+F, F12)
+  are posted to the window the page is in; the app's shortcut subscription takes keys of every
+  window. The detail window's activation is read from the OS like the app window's
+  (`docs/windowed-browser.md`, Focus): a page taking the keys does not count as leaving it.
+- **Closing the detail window** (toggle, its close button, 앱으로 합치기, the script's reopen):
+  `detail_window::close_detail` first moves the browser windows that are its children back to the
+  app window, hidden (`meninx_web::release_windowed_pages`, posted; its future ends when CEF's UI
+  thread moved them, at most 2 s), then saves the place and closes the window. Meanwhile the
+  closing window draws nothing (`pc.detail_win.closing`) so no page is placed in it again. The
+  browsers survive: showing the window again shows the same page.
+- **Quitting with the detail window open** (`exit_app`, the update swap): the place is read, the
+  pages move back the same way, then `iced::exit()`; the runtime's shutdown (3 s wait, 15 s
+  watchdog) then closes every browser from the app window. A window closed by the OS itself (not
+  through the app) still takes its pages with it.
+- **DevTools** of a windowed page are windowed too (CEF's own, `docs/browser-devtools.md`):
+  docked ones follow the page into the detail window and back, wait hidden in the app window
+  while it is closed; a DevTools window of their own has a host of its own and hands its
+  DevTools to the app window before it closes or the app quits.
+
+Checked by `MENINX_APP_SCRIPT_ONLY=windowed` (also `windowed-detail` and `windowed-devtools`
+alone), see
+`docs/windowed-browser.md` (Checked).
 
 ## Spike findings (iced master 98bd48fe, CEF 156, DX12, this host: one 2x display)
 

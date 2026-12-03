@@ -59,6 +59,10 @@ pub enum WebEvent {
     /// The page asked for a new window (`target=_blank`, `window.open`). Popups are blocked;
     /// the app decides what to do with the URL (e.g. `navigate` or open a new tab).
     NewWindowRequested(String),
+    /// A windowed page took the keyboard focus (a click into it, Tab from the app, `set_focus`):
+    /// the app's own widgets should give theirs up, as a click on an off-screen page does.
+    /// Windowed views only (`docs/windowed-browser.md`, Focus).
+    PageFocused,
     /// The render path changed (e.g. GPU import failed and the view fell back to CPU frames).
     RenderModeChanged(RenderMode),
     /// The browser was closed (after [`crate::WebView::close`] or when the last handle dropped).

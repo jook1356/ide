@@ -85,7 +85,7 @@ pub(super) fn steps_only() -> Vec<Step> {
         WaitCreated(30_000),
         WaitText(0, ">", 15_000),
         Navigate(data_url(PAGE)),
-        WaitWebTitle("Meninx detail tab", 15_000),
+        WaitWebTitle(PAGE_TITLE, 15_000),
     ];
     s.extend(steps());
     s.extend([
@@ -128,7 +128,8 @@ fn steps() -> Vec<Step> {
         WriteP2("echo // detail window>> src\\main.ts\r"),
         WaitChange(main, 15_000),
         Select(0),
-        WaitWebTitle("Meninx detail tab", 15_000),
+        Step::EnsureWebPage,
+        WaitWebTitle(PAGE_TITLE, 15_000),
         Wait(800),
         p(ExpectInApp(true)),
         Step::Shot("pop_01_attached"),
@@ -140,7 +141,7 @@ fn steps() -> Vec<Step> {
         p(ExpectInApp(false)),
         p(WaitWider(20, 5000)),
         p(ExpectTitle("Detail · shell A")),
-        WaitWebTitle("Meninx detail tab", 15_000),
+        WaitWebTitle(PAGE_TITLE, 15_000),
         // CEF draws the page at the window's size (a few frames).
         Wait(1500),
         Step::Shot("pop_02_main_detached"),
@@ -207,7 +208,8 @@ fn steps() -> Vec<Step> {
         SetLang(LanguagePref::Fixed(Lang::Ko)),
         ExpectLang(Lang::Ko, "새 세션"),
         Select(0),
-        WaitWebTitle("Meninx detail tab", 15_000),
+        Step::EnsureWebPage,
+        WaitWebTitle(PAGE_TITLE, 15_000),
         p(ExpectTitle("상세 · shell A")),
         Wait(1500),
         Step::Shot("ko_pop_01_main_detached"),
@@ -312,6 +314,7 @@ pub(super) fn run(pc: &mut Pc,
             )
         }
         PStep::ExpectSaved(detached, collapsed, pinned) => {
+            pc.save_if_changed();
             let ui = PcPrefs::load(&sc.data);
             let got = (ui.detail_detached, ui.detail_collapsed, ui.detail_pinned);
             sc.check(
@@ -346,6 +349,8 @@ pub(super) fn run(pc: &mut Pc,
             match pc.detail_win.id {
                 Some(id) => {
                     sc.waiting_shot = true;
+                    // Windowed browsers in the detail window are its children: composited in.
+                    sc.shot_hwnd = pc.detail_win.hwnd;
                     task = window::screenshot(id).map(move |s| Message::Shot(name.into(), s));
                 }
                 None => sc.check(false, &format!("no detail window for {name}")),

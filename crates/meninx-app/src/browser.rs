@@ -182,6 +182,16 @@ impl ServerApp {
             .find(|b| b.id == id)
     }
 
+    /// The view of browser tab `id` (any session's or 공용), once created.
+    pub(crate) fn browser_view_of(&self, id: u32) -> Option<WebView> {
+        self.sessions
+            .iter()
+            .flat_map(|l| l.browsers.iter())
+            .chain(self.global_browsers.iter())
+            .find(|b| b.id == id)
+            .and_then(|b| b.view.clone())
+    }
+
     pub(crate) fn browser_mut(&mut self, id: u32) -> Option<&mut Browser> {
         if let Some(i) = self.global_browsers.iter().position(|b| b.id == id) {
             return self.global_browsers.get_mut(i);
@@ -222,11 +232,15 @@ impl ServerApp {
             let options = meninx_web::ViewOptions {
                 size: Size::new(640.0, 600.0),
                 context,
+                parent_window: windowed_parent(pc),
                 ..Default::default()
             };
-            match WebView::with_options(&runtime, &url, options) {
-                Ok(v) => b.view = Some(v),
-                Err(e) => b.error = Some(tr::err_web_view(&format!("{e:#}"))),
+            // A windowed browser waits for the app window's HWND (`ShellMsg::AppHwnd`).
+            if !meninx_web::windowed_requested() || options.parent_window.is_some() {
+                match WebView::with_options(&runtime, &url, options) {
+                    Ok(v) => b.view = Some(v),
+                    Err(e) => b.error = Some(tr::err_web_view(&format!("{e:#}"))),
+                }
             }
         }
         let all = self
@@ -616,6 +630,42 @@ impl ServerApp {
             _ => container(text("")).center(Fill).boxed(),
         }
     }
+}
+
+/// The parent of the browser tabs' windowed browsers (spike, `MENINX_BROWSER_WINDOWED=1`,
+/// `meninx_web::WindowedHost`): the app window, once its HWND is known; `None` keeps them
+/// off-screen.
+pub(crate) fn windowed_parent(pc: &Pc) -> Option<isize> {
+    meninx_web::windowed_requested().then_some(pc.win.hwnd).flatten()
+}
+
+/// The detail window's host of windowed browsers: a page drawn there becomes a child of it
+/// (`meninx_web::WindowedHost`, `docs/detail-window.md`); `None` while its HWND is unknown
+/// (a page drawn there meanwhile stays hidden).
+pub(crate) fn windowed_detail_parent(pc: &Pc) -> Option<isize> {
+    meninx_web::windowed_requested().then_some(pc.detail_win.hwnd).flatten()
+}
+
+/// Every dialog of the app: `card` centred on the window's dimmed backdrop; a click beside it
+/// sends `on_close` (`None`: only the card's buttons answer). Windowed browsers freeze into a
+/// snapshot under it (`meninx_web::covering_web`), so no dialog has to ask for that itself.
+pub(crate) fn dialog<'a, M: Clone + 'a>(
+    card: impl iced::advanced::Widget<M, iced::Theme, iced::Renderer> + 'a,
+    on_close: Option<M>,
+) -> iced::Element<'a, M> {
+    use iced::widget::{center, container, mouse_area, opaque};
+    // The margin keeps a dialog clear of the window's edges when it is as tall as the window
+    // allows (the new-session dialog then scrolls its fields).
+    let backdrop = mouse_area(
+        center(opaque(container(card).padding(20).style(style::modal_card)))
+            .padding(24)
+            .style(style::backdrop),
+    );
+    let backdrop = match on_close {
+        Some(m) => backdrop.on_press(m),
+        None => backdrop,
+    };
+    meninx_web::covering_web(opaque(backdrop)).into()
 }
 
 /// A page's icon while it has no favicon: Tabler's globe, drawn centred in its box (a "◍"
