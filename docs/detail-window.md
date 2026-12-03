@@ -1,32 +1,86 @@
-# Detail window (상세영역 새 창으로 분리)
+# Detail windows (상세 탭을 여러 창으로)
 
-The detail area can live in an OS window of its own, like Hermes Desk's region window for
-`detail`. Code: `crates/meninx-app/src/detail_window.rs` (state, messages, the window's view),
-hook-ins in `app.rs` (daemon messages / subscriptions), `view.rs` / `detail_view.rs` (layout,
-header buttons), `ui_state.rs` (persisted flags), `crates/meninx-web/src/owner.rs` (pin: Win32 owner, macOS child window),
-script steps in `script_detail_window.rs`.
+Detail tabs (files, diffs, commits, browser tabs, terminals) can live in OS windows of their own,
+like VSCode's editor tabs: each tab is shown either in the app window's detail pane or in one of
+any number of detached windows. It started as Hermes Desk's single region window for `detail`
+(the table below); the several windows and the drags are Meninx's own.
+Code: `crates/meninx-app/src/detail_hosts.rs` (which tab is where, moves, persistence),
+`detail_drag.rs` (drags between windows), `detail_window.rs` (opening / closing the windows,
+their view), `detail_rail.rs` (a window's tab list), `detail_view.rs` (the pane, the app pane's
+열린 항목 pop-over), `view.rs` (the 상세 영역 toggle and its menu), `ui_state.rs` (persisted
+state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
+`crates/meninx-web/src/drag.rs` (OS pointer and ghost window, Windows),
+`crates/meninx-web/src/owner.rs` (pin: Win32 owner, macOS child window), script steps in
+`script_detail_window.rs`.
+
+## Model
+
+- **Where a tab is** (`detail_hosts.rs`): every server's `ServerApp` keeps its detached windows
+  (`dwins`, numbered 1, 2, …), each an ordered list of `(owner session, ItemKey)` (`""` for 공용
+  items), its active tab, hidden and pinned flags and its place. A tab in no window is in the app
+  window's pane (`Host::Main`). The items themselves (loaded files, diffs, browser views) stay
+  in their session's detail area: a window only says where they show, so a window can hold tabs
+  of several sessions (its list groups them by session). Saved in `servers/<id>/ui.json`
+  `detail_windows`; tabs that no longer exist leave their window, an empty window closes.
+- **Windows are tied to their tabs**, not to the selected session: selecting another session
+  leaves them as they are; the app pane shows the selected session's tabs that are in no window.
+  Showing another server closes this server's windows and opens that server's.
+- **The app pane folds away** while it has nothing to show (every tab of the session is in a
+  window); the terminal takes the room.
+- **Where new tabs open**: the window used last (`ServerApp::ui_host`, set by the window's
+  activation and by every message of its view, `Message::In`) if that is a visible detached
+  window, else the app pane. Opening a tab that is already in a window shows it there and focuses
+  that window. Menus and dialogs draw in `ui_host`'s window.
+- **Showing things again**: the 상세 영역 toggle in the session header shows everything hidden
+  (the app pane and every hidden window), or hides everything when nothing is hidden. Its ▾ menu
+  (shown while there are windows) lists the app pane and every window with its tab count and
+  shows / hides each, 모두 보이기, and 분리 창 모두 앱으로 합치기. A window's own close button hides
+  it (its tabs stay in it); opening one of its tabs shows it again.
+
+## Moving tabs
+
+- **새 창으로 분리** (the header's window button, or dragging it): the app pane's tabs of the
+  selected session go into a new window. Dragging the button drops them where it is let go.
+- **Drag a tab** (a row of 열린 항목 or of a window's list) or a **group heading** (the group's
+  tabs; in a window also a session heading): onto another window's area -> it joins that window;
+  onto the app window's pane, its 열린 항목 button (it springs the pop-over open after 450 ms), or
+  the drop strip on the right edge of the app window when the pane is folded -> it goes back to the
+  app pane; onto the desktop -> a new window there; within its own list -> a reorder (as before).
+  While dragging, a ghost label follows the pointer and the target shows an accent frame with
+  what a drop does.
+- **Drag a window by its title bar** onto another window or the app window: it merges into that
+  one (it has to have moved, so a click on the bar never merges). Its ⇤ button merges it into the
+  app window.
+- **Item menu** (every OS): 새 창으로 옮기기, 앱 창으로 옮기기, N번 창으로 옮기기.
+- **How the drag finds its target** (`detail_drag.rs`): on Windows it reads the OS pointer every
+  16 ms (`meninx_web::pointer_state`), finds the top window under it (`top_window_at`, skipping
+  the ghost and the dragged window), converts the point into that window (`client_origin`) and asks
+  that window's drop zones (`meninx_views::zone_at`, recorded where they were last drawn). The
+  ghost is an iced window made click-through and topmost (`make_ghost_window`). Esc cancels.
+  Elsewhere only in-window pointer events: a drop outside the window it started in makes a new
+  window, nothing else crosses windows (`docs/platforms.md`).
 
 ## Hermes Desk -> Meninx
 
 | Hermes Desk (powered_ide) | Meninx |
 | --- | --- |
-| `DetailHeader` "새 창으로 분리" (`IconWindowMaximize`, right end of the header; absent inside the window) | `detail_view.rs::popout_button` at the right end of the detail header (after the hide `»`); not in the window's header. Also on the no-session header. |
-| `openRegion('detail', '상세 · <label>')` | `WinMsg::Popout`: `ui.detail_detached = true`, shown; `sync_detail_window` opens the window (or `gain_focus` if open). |
-| Region window = `window.open` drawn by the app renderer, always the selected session's region | Second iced window (`iced::daemon`, `window::open`); The window is the app's (`Pc::detail_win`); the shell (`chrome.rs`) draws in it the shown server's `ServerApp::detail_window_view`: `pane(selected, in_window = true)` from the same `ServerApp` state, so it follows session and server switches. |
-| Window title `상세 · <session> — Hermes Desk` (`상세 보기` when idle) | `상세 · <session> — Meninx` / `상세 보기 — Meninx` (`ServerApp::title(id)`, i18n `detail-window-title*`). |
+| `DetailHeader` "새 창으로 분리" (`IconWindowMaximize`, right end of the header; absent inside the window) | `detail_view.rs::popout_button` at the right end of the app pane's header (after the hide `»`); also a drag grip (Model above). Not in a window's header. |
+| `openRegion('detail', '상세 · <label>')` | `WinMsg::Popout`: the pane's tabs go into a new window (`new_window`); `sync_detail_window` opens every window that has tabs and is not hidden. |
+| Region window = `window.open` drawn by the app renderer, always the selected session's region | One iced window per detached window (`iced::daemon`, `window::open`; `Pc::detail_wins`, each with its server and number); the shell (`chrome.rs`) draws in it the shown server's `ServerApp::detail_window_view`: `pane(live, Host::Win(n))`, the window's active tab with its tab list. |
+| Window title `상세 · <session> — Hermes Desk` (`상세 보기` when idle) | `상세 · <session of its active tab> — Meninx` / `상세 보기 — Meninx` (`ServerApp::title(id)`, i18n `detail-window-title*`). |
 | `RegionPortal` title bar: `PinButton` (`IconPin` / `IconPinFilled`, tooltips `앱 창 위에 항상 같이 띄우기` / `고정 해제 (앱 위에 같이 뜨지 않음)`, violet "light" when on) + `앱으로 합치기` button (`IconArrowBarToLeft` 14, tooltip `앱 창으로 합치기`) | A 36 px bar at the top of the window: pin (28 px, 15 px Tabler pin / pin-filled, `style::icon_toggle` (selected ground, accent icon) when on) and `앱으로 합치기` (14 px arrow-bar-to-left + label), same tooltips. |
-| `DetailRail` (`lib/detailRail.ts` settings `{ mode: 'tabs', side: 'left', pinned: false }` in localStorage): in the detached window 열린 항목 is a vertical tab list under the pane's header (the header's 열린 항목 button hides). Pinned: 240 px list beside the content; unpinned: 44 px icon rail (group lines in the group colour, unsaved dot) that widens to 240 px over the content after 120 ms of hover and narrows when the pointer leaves. Top: 열린 항목 설정 menu (세로 탭 / 팝오버, 탭 위치 왼쪽 / 오른쪽, 작업 중 아닌 항목 닫기) and the list's pin. The popover in the window has "세로 탭으로 보기". The app window's pane always uses the popover. | `detail_rail.rs`, settings `app.json` `detail_rail` (`RailPrefs`, same defaults). Same layout, widths, delay, groups (Browser orange, Changes yellow, History teal, Explore accent: `style` tokens), menu and pin; rows are the popover's (icon, name, unsaved dot, ✕). Popover footer button "세로 탭으로 보기" when in the window. |
+| `DetailRail` (`lib/detailRail.ts` settings `{ mode: 'tabs', side: 'left', pinned: false }` in localStorage): in the detached window 열린 항목 is a vertical tab list under the pane's header (the header's 열린 항목 button hides). Pinned: 240 px list beside the content; unpinned: 44 px icon rail (group lines in the group colour, unsaved dot) that widens to 240 px over the content after 120 ms of hover and narrows when the pointer leaves. Top: 열린 항목 설정 menu (세로 탭 / 팝오버, 탭 위치 왼쪽 / 오른쪽, 작업 중 아닌 항목 닫기) and the list's pin. The popover in the window has "세로 탭으로 보기". The app window's pane always uses the popover. | `detail_rail.rs`, settings `app.json` `detail_rail` (`RailPrefs`, same defaults). Same layout, widths, delay, groups (Browser orange, Changes yellow, History teal, Explore accent, terminals: `style` tokens), menu and pin; rows are the popover's (icon, name, unsaved dot, ✕). A window always shows the list (no 팝오버 choice: its tabs are its own, not a session's); with tabs of several sessions a session heading leads each. Its menu's close entries close that window's tabs. The hover list opens only in the window used last. |
 | Frameless region window (`frame: false`, title bar drawn by the page, OS caption buttons on the right) | `frame.rs`, shared with the app window (bar label `meninx`, no actions; its × runs the close dialog; the bar stays above modals). `decorations: false` (DWM shadow and rounded corners kept via `undecorated_shadow` / `CornerPreference::Round`). The bar shows `상세 · <session>` on the left and drags the window (`window::drag`, Aero snap included; double click toggles maximise); Windows 11-style caption buttons (46 px, drawn 10 px glyphs, red close hover): minimise, maximise / restore (from `window::is_maximized` after each resize), close (= the old native ×: hides, stays detached). 5 px invisible grips along the edges resize it (`window::drag_resize`), absent while maximised. |
-| `closeRegion` (앱으로 합치기): detached cleared, window closes, the pane shows again in the app | `WinMsg::Merge`: `detail_detached = false`, `detail_collapsed = false`, window closed by `sync_detail_window`. |
-| `hideRegion` / window's own ×: closes the window, stays detached (`detailHidden`) | Detail toggle (`ToggleDetail`) and the window's close button (`WindowCloseRequest(detail)`) set `detail_collapsed = true`; the window closes, `detail_detached` stays. A window that disappears by itself (`WindowClosed`) counts as hidden. |
-| `toggleDetail` with a detached region: hides / shows the window | Same `ToggleDetail`; the toggle is Desk's `DetailToggle` at the right end of the session header ("상세 영역" + open item count, tooltips "분리된 상세 창 숨기기" / "상세 영역을 분리된 창으로 보기" while detached); the app window keeps no strip for the hidden area. |
-| Opening an item while detached and hidden re-opens the window | Existing paths that set `detail_collapsed = false` (open file, quick open, find in files) re-open it. |
-| Detached remembered across restarts (`localStorage region-detached:detail`) | `app.json` `detail_detached` (kept while hidden); the window reopens on start once a session is selected. |
-| Pin remembered (`region-pinned:detail`), applied on open | `app.json` `detail_pinned`, applied after `window::open` completes and on toggle. |
+| `closeRegion` (앱으로 합치기): detached cleared, window closes, the pane shows again in the app | `WinMsg::Merge(Some(n))` (the window's ⇤): its tabs go back to the app pane, the window closes. `Merge(None)`: every window (the toggle menu's 분리 창 모두 앱으로 합치기). |
+| `hideRegion` / window's own ×: closes the window, stays detached (`detailHidden`) | The window's close button (`WindowCloseRequest`) hides that window (`hidden`, its tabs stay). A window that disappears by itself (`WindowClosed`) counts as hidden. |
+| `toggleDetail` with a detached region: hides / shows the window | `ToggleDetail` (Desk's `DetailToggle` at the right end of the session header): shows everything hidden, else hides the app pane and every window. The ▾ beside it (Model above) shows / hides one window at a time. |
+| Opening an item while detached and hidden re-opens the window | Opening a tab that is in a hidden window shows that window; one in the app pane unfolds the pane. |
+| Detached remembered across restarts (`localStorage region-detached:detail`) | `servers/<id>/ui.json` `detail_windows` (tabs, active tab, hidden, pinned, place); the windows reopen on start. `app.json` `detail_detached` / `detail_window` of older versions are ignored. |
+| Pin remembered (`region-pinned:detail`), applied on open | Per window (`detail_windows` `pinned`), applied after `window::open` completes and on toggle; `app.json` `detail_pinned` is the pin of new windows. |
 | `region:pin` = `win.setParentWindow(pinned ? mainWindow : null)` (Electron on Windows: owner via `GWLP_HWNDPARENT`, then hide/show + `BringWindowToTop`) | `meninx_web::set_window_owner(child, owner)`: the same Win32 calls on the HWNDs from `window::run` (raw-window-handle). Owned window: in front of the app window, minimises / restores with it, destroyed with it. macOS: an `NSWindow` child window (`addChildWindow:ordered:` on the `NSView`s' windows; it also moves with the app window); Linux: always on top (`docs/platforms.md`). |
 | What the main window shows while detached: the conversation takes the room | The terminal takes the detail pane's width (`detail_in_app()` false -> `centre()` fills, the divider is a 1 px line). |
 | Closing the app closes region windows | `exit_app` (also the update swap) reads the detail window's place, moves its windowed browsers back to the app window (see below), then `iced::exit()` closes both; the main window's close button still runs the existing close dialog. `close_for_reopen` (script restart) closes the detail window; a server switch keeps it open and the shown server's `ServerApp` draws its tabs in it (`docs/multi-server.md`). |
-| Window size 960 x 640, min 420 x 240 | Same defaults; the last place is kept in `app.json` `detail_window` and reused. Windows: the restored rectangle in physical px with the monitor's DPI and the maximised flag (`meninx_web::window_placement`, read when the window loses focus, hides, closes for a reopen or the app quits; no `Moved` subscription, so a drag does not rebuild the views at every step). The window opens hidden, is placed by `meninx_web::place_window` (clamped into the nearest monitor's work area, size scaled if that monitor's DPI changed; moved first, then sized, so a DPI change on the way does not leave winit's rescaled size), then shown and maximised if it was. A logical place saved by an older version is ignored. Elsewhere: logical px from `Moved` / resize events, not while maximised. |
+| Window size 960 x 640, min 420 x 240 | Same defaults; each window's place is kept with it (`detail_windows` `geom`) and reused; a window made by a drop opens at the drop point. Windows: the restored rectangle in physical px with the monitor's DPI and the maximised flag (`meninx_web::window_placement`, read when the window loses focus, hides, closes for a reopen or the app quits; no `Moved` subscription, so a drag does not rebuild the views at every step). The window opens hidden, is placed by `meninx_web::place_window` (clamped into the nearest monitor's work area, size scaled if that monitor's DPI changed; moved first, then sized, so a DPI change on the way does not leave winit's rescaled size), then shown and maximised if it was. A logical place saved by an older version is ignored. Elsewhere: logical px from `Moved` / resize events, not while maximised. |
 
 The side panel (Changes / History / Explore with its footer) stays in the app window: in Desk the
 Changes panel is not part of the detail region (it has its own toggle, `mod+b`). In Meninx the side
@@ -54,7 +108,7 @@ so the page follows the pane:
   `detail_window::close_detail` first moves the browser windows that are its children back to the
   app window, hidden (`meninx_web::release_windowed_pages`, posted; its future ends when CEF's UI
   thread moved them, at most 2 s), then saves the place and closes the window. Meanwhile the
-  closing window draws nothing (`pc.detail_win.closing`) so no page is placed in it again. The
+  closing window draws nothing (`pc.detail_closing`) so no page is placed in it again. The
   browsers survive: showing the window again shows the same page.
 - **Quitting with the detail window open** (`exit_app`, the update swap): the place is read, the
   pages move back the same way, then `iced::exit()`; the runtime's shutdown (3 s wait, 15 s
@@ -122,5 +176,5 @@ alone), see
   CLIs).
 - The pinned detail window is maximised again after the app window comes back from minimised
   (Desk's 50 ms re-maximise), detected from the app window's resize events.
-- The unsaved-file close and definition picker dialogs draw in the detail window while it is
-  detached (other dialogs belong to the app window's content and stay there).
+- The unsaved-file close and definition picker dialogs draw in the window they were asked from
+  (`ui_host`; other dialogs belong to the app window's content and stay there).

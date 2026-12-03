@@ -89,8 +89,12 @@ Notes from the 2026-12-03 review (after plan ② landed on Windows), for roadmap
   `_NET_CLIENT_LIST_STACKING` (or `XTranslateCoordinates`), the ghost an override-redirect window
   with an empty input shape (`XShapeCombineRectangles` `ShapeInput`). Wayland cannot read the
   global pointer or other windows' places: only in-window pointer events (drag inside one window,
-  or a real `wl_data_device` drag and drop). Check: drag a detail tab between two Meninx windows
-  and onto the desktop under X11, and see Wayland fall back to in-window drags.
+  or a real `wl_data_device` drag and drop). Until then (`meninx-app` `detail_drag.rs`): a tab
+  released outside the window it was dragged in opens a new window there (in-window events), any
+  other move goes through the item menu (새 창으로 옮기기 / 앱 창으로 옮기기 / N번 창으로 옮기기),
+  and a window dragged by its title bar does not merge (its ⇤ button does). Check: drag a detail tab
+  between two Meninx windows and onto the desktop under X11, and see Wayland fall back to
+  in-window drags.
 
 - [ ] **Background priority of the branch badge's checks** (`meninx-core/src/background.rs`,
   `docs/branch-badge.md`). Windows starts their git / gh processes with
@@ -292,8 +296,10 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   `NSEvent.pressedMouseButtons & 1`; the window under the pointer from
   `CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly)` (front to back, `kCGWindowBounds`,
   layer 0; needs no screen-recording permission for bounds); the ghost an `NSWindow` with
-  `ignoresMouseEvents = YES`, a floating level and `orderFront` without `makeKey`. Check: drag a
-  detail tab between two windows and onto the desktop, and over another app's window.
+  `ignoresMouseEvents = YES`, a floating level and `orderFront` without `makeKey`. Until then the
+  same fallback as on Linux (a drop outside the window makes a new window, the item menu moves
+  tabs, ⇤ merges a window). Check: drag a detail tab between two windows and onto the desktop, and
+  over another app's window.
 
 - [ ] **Background priority of the branch badge's checks**: as on Linux (see there); the
   processes start at normal priority on macOS.
@@ -500,6 +506,9 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   Check: run it once; fix what it finds, then make clippy blocking.
 
 ## Log
+- 2026-12-03: detail tabs in several windows (`detail_hosts.rs`, `detail_drag.rs`): off Windows a
+  tab dropped outside its window opens a new one, the item menu moves tabs between windows, no
+  title-bar merge (to do with the drag helpers above).
 - 2026-12-03: cross-window tab drag helpers (`meninx-web` `drag.rs`: OS pointer reads, the window
   under the pointer, a click-through ghost window) are Windows-only; `None` / no-op on macOS and
   Linux (to do in both lists). Never drives input.
