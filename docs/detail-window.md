@@ -45,14 +45,19 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
 - **Drag a tab** (a row of 열린 항목 or of a window's list) or a **group heading** (the group's
   tabs; in a window also a session heading): onto another window's area -> it joins that window;
   onto the app window's pane, its 열린 항목 button (it springs the pop-over open after 450 ms), or
-  the drop strip shown where the pane would be (left of the side panel, over the terminal) when
-  the pane is folded -> it goes back to the app pane; onto the desktop -> a new window there; within its own list -> a reorder (as before).
+  when the pane is folded, near the edge where it would be (a 48 px band between the terminal
+  and the side panel, drawn as an accent line only while the pointer is in it) -> it goes back
+  to the app pane; onto the desktop -> a new window there; within its own list -> a reorder (as before).
   While dragging, a ghost label follows the pointer and the target shows an accent frame with
   what a drop does.
-- **Drag a window by its title bar** onto another window or the app window: it merges into that
-  one (it has to have moved, so a click on the bar never merges). Its ⇤ button merges it into the
+- **Drag a window by its title bar** onto another window, or onto the app window's pane (its
+  folded edge line, its 열린 항목 button): it merges into that one (it has to have moved, so a
+  click on the bar never merges). The rest of the app window takes nothing. The merge waits
+  250 ms after the drop: the OS ends its move loop after the button comes up, and closing the
+  window inside that loop took the app down. Its ⇤ button merges it into the
   app window. While the OS moves it, the pointer is read off the UI thread and the app gets a
-  message only when the window under the pointer or the button changes: a message at every poll
+  message only when the window under the pointer, the app window's drop zone under it or the
+  button changes: a message at every poll
   rebuilt every window's view and made the moving window stutter, most of all across monitors
   of different DPI (the same cause as the old `Moved` subscription).
 - **Item menu** (every OS): 새 창으로 옮기기, 앱 창으로 옮기기, N번 창으로 옮기기.

@@ -35,6 +35,8 @@ const SPRING: Duration = Duration::from_millis(450);
 /// A detached window moved less than this (physical px) was clicked, not dragged.
 const MOVED_MIN: i32 = 8;
 const GHOST_SIZE: Size = Size::new(280.0, 46.0);
+/// Width of the band around the folded pane's edge that takes a drop (logical px).
+const LINE_BAND: f32 = 48.0;
 
 /// The drop-zone scope of a host's window.
 pub fn scope_of(host: Host) -> String {
@@ -89,6 +91,8 @@ pub enum XMsg {
     /// Dropped there.
     Drop(DropTarget),
     Cancel,
+    /// A dragged window's tabs go to `Host` (a moment after the drop: [`MERGE_DELAY`]).
+    MergeWindow(WinNo, Host),
     GhostOpened(window::Id),
     GhostHwnd(Option<isize>),
 }
@@ -124,23 +128,53 @@ impl XDrag {
     }
 }
 
-/// Read the OS pointer every [`POLL`] off the UI thread and yield when the top-level window under
-/// it (skipping `skip`) or the primary button changes; ends when the pointer cannot be read.
-#[allow(clippy::ptr_arg)] // `Subscription::run_with` hands the data as `&D`.
-fn watch_window_drag(skip: &Vec<isize>) -> impl futures::Stream<Item = ()> + use<> {
-    let skip = skip.clone();
-    futures::stream::unfold((skip, None), |(skip, mut last)| async move {
+/// What [`watch_window_drag`] watches: windows to look through (the dragged one, the ghost), the
+/// app window and its drop zones (logical px in its client area).
+#[derive(Debug, Clone, Hash)]
+struct WindowWatch {
+    skip: Vec<isize>,
+    main: Option<isize>,
+    zones: Vec<(i32, i32, i32, i32)>,
+}
+
+impl WindowWatch {
+    /// The top-level window under the pointer, the app window's zone it is in, and the button.
+    fn read(&self) -> Option<(Option<isize>, Option<usize>, bool)> {
+        let p = meninx_web::pointer_state()?;
+        let top = meninx_web::top_window_at(p.x, p.y, &self.skip);
+        let zone = match (top, self.main) {
+            (Some(t), Some(m)) if t == m => meninx_web::client_origin(m).and_then(|(ox, oy, s)| {
+                let x = ((p.x - ox) as f64 / s) as i32;
+                let y = ((p.y - oy) as f64 / s) as i32;
+                self.zones
+                    .iter()
+                    .rposition(|&(zx, zy, w, h)| x >= zx && x < zx + w && y >= zy && y < zy + h)
+            }),
+            _ => None,
+        };
+        Some((top, zone, p.primary_down))
+    }
+}
+
+/// Read the OS pointer every [`POLL`] off the UI thread and yield when the window under it, the
+/// app window's drop zone under it or the primary button changes; ends when the pointer cannot be
+/// read.
+fn watch_window_drag(w: &WindowWatch) -> impl futures::Stream<Item = ()> + use<> {
+    futures::stream::unfold((w.clone(), None), |(w, mut last)| async move {
         loop {
             tokio::time::sleep(POLL).await;
-            let p = meninx_web::pointer_state()?;
-            let now = (meninx_web::top_window_at(p.x, p.y, &skip), p.primary_down);
+            let now = w.read()?;
             if last != Some(now) {
                 last = Some(now);
-                return Some(((), (skip, last)));
+                return Some(((), (w, last)));
             }
         }
     })
 }
+
+/// How long a window dropped on another waits before its tabs move and it closes: the OS ends its
+/// move loop after the button comes up, and closing the window inside that loop took the app down.
+const MERGE_DELAY: Duration = Duration::from_millis(250);
 
 /// A message starting a drag of `entries` from `from`.
 pub fn start_items(from: Host, entries: Vec<Entry>) -> Message {
@@ -163,7 +197,14 @@ impl ServerApp {
                     .into_iter()
                     .chain(pc.ghost.and_then(|(_, h)| h))
                     .collect();
-                return Subscription::run_with(skip, watch_window_drag).map(|()| Message::XDrag(XMsg::Poll));
+                // The app window's drop zones (its pane, the folded pane's line): entering or
+                // leaving one is a change too.
+                let zones: Vec<(i32, i32, i32, i32)> = meninx_views::drop_zone::zones(&scope_of(Host::Main))
+                    .into_iter()
+                    .map(|(_, r)| (r.x as i32, r.y as i32, r.width as i32, r.height as i32))
+                    .collect();
+                let watch = WindowWatch { skip, main: pc.win.hwnd, zones };
+                return Subscription::run_with(watch, watch_window_drag).map(|()| Message::XDrag(XMsg::Poll));
             }
             return iced::time::every(POLL).map(|_| Message::XDrag(XMsg::Poll));
         }
@@ -259,10 +300,10 @@ impl ServerApp {
                         }
                     }
                     (DragWhat::Window(n), DropTarget::Host(h)) if h != Host::Win(n) => {
-                        let moved = self.window_moved(pc, n, d.start_pos);
-                        if moved {
-                            let entries = self.win_entries(n);
-                            self.move_entries(pc, entries, h, None)
+                        if self.window_moved(pc, n, d.start_pos) {
+                            Task::perform(tokio::time::sleep(MERGE_DELAY), move |()| {
+                                Message::XDrag(XMsg::MergeWindow(n, h))
+                            })
                         } else {
                             Task::none()
                         }
@@ -270,6 +311,17 @@ impl ServerApp {
                     _ => Task::none(),
                 };
                 Task::batch([close, act])
+            }
+            XMsg::MergeWindow(n, h) => {
+                let target_ok = match h {
+                    Host::Main => true,
+                    Host::Win(m) => self.dwins.contains_key(&m),
+                };
+                if !self.dwins.contains_key(&n) || !target_ok {
+                    return Task::none();
+                }
+                let entries = self.win_entries(n);
+                self.move_entries(pc, entries, h, None)
             }
             XMsg::Scripted(what, t) => {
                 crate::script::log(&format!("detail drag (script): {what:?} -> {t:?}"));
@@ -376,10 +428,7 @@ impl ServerApp {
             return DropTarget::NewWindow(Some((x, y)));
         };
         if pc.win.hwnd == Some(top) {
-            // A window dropped anywhere on the app window merges into its pane.
-            if dragged_window.is_some() {
-                return DropTarget::Host(Host::Main);
-            }
+            // Only the pane (or the folded pane's line) and 열린 항목 take tabs or a window.
             let Some((ox, oy, scale)) = meninx_web::client_origin(top) else {
                 return DropTarget::Nowhere;
             };
@@ -522,8 +571,9 @@ impl ServerApp {
     }
 
     /// While items or a window are dragged from elsewhere and the app window's pane is folded or
-    /// hidden: a strip where the pane would be (left of the side panel, over the terminal's
-    /// right edge, so nothing is laid out again) to drop them on. A layer over the work page.
+    /// hidden: the edge where the pane would be (between the terminal and the side panel) takes
+    /// them, drawn as a line while the pointer is near it. A layer over the work page, so
+    /// nothing is laid out again.
     pub(crate) fn drop_strip<'a>(&'a self, pc: &'a Pc) -> Option<El<'a>> {
         let d = self.xdrag.as_ref()?;
         let from_elsewhere = match d.what {
@@ -538,32 +588,43 @@ impl ServerApp {
         } else {
             0.0
         };
+        // A band around the edge takes the drop; only while the pointer is in it the edge shows
+        // as an accent line, with what a drop does beside it.
         let on = d.target == Some(DropTarget::Host(Host::Main));
-        let strip = container(
-            text(tr::detail_drop_strip())
-                .size(12)
-                .color(if on { style::TEXT } else { style::DIM })
-                .align_x(Alignment::Center),
-        )
-        .center(Fill)
-        .width(160)
-        .padding(10)
-        .style(move |_| container::Style {
-            background: Some(style::accent_alpha(if on { 0.25 } else { 0.08 }).into()),
-            border: iced::Border {
-                color: if on { style::ACCENT } else { style::BORDER },
-                width: 2.0,
-                radius: 6.0.into(),
-            },
-            ..Default::default()
-        });
+        let half = LINE_BAND / 2.0;
+        let (band_w, right) = if side > 0.0 { (LINE_BAND, side - half) } else { (half, 0.0) };
+        let line: El<'a> = if on {
+            container(space())
+                .width(3)
+                .height(Fill)
+                .style(style::bg(style::ACCENT))
+                .boxed()
+        } else {
+            space().width(3).boxed()
+        };
+        let band_inner: El<'a> = if side > 0.0 {
+            row![space().width(Fill), line, space().width(Fill)].boxed()
+        } else {
+            row![space().width(Fill), line].boxed()
+        };
+        let band = container(band_inner).width(band_w).height(Fill);
+        let label: El<'a> = if on {
+            container(text(tr::detail_drop_strip()).size(12).color(style::TEXT))
+                .padding([6, 10])
+                .style(style::modal_card)
+                .boxed()
+        } else {
+            space().boxed()
+        };
         Some(
             row![
                 space().width(Fill),
-                meninx_views::drop_zone(scope_of(Host::Main), ZONE_STRIP, strip.boxed()),
-                space().width(side),
+                label,
+                meninx_views::drop_zone(scope_of(Host::Main), ZONE_STRIP, band.boxed()),
+                space().width(right.max(0.0)),
             ]
             .height(Fill)
+            .align_y(Alignment::Center)
             .boxed(),
         )
     }
