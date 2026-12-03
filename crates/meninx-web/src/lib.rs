@@ -34,6 +34,7 @@ pub mod composite;
 pub mod cdp;
 mod context;
 mod devtools;
+mod drag;
 mod events;
 mod gpu;
 #[cfg(windows)]
@@ -62,6 +63,10 @@ pub use caption::enable_snap_layout;
 pub use composite::{CompositeStatus, composite, composite_status, set_composite};
 pub use context::{BrowserContext, Proxy};
 pub use devtools::{Awake, ConsoleEntry, DevTools};
+pub use drag::{
+    PointerState, client_origin, hide_window, make_ghost_window, move_window_to, pointer_state,
+    top_window_at,
+};
 pub use events::{ConsoleLevel, Favicon, RenderMode, ViewId, WebEvent, WebViewEvent, events};
 pub use owner::{set_window_owner, window_owner};
 pub use placement::{Placement, place_window, window_placement};
