@@ -124,17 +124,47 @@ impl XDrag {
     }
 }
 
+/// Read the OS pointer every [`POLL`] off the UI thread and yield when the top-level window under
+/// it (skipping `skip`) or the primary button changes; ends when the pointer cannot be read.
+#[allow(clippy::ptr_arg)] // `Subscription::run_with` hands the data as `&D`.
+fn watch_window_drag(skip: &Vec<isize>) -> impl futures::Stream<Item = ()> + use<> {
+    let skip = skip.clone();
+    futures::stream::unfold((skip, None), |(skip, mut last)| async move {
+        loop {
+            tokio::time::sleep(POLL).await;
+            let p = meninx_web::pointer_state()?;
+            let now = (meninx_web::top_window_at(p.x, p.y, &skip), p.primary_down);
+            if last != Some(now) {
+                last = Some(now);
+                return Some(((), (skip, last)));
+            }
+        }
+    })
+}
+
 /// A message starting a drag of `entries` from `from`.
 pub fn start_items(from: Host, entries: Vec<Entry>) -> Message {
     Message::XDrag(XMsg::Start(DragWhat::Items(from, entries)))
 }
 
 impl ServerApp {
-    pub(crate) fn drag_subscription(&self) -> Subscription<Message> {
-        if self.xdrag.is_none() {
+    pub(crate) fn drag_subscription(&self, pc: &Pc) -> Subscription<Message> {
+        let Some(d) = &self.xdrag else {
             return Subscription::none();
-        }
+        };
         if meninx_web::pointer_state().is_some() {
+            if let DragWhat::Window(n) = d.what {
+                // The OS moves the window: a message only when the window under the pointer or
+                // the button changes. Each message rebuilds every window's view, which made the
+                // moving window stutter (most of all across monitors of different DPI).
+                let skip: Vec<isize> = pc
+                    .dwin(&self.server_id, n)
+                    .and_then(|w| w.hwnd)
+                    .into_iter()
+                    .chain(pc.ghost.and_then(|(_, h)| h))
+                    .collect();
+                return Subscription::run_with(skip, watch_window_drag).map(|()| Message::XDrag(XMsg::Poll));
+            }
             return iced::time::every(POLL).map(|_| Message::XDrag(XMsg::Poll));
         }
         event::listen_with(|e, _, id| match e {
@@ -491,13 +521,23 @@ impl ServerApp {
         .boxed()
     }
 
-    /// While items are dragged from elsewhere and the app window's pane is folded or hidden: a
-    /// strip at the app window's right edge to drop them on.
+    /// While items or a window are dragged from elsewhere and the app window's pane is folded or
+    /// hidden: a strip where the pane would be (left of the side panel, over the terminal's
+    /// right edge, so nothing is laid out again) to drop them on. A layer over the work page.
     pub(crate) fn drop_strip<'a>(&'a self, pc: &'a Pc) -> Option<El<'a>> {
         let d = self.xdrag.as_ref()?;
-        if !matches!(d.what, DragWhat::Items(from, _) if from != Host::Main) || self.detail_in_app(pc) {
+        let from_elsewhere = match d.what {
+            DragWhat::Items(from, _) => from != Host::Main,
+            DragWhat::Window(_) => true,
+        };
+        if !from_elsewhere || self.detail_in_app(pc) || !self.on_work_page(pc) {
             return None;
         }
+        let side = if self.shown_live().is_some() && !pc.prefs.detail_collapsed {
+            self.side_w(pc) + crate::app::DIVIDER_W
+        } else {
+            0.0
+        };
         let on = d.target == Some(DropTarget::Host(Host::Main));
         let strip = container(
             text(tr::detail_drop_strip())
@@ -521,6 +561,7 @@ impl ServerApp {
             row![
                 space().width(Fill),
                 meninx_views::drop_zone(scope_of(Host::Main), ZONE_STRIP, strip.boxed()),
+                space().width(side),
             ]
             .height(Fill)
             .boxed(),

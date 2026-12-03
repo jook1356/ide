@@ -67,6 +67,29 @@ fn popout_button<'a>(entries: Vec<crate::detail_hosts::Entry>) -> El<'a> {
     tip(crate::detail_drag::grip(b.boxed(), entries), tr::detail_popout())
 }
 
+/// The app window pane's drag handle at the header's left edge: a narrow, tall grip of dots.
+fn pane_grip<'a>(entries: Vec<crate::detail_hosts::Entry>) -> El<'a> {
+    let dot = || {
+        container(space())
+            .width(3)
+            .height(3)
+            .style(|_| container::Style {
+                background: Some(style::FAINT.into()),
+                border: iced::Border {
+                    radius: 1.5.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+    };
+    let mut dots = column![].spacing(3);
+    for _ in 0..4 {
+        dots = dots.push(row![dot(), dot()].spacing(3));
+    }
+    let handle = container(dots).center_x(12).center_y(HEADER_H - 8.0);
+    tip(crate::detail_drag::grip(handle.boxed(), entries), tr::detail_grip())
+}
+
 /// The commit of a commit item: remembered when it was opened, else from History.
 pub(crate) fn commit_info<'a>(key: &ItemKey, live: &'a Live) -> Option<&'a meninx_client::CommitInfo> {
     let ItemKey::Commit { sha, .. } = key else {
@@ -318,6 +341,12 @@ impl ServerApp {
         let mut header_row = row![container(identity).width(Fill)]
             .spacing(6)
             .align_y(Alignment::Center);
+        if !in_window {
+            // The pane as a whole: drag it to move all of its tabs to another window.
+            header_row = row![pane_grip(self.main_entries()), header_row]
+                .spacing(2)
+                .align_y(Alignment::Center);
+        }
         if !rail {
             header_row = header_row
                 .push(vline_short())
@@ -349,7 +378,11 @@ impl ServerApp {
         }
         let header = container(header_row)
         .height(HEADER_H)
-        .padding([0, 8])
+        .padding(iced::Padding {
+            left: if in_window { 8.0 } else { 2.0 },
+            right: 8.0,
+            ..iced::Padding::ZERO
+        })
         .align_y(Alignment::Center)
         .width(Fill)
         .style(style::bg(style::HEADER));

@@ -557,10 +557,11 @@ impl ServerApp {
             .filter(|k| self.host_of("", k) == host)
             .collect();
         if !global.is_empty() {
-            out.push(group_heading(tr::new_scope_global(), global.len(), style::FAINT, wide));
+            let all = global.iter().map(|k| (String::new(), k.clone())).collect();
+            out.push(group_drag(group_heading(tr::new_scope_global(), global.len(), style::FAINT, wide), host, all));
             for k in &global {
                 let row = rail_row(self, cur, live, k, k == active, false, wide);
-                out.push(tip(row, tr::global_item_tip()));
+                out.push(self.item_row(live, tip(row, tr::global_item_tip()), k, host));
             }
             out.push(space().height(4).boxed());
         }
@@ -588,7 +589,8 @@ impl ServerApp {
             } else {
                 ol.info.title.clone()
             };
-            out.push(group_heading(label, keys.len(), style::ACCENT_TEXT, wide));
+            let all = keys.iter().map(|k| (self.entry_owner(owner, k), (*k).clone())).collect();
+            out.push(group_drag(group_heading(label, keys.len(), style::ACCENT_TEXT, wide), host, all));
             for k in keys {
                 let on = owner == cur && k == active;
                 out.push(self.item_row(ol, rail_row(self, owner, ol, k, on, false, wide), k, host));
