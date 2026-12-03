@@ -113,13 +113,15 @@ struct ViewGpu {
     uniforms: wgpu::Buffer,
     last_used: u64,
     /// Composited UI (`composite.rs`): this frame the view's live browser window shows under
-    /// iced's visual, so the widget writes transparent pixels instead of a frame.
-    punch: bool,
+    /// iced's visual, so the widget writes (0, 0, 0, alpha) instead of a frame: 0 shows the page
+    /// as it is, more darkens it (a dimmed page under a dialog: `1 - dim`). `None`: a frame.
+    punch: Option<f32>,
 }
 
 pub(crate) struct WebPipeline {
     pipeline: wgpu::RenderPipeline,
-    /// Writes (0, 0, 0, 0) over the widget, no blending (`composite.rs`).
+    /// Writes (0, 0, 0, a) over the widget, `a` the blend constant's alpha, no blending with
+    /// what is there (`composite.rs`).
     clear: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     views: HashMap<ViewId, ViewGpu>,
@@ -194,9 +196,10 @@ fn texel(pos: vec4<f32>) -> vec4<f32> {
   return texel(pos);
 }
 
-// Composited UI: the widget's pixels become transparent (written, not blended).
+// Composited UI: the widget's pixels become (0, 0, 0, a), `a` from the blend constant (the
+// pipeline's blend state: colour * 0, alpha * constant): premultiplied black over the page.
 @fragment fn fs_clear(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-  return vec4(0.0);
+  return vec4(0.0, 0.0, 0.0, 1.0);
 }
 
 // Target is an sRGB surface (it encodes on write): decode to linear first, so an opaque
@@ -298,7 +301,22 @@ impl shader::Pipeline for WebPipeline {
             fragment: Some(wgpu::FragmentState {
                 module: &module,
                 entry_point: Some("fs_clear"),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::Zero,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Constant,
+                            dst_factor: wgpu::BlendFactor::Zero,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState {
@@ -434,27 +452,36 @@ impl shader::Primitive for WebPrimitive {
         // the frame that first shows the new bounds.
         let rect = PhysRect::of(bounds, scale);
         let legacy = legacy_present();
-        let mut punch = false;
+        let mut punch = None;
         if let Some(w) = &sh.windowed {
             // A windowed browser: its window goes over the widget's pixels, minus the app's UI
-            // drawn above it in this pass; under a dialog's backdrop it freezes into a snapshot
-            // (this frame's CPU frame) and hides (`windowed.rs`).
+            // drawn above it in this pass. Under a dialog's backdrop (or dimmed) it freezes into
+            // a snapshot (this frame's CPU frame) and hides (`windowed.rs`, plan ①); with the
+            // composited UI (plan ②) it stays live and shown, disabled, darkened by the widget's
+            // pixels and the dialog's backdrop drawn over it.
             sh.widget_px
                 .store(((rect.width as u64) << 32) | rect.height as u64, Relaxed);
             // The host window of this draw pass: the app window or the detail window (0: none
             // usable, e.g. a window that is closing: hidden).
             let parent = w.drawn_in();
-            let (holes, covered) = crate::windowed::frame_of(parent, rect, scale);
+            let f = crate::windowed::frame_of(parent, rect, scale);
+            w.set_passive(f.passive);
             let awake = sh.cdp.awake.load(SeqCst) > 0;
-            if parent == 0 {
+            let blocked = sh.frozen.load(SeqCst) || f.covered;
+            let composite = crate::composite::composite();
+            let holes = f.holes;
+            if parent == 0 || (composite && f.hidden) {
+                // Nowhere to go, or (plan ②) under opaque UI whole: nothing of it would show.
                 w.hide(awake);
-            } else if sh.frozen.load(SeqCst) || covered {
+            } else if blocked && !composite {
                 w.freeze(sh, awake);
             } else if sh.app_hidden.load(SeqCst) {
                 w.hide(awake);
             } else {
-                w.show_at(parent, rect, holes);
-                punch = crate::composite::composite();
+                w.show_at(parent, rect, holes, !blocked);
+                if composite {
+                    punch = Some(if blocked { 1.0 - self.dim.clamp(0.0, 1.0) } else { 0.0 });
+                }
             }
         } else {
             crate::widget::sync_geometry(sh, rect, scale, p.frame, legacy.then_some(bounds));
@@ -473,7 +500,7 @@ impl shader::Primitive for WebPrimitive {
                 mapped_at_creation: false,
             }),
             last_used: frame,
-            punch: false,
+            punch: None,
         });
         entry.last_used = frame;
         entry.punch = punch;
@@ -594,8 +621,9 @@ impl shader::Primitive for WebPrimitive {
         // quad covers exactly the widget's pixels (clipped by scrollables, covered by later
         // layers); the shader maps each pixel to one texel.
         let view = p.views.get(&self.view.id);
-        if view.is_some_and(|v| v.punch) {
+        if let Some(alpha) = view.and_then(|v| v.punch) {
             pass.set_pipeline(&p.clear);
+            pass.set_blend_constant(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: alpha as f64 });
             pass.draw(0..4, 0..1);
         } else if let Some(bind) = view.and_then(|v| v.bind.as_ref()) {
             pass.set_pipeline(&p.pipeline);

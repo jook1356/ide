@@ -493,7 +493,7 @@ impl Pc {
         } else {
             tooltip(
                 b,
-                container(text(label).size(14)).padding([5, 10]).style(style::rail_tip),
+                meninx_web::no_input(container(text(label).size(14)).padding([5, 10]).style(style::rail_tip)),
             )
             .position(tooltip::Position::Right)
             .gap(8)
@@ -540,7 +540,7 @@ impl Pc {
                     .padding(0)
                     .style(style::icon)
                     .on_press_maybe(msg),
-                container(text(tip).size(12)).padding([4, 8]).style(style::rail_tip),
+                meninx_web::no_input(container(text(tip).size(12)).padding([4, 8]).style(style::rail_tip)),
             )
             .position(tooltip::Position::Bottom)
             .boxed()
