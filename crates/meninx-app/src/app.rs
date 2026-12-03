@@ -4773,7 +4773,7 @@ impl ServerApp {
         }
         // A tab being dragged between windows (`detail_drag.rs`): Esc cancels it.
         if self.xdrag.is_some() {
-            subs.push(self.drag_subscription());
+            subs.push(self.drag_subscription(pc));
             subs.push(event::listen_with(|e, _, _| match e {
                 Event::Keyboard(keyboard::Event::KeyPressed {
                     key: keyboard::Key::Named(keyboard::key::Named::Escape),

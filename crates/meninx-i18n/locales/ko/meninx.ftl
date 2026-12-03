@@ -115,6 +115,7 @@ no-session = 세션 없음
 ## Detail window (the detail area in a window of its own, like Hermes Desk's region window)
 
 detail-popout = 새 창으로 분리
+detail-grip = 끌어서 여기 탭을 모두 다른 창으로 옮겨요
 detail-drag-window = { $n }번 창
 detail-drag-many = { $name } 등 { $count }개
 detail-drag-new-window = 새 창으로 분리

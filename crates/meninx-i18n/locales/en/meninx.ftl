@@ -119,6 +119,7 @@ no-session = No session
 ## Detail window (the detail area in a window of its own, like Hermes Desk's region window)
 
 detail-popout = Open in a new window
+detail-grip = Drag to move all of these tabs to another window
 detail-drag-window = Window { $n }
 detail-drag-many = { $count ->
     [one] { $name }

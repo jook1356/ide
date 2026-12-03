@@ -107,8 +107,6 @@ impl Shell {
                 El::from(meninx_web::web_layer_no_input(app.drag_ghost())),
                 over_page(app.side_menu_layer(pc)),
                 over_page(pc.server_menu_layer()),
-                // Items dragged here while the pane is folded (`detail_drag.rs`).
-                over_page(app.drop_strip(pc).unwrap_or_else(|| space().boxed())),
             ]
             .width(Fill)
             .height(Fill);

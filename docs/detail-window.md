@@ -40,17 +40,21 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
 ## Moving tabs
 
 - **새 창으로 분리** (the header's window button, or dragging it): the app pane's tabs of the
-  selected session go into a new window. Dragging the button drops them where it is let go.
+  selected session go into a new window. Dragging the button, or the dotted grip at the left end
+  of the app pane's header, drops them where it is let go.
 - **Drag a tab** (a row of 열린 항목 or of a window's list) or a **group heading** (the group's
   tabs; in a window also a session heading): onto another window's area -> it joins that window;
   onto the app window's pane, its 열린 항목 button (it springs the pop-over open after 450 ms), or
-  the drop strip on the right edge of the app window when the pane is folded -> it goes back to the
-  app pane; onto the desktop -> a new window there; within its own list -> a reorder (as before).
+  the drop strip shown where the pane would be (left of the side panel, over the terminal) when
+  the pane is folded -> it goes back to the app pane; onto the desktop -> a new window there; within its own list -> a reorder (as before).
   While dragging, a ghost label follows the pointer and the target shows an accent frame with
   what a drop does.
 - **Drag a window by its title bar** onto another window or the app window: it merges into that
   one (it has to have moved, so a click on the bar never merges). Its ⇤ button merges it into the
-  app window.
+  app window. While the OS moves it, the pointer is read off the UI thread and the app gets a
+  message only when the window under the pointer or the button changes: a message at every poll
+  rebuilt every window's view and made the moving window stutter, most of all across monitors
+  of different DPI (the same cause as the old `Moved` subscription).
 - **Item menu** (every OS): 새 창으로 옮기기, 앱 창으로 옮기기, N번 창으로 옮기기.
 - **How the drag finds its target** (`detail_drag.rs`): on Windows it reads the OS pointer every
   16 ms (`meninx_web::pointer_state`), finds the top window under it (`top_window_at`, skipping

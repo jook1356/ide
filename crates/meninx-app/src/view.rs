@@ -354,7 +354,9 @@ impl ServerApp {
             // Opaque over the whole work page: composited, its browser windows hide.
             meninx_web::hiding_web(opaque(self.page_view(pc))).into()
         };
-        stack![work, page].width(Fill).height(Fill).boxed()
+        // Items or a window dragged here while the pane is folded (`detail_drag.rs`).
+        let strip = self.drop_strip(pc).unwrap_or_else(|| space().boxed());
+        stack![work, page, strip].width(Fill).height(Fill).boxed()
     }
 
     /// `msg` if connected (server actions are disabled while disconnected).
