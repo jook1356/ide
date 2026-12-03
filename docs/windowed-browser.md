@@ -550,7 +550,7 @@ Trial fixes, 2026-12-03, same PC (scale 150 %, 59.9 Hz display):
   | windowed | 0–3 / 0–2 | 1–5 / 1–4 |
   | windowed, app redrawing ~50/s | 0–1 / 0–3 | 1–2 / 1–4 |
   | off-screen | 0–1 / 0 | 1–2 / 0 |
-  | Edge 158, same page, no app (`analysis/edge-scroll.ps1` of the session) | 0 / 0 | not parsed / 0 |
+  | Edge 158, same page, no app (`analysis/edge-scroll.ps1` of the session) | 0 / 0 | 0–1 / 0–1 |
 
   While scrolling, the app made no `SetWindowPos` / `SetWindowRgn` / `ShowWindow` and posted
   no placement task (a frame that asks what was already asked posts nothing); iced drawing
