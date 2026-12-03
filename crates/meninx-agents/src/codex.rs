@@ -7,7 +7,7 @@
 //! | Daemon | `--no-daemon` (never adopt/leave the shared app-server daemon) |
 //! | Skills | workspace: `<session folder>/.agents/skills/<name>/` (discovered from the cwd, also outside git: verified); original repo: fallback, listed in the developer instructions (nothing may be written into the repo; see docs/agent-providers.md for the rejected CODEX_HOME overlay) |
 //! | Guidance | workspace: `<session folder>/AGENTS.md` (verified: read from a non-git cwd) |
-//! | Outside dirs | `--add-dir` (writable: legacy worktrees, the repositories' git dirs) |
+//! | Outside dirs | `--add-dir` (writable: repositories outside the session folder, the repositories' git dirs, the handoff folder) |
 //! | First prompt | `-- "<prompt>"` (last; a child session's task, new sessions only) |
 //! | Sandbox | `--sandbox workspace-write` unless the account's `config.toml` sets `sandbox_mode` (a session folder is not a trusted project: Codex would start read-only and refuse `--add-dir`, v 0.172.0) |
 //! | MCP | `-c mcp_servers.<name>={command="..", args=[..], env={..}}` |

@@ -87,7 +87,7 @@ impl UserCtx {
         let mut scope_repos = Vec::new();
         for w in &s.worktrees {
             if !w.path.starts_with(&s.root) {
-                // A legacy worktree outside the session folder.
+                // A repository outside the session folder.
                 free.push(w.path.clone());
             }
             scope_repos.push(ScopeRepo {

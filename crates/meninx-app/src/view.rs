@@ -1551,117 +1551,156 @@ impl ServerApp {
             .collect()
     }
 
-    /// The new-session dialog's "워크스페이스" part (Desk's `NewSessionModal`): "use worktrees"
-    /// with a checkbox per registered repo (pre-checked: the configuration's default repos;
-    /// none = an empty workspace), or one repo to work in directly. Repos are listed most
+    /// The new-session dialog's "워크스페이스" part (Desk's `NewSessionModal`): the session kind
+    /// (워크트리 / 원본 레포, picked like the profile dialog's 일반 / 봇) and a checkbox per
+    /// registered repo (pre-checked: the configuration's default repos). 워크트리: a worktree
+    /// per checked repo, none = an empty workspace, with a base per repo. 원본 레포: the checked
+    /// repos are worked on in their own checkouts (at least one). Repos are listed most
     /// recently used first; the list scrolls past `REPO_LIST_MAX_H`, and from
     /// `SEARCH_MIN_REPOS` repos on it gets a search box and the checked repos as chips.
     fn new_workspace_section<'a>(&'a self, f: &'a NewForm) -> El<'a> {
+        let worktrees = f.use_worktrees;
+        let pick = |on: bool, icon: Icon, t: String| {
+            let c = if worktrees == on { style::ACCENT_TEXT } else { style::DIM };
+            button(
+                row![icons::icon(icon, 15.0, c), text(t).size(13)]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+            )
+            .padding([5, 14])
+            .style(style::choice(worktrees == on))
+            .on_press_maybe((!f.busy).then_some(Message::NewUseWorktrees(on)))
+        };
         let mut c = column![
             label(tr::workspace_label()),
-            checkbox(f.use_worktrees)
-                .label(tr::use_worktrees())
-                .on_toggle(Message::NewUseWorktrees)
-                .size(16)
-                .text_size(13),
-            text(tr::use_worktrees_note()).size(11).color(style::FAINT),
+            row![
+                pick(true, Icon::GitBranch, tr::session_kind_worktrees()),
+                pick(false, Icon::Folder, tr::session_kind_original()),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+            text(if worktrees { tr::use_worktrees_note() } else { tr::original_repos_note() })
+                .size(11)
+                .color(style::FAINT),
         ]
         .spacing(6);
+        if !worktrees {
+            c = c.push(
+                container(text(tr::original_repo_warning()).size(11))
+                    .padding(8)
+                    .width(Fill)
+                    .style(style::warn_box)
+                    .boxed(),
+            );
+        }
         let recent = self.repos_by_recent();
         // Many repos: a search box, the checked ones as chips (they may be scrolled or
         // filtered out of the list) and a count beside the label.
         let many = self.repos.len() >= new_session_repos::SEARCH_MIN_REPOS;
-        if f.use_worktrees {
-            let mut head = row![text(tr::worktree_repos_label()).size(12).font(style::bold())]
-                .spacing(8)
-                .align_y(Alignment::Center);
-            if many {
-                head = head.push(space().width(Fill).boxed()).push(
-                    text(tr::new_repos_selected(f.repos.len() as i64))
-                        .size(11)
-                        .color(style::DIM)
-                        .boxed(),
-                );
-            }
-            c = c.push(head.boxed());
-            if many && !f.repos.is_empty() {
-                let mut chips = row![].spacing(4);
-                for r in f.repos.iter().filter_map(|id| self.repos.iter().find(|r| &r.id == id)) {
-                    let chip = button(
-                        row![
-                            text(r.name.as_str()).size(12),
-                            icons::icon(Icon::X, 12.0, style::DIM),
-                        ]
-                        .spacing(4)
-                        .align_y(Alignment::Center),
-                    )
-                    .padding([2, 8])
-                    .style(style::choice(true))
-                    .on_press(Message::NewRepoChecked(r.id.clone(), false));
-                    chips = chips.push(tip(
-                        chip.boxed(),
-                        format!("{} · {}", r.path, tr::new_repo_chip_remove()),
-                    ));
-                }
-                c = c.push(chips.wrap().vertical_spacing(4).boxed());
-            }
-            if many {
-                c = c.push(
-                    text_input(tr::new_repos_search(), &f.repo_filter)
-                        .on_input(Message::NewRepoFilter)
-                        .size(12)
-                        .padding([5, 8])
-                        .style(style::input)
-                        .boxed(),
-                );
-            }
-            let mut list: Column<El<'_>> = Column::new().spacing(3);
-            let shown = recent
-                .iter()
-                .filter(|r| new_session_repos::matches(&f.repo_filter, r));
-            let mut any = false;
-            for r in shown {
-                any = true;
-                let id = r.id.clone();
-                let checked = f.repos.contains(&r.id);
-                let mut line = row![
-                    checkbox(checked)
-                        .label(format!("{}  ·  {}", r.name, r.path))
-                        .on_toggle(move |v| Message::NewRepoChecked(id.clone(), v))
-                        .size(15)
-                        .text_size(12)
-                        .width(Fill),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center);
-                if checked {
-                    // Desk's RepoBaseTable: the repo default, any of origin's branches.
-                    let id = r.id.clone();
-                    line = line.push(self.base_picker(
-                        &r.id,
-                        f.bases.get(&r.id).cloned(),
-                        r.base.clone(),
-                        move |b| Message::NewBase(id.clone(), b),
-                    ));
-                }
-                list = list.push(line.boxed());
-            }
-            if !any && !self.repos.is_empty() {
-                list = list.push(
-                    text(tr::new_repos_search_none())
-                        .size(12)
-                        .color(style::DIM)
-                        .boxed(),
-                );
-            }
-            // At most `REPO_LIST_MAX_H` tall; longer lists scroll inside the dialog.
-            c = c.push(
-                scroll(list)
-                    .width(Fill)
-                    .height(Length::Fit.max(REPO_LIST_MAX_H))
-                    .spacing(6)
+        let mut head = row![
+            text(if worktrees { tr::worktree_repos_label() } else { tr::original_repo_label() })
+                .size(12)
+                .font(style::bold())
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if many {
+            head = head.push(space().width(Fill).boxed()).push(
+                text(tr::new_repos_selected(f.repos.len() as i64))
+                    .size(11)
+                    .color(style::DIM)
                     .boxed(),
             );
+        }
+        c = c.push(head.boxed());
+        if many && !f.repos.is_empty() {
+            let mut chips = row![].spacing(4);
+            for r in f.repos.iter().filter_map(|id| self.repos.iter().find(|r| &r.id == id)) {
+                let chip = button(
+                    row![
+                        text(r.name.as_str()).size(12),
+                        icons::icon(Icon::X, 12.0, style::DIM),
+                    ]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+                )
+                .padding([2, 8])
+                .style(style::choice(true))
+                .on_press(Message::NewRepoChecked(r.id.clone(), false));
+                chips = chips.push(tip(
+                    chip.boxed(),
+                    format!("{} · {}", r.path, tr::new_repo_chip_remove()),
+                ));
+            }
+            c = c.push(chips.wrap().vertical_spacing(4).boxed());
+        }
+        if many {
+            c = c.push(
+                text_input(tr::new_repos_search(), &f.repo_filter)
+                    .on_input(Message::NewRepoFilter)
+                    .size(12)
+                    .padding([5, 8])
+                    .style(style::input)
+                    .boxed(),
+            );
+        }
+        let mut list: Column<El<'_>> = Column::new().spacing(3);
+        let shown = recent
+            .iter()
+            .filter(|r| new_session_repos::matches(&f.repo_filter, r));
+        let mut any = false;
+        for r in shown {
+            any = true;
+            let id = r.id.clone();
+            let checked = f.repos.contains(&r.id);
+            let mut line = row![
+                checkbox(checked)
+                    .label(format!("{}  ·  {}", r.name, r.path))
+                    .on_toggle(move |v| Message::NewRepoChecked(id.clone(), v))
+                    .size(15)
+                    .text_size(12)
+                    .width(Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if checked && worktrees {
+                // Desk's RepoBaseTable: the repo default, any of origin's branches.
+                let id = r.id.clone();
+                line = line.push(self.base_picker(
+                    &r.id,
+                    f.bases.get(&r.id).cloned(),
+                    r.base.clone(),
+                    move |b| Message::NewBase(id.clone(), b),
+                ));
+            }
+            list = list.push(line.boxed());
+        }
+        if !any && !self.repos.is_empty() {
+            list = list.push(
+                text(tr::new_repos_search_none())
+                    .size(12)
+                    .color(style::DIM)
+                    .boxed(),
+            );
+        }
+        // At most `REPO_LIST_MAX_H` tall; longer lists scroll inside the dialog.
+        c = c.push(
+            scroll(list)
+                .width(Fill)
+                .height(Length::Fit.max(REPO_LIST_MAX_H))
+                .spacing(6)
+                .boxed(),
+        );
+        if !worktrees {
+            if self.repos.is_empty() {
+                c = c.push(
+                    text(tr::no_repos_register_first())
+                        .size(12)
+                        .color(style::DIM)
+                        .boxed(),
+                );
+            }
+        } else {
             c = c.push(
                 text(if self.repos.is_empty() {
                     tr::no_repos_empty_workspace()
@@ -1687,43 +1726,6 @@ impl ServerApp {
                 .boxed(),
             );
             c = c.push(text(tr::worktree_repos_note()).size(11).color(style::FAINT).boxed());
-        } else {
-            c = c.push(
-                container(text(tr::original_repo_warning()).size(11))
-                    .padding(8)
-                    .width(Fill)
-                    .style(style::warn_box)
-                    .boxed(),
-            );
-            c = c.push(text(tr::original_repo_label()).size(12).font(style::bold()).boxed());
-            let choices: Vec<Choice> = recent
-                .iter()
-                .map(|r| Choice {
-                    key: r.id.clone(),
-                    label: format!("{} · {}", r.name, r.path),
-                })
-                .collect();
-            if choices.is_empty() {
-                c = c.push(
-                    text(tr::no_repos_register_first())
-                        .size(12)
-                        .color(style::DIM)
-                        .boxed(),
-                );
-            } else {
-                let sel = choices
-                    .iter()
-                    .find(|x| f.original_repo.as_deref() == Some(x.key.as_str()))
-                    .cloned();
-                c = c.push(
-                    pick_list(sel, choices, |c: &Choice| c.label.clone())
-                        .on_select(|c: Choice| Message::NewOriginalRepo(c.key))
-                        .text_size(13)
-                        .padding([5, 8])
-                        .width(Fill)
-                        .boxed(),
-                );
-            }
         }
         container(c)
             .padding(10)

@@ -1,4 +1,4 @@
-//! Services: providers, accounts, configurations, sessions and terminals of one user, behind
+//! Sevices: providers, accounts, configurations, sessions and terminals of one user, behind
 //! the authorization layer.
 
 use std::collections::{HashMap, HashSet};
@@ -28,9 +28,6 @@ use crate::runner::{Runner, SameUserRunner, SpawnSpec};
 use crate::watch::Watchers;
 use crate::{def, fsops, git, scripts, search};
 
-/// Server config file in the data dir. Its legacy `browse_roots` are only read once, by the
-/// migration to the repository registry (folders that are git repos get registered).
-pub const SERVER_CONFIG_FILE: &str = "server.json";
 
 mod approvals;
 mod branch_badges;
@@ -392,22 +389,7 @@ impl UserCtx {
         let accounts = AccountStore::open(&paths).map_err(|e| core_error(&e))?;
         let configs = ConfigurationStore::open(&paths).map_err(|e| core_error(&e))?;
         let mut sessions = SessionStore::open(&paths).map_err(|e| core_error(&e))?;
-        let mut repos = RepoStore::open(&paths).map_err(|e| core_error(&e))?;
-        let roots: Vec<PathBuf> = legacy_browse_roots(&paths);
-        let m = meninx_core::migrate_workspaces(&paths, &mut repos, &mut sessions, &roots)
-            .map_err(|e| core_error(&e))?;
-        if m != Default::default() {
-            tracing::info!(
-                "migrated to the repository registry: {} repo(s) registered, {} session(s) moved to workspaces",
-                m.repos,
-                m.sessions
-            );
-            audit.record(
-                &user,
-                "migrate.workspaces",
-                &format!("repos={} sessions={}", m.repos, m.sessions),
-            );
-        }
+        let repos = RepoStore::open(&paths).map_err(|e| core_error(&e))?;
         // Desk: sessions made before per-session bases get today's base pinned.
         if meninx_core::pin_session_bases(&mut sessions, &repos) {
             sessions.persist().map_err(|e| core_error(&e))?;
@@ -3649,18 +3631,13 @@ impl UserCtx {
             .iter()
             .map(|r| self.parse_repo(r))
             .collect::<Result<Vec<_>, _>>()?;
-        let original = req
-            .original_repo
-            .as_deref()
-            .map(|r| self.parse_repo(r))
-            .transpose()?;
         let core_req = meninx_core::NewSession {
             target,
             title: req.title.clone(),
             provider_name: p.display_name().to_owned(),
             repos: repo_ids,
-            original_repo: original,
-            refresh_base: req.refresh_base,
+            original: req.original,
+            refresh_base: req.refresh_base && !req.original,
             bases: req
                 .bases
                 .iter()
@@ -3804,7 +3781,7 @@ impl UserCtx {
             account: target.account,
             configuration: target.configuration,
             repos: ids,
-            original_repo: None,
+            original: false,
             refresh_base: false,
             bases: Default::default(),
             background,
@@ -4342,24 +4319,6 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
-}
-
-/// The legacy `browse_roots` of `<data>/server.json` (only read by the registry migration).
-fn legacy_browse_roots(paths: &Paths) -> Vec<PathBuf> {
-    let cfg = paths.root().join(SERVER_CONFIG_FILE);
-    let Ok(text) = std::fs::read_to_string(&cfg) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<serde_json::Value>(&text)
-        .ok()
-        .and_then(|v| {
-            v.get("browse_roots")?.as_array().map(|a| {
-                a.iter()
-                    .filter_map(|r| r.as_str().map(PathBuf::from))
-                    .collect()
-            })
-        })
-        .unwrap_or_default()
 }
 
 /// Map an `meninx-core` error to a wire error (same ids, named args).

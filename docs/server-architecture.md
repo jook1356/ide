@@ -311,7 +311,8 @@ Known gaps (phase 1):
   the target at line:col, `Many` shows a picker, `None` shows the translated reason as a
   transient message (5 s) at the bottom of the pane.
 - **New-session dialog**: picks registered repositories (checkboxes, pre-checked from the
-  configuration's default repos) or one repo for an original-repo session; folders are chosen only
+  configuration's default repos), for worktrees or, with the kind 원본 레포, worked on in their
+  own checkouts; folders are chosen only
   when registering a repo on the repos page (see `repos-and-workspaces.md`).
 
 ## Phase 2 backend (files, search, git, definitions)

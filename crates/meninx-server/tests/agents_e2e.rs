@@ -167,7 +167,6 @@ async fn claude_and_codex_specs_from_a_configuration() {
         .await
         .unwrap()
         .id;
-    let p = |x: PathBuf| x.display().to_string();
     let files = |d: &Path| -> Vec<String> {
         let mut v: Vec<String> = std::fs::read_dir(d)
             .unwrap()
@@ -179,14 +178,14 @@ async fn claude_and_codex_specs_from_a_configuration() {
     };
     for provider in ["claude", "codex"] {
         let acct = c.create_account(provider, "Team").await.unwrap();
-        // Original-repo mode: flags and scratch files only, nothing written into the repo.
+        // Original-repo mode: a session folder as cwd, nothing written into the repo.
         let (s, _) = c
             .create_session(NewSession {
                 provider: provider.into(),
                 account: Some(acct.slug.clone()),
                 configuration: cfg.slug.clone(),
-                repos: Vec::new(),
-                original_repo: Some(repo_id.clone()),
+                repos: vec![repo_id.clone()],
+                original: true,
                 refresh_base: false,
                 background: false,
                 bases: Default::default(),
@@ -210,56 +209,35 @@ async fn claude_and_codex_specs_from_a_configuration() {
                 .map(|(_, v)| PathBuf::from(v))
         };
         assert_eq!(s.mode, SessionMode::OriginalRepo);
-        assert!(meninx_core::same_path(&spec.cwd, &repo));
+        // Its cwd is its own session folder, set up like a workspace's (skills and guidance
+        // there); the repository is worked on in place and passed with --add-dir.
+        let root = PathBuf::from(&s.root);
+        assert!(meninx_core::same_path(&spec.cwd, &root));
+        assert!(!meninx_core::same_path(&root, &repo));
+        let (skills_dir, guide) = if provider == "claude" {
+            (".claude", "CLAUDE.md")
+        } else {
+            (".agents", "AGENTS.md")
+        };
+        assert!(root.join(skills_dir).join("skills").join("review").join("SKILL.md").is_file());
+        let g = std::fs::read_to_string(root.join(guide)).unwrap();
+        let repo_shown = repo.display().to_string().replace('\\', "/");
+        assert!(g.contains(&repo_shown) && !g.contains(&format!("meninx/{}", s.id)), "{g}");
+        let add: Vec<&String> = spec
+            .args
+            .windows(2)
+            .filter(|w| w[0] == "--add-dir")
+            .map(|w| &w[1])
+            .collect();
+        assert!(
+            add.iter().any(|a| meninx_core::same_path(Path::new(a), &repo)),
+            "{:?}",
+            spec.args
+        );
         if provider == "claude" {
             assert_eq!(s.title, "Claude Code · repo");
-            // The title is automatic (none given), so no `-n`: Claude Code names the
-            // conversation itself. A fresh conversation: `--session-id <uuid>` first.
-            let mut args = spec.args.clone();
-            assert_eq!(args.first().map(String::as_str), Some("--session-id"));
-            assert_eq!(args.get(1).map(String::len), Some(36));
-            args.drain(0..2);
-            assert_eq!(
-                args,
-                vec![
-                    "--plugin-dir".to_owned(),
-                    p(scratch.join("plugin")),
-                    "--mcp-config".into(),
-                    p(scratch.join("mcp.json")),
-                    "--append-system-prompt-file".into(),
-                    p(scratch.join("instructions.md")),
-                ]
-            );
             assert_eq!(env("CLAUDE_CONFIG_DIR"), Some(acct_dir.clone()));
-            assert!(
-                scratch
-                    .join("plugin")
-                    .join("skills")
-                    .join("review")
-                    .join("SKILL.md")
-                    .is_file()
-            );
         } else {
-            assert_eq!(spec.args[0], "--no-daemon");
-            // No sandbox in the account's config.toml: what a trusted project gets.
-            assert_eq!(spec.args[1..3], ["--sandbox".to_owned(), "workspace-write".into()]);
-            // The profile's memory replaces Codex's own (`meninx_core::memory`).
-            assert_eq!(spec.args[3..5], ["-c".to_owned(), "features.memories=false".into()]);
-            let a = spec.args[4..].to_vec();
-            assert_eq!(
-                a[1..4],
-                [
-                    "-c".to_owned(),
-                    r#"mcp_servers.docs={command="node", args=["docs.js"], env={"TOKEN"="t"}}"#
-                        .into(),
-                    "-c".into()
-                ]
-            );
-            assert!(
-                a[4].starts_with("developer_instructions=\"Review only.\\n\\n## Skills\\n"),
-                "{}",
-                a[4]
-            );
             assert_eq!(env("CODEX_HOME"), Some(acct_dir.clone()));
         }
         // Nothing generated inside the repository (only its own file).
@@ -273,6 +251,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
         );
         c.delete_session(&s.id, true).await.unwrap();
         assert!(!scratch.exists(), "generated files removed with the session");
+        assert!(!root.exists(), "the session folder removed with the session");
         assert_eq!(files(&repo), ["README.md"], "the repo is kept");
 
         // Workspace mode: skills + guidance materialized in the session folder (never in the
@@ -283,7 +262,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
                 account: Some(acct.slug.clone()),
                 configuration: cfg.slug.clone(),
                 repos: vec![repo_id.clone()],
-                original_repo: None,
+                original: false,
                 refresh_base: false,
                 background: false,
                 bases: Default::default(),

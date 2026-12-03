@@ -2,7 +2,7 @@
 //! messages and their update logic. The app's own state is [`crate::pc::Pc`]; the shell
 //! (`shell.rs`) owns one `Pc` and one `ServerApp` per server.
 //!
-//! The app is a client of `meninx-server`: providers, accounts, configurations, sessions,
+//! The app is a client o `meninx-server`: providers, accounts, configurations, sessions,
 //! worktrees and terminals live on the
 //! server and are reached through [`meninx_client::Client`] (RPC + notifications + terminal
 //! streams). Only UI state (`servers/<id>/ui.json`: this server's selection, folds, browser
@@ -176,13 +176,11 @@ pub struct NewForm {
     /// Configuration slug.
     pub configuration: String,
     pub title: String,
-    /// Desk's "워크트리 사용": a session folder with one worktree per checked repo; off = work
-    /// in one registered repo's own checkout.
+    /// The session kind (워크트리 / 원본 레포): one worktree per checked repo, or the checked
+    /// repos worked on in their own checkouts. Both get a session folder as the agent's cwd.
     pub use_worktrees: bool,
     /// Checked repos (ids; pre-checked: the configuration's default repos).
     pub repos: Vec<String>,
-    /// The repo of an original-repo session.
-    pub original_repo: Option<String>,
     /// Desk's "기준 브랜치 최신화" (on each time the dialog opens).
     pub refresh_base: bool,
     /// Base branch picked per repo id (origin's branch); missing = the repo's default.
@@ -737,12 +735,10 @@ pub enum Message {
     DeleteDone(String, Vec<(String, String, Result<(), ProtoError>)>),
 
     OpenNew,
-    /// "워크트리 사용" on / off.
+    /// The session kind: 워크트리 (true) / 원본 레포 (false).
     NewUseWorktrees(bool),
     /// Check / uncheck a repo for the session folder.
     NewRepoChecked(String, bool),
-    /// The repo of an original-repo session.
-    NewOriginalRepo(String),
     /// The repo list's search box.
     NewRepoFilter(String),
     NewProvider(String),
@@ -2666,12 +2662,6 @@ impl ServerApp {
                     .unwrap_or_default();
                 let configuration = self.current_configuration();
                 let repos = self.default_repos_for(&configuration);
-                let original_repo = self
-                    .ui
-                    .last_repo
-                    .clone()
-                    .filter(|r| self.repos.iter().any(|x| &x.id == r))
-                    .or_else(|| self.repos_by_recent().first().map(|r| r.id.clone()));
                 self.modal = Some(Modal::NewSession(NewForm {
                     account: self.default_account(&provider),
                     provider,
@@ -2679,7 +2669,6 @@ impl ServerApp {
                     title: String::new(),
                     use_worktrees: true,
                     repos,
-                    original_repo,
                     refresh_base: true,
                     bases: Default::default(),
                     repo_filter: String::new(),
@@ -2706,7 +2695,6 @@ impl ServerApp {
                         .sort_by_key(|r| order.iter().position(|o| o == r).unwrap_or(usize::MAX));
                 })
             }
-            Message::NewOriginalRepo(id) => self.with_new(|f| f.original_repo = Some(id)),
             Message::NewRepoFilter(v) => self.with_new(|f| f.repo_filter = v),
             Message::NewRefreshBase(v) => self.with_new(|f| f.refresh_base = v),
             Message::NewBase(repo, b) => self.with_new(|f| {
@@ -4559,26 +4547,22 @@ impl ServerApp {
         if f.busy {
             return Task::none();
         }
-        let (repos, original_repo) = if f.use_worktrees {
-            (f.repos.clone(), None)
-        } else {
-            match f.original_repo.clone() {
-                Some(r) => (Vec::new(), Some(r)),
-                None => {
-                    f.error = Some(tr::err_choose_repo());
-                    return Task::none();
-                }
-            }
-        };
+        let original = !f.use_worktrees;
+        if original && f.repos.is_empty() {
+            f.error = Some(tr::err_choose_repo());
+            return Task::none();
+        }
+        let repos = f.repos.clone();
         f.busy = true;
         f.error = None;
         // Desk: only bases that differ from the repo default (the default keeps following the
-        // repo's rule).
+        // repo's rule). Original repos have no base: they stay on their own branch.
         let bases = f
             .bases
             .iter()
             .filter(|(id, b)| {
-                repos.contains(id)
+                !original
+                    && repos.contains(id)
                     && self
                         .repos
                         .iter()
@@ -4591,21 +4575,18 @@ impl ServerApp {
             provider: f.provider.clone(),
             account: f.account.clone(),
             configuration: f.configuration.clone(),
-            refresh_base: f.refresh_base && original_repo.is_none(),
+            refresh_base: f.refresh_base && !original,
             bases,
             // The dialog closes once the session folder exists; the worktrees follow in the
             // background (the session list shows 워크트리 생성 중 meanwhile).
-            background: original_repo.is_none() && !repos.is_empty(),
+            background: !original && !repos.is_empty(),
             repos,
-            original_repo: original_repo.clone(),
+            original,
             title: f.title.clone(),
             start: true,
             cols,
             rows,
         };
-        if original_repo.is_some() {
-            self.ui.last_repo = original_repo;
-        }
         // git runs on the server.
         Task::perform(
             async move { c.create_session_full(req).await },

@@ -97,7 +97,7 @@ async fn browser_tools_ask_per_site() {
             account: None,
             configuration: "default".into(),
             repos: vec![id1],
-            original_repo: None,
+            original: false,
             refresh_base: false,
             background: false,
             bases: Default::default(),

@@ -39,7 +39,7 @@ pub use audit::{Audit, FileAudit, NoAudit};
 pub use jail::RootJail;
 pub use pty::TermHost;
 pub use runner::{PtyChild, Runner, SameUserRunner, SpawnSpec};
-pub use service::{GH_ENV, SERVER_CONFIG_FILE, Server, ServerConfig, UserCtx, core_error};
+pub use service::{GH_ENV, Server, ServerConfig, UserCtx, core_error};
 pub use user::{SOCKET_ENV, current_user, socket_name};
 
 /// This build (`--version`, the `Welcome`, which build a host runs: [`install`]).

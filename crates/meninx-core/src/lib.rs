@@ -9,7 +9,6 @@
 //! let configs = ConfigurationStore::open(&paths)?;
 //! let mut repos = RepoStore::open(&paths)?;
 //! let mut sessions = SessionStore::open(&paths)?;
-//! migrate_workspaces(&paths, &mut repos, &mut sessions, &[])?;
 //! let repo = repos.register("C:/src/my-repo".as_ref(), false)?;
 //! let req = NewSession {
 //!     target: SessionTarget {
@@ -20,7 +19,7 @@
 //!     title: String::new(),
 //!     provider_name: "Shell".into(),
 //!     repos: vec![repo.id.clone()],
-//!     original_repo: None,
+//!     original: false,
 //!     refresh_base: true, // 기준 브랜치 최신화
 //!     background: false,
 //!     bases: Default::default(),
@@ -82,8 +81,8 @@ pub use bot::{BotSettings, BotWritePolicy, NewBot, bot_guidance, bot_home, bots_
 pub use base::{BasePlan, BaseBranchRule, BaseRuleResult, repo_default_base, short_branch};
 pub use registry::{BaseBranch, RegisteredRepo, RepoId, RepoStore, detect_base};
 pub use workspace::{
-    NewSession, PENDING_MARKER, RepoFailure, WorkspaceMigration, add_worktree, attach_repo, attach_repo_pending,
-    create_session, detach_repo, is_managed_path, migrate_workspaces, pin_session_bases,
+    NewSession, PENDING_MARKER, RepoFailure, add_worktree, attach_repo, attach_repo_pending,
+    create_session, detach_repo, is_managed_path, pin_session_bases,
     remove_session_files, session_guidance, set_session_base, write_pending_marker,
 };
 pub use profile_history::{ChangeNote, ChangeSource, HistoryEntry};

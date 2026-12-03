@@ -44,7 +44,7 @@ fn shell(repos: Vec<String>) -> NewSession {
         account: None,
         configuration: "default".into(),
         repos,
-        original_repo: None,
+        original: false,
         refresh_base: false,
         background: false,
         bases: Default::default(),
@@ -175,22 +175,30 @@ async fn registry_workspaces_attach_detach_delete() {
     // Original-repo sessions run in the repo itself and cannot attach.
     let (o, _) = c
         .create_session(NewSession {
-            original_repo: Some(rx.id.clone()),
+            original: true,
             refresh_base: false,
             background: false,
             bases: Default::default(),
-            ..shell(Vec::new())
+            ..shell(vec![rx.id.clone()])
         })
         .await
         .unwrap();
     assert_eq!(o.mode, SessionMode::OriginalRepo);
-    assert!(meninx_core::same_path(Path::new(&o.root), &extra));
+    // Its cwd is its own session folder; the repo is worked on in place, on its branch.
+    let o_root = PathBuf::from(&o.root);
+    assert!(o_root.is_dir() && !meninx_core::same_path(&o_root, &extra));
+    assert_eq!(o.repos.len(), 1);
+    assert!(meninx_core::same_path(Path::new(&o.repos[0].path), &extra));
+    let worktrees_before = git_out(&extra, &["worktree", "list"]);
     assert_eq!(
         c.attach_repo(&o.id, &ra.id).await.unwrap_err().id,
         "not-a-workspace-session"
     );
+    // Deleting it removes the session folder only: the original repo stays as it was.
     c.delete_session(&o.id, true).await.unwrap();
+    assert!(!o_root.exists());
     assert!(extra.join("README.md").is_file());
+    assert_eq!(git_out(&extra, &["worktree", "list"]), worktrees_before);
 
     // Delete: every worktree, branch and the folder go; the originals stay.
     c.delete_session(&s.id, true).await.unwrap();
@@ -206,71 +214,6 @@ async fn registry_workspaces_attach_detach_delete() {
     let (e, _) = c.create_session(shell(Vec::new())).await.unwrap();
     assert!(e.repos.is_empty() && Path::new(&e.root).is_dir());
     c.delete_session(&e.id, true).await.unwrap();
-    drop(c);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A single-repo session written by the old layout (`worktrees/<slug>/<id>`) is migrated on
-/// server start: its repo gets registered, the worktree stays where it is and becomes the
-/// session's one attached repo, the agent cwd becomes a new session folder.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn single_repo_session_migration() {
-    let dir = tmp_dir("repos-migrate");
-    let repo = dir.join("repo");
-    init_repo(&repo);
-    let data = dir.join("data");
-    let wt = data.join("worktrees").join("repo-1234").join("old1");
-    std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(&repo)
-        .args(["worktree", "add", "-q", "-b", "meninx/old1"])
-        .arg(&wt)
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    std::fs::write(
-        data.join("sessions.json"),
-        serde_json::json!({ "sessions": [{
-            "id": "old1", "title": "old", "provider": "shell", "configuration": "default",
-            "repo_path": repo, "worktree_path": wt, "branch": "meninx/old1",
-            "created_at": 1, "last_active": 1
-        }]})
-        .to_string(),
-    )
-    .unwrap();
-    let server = server(&data);
-    let c = Client::connect(memory(&server), ClientOptions::default())
-        .await
-        .unwrap();
-    let repos = c.repos().await.unwrap();
-    assert_eq!(repos.len(), 1);
-    assert_eq!((repos[0].name.as_str(), repos[0].sessions), ("repo", 1));
-    let s = &c.sessions().await.unwrap()[0];
-    assert!(meninx_core::same_path(
-        Path::new(&s.root),
-        &data.join("workspaces").join("old1")
-    ));
-    assert_eq!(s.repos.len(), 1);
-    assert!(meninx_core::same_path(Path::new(&s.repos[0].path), &wt));
-    assert_eq!(s.repos[0].branch, "meninx/old1");
-    assert!(
-        c.fs_list(&s.id, &repos[0].id, "", false)
-            .await
-            .unwrap()
-            .iter()
-            .any(|e| e.name == "README.md")
-    );
-    // The launch spec runs in the new folder and reaches the old worktree by --add-dir... the
-    // shell ignores it, so check the session guidance instead.
-    let ctx = server.authorize(server.user()).unwrap();
-    let session = ctx.resolve_session("old1").unwrap();
-    let g = meninx_core::session_guidance(&session, &meninx_core::RepoStore::open(&meninx_core::Paths::new(&data)).unwrap())
-        .unwrap();
-    assert!(g.contains(&wt.display().to_string().replace('\\', "/")), "{g}");
-    c.delete_session("old1", true).await.unwrap();
-    assert!(!wt.exists());
-    assert!(!branch_exists(&repo, "meninx/old1"));
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
