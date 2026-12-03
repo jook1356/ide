@@ -154,6 +154,9 @@ struct Parts {
     local: Option<Result<Local, ProtoError>>,
     /// Its pull request (`Some(None)`: none; `None`: not asked yet, or GitHub did not answer).
     pr: Option<Option<PrStatus>>,
+    /// The last PR lookup failed (no GitHub access): the repo is shown without its PR rather
+    /// than waiting for it.
+    pr_failed: bool,
 }
 
 /// The head of `pr` when it is merged (what [`Local::merged_head`] is measured with).
@@ -190,6 +193,17 @@ fn repo_state(p: &Parts) -> Option<Result<BranchState, ProtoError>> {
     if l.no_remote {
         b.open_pr = Some(false);
         return Some(Ok(b));
+    }
+    // Not shown yet while the commits may belong to a PR merged on GitHub (a squash): before
+    // the PR is read, and while the commits are measured again with its head. Else a restart
+    // or a branch switch shows 커밋 보유 for a moment before PR 머지됨; the last badge stays
+    // meanwhile.
+    if l.unlanded > 0 {
+        match &p.pr {
+            None if !p.pr_failed => return None,
+            Some(Some(pr)) if merged_head(Some(pr)).is_some() && l.merged_head != merged_head(Some(pr)) => return None,
+            _ => {}
+        }
     }
     match &p.pr {
         Some(Some(pr)) => {
@@ -446,31 +460,37 @@ mod tests {
         // Not known until both the edits and the commits are.
         assert!(repo_state(&Parts::default()).is_none());
         assert!(repo_state(&Parts { dirty: Some(Ok(false)), ..Default::default() }).is_none());
-        let p = Parts { dirty: Some(Ok(true)), local: local(|_| {}), pr: None };
+        let p = Parts { dirty: Some(Ok(true)), local: local(|_| {}), ..Default::default() };
         let s = repo_state(&p).unwrap().unwrap();
         assert_eq!((s.dirty, s.open_pr), (Some(true), None), "a PR not read yet stays unknown");
+        // With commits, the PR is waited for (they may be in a merged PR), unless it cannot be read.
+        let p = Parts { dirty: Some(Ok(false)), local: local(|l| l.unlanded = 1), ..Default::default() };
+        assert!(repo_state(&p).is_none());
+        let p = Parts { pr_failed: true, ..p };
+        assert_eq!(repo_state(&p).unwrap().unwrap().unlanded, 1);
         // A failed check fails the repo.
         let e = ProtoError::new("git-failed");
-        assert_eq!(repo_state(&Parts { dirty: Some(Err(e.clone())), local: local(|_| {}), pr: None }), Some(Err(e)));
+        assert_eq!(repo_state(&Parts { dirty: Some(Err(e.clone())), local: local(|_| {}), ..Default::default() }), Some(Err(e)));
         // An open PR with a conflict; no remote means no PR.
-        let p = Parts { dirty: Some(Ok(false)), local: local(|_| {}), pr: Some(Some(pr(PrState::Open))) };
+        let p = Parts { dirty: Some(Ok(false)), local: local(|_| {}), pr: Some(Some(pr(PrState::Open))), pr_failed: false };
         let s = repo_state(&p).unwrap().unwrap();
         assert_eq!((s.open_pr, s.pr_conflict), (Some(true), true));
-        let p = Parts { dirty: Some(Ok(false)), local: local(|l| l.no_remote = true), pr: None };
+        let p = Parts { dirty: Some(Ok(false)), local: local(|l| l.no_remote = true), ..Default::default() };
         assert_eq!(repo_state(&p).unwrap().unwrap().open_pr, Some(false));
-        // Merged on GitHub (squash): only when the commits were measured with that PR's head.
+        // Merged on GitHub (squash): only when the commits were measured with that PR's head;
+        // until then nothing is shown.
         let merged = |m: Option<&str>, new_work: bool| {
             let mut l = local(|l| l.unlanded = 2).unwrap().unwrap();
             l.merged_head = m.map(str::to_owned);
             l.new_work = new_work;
-            let p = Parts { dirty: Some(Ok(false)), local: Some(Ok(l)), pr: Some(Some(pr(PrState::Merged))) };
-            repo_state(&p).unwrap().unwrap().pr_merged
+            let p = Parts { dirty: Some(Ok(false)), local: Some(Ok(l)), pr: Some(Some(pr(PrState::Merged))), pr_failed: false };
+            repo_state(&p).map(|s| s.unwrap().pr_merged)
         };
-        assert!(merged(Some("h"), false));
-        assert!(!merged(None, false), "not measured with the merged head yet");
-        assert!(!merged(Some("h"), true), "work since the merge");
+        assert_eq!(merged(Some("h"), false), Some(true));
+        assert_eq!(merged(None, false), None, "not measured with the merged head yet: waits");
+        assert_eq!(merged(Some("h"), true), Some(false), "work since the merge");
         // A child's unpublished branch does not ask to be published.
-        let p = Parts { dirty: Some(Ok(false)), local: local(|l| { l.ahead = 1; l.unpublished = true; l.unlanded = 1; l.child = true }), pr: None };
+        let p = Parts { dirty: Some(Ok(false)), local: local(|l| { l.ahead = 1; l.unpublished = true; l.unlanded = 1; l.child = true }), pr: Some(None), pr_failed: false };
         let s = repo_state(&p).unwrap().unwrap();
         assert_eq!((s.ahead, s.unpublished), (0, false));
     }

@@ -502,6 +502,7 @@ impl UserCtx {
                 if old.head.branch != t.head.branch {
                     // Another branch: its PR is another one.
                     e.parts.pr = None;
+                    e.parts.pr_failed = false;
                     e.etag = None;
                     e.want |= want::PR;
                 } else if old.upstream != t.upstream {
@@ -626,11 +627,17 @@ impl UserCtx {
                             e.want |= want::LOCAL;
                         }
                         e.parts.pr = Some(pr);
+                        e.parts.pr_failed = false;
                         e.etag = etag;
                     }
                     Err(err) => {
                         // Left as it was (unknown, or the last answer): tried again later.
                         tracing::debug!("branch badges: PR of {} not read: {err:?}", j.key);
+                        if !e.parts.pr_failed {
+                            e.parts.pr_failed = true;
+                            drop(work);
+                            self.publish_badge(&j.session);
+                        }
                         return;
                     }
                 }

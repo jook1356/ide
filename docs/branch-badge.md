@@ -108,6 +108,10 @@ session). Each repo has three parts, each checked again only when what it depend
   `BELOW_NORMAL_PRIORITY_CLASS`; `docs/platforms.md`), so they do not compete with builds and
   tests. `git status` runs with `GIT_OPTIONAL_LOCKS=0` (no `index.lock` fights with an agent's
   commit). Nothing runs while no client is connected; the watchers keep collecting what changed.
+- **No half-known badge.** A repo with commits to land is not shown until its PR was read
+  (unless GitHub cannot be reached) and, for a PR merged on GitHub, until its commits were
+  measured with that PR's head: the last badge stays meanwhile, instead of 커밋 보유 flashing
+  before PR 머지됨 after a restart or a branch switch.
 - **A check that ran while things changed** is run again: a signal during a check sets its want
   again, and the next round picks it up.
 
