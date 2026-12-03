@@ -117,13 +117,21 @@ Chrome on macOS and Linux.
   shows a blank or stale picture; the cost is that the dialog shows over the page two or three
   frames later than over the rest of the window. When the layer goes, the window shows again
   over the snapshot (no blank frame either).
-- **CEF shows windows itself**: it shows a new browser window right after creating it (every
-  one, also created hidden) and its own DevTools window again later. A window the app wants
-  hidden is therefore hidden again whenever the OS has it shown: once after creation
-  (`Windowed::settle_created`, a task posted from `on_after_created`) and at every hide asked
-  while it is shown (`request` / `apply` read `IsWindowVisible`, which sends nothing). Before
-  this, DevTools opened under a dialog sat visible at their creation rectangle (0, 0) over the
-  dialog.
+- **CEF shows windows itself**: it moves a new browser window to (0, 0) of its parent (the
+  `WindowInfo` position is ignored) and shows it while creating it (every one, also created
+  hidden), and shows its own DevTools window again later. Before 2026-12-03 a new tab, DevTools
+  or a page in the detail window therefore sat at the window's top-left corner for ~50 ms
+  (3 frames) before the app hid it again and placed it ("the page flashes in the top-left
+  corner"). Now a window the app wants hidden cannot be shown at all
+  (`windowed_win::expect_browser_window`): `windowed_info` announces the browser window, a
+  `WH_CBT` hook on CEF's UI thread (installed once, by a task posted before CEF's creation task)
+  marks the next child window CEF creates in that parent and subclasses it, and while it is
+  marked (`MeninxWindowedHeld` property) its `WM_WINDOWPOSCHANGING` loses `SWP_SHOWWINDOW`
+  (`ShowWindow` and `SetWindowPos` both show a window through it). The app's own `place` (shown)
+  and `show(true)` release it; `show(false)` marks it again, so CEF re-showing a hidden
+  DevTools window does nothing either. The older re-hide (`Windowed::settle_created`, and every
+  hide asked while the OS has it shown, `IsWindowVisible`) stays as a fallback. Checked by
+  `windowed-create` (Testing).
 - **Hidden tabs and agents**: a hidden view hides its window. While an agent
   keeps it awake (`DevTools::awake`, CDP screenshots of a hidden tab) it stays shown with an
   empty region instead, so Chromium keeps painting (`document.visibilityState` stays
@@ -191,7 +199,8 @@ Rules:
   region, rectangle or visibility cannot land after a newer one. One task is posted at a time
   (`posted`); a frame that asks for what was already asked posts nothing.
 - **What runs where** (`windowed_win.rs`):
-  - CEF's UI thread: `show_dev_tools` (a windowed page's DevTools, retried every 50 ms while
+  - CEF's UI thread: the `WH_CBT` creation hook and the held windows' subclass
+    (`expect_browser_window`, see "CEF shows windows itself"), `show_dev_tools` (a windowed page's DevTools, retried every 50 ms while
     the page's previous DevTools still close), `place` (`SetWindowPos`), `show` (`ShowWindow`), `set_region`
     (`SetWindowRgn`), `capture` (`PrintWindow`, screen copy), `set_parent` (`SetParent`, inside
     the placement task when the page moved to another window, and in
@@ -350,6 +359,25 @@ app window was completely behind the person's own windows). So the app script co
   them (`ExpectPages` counts pages, not DevTools: the log names each composited window
   `page` or `DevTools`). The run ends by quitting with the page in the detail window and the
   DevTools in their own window (both move to the app window first).
+- **Creation flash** (`MENINX_APP_SCRIPT_ONLY=windowed-create`, also in `windowed`; no OS input,
+  no capture): `meninx_web::testing::record_windowed_states` puts a `WH_CALLWNDPROCRET` hook on
+  CEF's UI thread that reads every browser window's state from the OS (`IsWindowVisible`, its
+  rectangle in the parent, its region) right after each `WM_WINDOWPOSCHANGED` / `WM_SHOWWINDOW`
+  / `WM_MOVE` / `WM_SIZE`, and records each placement the app asks for (`windowed_win::place`).
+  Steps: two new tabs, a new tab under a dialog, DevTools docked and in their own window, the
+  page in the detail window with a new tab and DevTools there, back. `windowed_flash_report`
+  then counts the states where a window was on screen (visible, a non-empty region, inside the
+  parent's client area) anywhere the app had not placed it, and at (0, 0) in particular: both
+  must be 0. A one-frame flash a composite capture could miss is a recorded state here.
+- **Scrolling** (`MENINX_APP_SCRIPT_ONLY=scroll`, windowed or off-screen by
+  `MENINX_BROWSER_WINDOWED`; `script_scroll.rs`): a long page (400 sections, tables, shadows, a
+  sticky header) scrolled by CDP wheel events (one every 16 ms, 100 px) and by `scrollBy` in
+  every animation frame, 3 s each, also with the app window redrawing every frame (`+redraw`,
+  `testing::force_redraws`); logs `requestAnimationFrame` intervals and missed frames,
+  Chromium's frame trace (`Tracing`: `PipelineReporter` states, `DroppedFrame`), CDP
+  `Performance.getMetrics` deltas and the app's work meanwhile (`testing::windowed_counters`:
+  page widget draws, placement tasks, `SetWindowPos` / `SetWindowRgn` / `ShowWindow`). Results
+  in "Checked", "Scrolling".
 - **Manual checks** stay manual: `MENINX_APP_SCRIPT_ONLY=windowed-manual MENINX_BROWSER_WINDOWED=1`
   opens `script_windowed_manual.html` in a windowed tab and waits up to 30 minutes. A person
   does what the page lists with the real mouse and keyboard (drag and drop between elements and
@@ -505,6 +533,34 @@ Stage 7 (browser mode setting), 2026-12-03, same PC:
   (off-screen). All pass;
 - `browser` 57 / 57 windowed and off-screen; `windowed` 405 / 1 (the screen copy, as before);
   the whole app script 552 / 5 windowed and off-screen (the same 5 as stage 4); clippy clean.
+
+Trial fixes, 2026-12-03, same PC (scale 150 %, 59.9 Hz display):
+
+- **Creation flash**: `windowed-create` before the fix: 63 recorded states with a browser window
+  visible at (0, 0) before its placement (each new tab, DevTools window and detail-window page,
+  ~50 ms each: CEF moves it to (0, 0) and shows it while creating it; creating it outside the
+  client area did not help, CEF ignores the position). After (the held windows, "CEF shows
+  windows itself"): 0 of 195 states in 9 windows, 24 shows by CEF turned into nothing;
+  `windowed` 437 / 1 (the screen copy, as before; 438 / 0 in the run before), `browser` 57 / 57
+  windowed and off-screen.
+- **Scrolling** (`scroll`, three rounds each; 3 s per measurement, 180 frames expected):
+
+  | | rAF missed (wheel / scrollBy) | trace `STATE_DROPPED` (wheel / scrollBy) |
+  |---|---|---|
+  | windowed | 0–3 / 0–2 | 1–5 / 1–4 |
+  | windowed, app redrawing ~50/s | 0–1 / 0–3 | 1–2 / 1–4 |
+  | off-screen | 0–1 / 0 | 1–2 / 0 |
+  | Edge 158, same page, no app (`analysis/edge-scroll.ps1` of the session) | 0 / 0 | not parsed / 0 |
+
+  While scrolling, the app made no `SetWindowPos` / `SetWindowRgn` / `ShowWindow` and posted
+  no placement task (a frame that asks what was already asked posts nothing); iced drawing
+  the window ~50 times per second instead of ~19 changed nothing. CEF's
+  `windowless_rendering_enabled` off for windowed runs changed nothing either (tried, not
+  kept). The page's main thread is as smooth in every mode; Chromium's compositor drops about
+  1 % more frames in a windowed CEF page than off-screen or in Edge, within the run-to-run
+  spread on this PC (other builds were running). No cause in the app was found; a visible
+  stutter that remains would come from Chromium's own windowed presentation (display vsync
+  and DirectComposition) rather than from placement, regions or app redraws.
 
 Overlay check, 2026-12-02, same PC (iced screenshots, no OS input):
 

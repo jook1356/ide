@@ -349,18 +349,20 @@ fn windowed_info(parent: isize, sh: &ViewShared) -> WindowInfo {
     };
     let scale = sh.scale();
     let (w, h) = sh.logical_size();
+    let (width, height) = (((w as f32 * scale) as i32).max(1), ((h as f32 * scale) as i32).max(1));
+    // The next window CEF creates in `parent` is this browser's: kept hidden until placed.
+    crate::windowed_win::expect_browser_window(parent);
     WindowInfo {
         style: WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_TABSTOP,
         // No WM_PARENTNOTIFY sent to the app window when CEF's UI thread creates or destroys
         // it: one wait for iced's thread less (`docs/windowed-browser.md`, Threads).
         ex_style: WS_EX_NOPARENTNOTIFY,
         parent_window: cef::sys::HWND(parent as *mut _),
-        bounds: Rect {
-            x: 0,
-            y: 0,
-            width: (w as f32 * scale) as i32,
-            height: (h as f32 * scale) as i32,
-        },
+        // At the widget's size (the page is laid out once, before it is placed); CEF moves it to
+        // (0, 0) of the parent itself and shows it at once, which the app keeps off the screen
+        // until it places the window (`windowed_win::expect_browser_window`, "CEF shows
+        // windows itself" in `docs/windowed-browser.md`).
+        bounds: Rect { x: 0, y: 0, width, height },
         ..Default::default()
     }
 }
