@@ -248,7 +248,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: RStep, 
             // and create its view as showing it would.
             app.add_browser_tab_quietly("", true, url, None);
             if let Some(id) = app.global_browsers.last().map(|b| b.id) {
-                app.sync_browsers(pc, Some(id));
+                app.sync_browsers(pc, vec![id]);
             }
             true
         }
@@ -339,7 +339,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: RStep, 
             // its view as showing it would.
             let id = app.global_browsers.iter().rev().find(|b| b.url_input == url).map(|b| b.id);
             if let Some(id) = id {
-                app.sync_browsers(pc, Some(id));
+                app.sync_browsers(pc, vec![id]);
             }
             let title = id
                 .and_then(|id| app.global_browsers.iter().find(|b| b.id == id))

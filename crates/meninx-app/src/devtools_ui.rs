@@ -148,8 +148,11 @@ impl ServerApp {
 
     /// The pointer moved while the split of `id` is dragged (window `win`'s coordinates).
     pub(crate) fn devtools_drag_to(&mut self, pc: &mut Pc, win: window::Id, p: iced::Point) {
-        let pane_window = if pc.prefs.detail_detached { pc.detail_win.id } else { pc.win.id };
         let Some(id) = self.devtools_drag else { return };
+        let pane_window = match self.browser_host(id) {
+            crate::detail_hosts::Host::Main => pc.win.id,
+            crate::detail_hosts::Host::Win(n) => pc.dwin(&self.server_id, n).and_then(|w| w.id),
+        };
         if pane_window != Some(win) {
             return;
         }
@@ -426,7 +429,7 @@ impl ServerApp {
         let front = WebViewWidget::new(v)
             .width(Fill)
             .height(Fill)
-            .dimmed(self.web_covered(pc))
+            .dimmed(self.web_covered(pc, self.browser_host(b.id)))
             .boxed();
         let tools = column![strip, front];
         let dragging = self.devtools_drag == Some(b.id);

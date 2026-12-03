@@ -958,18 +958,26 @@ impl ServerApp {
         }
     }
 
-    /// Watch every repo of the shown session (and only it), load what it shows and refresh it
-    /// when stale.
+    /// Watch every repo of the shown session and of the sessions whose items shown detached
+    /// windows hold (and only them), load what they show and refresh them when stale.
     pub fn sync_detail(&mut self, pc: &mut Pc) -> Task<Message> {
         let Some(c) = self.online() else {
             return Task::none();
         };
         let shown = self.shown_detail(pc);
+        let mut windowed: Vec<String> = Vec::new();
+        for n in self.dwins.keys().copied().filter(|n| self.win_visible(*n)).collect::<Vec<_>>() {
+            for (o, _) in self.win_entries(n) {
+                if !o.is_empty() && Some(&o) != shown.as_ref() && !windowed.contains(&o) {
+                    windowed.push(o);
+                }
+            }
+        }
         let mut tasks = Vec::new();
         // Unwatch other sessions and repos no longer attached.
         let mut unwatch: Vec<(String, String)> = Vec::new();
         for l in &mut self.sessions {
-            let keep: Vec<String> = if Some(&l.info.id) == shown.as_ref() {
+            let keep: Vec<String> = if Some(&l.info.id) == shown.as_ref() || windowed.contains(&l.info.id) {
                 l.info.repos.iter().map(|r| r.repo.clone()).collect()
             } else {
                 Vec::new()
@@ -997,6 +1005,31 @@ impl ServerApp {
                 })
                 .discard(),
             );
+        }
+        // Sessions shown only through detached windows: their files and diffs are watched and
+        // refreshed (no tree, Changes or History: the side panel shows the selected session).
+        for sid in windowed {
+            let Some(live) = self.live(&sid) else { continue };
+            let repos: Vec<String> = live.info.repos.iter().map(|r| r.repo.clone()).collect();
+            let d = self.detail_mut(&sid).expect("session");
+            for r in repos {
+                if d.watched.insert(r.clone()) {
+                    let (c, s, rr) = (c.clone(), sid.clone(), r.clone());
+                    tasks.push(Task::perform(async move { c.fs_watch(&s, &rr).await }, {
+                        let sid = sid.clone();
+                        move |res| msg(&sid, DetailMsg::Watched(r.clone(), res))
+                    }));
+                }
+            }
+            if std::mem::take(&mut d.stale) {
+                tasks.push(self.check_files(&sid, None));
+                tasks.push(self.reload_diffs(&sid, None));
+            }
+        }
+        for n in self.dwins.keys().copied().filter(|n| self.win_visible(*n)).collect::<Vec<_>>() {
+            if let Some((o, k)) = self.win_active(n) {
+                tasks.push(self.ensure_loaded(&o, &k));
+            }
         }
         let Some(sid) = shown else {
             return Task::batch(tasks);
@@ -1275,10 +1308,21 @@ impl ServerApp {
     /// Load the active item if it was never loaded (restored from `ui.json`, or opened while
     /// offline).
     fn ensure_active_loaded(&mut self, sid: &str) -> Task<Message> {
+        let Some(key) = self.detail(sid).map(|d| d.active.clone()) else {
+            return Task::none();
+        };
+        self.ensure_loaded(sid, &key)
+    }
+
+    /// Load item `key` of `sid`'s area if it was never loaded (shown in a detached window).
+    pub(crate) fn ensure_loaded(&mut self, sid: &str, key: &ItemKey) -> Task<Message> {
+        if sid.is_empty() {
+            return Task::none();
+        }
+        let key = key.clone();
         let Some(d) = self.detail_mut(sid) else {
             return Task::none();
         };
-        let key = d.active.clone();
         match d.item_mut(&key) {
             Some(Item::File(f)) if f.view.is_none() && !f.loading && !f.binary => {
                 f.loading = true;
@@ -1293,8 +1337,29 @@ impl ServerApp {
         }
     }
 
-    /// Show `key` (opening it if needed) and give it focus.
+    /// Show `key` (opening it if needed) and give it focus: in the detached window that has
+    /// it (`detail_hosts.rs`), else in the app window's pane. A new item opens in the
+    /// detached window used last, if that is where it was asked for.
     pub fn activate(&mut self, pc: &mut Pc, sid: &str, key: ItemKey) -> Task<Message> {
+        if key != ItemKey::Nothing {
+            let owner = self.entry_owner(sid, &key);
+            let file_like = !matches!(key, ItemKey::Terminal(_) | ItemKey::Browser(_));
+            let new = file_like && self.detail(sid).is_some_and(|d| d.item(&key).is_none());
+            if new {
+                self.place_new(&owner, &key);
+            }
+            if let crate::detail_hosts::Host::Win(n) = self.host_of(&owner, &key) {
+                if new && let Some(d) = self.detail_mut(sid) {
+                    let item = match &key {
+                        ItemKey::File(p) => Item::File(FileItem::new(p)),
+                        _ => Item::Diff(DiffItem::empty()),
+                    };
+                    d.items.push((key.clone(), item));
+                    self.persist_detail(sid);
+                }
+                return self.show_in_window(pc, n, (owner, key));
+            }
+        }
         let Some(d) = self.detail_mut(sid) else {
             return Task::none();
         };
@@ -1643,6 +1708,10 @@ impl ServerApp {
                         );
                     }
                 }
+                // Only the items of the list it was asked from (the app window's pane or a
+                // detached window: `detail_hosts.rs`).
+                let host = self.ui_host;
+                keys.retain(|k| self.host_of(&self.entry_owner(sid, k), k) == host);
                 self.close_keys(pc, sid, keys)
             }
             DetailMsg::Side(tab) => {

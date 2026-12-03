@@ -12,6 +12,7 @@ use iced::{Alignment, Color, Element, Fill, FillPortion, Length, Padding, Widget
 use meninx_views::icons;
 
 use crate::app::{ServerApp, Live, Message};
+use crate::detail_hosts::Host;
 use crate::detail::{
     CloseSet, DetailMsg, FileBar, FileItem, Item, ItemKey, SEARCH_ID, SideTab, file_name, parent,
 };
@@ -49,8 +50,10 @@ fn hline<'a>() -> El<'a> {
 }
 
 
-/// Desk's "새 창으로 분리" (`IconWindowMaximize` at the right end of the detail header).
-fn popout_button<'a>() -> El<'a> {
+/// Desk's "새 창으로 분리" (`IconWindowMaximize` at the right end of the detail header): a
+/// click puts the pane's items into a new window; dragged, they go where it is dropped
+/// (`detail_drag.rs`).
+fn popout_button<'a>(entries: Vec<crate::detail_hosts::Entry>) -> El<'a> {
     let b = button(
         container(crate::icons::icon(Icon::WindowMaximize, 16.0, style::DIM)).center(28),
     )
@@ -58,10 +61,10 @@ fn popout_button<'a>() -> El<'a> {
     .height(28)
     .padding(0)
     .style(style::icon)
-    .on_press(Message::DetailWindow(
+    .on_press_maybe((!entries.is_empty()).then_some(Message::DetailWindow(
         crate::detail_window::WinMsg::Popout,
-    ));
-    tip(b.boxed(), tr::detail_popout())
+    )));
+    tip(crate::detail_drag::grip(b.boxed(), entries), tr::detail_popout())
 }
 
 /// The commit of a commit item: remembered when it was opened, else from History.
@@ -194,13 +197,12 @@ impl ServerApp {
         }
         let portion = 1000u16.saturating_sub((pc.prefs.split_ratio * 1000.0).round() as u16);
         let body: El<'_> = match self.shown_live() {
-            Some(live) => self.pane(pc, live, false),
+            Some(live) => self.pane(pc, live, Host::Main),
             None => column![
                 container(
                     row![
                         space().width(Fill),
-                        svg_button(Icon::ChevronsRight, style::DIM, Some(Message::ToggleDetail), tr::hide_detail()),
-                        popout_button(),
+                        svg_button(Icon::ChevronsRight, style::DIM, Some(Message::SetMainDetail(false)), tr::hide_detail()),
                     ]
                     .align_y(Alignment::Center)
                 )
@@ -211,6 +213,9 @@ impl ServerApp {
             ]
             .boxed(),
         };
+        // A drop zone for items dragged here from detached windows (`detail_drag.rs`).
+        let body = stack![body, self.drag_overlay(Host::Main)].boxed();
+        let body = meninx_views::drop_zone(crate::detail_drag::scope_of(Host::Main), crate::detail_drag::ZONE_PANE, body);
         container(body)
             .width(FillPortion(portion.max(1)))
             .height(Fill)
@@ -253,17 +258,18 @@ impl ServerApp {
 
     // ------------------------------------------------------------------ pane
 
-    /// The detail pane of a session: in the app window (`in_window` false: with the hide and
-    /// "새 창으로 분리" buttons) or in the detail window (neither: the window's own close button
-    /// hides it).
-    pub(crate) fn pane<'a>(&'a self, pc: &'a Pc, live: &'a Live, in_window: bool) -> El<'a> {
+    /// The detail pane of `host`: the app window's (the session's items there, 열린 항목 as a
+    /// pop-over, with the hide and "새 창으로 분리" buttons) or a detached window's (its own
+    /// items as a tab list; `live` is the session of the item it shows).
+    pub(crate) fn pane<'a>(&'a self, pc: &'a Pc, live: &'a Live, host: Host) -> El<'a> {
         let d = &live.detail;
         let sid = live.info.id.clone();
-        // Another session's terminal is the folder's active item: show nothing instead.
-        let active = if self.item_shown(live, &d.active) {
-            d.active.clone()
-        } else {
-            ItemKey::Nothing
+        let in_window = host != Host::Main;
+        let active = match host {
+            // Another session's terminal is the folder's active item: show nothing instead.
+            Host::Main if self.item_shown(live, &d.active) => d.active.clone(),
+            Host::Main => ItemKey::Nothing,
+            Host::Win(n) => self.win_active(n).map(|(_, k)| k).unwrap_or(ItemKey::Nothing),
         };
         let identity: El<'a> = match &active {
             ItemKey::Terminal(id) => self.uterm_identity(live, id),
@@ -271,7 +277,7 @@ impl ServerApp {
             ItemKey::Nothing => space().width(Fill).boxed(),
             key => {
                 let (title, folder) = item_names(key, live);
-                let dirty = matches!(d.active_item(), Some(Item::File(f)) if f.dirty());
+                let dirty = matches!(d.item(&active), Some(Item::File(f)) if f.dirty());
                 let subtitle = if folder.is_empty() {
                     item_kind(key)
                 } else {
@@ -307,8 +313,8 @@ impl ServerApp {
                 .boxed()
             }
         };
-        // In the detail window's tabs mode 열린 항목 is the tab list beside the body instead.
-        let rail = self.rail_shown(pc, in_window);
+        // In a detached window 열린 항목 is the tab list beside the body instead.
+        let rail = in_window;
         let mut header_row = row![container(identity).width(Fill)]
             .spacing(6)
             .align_y(Alignment::Center);
@@ -319,8 +325,12 @@ impl ServerApp {
                 // a menu inside a menu.
                 .push(
                     row![
-                        self.open_items_button(live, in_window),
-                        self.new_item_button(pc, live, false, true, true),
+                        meninx_views::drop_zone(
+                            crate::detail_drag::scope_of(Host::Main),
+                            crate::detail_drag::ZONE_OPEN,
+                            self.open_items_button(live),
+                        ),
+                        self.new_item_button(pc, live, false, self.ui_host == Host::Main, true),
                     ]
                     .spacing(1)
                     .align_y(Alignment::Center)
@@ -332,10 +342,10 @@ impl ServerApp {
                 .push(svg_button(
                     Icon::ChevronsRight,
                     style::DIM,
-                    Some(Message::ToggleDetail),
+                    Some(Message::SetMainDetail(false)),
                     tr::hide_detail(),
                 ))
-                .push(popout_button());
+                .push(popout_button(self.main_entries()));
         }
         let header = container(header_row)
         .height(HEADER_H)
@@ -350,12 +360,12 @@ impl ServerApp {
             self.uterm_body(pc, live, id)
         } else {
             // Nothing (also the fallback above) shows the empty pane.
-            let item = if active == d.active { d.active_item() } else { None };
+            let item = d.item(&active);
             match item {
             None => message_body(tr::rail_empty(), false),
             Some(Item::File(f)) => self.file_body(&sid, f),
             Some(Item::Diff(x)) => {
-                let key = d.active.clone();
+                let key = active.clone();
                 match (&x.view, &x.error) {
                     (_, Some(e)) => message_body(e.clone(), true),
                     (Some(v), None) => {
@@ -373,10 +383,9 @@ impl ServerApp {
         };
         let layers = vec![body];
         let body = stack(layers).width(Fill).height(Fill).boxed();
-        let body = if rail {
-            self.with_rail(pc, live, body)
-        } else {
-            body
+        let body = match host {
+            Host::Win(n) => self.with_rail(pc, n, body),
+            Host::Main => body,
         };
         container(column![header, hline(), body])
         .width(Fill)
@@ -417,9 +426,12 @@ impl ServerApp {
 
     /// "Open items": every item of the session, grouped like Hermes Desk's list. In the detail
     /// window the list ends with Desk's "세로 탭으로 보기" (back to the tab list).
-    fn open_items_button<'a>(&'a self, live: &'a Live, in_window: bool) -> El<'a> {
+    fn open_items_button<'a>(&'a self, live: &'a Live) -> El<'a> {
         let d = &live.detail;
-        let total = d.items.len();
+        let owner = live.info.id.clone();
+        let here = move |app: &ServerApp, k: &ItemKey| app.host_of(&owner, k) == Host::Main;
+        let total = d.items.iter().filter(|(k, _)| here(self, k)).count()
+            + live.browsers.iter().filter(|b| here(self, &ItemKey::Browser(b.id))).count();
         let trigger = button(
             row![
                 crate::icons::icon(Icon::ChevronDown, 12.0, style::DIM),
@@ -446,7 +458,7 @@ impl ServerApp {
         let popup = self.open_items.then(|| {
             let sid = live.info.id.clone();
             let mut list = Column::new().spacing(2);
-            for e in self.shared_sections(live, true) {
+            for e in self.shared_sections(live, true, Host::Main) {
                 list = list.push(e);
             }
             type Group = (String, fn(&ItemKey) -> bool);
@@ -462,7 +474,7 @@ impl ServerApp {
                 let mut rows: Vec<(ItemKey, bool)> = d
                     .items
                     .iter()
-                    .filter(|(k, _)| is(k) && !self.is_common(&live.info.id, k))
+                    .filter(|(k, _)| is(k) && !self.is_common(&live.info.id, k) && here(self, k))
                     .map(|(k, item)| (k.clone(), matches!(item, Item::File(f) if f.dirty())))
                     .collect();
                 // Browser tabs are not items: the group lists the session's tabs.
@@ -471,13 +483,15 @@ impl ServerApp {
                         live.browsers
                             .iter()
                             .map(|b| (ItemKey::Browser(b.id), false))
-                            .filter(|(k, _)| !self.is_common(&live.info.id, k)),
+                            .filter(|(k, _)| !self.is_common(&live.info.id, k) && here(self, k)),
                     );
                 }
                 if rows.is_empty() {
                     continue;
                 }
-                list = list.push(
+                // The heading drags the whole group (`detail_drag.rs`).
+                let entries = rows.iter().map(|(k, _)| (sid.clone(), k.clone())).collect();
+                list = list.push(crate::detail_rail::group_drag(
                     row![
                         text(label).size(11).font(style::bold()).color(style::DIM),
                         text(rows.len().to_string()).size(11).color(style::FAINT),
@@ -485,7 +499,9 @@ impl ServerApp {
                     .spacing(6)
                     .padding([4, 8])
                     .boxed(),
-                );
+                    Host::Main,
+                    entries,
+                ));
                 for (k, dirty) in &rows {
                     let (k, dirty) = (k, *dirty);
                     let (title, folder) = item_names(k, live);
@@ -530,6 +546,7 @@ impl ServerApp {
                             .align_y(Alignment::Center)
                             .boxed(),
                         k,
+                        Host::Main,
                     ));
                 }
             }
@@ -538,7 +555,10 @@ impl ServerApp {
             let shown_terms: Vec<&crate::uterm::UTermView> = term_live
                 .uterms
                 .iter()
-                .filter(|t| !self.is_common(term_live.id(), &ItemKey::Terminal(t.info.id.clone())))
+                .filter(|t| {
+                    let k = ItemKey::Terminal(t.info.id.clone());
+                    !self.is_common(term_live.id(), &k) && here(self, &k)
+                })
                 .collect();
             if !shown_terms.is_empty() {
                 list = list.push(
@@ -582,7 +602,7 @@ impl ServerApp {
                         },
                     );
                     let r = row![main, close].spacing(2).align_y(Alignment::Center);
-                    list = list.push(self.item_row(live, r.boxed(), &k));
+                    list = list.push(self.item_row(live, r.boxed(), &k, Host::Main));
                 }
             }
             if total <= 1 {
@@ -603,35 +623,23 @@ impl ServerApp {
                     );
                 tip(b.boxed(), tip_text)
             };
-            let mut foot = row![
+            let foot = row![
                 link(tr::close_all(), tr::close_all_tip(), CloseSet::All, total > 1),
                 link(tr::close_idle(), tr::close_idle_tip(), CloseSet::Idle, total > 1),
                 space().width(Fill),
             ]
             .spacing(6)
             .align_y(Alignment::Center);
-            if in_window {
-                let to_tabs = button(
-                    container(crate::icons::icon(Icon::SidebarExpand, 14.0, style::DIM))
-                        .center(24),
-                )
-                .width(24)
-                .height(24)
-                .padding(0)
-                .style(style::icon)
-                .on_press(Message::Rail(crate::detail_rail::RailMsg::SetMode(
-                    crate::ui_state::RailMode::Tabs,
-                )));
-                foot = foot.push(tip(to_tabs.boxed(), tr::rail_to_tabs()));
-            }
-            container(column![
+            let card = container(column![
                 scroll(list).height(Length::Shrink),
                 container(space()).height(1).width(Fill).style(style::bg(style::BORDER)),
                 container(foot).padding([4, 6]),
             ])
             .padding(6)
             .width(360)
-            .style(style::modal_card)
+            .style(style::modal_card);
+            // Items dragged from a detached window can be dropped on the open list too.
+            meninx_views::drop_zone(crate::detail_drag::scope_of(Host::Main), crate::detail_drag::ZONE_OPEN, card.boxed())
         });
         // Below the button, right-aligned with it (centred, it spread over both sides).
         crate::side_popover::end_popover(trigger, popup, 4.0, Message::CloseOpenItems)

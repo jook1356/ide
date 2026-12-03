@@ -119,21 +119,50 @@ no-session = No session
 ## Detail window (the detail area in a window of its own, like Hermes Desk's region window)
 
 detail-popout = Open in a new window
+detail-drag-window = Window { $n }
+detail-drag-many = { $count ->
+    [one] { $name }
+   *[other] { $name } and others ({ $count } items)
+}
+detail-drag-new-window = Into a new window
+detail-drag-new-window-many = { $count ->
+    [one] 1 item into a new window
+   *[other] { $count } items into a new window
+}
+detail-drag-reorder = Reorder
+detail-drag-to-app = Into the app window
+detail-drag-to-window = Into window { $n }
+detail-drag-nowhere = Drop it on a detail area
+detail-drop-here-app = Drop to show it in the app window
+detail-drop-here-window = Drop to show it in window { $n }
+detail-drop-strip = Drop here to show it in the app window
+detail-menu-tip = Detail windows
+detail-menu-main = App window's detail pane
+detail-menu-empty = empty
+detail-menu-window = Window { $n }
+detail-menu-count = { $count ->
+    [one] 1 item
+   *[other] { $count } items
+}
+detail-menu-hidden-count = { $count ->
+    [one] 1 item · hidden
+   *[other] { $count } items · hidden
+}
+detail-menu-show-all = Show all
+detail-menu-merge-all = Merge every window into the app
+item-move-new-window = Move to a new window
+item-move-to-app = Move to the app window
+item-move-to-window = Move to window { $n }
 detail-window-title = Detail · { $session }
 detail-window-title-idle = Detail
 detail-window-pin = Always show above the app window
 detail-window-unpin = Unpin (no longer shown above the app)
 detail-window-merge = Merge into app
 detail-window-merge-tip = Merge into the app window
-detail-window-hide = Hide the detached detail window
-detail-window-show = Show the detail area in its window
 window-minimize = Minimize
 window-maximize = Maximize
 window-restore = Restore Down
 rail-settings = Open items settings
-rail-show-as = Show open items as
-rail-tabs = Vertical tabs
-rail-popover = Popover
 rail-side = Tab position
 rail-left = Left
 rail-right = Right
@@ -311,7 +340,6 @@ scripts-favorite-remove = Remove from favorites
 rail-pin = Pin the tab list
 rail-unpin = Unpin the tab list
 rail-empty = No open items
-rail-to-tabs = Show as vertical tabs
 
 ## New-session dialog
 

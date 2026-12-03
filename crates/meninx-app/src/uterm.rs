@@ -308,6 +308,9 @@ impl ServerApp {
                     return self.attach_uterms(&sid);
                 };
                 pc.prefs.detail_collapsed = false;
+                // In the detached window used last, if that is where it was asked for.
+                let owner = self.entry_owner(&show_in, &ItemKey::Terminal(id.clone()));
+                self.place_new(&owner, &ItemKey::Terminal(id.clone()));
                 let show = self.activate(pc, &show_in, ItemKey::Terminal(id));
                 Task::batch([show, self.attach_uterms(&sid), self.sync_detail(pc)])
             }

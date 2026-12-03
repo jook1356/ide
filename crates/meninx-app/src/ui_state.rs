@@ -254,15 +254,14 @@ pub struct PcPrefs {
     pub session_sort: Vec<SortCriterion>,
     /// The self-update run whose result was already shown (`self_update.rs`).
     pub update_seen: Option<String>,
-    /// The detail area lives in a window of its own (Hermes Desk's `region-detached:detail`):
-    /// kept while that window is hidden (its own close button, the detail toggle, quitting)
-    /// and across restarts; cleared only by "앱으로 합치기".
+    /// The whole detail area in one window of its own (before detail windows were per item,
+    /// `detail_hosts.rs`): read, no longer used.
     pub detail_detached: bool,
-    /// The detail window is owned by the app window: it stays in front of it and minimises
-    /// with it (Desk's `region-pinned:detail`).
+    /// A new detail window is pinned (owned by the app window: it stays in front of it and
+    /// minimises with it, Desk's `region-pinned:detail`); the last pin set.
     pub detail_pinned: bool,
-    /// The detail window's last position and size (logical pixels; on Windows its restored
-    /// rectangle in physical pixels, see [`WindowGeom::dpi`]).
+    /// The old single detail window's last place: read, no longer used (each window keeps
+    /// its own, `detail_hosts::WinUi::geom`).
     #[serde(deserialize_with = "lenient")]
     pub detail_window: Option<WindowGeom>,
     /// How 열린 항목 shows in the detail window (Desk's `detail-rail`).
@@ -333,6 +332,10 @@ pub struct ServerUi {
     /// (`docs/remote-browser.md`; loopback always does). Unused for Local.
     #[serde(deserialize_with = "lenient")]
     pub browser_routes: BrowserRoutes,
+    /// Detached detail windows: their items, place, pin and hidden flag
+    /// (`detail_hosts.rs`).
+    #[serde(deserialize_with = "lenient")]
+    pub detail_windows: BTreeMap<crate::detail_hosts::WinNo, crate::detail_hosts::WinUi>,
 }
 
 
@@ -406,12 +409,13 @@ pub struct Bookmark {
     pub title: String,
 }
 
-/// How 열린 항목 shows in the detail window (Hermes Desk's `lib/detailRail.ts`): a vertical tab
-/// list beside the content or the header's popover. The app window's pane always uses the
-/// popover.
+/// The detached windows' tab list (Hermes Desk's `lib/detailRail.ts`), beside the content.
+/// The app window's pane uses the header's popover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RailPrefs {
+    /// Legacy (the detail window could show the popover instead): unused, windows always show
+    /// the list.
     pub mode: RailMode,
     pub side: RailSide,
     /// The list stays open beside the content (else an icon rail that opens on hover).

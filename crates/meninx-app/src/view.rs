@@ -1405,17 +1405,16 @@ impl ServerApp {
         } else {
             0.0
         };
-        button_width(&tr::detail_toggle()) + badge
+        let menu = if self.dwins.is_empty() { 0.0 } else { 26.0 };
+        button_width(&tr::detail_toggle()) + badge + menu
     }
 
     fn detail_toggle<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
-        let on = !pc.prefs.detail_collapsed;
-        let label = match (pc.prefs.detail_detached, on) {
-            (false, true) => tr::hide_detail(),
-            (false, false) => tr::show_detail(),
-            (true, true) => tr::detail_window_hide(),
-            (true, false) => tr::detail_window_show(),
-        };
+        // Something hidden (the app window's pane, a detached window): the toggle shows it all
+        // again, else it hides it all.
+        let hidden = self.detail_anything_hidden(pc);
+        let on = !hidden;
+        let label = if hidden { tr::show_detail() } else { tr::hide_detail() };
         let count = live.detail.items.len();
         let mut content = row![text(tr::detail_toggle()).size(12).wrapping(text::Wrapping::None)]
             .spacing(6)
@@ -1436,11 +1435,85 @@ impl ServerApp {
                     .boxed(),
             );
         }
-        let b = button(content)
-            .padding([2, 8])
-            .style(style::choice(on))
-            .on_press(Message::ToggleDetail);
-        tip(b.boxed(), label)
+        let b = button(content).padding([2, 8]).on_press(Message::ToggleDetail);
+        let b = if self.dwins.is_empty() {
+            b.style(style::choice(on))
+        } else {
+            b.style(style::split_start(style::choice(on)))
+        };
+        let b = tip(b.boxed(), label);
+        if self.dwins.is_empty() {
+            return b;
+        }
+        // With detached windows: a menu to show / hide each of them and the app window's pane.
+        let caret = button(crate::icons::icon(crate::icons::Icon::ChevronDown, 12.0, style::DIM))
+            .padding([4, 6])
+            .style(style::split_end(style::choice(self.detail_menu)))
+            .on_press_maybe((!self.detail_menu).then_some(Message::DetailMenu(true)));
+        let popup = self.detail_menu.then(|| self.detail_menu_view(pc, live));
+        let caret = crate::side_popover::end_popover(tip(caret.boxed(), tr::detail_menu_tip()), popup, 4.0, Message::DetailMenu(false));
+        row![b, caret].spacing(1).align_y(Alignment::Center).boxed()
+    }
+
+    /// The 상세 영역 menu: the app window's pane and every detached window, each shown or
+    /// hidden, then 모두 보이기 and 분리 창 모두 앱으로 합치기.
+    fn detail_menu_view<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
+        use crate::detail_window::WinMsg;
+        let entry = |label: String, note: String, on: bool, msg: Option<Message>| -> El<'a> {
+            let check: El<'a> = if on {
+                crate::icons::icon(crate::icons::Icon::Check, 14.0, style::ACCENT_TEXT)
+            } else {
+                space().width(14).boxed()
+            };
+            button(
+                row![
+                    check,
+                    text(label).size(13).width(Fill).wrapping(text::Wrapping::None),
+                    text(note).size(11).color(style::FAINT).wrapping(text::Wrapping::None),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([5, 8])
+            .width(Fill)
+            .style(style::row(false))
+            .on_press_maybe(msg)
+            .boxed()
+        };
+        let main_shown = !pc.prefs.detail_collapsed;
+        let main_note = if self.main_pane_empty() { tr::detail_menu_empty() } else { String::new() };
+        let mut col = iced::widget::Column::new().spacing(2).push(entry(
+            tr::detail_menu_main(),
+            main_note,
+            main_shown,
+            Some(Message::SetMainDetail(!main_shown)),
+        ));
+        let _ = live;
+        for (n, w) in &self.dwins {
+            let count = self.win_entries(*n).len();
+            let note = if w.hidden {
+                tr::detail_menu_hidden_count(count as i64)
+            } else {
+                tr::detail_menu_count(count as i64)
+            };
+            col = col.push(entry(
+                tr::detail_menu_window(&n.to_string()),
+                note,
+                !w.hidden,
+                Some(Message::DetailWindow(WinMsg::SetHidden(*n, !w.hidden))),
+            ));
+        }
+        let rule = container(space()).height(1).width(Fill).style(style::bg(style::BORDER)).boxed();
+        col = col
+            .push(rule)
+            .push(entry(
+                tr::detail_menu_show_all(),
+                String::new(),
+                false,
+                self.detail_anything_hidden(pc).then_some(Message::ToggleDetail),
+            ))
+            .push(entry(tr::detail_menu_merge_all(), String::new(), false, Some(Message::DetailWindow(WinMsg::Merge(None)))));
+        container(col).padding(6).width(280).style(style::modal_card).boxed()
     }
 
     fn divider<'p>(&'p self, pc: &'p Pc) -> El<'p> {
@@ -2084,29 +2157,34 @@ impl ServerApp {
         container(c).width(560).boxed()
     }
 
-    /// A modal covers the window: the web view shows a dimmed, frozen snapshot (see
-    /// [`ServerApp::detail`]).
-    pub fn web_covered(&self, pc: &Pc) -> bool {
-        // In the detail window only its own dialogs cover it.
-        if pc.prefs.detail_detached {
-            return self.modal_in_detail(pc) && !self.modal_web_unsafe;
+    /// A modal covers the window of `host`: its web views show a dimmed, frozen snapshot (see
+    /// [`ServerApp::detail`]). A detached window is covered only by its own dialogs.
+    pub fn web_covered(&self, pc: &Pc, host: crate::detail_hosts::Host) -> bool {
+        let here = self.modal.is_some() && self.modal_host(pc) == host && !self.modal_web_unsafe;
+        match host {
+            crate::detail_hosts::Host::Win(_) => here,
+            crate::detail_hosts::Host::Main => here || !self.on_work_page(pc),
         }
-        (self.modal.is_some() && !self.modal_web_unsafe) || !self.on_work_page(pc)
     }
 
-    /// The open dialog came from the detail pane's content (unsaved-file close, definition
-    /// picker) and the pane is in its own window: the dialog is drawn there.
-    pub fn modal_in_detail(&self, pc: &Pc) -> bool {
-        pc.prefs.detail_detached
-            && pc.detail_win.id.is_some()
-            && matches!(self.modal, Some(Modal::CloseDirty(_) | Modal::DefPicker(_)))
+    /// The window the open dialog is drawn in: a dialog from a detached window's content
+    /// (unsaved-file close, definition picker) there, every other one in the app window.
+    pub fn modal_host(&self, pc: &Pc) -> crate::detail_hosts::Host {
+        match self.ui_host {
+            crate::detail_hosts::Host::Win(n)
+                if pc.dwin(&self.server_id, n).is_some_and(|w| w.id.is_some())
+                    && matches!(self.modal, Some(Modal::CloseDirty(_) | Modal::DefPicker(_))) =>
+            {
+                crate::detail_hosts::Host::Win(n)
+            }
+            _ => crate::detail_hosts::Host::Main,
+        }
     }
 
-    /// The open dialog over the window (`detail_window`: the detail window's layer), or
-    /// `space()` when it belongs to the other window.
-    pub(crate) fn modal_layer<'p>(&'p self, pc: &'p Pc, detail_window: bool) -> El<'p> {
+    /// The open dialog over the window of `host`, or `space()` when it belongs to another.
+    pub(crate) fn modal_layer<'p>(&'p self, pc: &'p Pc, host: crate::detail_hosts::Host) -> El<'p> {
         match &self.modal {
-            Some(m) if self.modal_in_detail(pc) == detail_window => self.modal_view(m),
+            Some(m) if self.modal_host(pc) == host => self.modal_view(m),
             _ => space().boxed(),
         }
     }

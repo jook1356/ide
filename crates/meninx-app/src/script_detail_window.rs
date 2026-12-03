@@ -1,16 +1,21 @@
-//! App script steps for the detail window (`detail_window.rs`, Hermes Desk's region window):
-//! 새 창으로 분리 (the terminal takes the room), the window follows the selected session (web
-//! tab, file, diff), the detail toggle and the window's own close button hide it while it stays
-//! detached, the pin makes it an owned window of the app window, detached / pinned / size come
-//! back after a restart, 앱으로 합치기 puts the area back. English `pop_*` and Korean `ko_pop_*`
-//! screenshots of both windows. A child module of `script.rs`: it uses the script's helpers.
+//! App script steps for the detached detail windows (`detail_window.rs`, `detail_hosts.rs`,
+//! `detail_drag.rs`): 새 창으로 분리 puts the app pane's tabs into window 1 (the pane folds, the
+//! terminal takes the room), the window keeps its tabs when another session is selected, a tab
+//! dragged onto it joins it, a tab dragged out makes window 2, window 2 dragged onto window 1
+//! merges them, the 상세 영역 toggle hides / shows everything, a window's close button hides it,
+//! the pin makes it an owned window of the app window, the windows (tabs, pin, size) come back
+//! after a restart, 분리 창 모두 앱으로 합치기 puts every tab back. Drags are whole drags at once
+//! (`XMsg::Scripted`): no OS input. English `pop_*` and Korean `ko_pop_*` screenshots.
+//! A child module of `script.rs`: it uses the script's helpers.
 
 use crate::pc::Pc;
 use std::sync::Mutex;
 
 use super::*;
+use crate::detail_drag::{DragWhat, DropTarget, XMsg};
+use crate::detail_hosts::{Host, WinNo};
 use crate::detail_window::WinMsg;
-use crate::ui_state::PcPrefs;
+use crate::ui_state::{PcPrefs, ServerUi};
 
 /// Terminal columns of the selected session at [`PStep::MarkCols`].
 static COLS: Mutex<u16> = Mutex::new(0);
@@ -19,30 +24,39 @@ static COLS: Mutex<u16> = Mutex::new(0);
 pub(super) enum PStep {
     /// Open a file of the phase 2 session.
     Open(&'static str),
-    /// The detail window is open (and created) or closed.
-    WaitWindow(bool, u64),
-    /// `ui.json` stores (detached, collapsed, pinned).
-    ExpectSaved(bool, bool, bool),
+    /// This many detached windows are open (and created).
+    WaitWindows(usize, u64),
+    /// Saved: the app pane folded (`app.json`), and per window (`ui.json`) its number, tab count,
+    /// hidden and pinned.
+    ExpectSaved(bool, &'static [(WinNo, usize, bool, bool)]),
     /// The detail pane is drawn in the app window (`true`) or not.
     ExpectInApp(bool),
+    /// Window `n` holds this many tabs.
+    ExpectWin(WinNo, usize),
+    /// Drag the phase 2 session's file from `Host` to the target.
+    DragFile(&'static str, Host, DropTarget),
+    /// Drag window `n` by its title bar onto the target.
+    DragWindow(WinNo, DropTarget),
+    /// Show session 0's web tab (a click on its tab: in the window that holds it).
+    ShowWeb,
     /// Remember the selected session's terminal width (columns).
     MarkCols,
     /// The selected session's terminal is at least `n` columns wider than at `MarkCols`.
     WaitWider(u16, u64),
-    /// Screenshot of the detail window (follow it with a `Wait`).
-    Shot(&'static str),
-    /// The last screenshot (of the detail window) shows the script's web page below the bars.
-    ExpectWebDrawn,
-    /// The detail window's title contains the text.
-    ExpectTitle(&'static str),
-    /// The detail window's own close button.
-    CloseButton,
-    /// The detail window's owner is the app window (`true`) or none.
-    WaitOwner(bool, u64),
-    /// Move and resize the detail window (iced window tasks, no OS input).
-    Place(f32, f32, f32, f32),
-    /// The detail window has this position and size (logical px, ±2).
-    WaitPlace(f32, f32, f32, f32, u64),
+    /// Screenshot of window `n` (follow it with a `Wait`).
+    Shot(WinNo, &'static str),
+    /// The last screenshot (of window `n`) shows the script's web page below the bars.
+    ExpectWebDrawn(WinNo),
+    /// Window `n`'s title contains the text.
+    ExpectTitle(WinNo, &'static str),
+    /// Window `n`'s own close button.
+    CloseButton(WinNo),
+    /// Window `n`'s owner is the app window (`true`) or none.
+    WaitOwner(WinNo, bool, u64),
+    /// Move and resize window `n` (iced window tasks, no OS input).
+    Place(WinNo, f32, f32, f32, f32),
+    /// Window `n` has this position and size (logical px, ±2).
+    WaitPlace(WinNo, f32, f32, f32, f32, u64),
     /// Like closing the app / starting it again (state from `ui.json` + the server).
     CloseApp,
     ReopenApp,
@@ -109,8 +123,9 @@ fn steps() -> Vec<Step> {
     let main = "src/main.ts";
     let toggle = || A(Message::ToggleDetail);
     let win = |m: WinMsg| A(Message::DetailWindow(m));
+    let to = |h: Host| DropTarget::Host(h);
     vec![
-        Log("--- detail window: 새 창으로 분리 / 앱으로 합치기 / pin (Desk's region window)"),
+        Log("--- detail windows: 새 창으로 분리 / drag tabs and windows / 앱으로 합치기 / pin"),
         SetLang(LanguagePref::Fixed(Lang::En)),
         FillNew {
             repo: Repo::Test,
@@ -133,106 +148,124 @@ fn steps() -> Vec<Step> {
         Wait(800),
         p(ExpectInApp(true)),
         Step::Shot("pop_01_attached"),
-        Log("--- 새 창으로 분리: the detail area moves into its own window, the terminal widens"),
+        Log("--- 새 창으로 분리: the pane's tabs go into window 1, the pane folds, the terminal widens"),
         p(MarkCols),
         win(WinMsg::Popout),
-        p(WaitWindow(true, 10_000)),
-        p(ExpectSaved(true, false, false)),
+        p(WaitWindows(1, 10_000)),
+        p(ExpectWin(1, 1)),
+        p(ExpectSaved(false, &[(1, 1, false, false)])),
         p(ExpectInApp(false)),
         p(WaitWider(20, 5000)),
-        p(ExpectTitle("Detail · shell A")),
+        p(ExpectTitle(1, "Detail · shell A")),
         WaitWebTitle(PAGE_TITLE, 15_000),
         // CEF draws the page at the window's size (a few frames).
         Wait(1500),
         Step::Shot("pop_02_main_detached"),
-        p(Shot("pop_03_window_web")),
+        p(Shot(1, "pop_03_window_web")),
         Wait(200),
-        p(ExpectWebDrawn),
+        p(ExpectWebDrawn(1)),
         Pause("pop_window_web"),
-        Log("--- the window follows the selected session: a file, a diff"),
+        Log("--- another session: the window keeps its tabs, that session's file shows in the app"),
         Select(P2),
-        p(ExpectTitle("Detail · detail window")),
         Step::D(DetailMsg::Activate(ItemKey::File(main.into()))),
         WaitFile(main, 10_000),
         Wait(600),
-        p(Shot("pop_04_window_file")),
+        p(ExpectTitle(1, "Detail · shell A")),
+        p(ExpectInApp(true)),
+        Step::Shot("pop_04_main_other_session"),
+        Log("--- the file dragged onto window 1: two sessions' tabs in one window"),
+        p(DragFile(main, Host::Main, to(Host::Win(1)))),
+        p(ExpectWin(1, 2)),
+        p(ExpectInApp(false)),
+        p(ExpectTitle(1, "Detail · detail window")),
+        Wait(800),
+        p(Shot(1, "pop_05_window_two_sessions")),
         Wait(200),
-        Pause("pop_window_file"),
+        Pause("pop_window_two_sessions"),
+        Log("--- the file dragged out of window 1: window 2"),
+        p(DragFile(main, Host::Win(1), DropTarget::NewWindow(None))),
+        p(WaitWindows(2, 10_000)),
+        p(ExpectWin(1, 1)),
+        p(ExpectWin(2, 1)),
+        p(ExpectSaved(false, &[(1, 1, false, false), (2, 1, false, false)])),
         OpenChange(ChangeGroup::Unstaged, main),
         WaitDiff(10_000),
-        Wait(600),
-        p(Shot("pop_05_window_diff")),
+        Wait(800),
+        p(Shot(2, "pop_06_window2_file")),
         Wait(200),
-        Step::Shot("pop_06_main_side_panel"),
-        Log("--- the detail toggle hides / shows the window; the area stays detached"),
+        Log("--- window 2 dragged onto window 1: they merge"),
+        p(DragWindow(2, to(Host::Win(1)))),
+        p(WaitWindows(1, 10_000)),
+        p(ExpectWin(1, 2)),
+        p(ExpectSaved(false, &[(1, 2, false, false)])),
+        Log("--- the 상세 영역 toggle hides every window and the pane; again shows them"),
         toggle(),
-        p(WaitWindow(false, 5000)),
-        p(ExpectSaved(true, true, false)),
-        p(ExpectInApp(false)),
+        p(WaitWindows(0, 5000)),
+        p(ExpectSaved(true, &[(1, 2, true, false)])),
         Wait(300),
         Step::Shot("pop_07_hidden"),
         toggle(),
-        p(WaitWindow(true, 10_000)),
-        p(ExpectSaved(true, false, false)),
-        Log("--- the window's own close button hides it too"),
-        p(CloseButton),
-        p(WaitWindow(false, 5000)),
-        p(ExpectSaved(true, true, false)),
-        toggle(),
-        p(WaitWindow(true, 10_000)),
+        p(WaitWindows(1, 10_000)),
+        p(ExpectSaved(false, &[(1, 2, false, false)])),
+        Log("--- a window's own close button hides it (its tabs stay in it)"),
+        p(CloseButton(1)),
+        p(WaitWindows(0, 5000)),
+        p(ExpectSaved(false, &[(1, 2, true, false)])),
+        win(WinMsg::SetHidden(1, false)),
+        p(WaitWindows(1, 10_000)),
         Log("--- pin: the window becomes owned by the app window (Electron's setParentWindow)"),
-        win(WinMsg::TogglePin),
-        p(WaitOwner(true, 5000)),
-        p(ExpectSaved(true, false, true)),
+        win(WinMsg::TogglePin(1)),
+        p(WaitOwner(1, true, 5000)),
+        p(ExpectSaved(false, &[(1, 2, false, true)])),
         Wait(400),
-        p(Shot("pop_08_window_pinned")),
+        p(Shot(1, "pop_08_window_pinned")),
         Wait(200),
-        win(WinMsg::TogglePin),
-        p(WaitOwner(false, 5000)),
-        p(ExpectSaved(true, false, false)),
-        win(WinMsg::TogglePin),
-        p(WaitOwner(true, 5000)),
-        Log("--- restart: detached, pinned and the window's size come back"),
-        p(Place(160.0, 120.0, 820.0, 600.0)),
-        p(WaitPlace(160.0, 120.0, 820.0, 600.0, 5000)),
+        win(WinMsg::TogglePin(1)),
+        p(WaitOwner(1, false, 5000)),
+        p(ExpectSaved(false, &[(1, 2, false, false)])),
+        win(WinMsg::TogglePin(1)),
+        p(WaitOwner(1, true, 5000)),
+        Log("--- restart: the window, its tabs, pin and size come back"),
+        p(Place(1, 160.0, 120.0, 820.0, 600.0)),
+        p(WaitPlace(1, 160.0, 120.0, 820.0, 600.0, 5000)),
         p(CloseApp),
-        p(WaitWindow(false, 5000)),
+        p(WaitWindows(0, 5000)),
         Wait(1500),
         p(ReopenApp),
         WaitReady(30_000),
-        p(WaitWindow(true, 15_000)),
-        p(WaitPlace(160.0, 120.0, 820.0, 600.0, 5000)),
-        p(WaitOwner(true, 5000)),
-        p(ExpectSaved(true, false, true)),
+        p(WaitWindows(1, 15_000)),
+        p(WaitPlace(1, 160.0, 120.0, 820.0, 600.0, 5000)),
+        p(WaitOwner(1, true, 5000)),
+        p(ExpectWin(1, 2)),
+        p(ExpectSaved(false, &[(1, 2, false, true)])),
         Log("--- Korean pass"),
         SetLang(LanguagePref::Fixed(Lang::Ko)),
         ExpectLang(Lang::Ko, "새 세션"),
         Select(0),
         Step::EnsureWebPage,
         WaitWebTitle(PAGE_TITLE, 15_000),
-        p(ExpectTitle("상세 · shell A")),
+        p(ShowWeb),
+        p(ExpectTitle(1, "상세 · shell A")),
         Wait(1500),
         Step::Shot("ko_pop_01_main_detached"),
-        p(Shot("ko_pop_02_window_web")),
+        p(Shot(1, "ko_pop_02_window_web")),
         Wait(200),
-        p(ExpectWebDrawn),
+        p(ExpectWebDrawn(1)),
         Pause("ko_pop_window_web"),
-        Select(P2),
-        WaitDiff(10_000),
-        Wait(600),
-        p(Shot("ko_pop_03_window_diff")),
-        Wait(200),
-        Pause("ko_pop_window_diff"),
+        A(Message::DetailMenu(true)),
+        Wait(300),
+        Step::Shot("ko_pop_03_detail_menu"),
+        A(Message::DetailMenu(false)),
         toggle(),
-        p(WaitWindow(false, 5000)),
+        p(WaitWindows(0, 5000)),
         Wait(300),
         Step::Shot("ko_pop_04_main_hidden"),
         toggle(),
-        p(WaitWindow(true, 10_000)),
-        Log("--- 앱으로 합치기: the area comes back into the app window"),
-        win(WinMsg::Merge),
-        p(WaitWindow(false, 5000)),
-        p(ExpectSaved(false, false, true)),
+        p(WaitWindows(1, 10_000)),
+        Log("--- 분리 창 모두 앱으로 합치기: every tab comes back into the app window"),
+        win(WinMsg::Merge(None)),
+        p(WaitWindows(0, 5000)),
+        p(ExpectSaved(false, &[])),
         p(ExpectInApp(true)),
         Wait(800),
         Step::Shot("ko_pop_05_merged"),
@@ -246,32 +279,43 @@ fn steps() -> Vec<Step> {
     ]
 }
 
-/// Mean (r, g, b) of the web area of a detail-window screenshot (below the window's bar and
+/// The open detached windows of the shown server.
+fn open_windows(pc: &Pc, app: &ServerApp) -> usize {
+    pc.detail_wins
+        .iter()
+        .filter(|w| w.server == app.server_id && w.id.is_some() && w.ready)
+        .count()
+}
+
+/// Mean (r, g, b) of the web area of a screenshot of window `n` (below the window's bar and
 /// the detail header).
-fn web_rgb(pc: &Pc, shot: &window::Screenshot) -> (f32, f32, f32) {
+fn web_rgb(pc: &Pc, app: &ServerApp, n: WinNo, shot: &window::Screenshot) -> (f32, f32, f32) {
     let (w, h) = (shot.size.width as usize, shot.size.height as usize);
-    let scale = shot.size.width as f32 / pc.detail_win.size.width.max(1.0);
+    let logical = pc.dwin(&app.server_id, n).map_or(1.0, |d| d.size.width);
+    let scale = shot.size.width as f32 / logical.max(1.0);
     let top = ((36.0 + 1.0 + 40.0 + 1.0 + 20.0) * scale) as usize;
     let bottom = h.saturating_sub((20.0 * scale) as usize);
-    let (mut r, mut g, mut b, mut n) = (0f64, 0f64, 0f64, 0f64);
+    // Right of the tab list (an icon rail of ~44 px, or the open list when it is pinned).
+    let left = (260.0 * scale) as usize;
+    let (mut r, mut g, mut b, mut k) = (0f64, 0f64, 0f64, 0f64);
     for y in (top..bottom).step_by(4) {
-        for x in (0..w).step_by(4) {
+        for x in (left.min(w)..w).step_by(4) {
             let i = (y * w + x) * 4;
             if let Some(px) = shot.rgba.get(i..i + 3) {
                 r += px[0] as f64;
                 g += px[1] as f64;
                 b += px[2] as f64;
-                n += 1.0;
+                k += 1.0;
             }
         }
     }
-    if n == 0.0 {
+    if k == 0.0 {
         return (0.0, 0.0, 0.0);
     }
-    ((r / n) as f32, (g / n) as f32, (b / n) as f32)
+    ((r / k) as f32, (g / k) as f32, (b / k) as f32)
 }
 
-pub(super) fn run(pc: &mut Pc, 
+pub(super) fn run(pc: &mut Pc,
     sc: &mut Script,
     app: &mut ServerApp,
     st: PStep,
@@ -292,6 +336,9 @@ pub(super) fn run(pc: &mut Pc,
             }
         }};
     }
+    let dwin = |pc: &Pc, app: &ServerApp, n: WinNo| {
+        pc.dwin(&app.server_id, n).map(|w| (w.id, w.hwnd, w.size, w.pos, w.ready, w.owner))
+    };
     let next = match st {
         PStep::Open(path) => {
             let sid = sc.id(P2).unwrap_or_default();
@@ -299,27 +346,25 @@ pub(super) fn run(pc: &mut Pc,
             task = app.update(pc, Message::Detail(sid, DetailMsg::OpenAt(q, 1, 1)));
             true
         }
-        PStep::WaitWindow(open, ms) => {
-            let now = pc.detail_win.id.is_some() && pc.detail_win.ready;
-            let gone = pc.detail_win.id.is_none();
-            let ok = if open { now } else { gone };
-            wait!(
-                ok,
-                ms,
-                format!(
-                    "detail window {} ({:?})",
-                    if open { "open" } else { "closed" },
-                    pc.detail_win.id
-                )
-            )
+        PStep::WaitWindows(n, ms) => {
+            let open = open_windows(pc, app);
+            wait!(open == n, ms, format!("{open} detail windows open (want {n})"))
         }
-        PStep::ExpectSaved(detached, collapsed, pinned) => {
+        PStep::ExpectSaved(collapsed, wins) => {
             pc.save_if_changed();
-            let ui = PcPrefs::load(&sc.data);
-            let got = (ui.detail_detached, ui.detail_collapsed, ui.detail_pinned);
+            let prefs = PcPrefs::load(&sc.data);
+            let ui = ServerUi::load(&sc.data, &app.server_id);
+            let got: Vec<(WinNo, usize, bool, bool)> = ui
+                .detail_windows
+                .iter()
+                .map(|(n, w)| (*n, w.items.len(), w.hidden, w.pinned))
+                .collect();
             sc.check(
-                got == (detached, collapsed, pinned),
-                &format!("ui.json (detached, collapsed, pinned) = {got:?}"),
+                prefs.detail_collapsed == collapsed && got == wins,
+                &format!(
+                    "saved: pane folded {} (want {collapsed}), windows (no, tabs, hidden, pinned) {got:?} (want {wins:?})",
+                    prefs.detail_collapsed
+                ),
             );
             true
         }
@@ -328,6 +373,32 @@ pub(super) fn run(pc: &mut Pc,
                 app.detail_in_app(pc) == v,
                 &format!("detail pane in the app window: {}", app.detail_in_app(pc)),
             );
+            true
+        }
+        PStep::ExpectWin(n, count) => {
+            let got = app.win_entries(n).len();
+            sc.check(got == count, &format!("window {n} holds {got} tabs (want {count})"));
+            true
+        }
+        PStep::DragFile(path, from, t) => {
+            let sid = sc.id(P2).unwrap_or_default();
+            let q = qp(sc, app, path);
+            let what = DragWhat::Items(from, vec![(sid, ItemKey::File(q))]);
+            task = app.update(pc, Message::XDrag(XMsg::Scripted(what, t)));
+            true
+        }
+        PStep::DragWindow(n, t) => {
+            task = app.update(pc, Message::XDrag(XMsg::Scripted(DragWhat::Window(n), t)));
+            true
+        }
+        PStep::ShowWeb => {
+            let sid = sc.id(0).unwrap_or_default();
+            match app.live(&sid).and_then(|l| l.browsers.first()).map(|b| b.id) {
+                Some(id) => {
+                    task = app.update(pc, Message::Detail(sid, DetailMsg::Activate(ItemKey::Browser(id))));
+                }
+                None => sc.check(false, "session 0 has no web tab"),
+            }
             true
         }
         PStep::MarkCols => {
@@ -345,48 +416,52 @@ pub(super) fn run(pc: &mut Pc,
                 format!("terminal widened from {before} to {cols} columns")
             )
         }
-        PStep::Shot(name) => {
-            match pc.detail_win.id {
-                Some(id) => {
+        PStep::Shot(n, name) => {
+            match dwin(pc, app, n) {
+                Some((Some(id), hwnd, ..)) => {
                     sc.waiting_shot = true;
                     // Windowed browsers in the detail window are its children: composited in.
-                    sc.shot_hwnd = pc.detail_win.hwnd;
+                    sc.shot_hwnd = hwnd;
                     task = window::screenshot(id).map(move |s| Message::Shot(name.into(), s));
                 }
-                None => sc.check(false, &format!("no detail window for {name}")),
+                _ => sc.check(false, &format!("no detail window {n} for {name}")),
             }
             true
         }
-        PStep::ExpectWebDrawn => {
+        PStep::ExpectWebDrawn(n) => {
             match sc.last_shot.as_ref() {
                 Some((name, shot)) => {
-                    let (r, g, b) = web_rgb(pc, shot);
+                    let (r, g, b) = web_rgb(pc, app, n, shot);
                     // The page is a blue-violet gradient; the empty pane is near-black grey.
                     sc.check(
                         b > 110.0 && b > g + 20.0 && b > r,
-                        &format!("{name}: web page drawn in the detail window (mean rgb {r:.0},{g:.0},{b:.0})"),
+                        &format!("{name}: web page drawn in window {n} (mean rgb {r:.0},{g:.0},{b:.0})"),
                     );
                 }
                 None => sc.check(false, "no detail window screenshot"),
             }
             true
         }
-        PStep::ExpectTitle(needle) => {
-            let title = pc.detail_win.id.map(|id| app.title(pc, id)).unwrap_or_default();
+        PStep::ExpectTitle(n, needle) => {
+            let title = dwin(pc, app, n)
+                .and_then(|w| w.0)
+                .map(|id| app.title(pc, id))
+                .unwrap_or_default();
             sc.check(
                 title.contains(needle),
-                &format!("detail window title {title:?} contains {needle:?}"),
+                &format!("window {n} title {title:?} contains {needle:?}"),
             );
             true
         }
-        PStep::CloseButton => {
-            if let Some(id) = pc.detail_win.id {
+        PStep::CloseButton(n) => {
+            if let Some((Some(id), ..)) = dwin(pc, app, n) {
                 task = app.update(pc, Message::WindowCloseRequest(id));
             }
             true
         }
-        PStep::WaitOwner(pinned, ms) => {
-            let ok = match pc.detail_win.owner {
+        PStep::WaitOwner(n, pinned, ms) => {
+            let owner = dwin(pc, app, n).and_then(|w| w.5);
+            let ok = match owner {
                 Some((Some(main), owner)) => {
                     if pinned {
                         owner == Some(main)
@@ -396,48 +471,42 @@ pub(super) fn run(pc: &mut Pc,
                 }
                 _ => false,
             };
-            wait!(
-                ok,
-                ms,
-                format!(
-                    "detail window owner {:?} (pinned {pinned})",
-                    pc.detail_win.owner
-                )
-            )
+            wait!(ok, ms, format!("window {n} owner {owner:?} (pinned {pinned})"))
         }
-        PStep::Place(x, y, w, h) => {
-            if let Some(id) = pc.detail_win.id {
-                log(&format!("place the detail window at {x},{y} size {w}x{h}"));
+        PStep::Place(n, x, y, w, h) => {
+            if let Some((Some(id), ..)) = dwin(pc, app, n) {
+                log(&format!("place window {n} at {x},{y} size {w}x{h}"));
                 // Then ask where it is (Windows sends the app no `Moved` messages).
                 task = Task::batch([
                     window::move_to(id, iced::Point::new(x, y)),
                     window::resize(id, iced::Size::new(w, h)),
                 ])
-                .chain(window::position(id).map(move |p| {
-                    Message::DetailWindow(crate::detail_window::WinMsg::Placed(id, p))
-                }));
+                .chain(window::position(id).map(move |p| Message::DetailWindow(WinMsg::Placed(id, p))));
             }
             true
         }
-        PStep::WaitPlace(x, y, w, h, ms) => {
-            let s = pc.detail_win.size;
-            let pos = pc.detail_win.pos;
+        PStep::WaitPlace(n, x, y, w, h, ms) => {
             let near = |a: f32, b: f32| (a - b).abs() <= 2.0;
-            let ok = pc.detail_win.ready
-                && pos.is_some_and(|p| near(p.x, x) && near(p.y, y))
-                && near(s.width, w)
-                && near(s.height, h);
+            let got = dwin(pc, app, n);
+            let ok = got.is_some_and(|(_, _, s, pos, ready, _)| {
+                ready
+                    && pos.is_some_and(|p| near(p.x, x) && near(p.y, y))
+                    && near(s.width, w)
+                    && near(s.height, h)
+            });
             wait!(
                 ok,
                 ms,
                 format!(
-                    "detail window at {pos:?} size {s:?} (saved {:?})",
-                    pc.prefs.detail_window
+                    "window {n} at {:?} size {:?} (saved {:?})",
+                    got.and_then(|g| g.3),
+                    got.map(|g| g.2),
+                    app.ui.detail_windows.get(&n).and_then(|w| w.geom)
                 )
             )
         }
         PStep::CloseApp => {
-            log("close the app (drop client + state; the detail window closes with it)");
+            log("close the app (drop client + state; the detail windows close with it)");
             task = app.close_for_reopen(pc);
             true
         }

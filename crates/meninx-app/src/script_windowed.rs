@@ -298,7 +298,7 @@ fn flash_steps() -> Vec<Step> {
         b(DevTools(DtAct::Close)),
         b(WaitDevTools(None, t)),
         A(Message::DetailWindow(WinMsg::Popout)),
-        pop(PStep::WaitWindow(true, 10_000)),
+        pop(PStep::WaitWindows(1, 10_000)),
         w(WaitParent(true, Some(true), t)),
         Wait(800),
     ]);
@@ -312,8 +312,8 @@ fn flash_steps() -> Vec<Step> {
         Wait(800),
         b(DevTools(DtAct::Close)),
         b(WaitDevTools(None, t)),
-        A(Message::DetailWindow(WinMsg::Merge)),
-        pop(PStep::WaitWindow(false, 5_000)),
+        A(Message::DetailWindow(WinMsg::Merge(None))),
+        pop(PStep::WaitWindows(0, 5_000)),
         w(WaitParent(false, Some(true), t)),
         Wait(800),
         w(ExpectNoFlash("creation")),
@@ -370,10 +370,10 @@ fn detail_steps() -> Vec<Step> {
         Log("--- windowed browser in the detail window: 새 창으로 분리, holes, freeze, close, merge"),
         w(LogPage("before the pop-out")),
         win(WinMsg::Popout),
-        pop(PStep::WaitWindow(true, 10_000)),
+        pop(PStep::WaitWindows(1, 10_000)),
         w(WaitParent(true, Some(true), t)),
         Wait(1_500),
-        pop(PStep::Shot("w_20_detail_window")),
+        pop(PStep::Shot(1, "w_20_detail_window")),
         Wait(200),
         w(ExpectPages(1)),
         w(ExpectPlaced),
@@ -393,25 +393,25 @@ fn detail_steps() -> Vec<Step> {
         // The item menu in the detail window: cut out of the page there, not in the app window.
         w(ItemMenuAt(300.0, 220.0)),
         Wait(500),
-        pop(PStep::Shot("w_22_detail_item_menu")),
+        pop(PStep::Shot(1, "w_22_detail_item_menu")),
         Wait(200),
         w(ExpectHoles(true)),
         w(ExpectHoleAt(320.0, 235.0)),
         w(CloseItemMenu),
         Wait(400),
-        pop(PStep::Shot("w_23_detail_menu_closed")),
+        pop(PStep::Shot(1, "w_23_detail_menu_closed")),
         Wait(200),
         w(ExpectHoles(false)),
         // A dialog of the detail window: the page freezes into its dimmed snapshot there.
         w(DetailDialog),
         Wait(800),
-        pop(PStep::Shot("w_24_detail_dialog")),
+        pop(PStep::Shot(1, "w_24_detail_dialog")),
         Wait(200),
         w(ExpectBlocked(1)),
         w(CheckFrozen("24_detail_dialog")),
         w(CloseModal),
         Wait(800),
-        pop(PStep::Shot("w_25_detail_dialog_closed")),
+        pop(PStep::Shot(1, "w_25_detail_dialog_closed")),
         Wait(200),
         w(ExpectPages(1)),
         w(CheckLive("25_detail_dialog_closed")),
@@ -419,24 +419,24 @@ fn detail_steps() -> Vec<Step> {
         // hidden, its browser alive; showing the window again puts it back there.
         Log("--- close the detail window with the page in it"),
         A(Message::ToggleDetail),
-        pop(PStep::WaitWindow(false, 5_000)),
+        pop(PStep::WaitWindows(0, 5_000)),
         w(WaitParent(false, Some(false), t)),
         Wait(500),
         Shot("w_26_detail_closed"),
         w(ExpectPages(0)),
         A(Message::ToggleDetail),
-        pop(PStep::WaitWindow(true, 10_000)),
+        pop(PStep::WaitWindows(1, 10_000)),
         w(WaitParent(true, Some(true), t)),
         Wait(1_500),
-        pop(PStep::Shot("w_27_detail_reopened")),
+        pop(PStep::Shot(1, "w_27_detail_reopened")),
         Wait(200),
         w(ExpectPages(1)),
         w(ExpectPlaced),
         w(ExpectPageColor(40.0, 110.0, RED)),
         // 앱으로 합치기: back into the app window.
         Log("--- 앱으로 합치기 with the page"),
-        win(WinMsg::Merge),
-        pop(PStep::WaitWindow(false, 5_000)),
+        win(WinMsg::Merge(None)),
+        pop(PStep::WaitWindows(0, 5_000)),
         w(WaitParent(false, Some(true), t)),
         Wait(1_000),
         Shot("w_28_merged"),
@@ -525,11 +525,11 @@ fn devtools_steps() -> Vec<Step> {
         b(DevTools(DtAct::Dock(Bottom))),
         w(DevToolsIn(InApp, Some(true), t)),
         A(Message::DetailWindow(WinMsg::Popout)),
-        pop(PStep::WaitWindow(true, 10_000)),
+        pop(PStep::WaitWindows(1, 10_000)),
         w(WaitParent(true, Some(true), t)),
         w(DevToolsIn(Detail, Some(true), t)),
         Wait(800),
-        pop(PStep::Shot("w_33_detail_devtools")),
+        pop(PStep::Shot(1, "w_33_detail_devtools")),
         Wait(200),
         w(ExpectPages(1)),
         w(ExpectPlaced),
@@ -540,15 +540,15 @@ fn devtools_steps() -> Vec<Step> {
         w(DevToolsIn(Detail, Some(true), t)),
         // The detail window closes: page and DevTools wait hidden in the app window.
         A(Message::ToggleDetail),
-        pop(PStep::WaitWindow(false, 5_000)),
+        pop(PStep::WaitWindows(0, 5_000)),
         w(WaitParent(false, Some(false), t)),
         w(DevToolsIn(InApp, Some(false), t)),
         A(Message::ToggleDetail),
-        pop(PStep::WaitWindow(true, 10_000)),
+        pop(PStep::WaitWindows(1, 10_000)),
         w(WaitParent(true, Some(true), t)),
         w(DevToolsIn(Detail, Some(true), t)),
-        A(Message::DetailWindow(WinMsg::Merge)),
-        pop(PStep::WaitWindow(false, 5_000)),
+        A(Message::DetailWindow(WinMsg::Merge(None))),
+        pop(PStep::WaitWindows(0, 5_000)),
         w(WaitParent(false, Some(true), t)),
         w(DevToolsIn(InApp, Some(true), t)),
         Wait(800),
@@ -617,7 +617,7 @@ fn quit_with_detail() -> Vec<Step> {
     vec![
         Log("--- quit with the page in the detail window"),
         A(Message::DetailWindow(WinMsg::Popout)),
-        Step::Pop(PStep::WaitWindow(true, 10_000)),
+        Step::Pop(PStep::WaitWindows(1, 10_000)),
         w(WaitParent(true, Some(true), 20_000)),
         GoPage(Page::Settings),
         AskStopServer,
@@ -923,7 +923,7 @@ fn run_check(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: &WStep) -> T
         WStep::ExpectBlocked(n) => {
             let shown: Vec<_> = shown_pages(sc).collect();
             if meninx_web::composite() {
-                let views: Vec<_> = [pc.win.hwnd, pc.detail_win.hwnd]
+                let views: Vec<_> = [pc.win.hwnd, pc.detail_win().hwnd]
                     .into_iter()
                     .flatten()
                     .flat_map(meninx_web::applied_holes)
@@ -1089,7 +1089,9 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
                 // Negative x: from the window's right edge.
                 let x = if x < 0.0 { pc.win.size.width + x } else { x };
                 let m = ItemMenu { session: sid.clone(), key: crate::detail::ItemKey::Browser(id), at: iced::Point::new(x, y) };
-                task = app.update(pc, Message::ItemMenu(Some(m)));
+                // Asked from the window that shows the tab: the menu opens there.
+                let host = app.browser_host(id);
+                task = app.update(pc, Message::In(host, Box::new(Message::ItemMenu(Some(m)))));
             }
             true
         }
@@ -1272,7 +1274,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
             true
         }
         WStep::WaitParent(detail, shown, ms) => {
-            let want = if detail { pc.detail_win.hwnd } else { pc.win.hwnd };
+            let want = if detail { pc.detail_win().hwnd } else { pc.win.hwnd };
             let view = first_tab().and_then(|id| app.browser_view_of(id));
             let st = view.as_ref().and_then(meninx_web::windowed_state);
             let alive = view.as_ref().is_some_and(|v| v.is_created());
@@ -1294,6 +1296,10 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
             }
         }
         WStep::DetailDialog => {
+            // A dialog asked from the detached window (shown over it).
+            if let Some(n) = pc.detail_wins.first().map(|w| w.no) {
+                app.ui_host = crate::detail_hosts::Host::Win(n);
+            }
             app.modal = Some(crate::app::Modal::DefPicker(crate::app::DefPickerForm {
                 session: sid.clone(),
                 repo: String::new(),
@@ -1331,7 +1337,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
             let st = first_tab().and_then(|id| app.browser_view_of(id)).and_then(|v| meninx_web::windowed_state(&v));
             log(&format!(
                 "{what}: first tab window {st:?} (app window {:?}, detail window {:?})",
-                pc.win.hwnd, pc.detail_win.hwnd
+                pc.win.hwnd, pc.detail_win().hwnd
             ));
             log(&format!("{what}: (active, focus) window {:?}", meninx_web::testing::focus_state()));
             true
@@ -1349,7 +1355,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
             let id = first_tab();
             let want = match at {
                 DtWin::App => pc.win.hwnd,
-                DtWin::Detail => pc.detail_win.hwnd,
+                DtWin::Detail => pc.detail_win().hwnd,
                 DtWin::Own => app
                     .devtools_windows
                     .iter()

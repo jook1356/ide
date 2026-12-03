@@ -84,8 +84,7 @@ impl ServerApp {
                 RemoteNet::Failed
             }
         };
-        let shown = self.shown_browser();
-        self.sync_browsers(pc, shown);
+        self.sync_web(pc);
         Task::none()
     }
 
