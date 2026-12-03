@@ -159,6 +159,17 @@ Chrome on macOS and Linux.
   `NAVIGATION`) is refused unless the app gave the view the focus: an agent opening a tab does
   not take the keys from the terminal (an off-screen page never did). Off Windows the app uses
   iced's `Focused` / `Unfocused` as before.
+- **IME** (`meninx-web/src/ime_win.rs`): the OS's IME composes in the page's own window
+  (CEF's UI thread, its own input context); the app forwards nothing (the off-screen IME path,
+  `ime_set_composition` and the caret probe, is skipped for windowed views). The app window
+  keeps iced's IME for the app's inputs; winit turning it off (`ImmAssociateContextEx(...,
+  IACE_CHILDREN)`) does not reach a page window, which belongs to another thread (checked with a
+  two-thread test program). `on_pre_key_event` passes composition keys (`VK_PROCESSKEY`, the
+  committed character) through: only the app's shortcuts are matched. `MENINX_IME_TRACE=1` logs
+  every key, character, IME (`WM_IME_*` with the composition / result string) and focus message
+  of the focused page window and of the app's windows, and every key event `on_pre_key_event`
+  sees (`meninx_web::ime` target, `ime-trace` lines with a millisecond clock); `=2` also the
+  other messages of those windows, except painting, the mouse and timers.
 - **Mouse**: the mouse's back / forward buttons navigate the page's history (Chromium's own
   handling; off-screen pages ignore them), Ctrl+wheel zooms the page.
 - **DevTools** (`docs/browser-devtools.md`): a windowed page's DevTools are CEF's own
@@ -318,8 +329,12 @@ app window was completely behind the person's own windows). So the app script co
   (`WebView::set_focus`): the terminal loses its focus, `pc.win.active` stays what the OS says; a
   keyboard activation (`WM_ACTIVATE` `WA_ACTIVE` sent to the app window, the activation itself
   does not change) gives the keys back to the page, a click activation (`WA_CLICKACTIVE`) does
-  not; an injected click on the terminal takes the keys back from the page (the app window has the
-  OS focus, the terminal iced's); F12 in the page opens and closes its DevTools; the mouse's back
+  not; right after the terminal had the keys, a composition set in the page window's own IME
+  context (`ImmSetCompositionStringW`, then completed) reaches the page's input once
+  (`input insertText 한`); an injected click on the terminal takes the keys back from the page
+  (the app window has the OS focus, the terminal iced's); F12 in the page opens and closes its
+  DevTools (the page takes the focus back from the DevTools just opened before the second F12:
+  Chromium drops a key posted to a page window that lost the focus); the mouse's back
   / forward buttons (`WM_XBUTTONDOWN` / `UP` posted to the page's input window) go back and
   forward through `location.hash`; Ctrl+wheel (`WM_MOUSEWHEEL` with `MK_CONTROL` posted there)
   zooms in and back (`devicePixelRatio`; skipped, logged, when another program's window is over
@@ -383,7 +398,8 @@ the page, the window (app / detail / DevTools window), whether a dialog or menu 
   - Drag and drop inside a page, between pages, from Explorer into a page, from a page out to
     another program.
   - Korean IME in page inputs: composition, the candidate window's place, switching 한/영, then
-    typing in the app's own inputs (terminal, composer, search) right after.
+    typing in the app's own inputs (terminal, composer, search) right after. A lag: run with
+    `MENINX_IME_TRACE=1` and keep the `ime-trace` lines around it (Open, Korean IME lag).
   - Clipboard: copy / paste both ways between the page, the app and other programs.
   - Mouse back / forward buttons, wheel and Ctrl+wheel zoom, text selection by dragging.
 - **Focus and shortcuts**
@@ -527,7 +543,9 @@ every event; a person uses the real mouse and keyboard, then presses Done), 2026
 - `<select>` pop-up, file chooser, `alert` / `confirm` / `prompt`, the context menu (the
   person's report; the page logs only the event);
 - Korean IME: composition per syllable, value `한글 입력 완료`; the candidate window in place
-  (the person's report);
+  (the person's report). Since 2026-12-03 step 5 also logs every key and composition event of
+  its box with a time (button `ime events`): typing slowly, right after the terminal, and with
+  한/영 switches;
 - Ctrl+P with the page focused: the page saw only the Ctrl key down, not P (the app took it).
 
 ## Open (before moving everything over)
@@ -560,6 +578,20 @@ every event; a person uses the real mouse and keyboard, then presses Done), 2026
   their layout's shape (see the rules above), which a widget drawing a background on a large or
   many-child box would defeat; the overlay check finds that for the overlays it opens (in the
   app window only; the detail window's item menu is checked by the `windowed` script).
+- **Korean IME lag** (trial use, 2026-12-03: "한글 입력이 한 글자씩 밀림", composition shown or
+  committed one key late, windowed mode): not reproduced and no cause found in the app's code.
+  Ruled out (How it works, IME): `on_pre_key_event` (composition keys pass), winit's IME switch
+  on the app window, the off-screen IME path, focus moves (no message reaches the focused page
+  window while it is idle; `reclaim_focus` / `refocus_page` act on clicks and activations only).
+  No script can type into the Korean IME: it composes only keys typed into the foreground
+  window, and neither key messages posted to the page window nor the thread's TSF keystroke
+  manager (`ITfKeystrokeMgr::KeyDown`) reach it (tried; the test runs keep the app behind the
+  person's windows); `ImmSetCompositionStringW` gives only the committed text. Next: the person
+  runs `windowed-manual` step 5 with `MENINX_IME_TRACE=1` (or the app itself with it) and
+  compares the event log (a `compositionupdate` one key behind its `keydown`) and the
+  `ime-trace` lines with the same typing in Chrome and with 기존 방식; on Windows 11 also with
+  the Microsoft IME's compatibility option (이전 버전의 Microsoft IME 사용), a known cause of
+  late Korean composition in other programs.
 - **Focus**: done (How it works, Focus). Off-screen pages still ignore the mouse's back /
   forward buttons (windowed ones navigate). The IME keeps working per page (the OS's, in the
   page's window); the app's own IME state is iced's and only matters for the app's inputs.

@@ -849,6 +849,20 @@ wrap_keyboard_handler! {
         ) -> ::std::os::raw::c_int {
             // A windowed page gets the keys from the OS: the app's shortcuts go to the app.
             let (Some(w), Some(event)) = (&self.h.shared.windowed, event) else { return 0 };
+            #[cfg(windows)]
+            if crate::ime_win::tracing_on() {
+                tracing::info!(
+                    target: "meninx_web::ime",
+                    view = self.h.shared.id.0,
+                    kind = event.type_.get_raw(),
+                    vk = event.windows_key_code,
+                    native = event.native_key_code,
+                    character = event.character,
+                    modifiers = event.modifiers,
+                    os_msg = os_event.as_ref().map_or(0, |m| m.message),
+                    "ime-trace on_pre_key_event"
+                );
+            }
             if event.type_ != KeyEventType::RAWKEYDOWN
                 || !crate::windowed::is_app_shortcut(event.windows_key_code, event.modifiers)
             {
@@ -894,6 +908,8 @@ wrap_focus_handler! {
             // them (`docs/windowed-browser.md`, Focus). Off-screen pages get the focus from that
             // click, the app knows it already.
             if self.h.current() && self.h.shared.windowed.is_some() {
+                #[cfg(windows)]
+                crate::ime_win::trace_focused_window();
                 emit(self.h.shared.id, WebEvent::PageFocused);
             }
         }
