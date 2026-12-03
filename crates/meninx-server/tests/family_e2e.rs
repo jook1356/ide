@@ -42,6 +42,25 @@ fn bridged(data: &Path) -> Arc<Server> {
     Server::new(cfg)
 }
 
+/// [`bridged`] whose shell sessions run nothing they are typed (Windows): the handoff test
+/// types its prompts into one, and a real `cmd.exe` runs every line; the line that is only the
+/// handoff document's path opened it in the user's Markdown app, whose window then held the
+/// session folder (deleting the session failed with os error 32, and the app stayed open).
+/// `sort` reads the input and runs none of it.
+fn bridged_quiet_shell(data: &Path) -> Arc<Server> {
+    let mut cfg = ServerConfig::for_paths(Paths::new(data));
+    cfg.bridge = Some(BridgeConfig {
+        exe: PathBuf::from("meninx-server-fake"),
+        socket: "family-test".into(),
+    });
+    if cfg!(windows) {
+        let mut env = meninx_core::LaunchEnv::from_process();
+        env.comspec = Some("sort.exe".into());
+        cfg.launch_env = Some(env);
+    }
+    Server::new(cfg)
+}
+
 fn opts() -> ClientOptions {
     ClientOptions {
         reconnect: false,
@@ -633,7 +652,7 @@ async fn handoff() {
     let r1 = dir.join("r1");
     init_repo(&r1);
     let data = dir.join("data");
-    let server = bridged(&data);
+    let server = bridged_quiet_shell(&data);
     let c = Client::connect(memory(&server), opts()).await.unwrap();
     let id1 = c.register_repo(&r1.display().to_string()).await.unwrap().id;
     let (p, _) = c.create_session(shell_session(vec![id1.clone()], true)).await.unwrap();
