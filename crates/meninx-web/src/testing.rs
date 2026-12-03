@@ -224,6 +224,31 @@ pub fn capture_window_on_screen(parent: isize) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
+/// Where the OS sends a click at (`x`, `y`) (client pixels of window `parent`) among its shown
+/// windowed browsers: `true` when one takes it (the point is in its window and in its window
+/// region), `false` when the app window gets it. Reads the windows' state, sends nothing.
+pub fn page_takes_click(parent: isize, x: i32, y: i32) -> bool {
+    #[cfg(windows)]
+    return crate::view::windowed_views(parent)
+        .iter()
+        .filter_map(|v| v.windowed.as_ref().map(|w| w.hwnd.load(std::sync::atomic::Ordering::SeqCst)))
+        .filter_map(|h| crate::testing_win::child_state(parent, h))
+        .filter(|s| s.visible)
+        .any(|s| {
+            let (rx, ry, rw, rh) = s.rect;
+            let inside = |(px, py, pw, ph): PxRect, x: i32, y: i32| x >= px && y >= py && x < px + pw as i32 && y < py + ph as i32;
+            inside(s.rect, x, y)
+                && s.shown.as_ref().is_none_or(|parts| parts.iter().any(|&p| inside(p, x - rx, y - ry)))
+                && rw > 0
+                && rh > 0
+        });
+    #[cfg(not(windows))]
+    {
+        let _ = (parent, x, y);
+        false
+    }
+}
+
 /// Test / diagnostics (Windows): `(active window, focus window)` of the calling thread's input
 /// state as HWNDs (0: none); `None` elsewhere.
 pub fn focus_state() -> Option<(isize, isize)> {

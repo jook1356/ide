@@ -391,8 +391,12 @@ fn grip<'a>(id: window::Id, d: window::Direction, width: Length, height: Length)
         D::NorthWest | D::SouthEast => mouse::Interaction::ResizingDiagonallyDown,
         D::NorthEast | D::SouthWest => mouse::Interaction::ResizingDiagonallyUp,
     };
-    mouse_area(space().width(width).height(height))
-        .interaction(cursor)
-        .on_press(Message::Frame(id, FrameMsg::Resize(d)))
-        .boxed()
+    // A windowed page reaching the window's edge would take the press otherwise (its browser
+    // window covers the grip): the grip is cut out of it (`docs/windowed-browser.md`).
+    meninx_web::grip_over_web(
+        mouse_area(space().width(width).height(height))
+            .interaction(cursor)
+            .on_press(Message::Frame(id, FrameMsg::Resize(d))),
+    )
+    .into()
 }

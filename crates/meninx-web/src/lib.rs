@@ -70,7 +70,7 @@ pub use view::{FrameDump, RenderStats, ViewOptions, WebView};
 pub use widget::{DEFAULT_DIM, WebViewWidget, web_view};
 pub use windowed::{
     AppShortcut, AppliedView, ProbeCheck, PxRect, WindowedHost, WindowedState, applied_holes,
-    check_probe, covering_web, layer_holes, over_web, overlay_bounds, release_windowed_pages, set_app_shortcuts,
+    check_probe, covering_web, grip_over_web, layer_holes, over_web, overlay_bounds, release_windowed_pages, set_app_shortcuts,
     set_overlay_shadow, set_probe_color, set_windowed, web_layer, windowed_env, windowed_requested,
     windowed_state,
 };

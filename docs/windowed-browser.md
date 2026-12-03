@@ -105,6 +105,8 @@ Chrome on macOS and Linux.
     24 px left / top / right and 32 px below). Around a card the hole shows the shadow on the
     app's background (the pane colour), not on the page: the price of plan ①. The drag ghost
     got the same shadow, so its hole is not larger than what is drawn.
+  - the resize grips of frameless windows are holes of their exact rectangle
+    (`grip_over_web`), so a page at the window's edge does not take the press.
   - `meninx_web::over_web` still marks one widget by hand (UI over a page that is neither an
     overlay nor in a layer; nothing uses it now).
 - **Translucent backdrops** (dialogs) cannot be holes: every dialog is made by
@@ -243,6 +245,9 @@ Rules:
 - A floating card uses `style::modal_card` (or its shadow): holes grow by that shadow only.
 - New overlays and layers get a line in `script_overlays.rs` (`Ov`, opened over the page); the
   tooltip sweep there covers new buttons above the page by itself.
+- An invisible input area that may lie over a page (a frameless window's resize grip) is
+  `meninx_web::grip_over_web`: its exact rectangle becomes a hole (no shadow), so the press
+  reaches the app window.
 
 ## Overlay check (`MENINX_APP_SCRIPT_ONLY=overlays`, also at the end of `windowed`)
 
@@ -567,6 +572,13 @@ every event; a person uses the real mouse and keyboard, then presses Done), 2026
   not waited for): a menu opened over the page can show under it for a few milliseconds; not
   seen in the captures. CEF's GPU process exits (`exit_code=-2147483645`) about three times per
   windowed run, as in the spike's runs before this change; Chromium restarts it.
+- **Resize grips over a page**: fixed. A page reaching an edge of a frameless window (the
+  detail window, the app window) took the presses on the 5 px resize grip there (`frame.rs`
+  `with_grips`, a plain stack layer, not an overlay nor a `web_layer`): its browser window covers
+  the grip. The grips are now `meninx_web::grip_over_web`: their exact rectangle (no shadow) is
+  a hole, so the press reaches the app window. That 5 px strip shows the app's pixels, not the
+  page. Checked by `OStep::Grips` (`overlays`; the detail window, whose page reaches its right and
+  bottom edges, fails without the fix: the presses went to the page).
 - **Plan ②** (an extra transparent top window drawing only iced's overlays): not needed so far.
   Everything the app draws over a page is rectangular and opaque enough as a hole; what holes
   cannot show is the page *under* translucent pixels (a card's shadow, the drag ghost's 30 %

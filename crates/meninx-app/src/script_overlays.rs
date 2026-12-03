@@ -76,6 +76,10 @@ pub(super) enum OStep {
     /// `true`: the session list hidden, so the page starts near the window's left edge (with
     /// [`Step::SetSplit`]) and the menus opening there reach it; `false`: shown again.
     Wide(bool),
+    /// Where the shown page reaches an edge of the window, a press on the resize grip there
+    /// goes to the app window, not to the page (`frame.rs` grips, `meninx_web::grip_over_web`);
+    /// `.0`: some edge must be reached; `.1`: in the detail window (else the app window).
+    Grips(bool, bool),
 }
 
 fn o(x: OStep) -> Step {
@@ -150,7 +154,9 @@ pub(super) fn steps() -> Vec<Step> {
     for (ov, name) in [(Ov::Notices, "ov_11_notices_wide"), (Ov::ServerMenu, "ov_12_server_menu_wide")] {
         s.extend([o(Open(ov)), Wait(400), Shot(name), o(Check(name, true)), o(Close(ov)), Wait(250)]);
     }
+    s.push(o(Grips(false, false)));
     s.extend([o(Wide(false)), Step::SetSplit(0.55), Wait(600)]);
+    s.push(o(Grips(false, false)));
     // Tooltips of the buttons above the page (the item header and the address bar): hover them
     // one by one along two rows.
     for (row, dy) in [("a", -14.0), ("b", -44.0)] {
@@ -205,6 +211,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: OStep, 
                 task = app.update(pc, Message::DevTools(crate::devtools_ui::DevToolsMsg::Close(id)));
             }
         }
+        OStep::Grips(must, detail) => check_grips(pc, sc, must, detail, page),
         OStep::ExpectTooltips => {
             let n = TIPS_REACHED.load(Relaxed);
             sc.check(n > 0, &format!("tooltips of the buttons above the page reached it in {n} sweep shots"));
@@ -327,6 +334,43 @@ fn check(pc: &Pc, sc: &mut Script, name: &str, reach: bool) {
     }
     if name.starts_with("ov_tip_") && r.ui > 0 {
         TIPS_REACHED.fetch_add(1, Relaxed);
+    }
+}
+
+/// [`OStep::Grips`].
+fn check_grips(pc: &Pc, sc: &mut Script, must: bool, detail: bool, page: Rectangle) {
+    let (hwnd, size) = if detail { (pc.detail_win.hwnd, pc.detail_win.size) } else { (pc.win.hwnd, pc.win.size) };
+    let Some(hwnd) = hwnd else {
+        sc.check(false, &format!("grips: no window handle (detail window: {detail})"));
+        return;
+    };
+    let Some((px, py, pw, ph)) = meninx_web::testing::windowed_page_rects(hwnd).first().copied() else {
+        sc.check(false, "grips: no windowed page shown");
+        return;
+    };
+    // The page's physical width over its logical one.
+    let scale = if page.width > 0.0 { pw as f32 / page.width } else { 1.0 };
+    let (cw, ch) = ((size.width * scale).round() as i32, (size.height * scale).round() as i32);
+    let (x1, y1) = (px + pw as i32, py + ph as i32);
+    let (mx, my) = ((px + x1) / 2, (py + y1) / 2);
+    // Each edge of the window the page reaches (within 2 px), and a point 2 px inside it.
+    let edges = [
+        ("left", px <= 2, (1, my)),
+        ("top", py <= 2, (mx, 1)),
+        ("right", x1 >= cw - 2, (cw - 2, my)),
+        ("bottom", y1 >= ch - 2, (mx, ch - 2)),
+    ];
+    let reached: Vec<_> = edges.iter().filter(|e| e.1).collect();
+    let window = if detail { "detail window" } else { "app window" };
+    log(&format!("grips ({window}): page ({px},{py},{pw},{ph}) in a {cw}x{ch} client, edges reached {:?}", reached.iter().map(|e| e.0).collect::<Vec<_>>()));
+    if must {
+        sc.check(!reached.is_empty(), &format!("grips: the page reaches an edge of the {window}"));
+    }
+    for (edge, _, (x, y)) in reached {
+        sc.check(
+            !meninx_web::testing::page_takes_click(hwnd, *x, *y),
+            &format!("grips: a press on the {edge} resize grip ({x},{y}) of the {window} goes to it, not to the page"),
+        );
     }
 }
 

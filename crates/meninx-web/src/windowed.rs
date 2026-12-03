@@ -667,6 +667,12 @@ fn grown(r: Rectangle, s: Reach) -> Rectangle {
 /// Adds holes (logical, the shadow is added here) to the frame of window `parent` (0: the
 /// window whose `draw` pass runs).
 fn add_holes(parent: isize, rects: impl IntoIterator<Item = Rectangle>) {
+    add_holes_as(parent, rects, false);
+}
+
+/// [`add_holes`]; `exact`: the rectangles as they are (input areas such as a window's resize
+/// grips: no shadow).
+fn add_holes_as(parent: isize, rects: impl IntoIterator<Item = Rectangle>, exact: bool) {
     let parent = if parent == 0 { CURRENT.load(SeqCst) } else { parent };
     if parent == 0 {
         return;
@@ -678,7 +684,7 @@ fn add_holes(parent: isize, rects: impl IntoIterator<Item = Rectangle>) {
             rects
                 .into_iter()
                 .filter(|r| r.width > 0.0 && r.height > 0.0)
-                .map(|r| grown(r, s)),
+                .map(|r| if exact { r } else { grown(r, s) }),
         );
     }
 }
@@ -813,6 +819,7 @@ pub(crate) fn is_app_shortcut(vk: i32, flags: u32) -> bool {
 enum Kind {
     Host(isize),
     Over,
+    Grip,
     Layer,
     Cover,
 }
@@ -835,6 +842,15 @@ pub fn over_web<'a, Message>(
     content: impl Widget<Message, iced::Theme, iced::Renderer> + 'a,
 ) -> WindowedHost<'a, Message, iced::Theme, iced::Renderer> {
     WindowedHost { content: content._boxed(), kind: Kind::Over }
+}
+
+/// Marks an invisible input area over web views, such as a frameless window's resize grip along
+/// its edge: windowed browsers leave exactly its rectangle (no shadow) to the app, so a press
+/// there reaches the app window and not the page under it.
+pub fn grip_over_web<'a, Message>(
+    content: impl Widget<Message, iced::Theme, iced::Renderer> + 'a,
+) -> WindowedHost<'a, Message, iced::Theme, iced::Renderer> {
+    WindowedHost { content: content._boxed(), kind: Kind::Grip }
 }
 
 /// Marks a layer stacked over the whole window (menus placed at a point, toasts, the
@@ -894,6 +910,7 @@ where
         match self.kind {
             Kind::Host(parent) => begin_frame(parent),
             Kind::Over => add_holes(0, [layout.bounds()]),
+            Kind::Grip => add_holes_as(0, [layout.bounds()], true),
             Kind::Layer => {
                 let mut out = Vec::new();
                 layer_holes(layout, tree, &mut out);
