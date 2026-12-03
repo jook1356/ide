@@ -80,6 +80,29 @@ Notes from the 2026-12-03 review (after plan ② landed on Windows), for roadmap
   - The whole app UI as web (Electron / VS Code style): no overlap problem at all, but a rewrite of
     the iced app; a product decision, not a fix.
 
+
+Shape today: `meninx-web/src/drag.rs` is one OS-neutral set of functions (`pointer_state`,
+`top_window_at`, `client_origin`, `make_ghost_window`, `move_window_to`, `hide_window`) over a
+`#[cfg(windows)] mod imp`; off Windows they return `None` / do nothing. The app
+(`meninx-app` `detail_drag.rs`) has no OS branches: when `pointer_state()` gives a value it runs
+the cross-window drag, otherwise the in-window fallback. A port adds an `imp` per OS and does not
+touch the app's drag code, after two preparations:
+
+- [ ] **An OS-neutral window handle.** The functions take and return `isize` HWNDs and the app
+  fills `hwnd: Option<isize>` (`AppWindow`, `DetailWindow`, `Pc::ghost`) on Windows only. Replace
+  it with an opaque handle filled per OS from winit's raw-window-handle (HWND; `NSWindow` pointer
+  or `CGWindowID` on macOS; X11 `Window` id), so `top_window_at` can tell the app's own windows on
+  every system.
+- [ ] **A capability query** (e.g. `drag_capability() -> CrossWindow | InWindowOnly`) instead of
+  guessing from `pointer_state()` being `None`, so the UI can drop what cannot work (the drop
+  hints over other windows, the title-bar merge) where the OS does not allow it.
+- [ ] Then one `imp` per OS: macOS and X11 can do all of it (see each OS's list below). Wayland
+  cannot, by design (no global pointer, no other windows' places, no placing its own windows):
+  it stays `InWindowOnly` for good, and the fallback (a drop outside the window makes a new
+  window, the item menu's 옮기기 entries, the window's ⇤ button) is its final form.
+- Checking: from Windows only type-checking (`--target aarch64-apple-darwin` /
+  `x86_64-unknown-linux-gnu`, see above); running needs that OS.
+
 ## Linux: to do
 
 - [ ] **Cross-window tab drag** (`meninx-web/src/drag.rs`): Windows
@@ -506,6 +529,9 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   Check: run it once; fix what it finds, then make clippy blocking.
 
 ## Log
+- 2026-12-03: porting plan for the cross-window tab drag recorded ("Cross-window tab drag:
+  porting plan"): an OS-neutral window handle and a capability query first, then one `imp` per
+  OS; Wayland stays in-window for good.
 - 2026-12-03: detail tabs in several windows (`detail_hosts.rs`, `detail_drag.rs`): off Windows a
   tab dropped outside its window opens a new one, the item menu moves tabs between windows, no
   title-bar merge (to do with the drag helpers above).
