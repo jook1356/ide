@@ -29,6 +29,10 @@ pub struct Interact<'a, M> {
 struct State {
     focused: bool,
     modifiers: Modifiers,
+    /// From layout to window coordinates: the scroll offsets of the scrollables around this
+    /// widget (they hand their children a cursor in content coordinates). Taken from the last
+    /// `overlay` call, which iced makes before every `update`.
+    to_window: Vector,
 }
 
 impl Focusable for State {
@@ -80,9 +84,9 @@ impl<'a, M> Interact<'a, M> {
         self
     }
 
-    /// Right button pressed inside; the point is relative to this widget's top-left corner.
-    /// [`Interact::on_right_press`] reports the point in window coordinates instead (for menus
-    /// drawn at the window's root).
+    /// [`Interact::on_right_press`] reports the point in window coordinates instead of relative
+    /// to this widget's top-left corner (for menus drawn at the window's root), also inside a
+    /// scrolled `scrollable`.
     pub fn absolute(mut self) -> Self {
         self.absolute = true;
         self
@@ -203,7 +207,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for Interact<'_, M> {
             Event::Mouse(mouse::Event::ButtonPressed(button)) => {
                 state.focused = cursor.is_over(bounds);
                 let at = if self.absolute {
-                    cursor.position_over(bounds)
+                    cursor.position_over(bounds).map(|p| p + state.to_window)
                 } else {
                     cursor.position_in(bounds)
                 };
@@ -258,6 +262,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for Interact<'_, M> {
         translation: Vector,
         window: Size,
     ) -> Vec<overlay::Element<'b, M, Theme, iced::Renderer>> {
+        tree.state.downcast_mut::<State>().to_window = translation;
         let (layout, tree) = layout.iter_mut(&mut tree.children).next().unwrap();
         self.content
             .overlay(tree, layout, renderer, viewport, translation, window)
