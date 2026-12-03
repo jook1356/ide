@@ -675,6 +675,21 @@ fn flash_report(recs: &[FlashRec]) -> FlashReport {
     out
 }
 
+/// Windowed browsers (Windows): on CEF's UI thread, sets a composition in the IME context of the
+/// window that has the keyboard focus (a page's): each of `steps` is the whole composition after
+/// one key ("ㅎ", "하", "한"), then it is completed (the Korean IME commits it then). `done` gets
+/// the IME state and what each call did (`Err`: no focus, no IME context, or not Windows). Never
+/// OS input.
+pub fn ime_probe(steps: Vec<String>, done: impl FnOnce(Result<String, String>) + Send + 'static) {
+    #[cfg(windows)]
+    crate::devtools::on_ui(move || done(crate::ime_win::probe(&steps)));
+    #[cfg(not(windows))]
+    {
+        let _ = steps;
+        done(Err("windowed browsers are Windows only".into()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

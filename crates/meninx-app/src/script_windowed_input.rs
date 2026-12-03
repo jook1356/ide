@@ -66,6 +66,10 @@ pub(super) enum IStep {
     ExpectDropTarget,
     /// Put the test window of another "program" over the whole app window / close it.
     CoverApp(bool),
+    /// Set a composition (each the whole composition after one key) in the focused page
+    /// window's own IME context (`meninx_web::testing::ime_probe`), then complete it; logs what
+    /// the IME context did (the page's log tells what reached it).
+    ImeProbe(&'static [&'static str]),
 }
 
 fn i(x: IStep) -> Step {
@@ -79,6 +83,7 @@ const FIXTURE: &str = r#"<!doctype html><meta charset="utf-8"><title>windowed in
 #text{position:absolute;left:20px;top:120px;margin:0;font:20px monospace;line-height:24px;white-space:nowrap}</style>
 <div id="src" draggable="true">drag source</div><div id="dst">drop target</div><div id="files">file drop</div>
 <p id="text">selectable words for a drag selection</p>
+<input id="ime" style="position:absolute;left:20px;top:260px;width:160px;font:16px sans-serif">
 <script>
 window.__log = [];
 const log = (s) => window.__log.push(s);
@@ -98,6 +103,10 @@ byId('files').addEventListener('drop', (e) => {
   log('files ' + [...e.dataTransfer.files].map((f) => f.name + ':' + f.size).join(','));
 });
 window.addEventListener('popstate', () => log('popstate ' + location.hash));
+const ime = byId('ime');
+for (const t of ['keydown', 'keyup']) ime.addEventListener(t, (e) => log(t + ' ' + e.key + ' ' + e.keyCode + (e.isComposing ? ' composing' : '')));
+for (const t of ['compositionstart', 'compositionupdate', 'compositionend']) ime.addEventListener(t, (e) => log(t + ' ' + e.data));
+ime.addEventListener('input', (e) => log('input ' + e.inputType + ' ' + e.data + ' value=' + ime.value));
 window.addEventListener('focus', () => log('focus'));
 window.addEventListener('blur', () => log('blur'));
 </script>"#;
@@ -167,6 +176,22 @@ pub(super) fn steps() -> Vec<Step> {
         Wait(800),
         i(IStep::WaitPageFocus(false, 1_000)),
         i(IStep::ExpectActive),
+        // Korean IME in a page input right after the terminal had the keys (the app window's IME
+        // was on): what the page window's own IME context composes reaches the page once, as
+        // typed (the IME messages go to the page window, CEF's UI thread, not the app window;
+        // `MENINX_IME_TRACE=1` logs them). Without OS input the Korean IME commits the text
+        // without showing the steps (it only composes keys typed into the foreground window):
+        // the per-key composition is a manual check (`windowed-manual`, step 5).
+        i(IStep::ClickTerminal),
+        i(IStep::WaitPageFocus(false, 3_000)),
+        Wait(300),
+        i(IStep::FocusPage),
+        i(IStep::WaitPageFocus(true, 5_000)),
+        i(IStep::Js("byId('ime').focus({preventScroll: true}); byId('ime').value = ''; __log.length = 0; document.activeElement.id", "ime")),
+        Wait(2_000),
+        i(IStep::ImeProbe(&["ㅎ", "하", "한"])),
+        Wait(500),
+        i(IStep::Js("__log.join(' | ') + ' || value=' + byId('ime').value", "input insertText 한 value=한 || value=한")),
         // A click on the app's UI (the terminal) takes the focus back from the page.
         i(IStep::FocusPage),
         i(IStep::WaitPageFocus(true, 5_000)),
@@ -179,6 +204,11 @@ pub(super) fn steps() -> Vec<Step> {
         // DevTools open and close.
         w(W::PostF12),
         Step::Browser(WaitDevTools(Some(crate::ui_state::DevToolsDock::Bottom), t)),
+        // The DevTools just opened take the keyboard focus (a key posted to the page then is
+        // dropped by Chromium, depending on timing): the page takes it back first, as a person
+        // clicks into the page before pressing F12 there.
+        i(IStep::FocusPage),
+        i(IStep::WaitPageFocus(true, 5_000)),
         w(W::PostF12),
         Step::Browser(WaitDevTools(None, t)),
         // The mouse's back / forward buttons in the page.
@@ -294,6 +324,8 @@ static TERM_BOUNDS: Mutex<Option<iced::Rectangle>> = Mutex::new(None);
 static ZOOM_SKIPPED: Mutex<bool> = Mutex::new(false);
 /// The covering test window (`CoverApp`).
 static COVER: Mutex<Option<meninx_web::testing::TestOccluder>> = Mutex::new(None);
+/// The answer of the running `ImeProbe` step, `None` until it came.
+static IME: Mutex<Option<Result<String, String>>> = Mutex::new(None);
 
 fn input_view(app: &ServerApp) -> Option<meninx_web::WebView> {
     INPUT.lock().unwrap().and_then(|id| app.browser_view_of(id))
@@ -541,6 +573,28 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: IStep, 
             let ok = input_view(app).is_some_and(|v| meninx_web::testing::windowed_page_is_drop_target(&v));
             sc.check(ok, "the page's window is an OS drop target (drags from other programs)");
             true
+        }
+        IStep::ImeProbe(keys) => {
+            let mut asked = ASKED.lock().unwrap();
+            if !*asked {
+                *asked = true;
+                *IME.lock().unwrap() = None;
+                meninx_web::testing::ime_probe(keys.iter().map(|k| k.to_string()).collect(), |r| *IME.lock().unwrap() = Some(r));
+                false
+            } else if let Some(r) = IME.lock().unwrap().take() {
+                *asked = false;
+                match r {
+                    Ok(s) => log(&format!("IME probe {keys:?}: {s}")),
+                    Err(e) => log(&format!("IME probe {keys:?} skipped: {e}")),
+                }
+                true
+            } else if el > Duration::from_millis(5_000) {
+                *asked = false;
+                sc.check(false, "IME probe: no answer from CEF's UI thread in 5 s");
+                true
+            } else {
+                false
+            }
         }
         IStep::CoverApp(on) => {
             *COVER.lock().unwrap() = None;

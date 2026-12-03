@@ -35,6 +35,8 @@ mod context;
 mod devtools;
 mod events;
 mod gpu;
+#[cfg(windows)]
+mod ime_win;
 mod input;
 mod inspector;
 #[cfg(target_os = "macos")]
