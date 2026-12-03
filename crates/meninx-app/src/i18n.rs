@@ -55,6 +55,8 @@ pub fn proto_error(e: &ProtoError) -> String {
         // meninx-core (meninx_core::ErrorMessage ids)
         "io" => tr::err_io(&io_action(&a("action")), &a("path"), &a("detail")),
         "json" => tr::err_json(&a("path"), &a("detail")),
+        // The app's own (`Message::ForceStopServer`).
+        "force-stop-failed" => tr::err_force_stop_failed(&a("detail")),
         "no-data-dir" => tr::err_no_data_dir(),
         "invalid-name" => tr::err_invalid_name(&a("name"), &name_rule(&a("reason"))),
         "account-not-found" => tr::err_account_not_found(&a("name"), &a("provider")),

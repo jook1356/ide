@@ -14,7 +14,7 @@ use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config as AlacConfig, Term};
 use alacritty_terminal::vte::ansi::{Processor, Rgb};
 use meninx_proto::{Notify, ProtoError, SessionState};
-use portable_pty::{ChildKiller, MasterPty, PtySize};
+use portable_pty::{ChildKiller, PtySize};
 use tokio::sync::{broadcast, watch};
 
 use crate::outlog::{LOG_CAP, MODE_RESET, OutputLog, RESUME_TRAILER};
@@ -147,7 +147,9 @@ fn row_text(term: &Term<Proxy>, r: i32) -> String {
 
 struct Proc {
     generation: u64,
-    master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
+    /// PTY resizes for the process' `size` thread: the pseudoconsole call runs there, never
+    /// under the `proc` lock or on a client's request.
+    resize_tx: std_mpsc::Sender<(u16, u16)>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
 }
@@ -515,15 +517,12 @@ impl TermHost {
                 .resize(TermSize::new(cols as usize, rows as usize));
             self.push_marker(cols, rows);
         }
-        if let Some(p) = self.proc.lock().unwrap().as_ref()
-            && let Some(m) = p.master.lock().unwrap().as_ref()
-        {
-            let _ = m.resize(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            });
+        // The PTY follows on the process' `size` thread (`start`): `ResizePseudoConsole` talks
+        // to conhost and waits when it does not answer. Called here it held the `proc` lock that
+        // `kill`, `is_running` (the session list) and server stop need, on the connection's
+        // request loop (`conn.rs`, `TermResize`).
+        if let Some(p) = self.proc.lock().unwrap().as_ref() {
+            let _ = p.resize_tx.send((cols, rows));
         }
     }
 
@@ -582,6 +581,32 @@ impl TermHost {
             }),
         )?;
 
+        // Size: one thread per process applies the newest size asked for (older ones still
+        // queued are skipped). It ends when `Proc` (the sender) goes, at the process' end.
+        let (resize_tx, resize_rx) = std_mpsc::channel::<(u16, u16)>();
+        {
+            let master = master.clone();
+            spawn_thread(
+                name("size"),
+                Box::new(move || {
+                    while let Ok(mut size) = resize_rx.recv() {
+                        while let Ok(newer) = resize_rx.try_recv() {
+                            size = newer;
+                        }
+                        let (cols, rows) = size;
+                        if let Some(m) = master.lock().unwrap().as_ref() {
+                            let _ = m.resize(PtySize {
+                                rows,
+                                cols,
+                                pixel_width: 0,
+                                pixel_height: 0,
+                            });
+                        }
+                    }
+                }),
+            )?;
+        }
+
         let reader_done = Arc::new(AtomicBool::new(false));
         {
             let host = self.clone();
@@ -625,7 +650,7 @@ impl TermHost {
 
         *proc = Some(Proc {
             generation,
-            master,
+            resize_tx,
             killer,
             pid,
         });
@@ -834,7 +859,7 @@ mod tests {
             host.ingest(format!("line {i} \u{1b}[1A\u{1b}[2K\u{1b}[1B\r\n").as_bytes());
         }
         // An open synchronized frame (Ink-like: up, erase, redraw).
-        host.ingest("\u{1b}[?2026h\u{1b}[2A\u{1b}[2K상태 7m".as_bytes());
+        host.ingest("\u{1b}[?2026h\u{1b}[2A\u{1b}[2K?곹깭 7m".as_bytes());
         let start = host.read(0, 0).offset;
         assert!(start > 0);
         let (at, snap) = host.replay_snapshot(start).expect("snapshot");

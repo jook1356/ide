@@ -13,7 +13,7 @@
 use iced::widget::{button, checkbox, column, row, space, text};
 use iced::{Element, Fill, Task, Widget as _};
 
-use crate::app::{CloseForm, Message, StopServerForm};
+use crate::app::{CloseForm, Message, STOP_SLOW_AFTER, StopServerForm};
 use crate::i18n::{self, tr};
 use crate::pc::Pc;
 use crate::old_server::OldServerMsg;
@@ -41,7 +41,7 @@ impl PcModal {
     fn busy(&self) -> bool {
         match self {
             PcModal::Close(f) => f.busy,
-            PcModal::StopServer(f) => f.busy,
+            PcModal::StopServer(f) => f.busy && !f.slow,
             PcModal::SelfUpdate | PcModal::Server(_) => false,
         }
     }
@@ -140,9 +140,37 @@ impl Shell {
                     return Ok(Task::none());
                 };
                 f.busy = true;
+                f.slow = false;
+                f.error = None;
+                f.attempt += 1;
+                let (id, attempt) = (f.server.clone(), f.attempt);
+                // No answer for a while (a session that cannot be stopped, a hung server):
+                // the dialog then offers 강제 종료.
+                let slow = Task::perform(tokio::time::sleep(STOP_SLOW_AFTER), {
+                    let id = id.clone();
+                    move |()| ShellMsg::Pc(Message::StopServerSlow(id.clone(), attempt))
+                });
+                return Ok(Task::batch([self.shutdown(id), slow]));
+            }
+            Message::StopServerSlow(id, attempt) => {
+                if let Some(PcModal::StopServer(f)) = &mut pc.modal
+                    && f.server == id
+                    && f.attempt == attempt
+                    && f.busy
+                {
+                    crate::script::log(&format!("server {id}: no answer to stop, offering force stop"));
+                    f.slow = true;
+                }
+            }
+            Message::StopServerForce => {
+                let Some(PcModal::StopServer(f)) = &mut pc.modal else {
+                    return Ok(Task::none());
+                };
+                f.busy = true;
+                f.slow = false;
                 f.error = None;
                 let id = f.server.clone();
-                return Ok(self.shutdown(id));
+                return Ok(self.force_stop(id));
             }
             // Settings -> 이 PC.
             Message::SetLanguage(pref) => {
@@ -233,6 +261,17 @@ impl Shell {
     fn shutdown(&mut self, id: String) -> Task<ShellMsg> {
         match self.index_of(&id) {
             Some(k) => self.deliver(k, Message::ShutdownServer(id)),
+            None => {
+                let r = Err(meninx_client::ProtoError::new("disconnected"));
+                self.on_server_stopped(&id, &r)
+            }
+        }
+    }
+
+    /// 강제 종료 of server `id` in its `ServerApp`: the reply is `Message::ServerStopped`.
+    fn force_stop(&mut self, id: String) -> Task<ShellMsg> {
+        match self.index_of(&id) {
+            Some(k) => self.deliver(k, Message::ForceStopServer(id)),
             None => {
                 let r = Err(meninx_client::ProtoError::new("disconnected"));
                 self.on_server_stopped(&id, &r)
@@ -351,21 +390,31 @@ fn stop_server_card(f: &StopServerForm) -> El<'_> {
     if let Some(e) = &f.error {
         c = c.push(error_box(e));
     }
-    c = c.push(
-        row![
-            space().width(Fill),
-            button(text(tr::cancel()).size(13))
-                .padding([6, 14])
-                .style(style::secondary)
-                .on_press_maybe((!f.busy).then_some(Message::CloseModal)),
-            button(text(if f.busy { tr::stopping() } else { tr::stop_server_confirm() }).size(13))
-                .padding([6, 14])
-                .style(style::danger)
-                .on_press_maybe((!f.busy).then_some(Message::StopServerConfirm)),
-        ]
-        .spacing(8)
-        .boxed(),
-    );
+    if f.slow {
+        c = c.push(text(tr::stop_server_slow()).size(13).color(style::AMBER).boxed());
+    }
+    // Waiting with no answer: the dialog may be closed (the stop goes on) or the server ended.
+    let action = if f.slow {
+        button(text(tr::stop_server_force()).size(13))
+            .padding([6, 14])
+            .style(style::danger)
+            .on_press(Message::StopServerForce)
+    } else {
+        button(text(if f.busy { tr::stopping() } else { tr::stop_server_confirm() }).size(13))
+            .padding([6, 14])
+            .style(style::danger)
+            .on_press_maybe((!f.busy).then_some(Message::StopServerConfirm))
+    };
+    let buttons = row![
+        space().width(Fill),
+        button(text(tr::cancel()).size(13))
+            .padding([6, 14])
+            .style(style::secondary)
+            .on_press_maybe((!f.busy || f.slow).then_some(Message::CloseModal)),
+        action,
+    ]
+    .spacing(8);
+    c = c.push(buttons.boxed());
     c.width(460).boxed()
 }
 
