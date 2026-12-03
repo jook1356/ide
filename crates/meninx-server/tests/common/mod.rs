@@ -23,6 +23,21 @@ pub fn tmp_dir(tag: &str) -> PathBuf {
     d
 }
 
+/// Fail with the reason when `dir` lies below the system temp folder: the write guard always
+/// lets agents write there (`service/write_guard.rs`), so tests of its questions would see no
+/// question at all.
+pub fn outside_system_temp(dir: &Path) {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let temp = std::env::temp_dir();
+    assert!(
+        !canon(dir).starts_with(canon(&temp)),
+        "{} is below the system temp folder {}, where the write guard never asks: set \
+         MENINX_TEST_TMP to a folder outside any git repository and outside the system temp folder",
+        dir.display(),
+        temp.display()
+    );
+}
+
 fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
         .arg("-C")
