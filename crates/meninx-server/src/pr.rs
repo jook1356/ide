@@ -56,15 +56,20 @@ pub struct GhRequest<'a> {
     pub query: &'a [(&'a str, String)],
     /// JSON body.
     pub body: Option<&'a Value>,
+    /// `If-None-Match`: the `ETag` of an earlier answer; GitHub answers `304` (and does not
+    /// count it against the rate limit) when nothing changed.
+    pub if_none_match: Option<&'a str>,
 }
 
 /// The HTTP answer of a [`GhRequest`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct GhResponse {
     /// HTTP status.
     pub status: u16,
     /// Parsed JSON body (`Null` when empty, a string when not JSON).
     pub body: Value,
+    /// The answer's `ETag` header, for a later [`GhRequest::if_none_match`].
+    pub etag: Option<String>,
 }
 
 /// GitHub API access ([`GithubTransport`], the real `gh` or a test double). `Err` only when no
@@ -148,6 +153,10 @@ impl GhCli {
             a.push("-f".into());
             a.push(format!("{k}={v}"));
         }
+        if let Some(tag) = req.if_none_match {
+            a.push("-H".into());
+            a.push(format!("If-None-Match: {tag}"));
+        }
         if req.body.is_some() {
             a.push("--input".into());
             a.push("-".into());
@@ -219,16 +228,25 @@ pub fn parse_gh_output(stdout: &[u8], stderr: &str) -> Option<GhResponse> {
         // The header block ends at the first empty line.
         let mut offset = 0;
         let mut body_start = rest.len();
+        let mut etag = None;
         for line in rest.split_inclusive('\n') {
             offset += line.len();
-            if line.trim_end_matches(['\r', '\n']).is_empty() {
+            let line = line.trim_end_matches(['\r', '\n']);
+            if line.is_empty() {
                 body_start = offset;
                 break;
             }
+            if let Some((name, value)) = line.split_once(':')
+                && name.trim().eq_ignore_ascii_case("etag")
+            {
+                etag = Some(value.trim().to_owned());
+            }
         }
+        // A `304 Not Modified` makes gh exit 1, with the status line and headers still here.
         return Some(GhResponse {
             status,
             body: body_of(&rest[body_start.min(rest.len())..]),
+            etag,
         });
     }
     let i = stderr.find("(HTTP ")?;
@@ -236,6 +254,7 @@ pub fn parse_gh_output(stdout: &[u8], stderr: &str) -> Option<GhResponse> {
     Some(GhResponse {
         status,
         body: body_of(&text),
+        etag: None,
     })
 }
 
@@ -256,8 +275,8 @@ fn run_timeout(
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        // Lower priority inside `background::run` (the session list's checks).
+        cmd.creation_flags(meninx_core::background::no_window_flags());
     }
     let mut child = cmd.spawn()?;
     if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
@@ -531,6 +550,7 @@ fn call(
         path,
         query,
         body,
+        if_none_match: None,
     })?;
     if res.status == 401 {
         return Err(ProtoError::new("gh-auth").arg("host", &r.host));
@@ -880,6 +900,46 @@ fn status_with_retry(
         (false, false)
     };
     Ok(Some(to_status(&detail.body, review)))
+}
+
+/// What a conditional read of a known PR found ([`poll`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PrPoll {
+    /// GitHub says nothing changed since the `ETag` (a `304`, not counted against the rate
+    /// limit).
+    Unchanged,
+    /// The PR now, and the `ETag` to ask with next time.
+    Changed { status: PrStatus, etag: Option<String> },
+}
+
+/// One conditional GET of PR `number` for the session list's badge (`docs/branch-badge.md`):
+/// [`PrPoll::Unchanged`] when nothing changed since `etag`. Reviews are not read (the badge
+/// does not show them: `approved` / `changes_requested` stay `false`).
+pub fn poll(dir: &Path, gh: Gh<'_>, number: u64, etag: Option<&str>) -> Result<PrPoll, ProtoError> {
+    number_ok(number)?;
+    let (r, gh) = github(dir, &gh)?;
+    let path = r.api(&format!("pulls/{number}"));
+    let res = gh.call(&GhRequest {
+        host: &r.host,
+        method: "GET",
+        path: &path,
+        query: &[],
+        body: None,
+        if_none_match: etag,
+    })?;
+    if res.status == 401 {
+        return Err(ProtoError::new("gh-auth").arg("host", &r.host));
+    }
+    if res.status == 304 && etag.is_some() {
+        return Ok(PrPoll::Unchanged);
+    }
+    if !ok(&res) || res.body.get("number").and_then(Value::as_u64) != Some(number) {
+        return Err(api_error("pr-api", &res));
+    }
+    Ok(PrPoll::Changed {
+        status: to_status(&res.body, (false, false)),
+        etag: res.etag,
+    })
 }
 
 /// Desk `GATE_QUERY`.

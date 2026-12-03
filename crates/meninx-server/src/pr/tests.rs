@@ -113,6 +113,8 @@ struct Call {
     path: String,
     query: Vec<(String, String)>,
     body: Option<Value>,
+    /// The `If-None-Match` header sent.
+    if_none_match: Option<String>,
 }
 
 impl Call {
@@ -158,6 +160,7 @@ impl GhApi for FakeGh {
                 .map(|(k, v)| ((*k).to_owned(), v.clone()))
                 .collect(),
             body: req.body.cloned(),
+            if_none_match: req.if_none_match.map(str::to_owned),
         };
         self.calls.lock().unwrap().push(c.clone());
         (self.handler)(&c)
@@ -165,7 +168,7 @@ impl GhApi for FakeGh {
 }
 
 fn r(status: u16, body: Value) -> Result<GhResponse, ProtoError> {
-    Ok(GhResponse { status, body })
+    Ok(GhResponse { status, body, etag: None })
 }
 
 fn pr_json(number: u64, state: &str, head_sha: &str) -> Value {
@@ -221,7 +224,8 @@ fn origins_urls_and_gh_output() {
         parse_gh_output(out, ""),
         Some(GhResponse {
             status: 201,
-            body: json!({"number": 5})
+            body: json!({"number": 5}),
+            etag: None
         })
     );
     assert_eq!(
@@ -234,6 +238,27 @@ fn origins_urls_and_gh_output() {
         Some(404)
     );
     assert_eq!(parse_gh_output(b"", "To get started with GitHub CLI"), None);
+    // A conditional GET: gh exits 1 on the 304, its status line and ETag are still read.
+    let not_modified = b"HTTP/2.0 304 Not Modified\r\nEtag: \"abc\"\r\n\r\n";
+    assert_eq!(
+        parse_gh_output(not_modified, "gh: HTTP 304"),
+        Some(GhResponse {
+            status: 304,
+            body: Value::Null,
+            etag: Some("\"abc\"".into())
+        })
+    );
+    assert!(
+        GhCli::args(&GhRequest {
+            host: "github.com",
+            method: "GET",
+            path: "repos/acme/widgets/pulls/7",
+            query: &[],
+            body: None,
+            if_none_match: Some("W/\"x\""),
+        })
+        .ends_with(&["-H".to_owned(), "If-None-Match: W/\"x\"".to_owned()])
+    );
     let q = [("state", "all".to_owned())];
     let body = json!({});
     assert_eq!(
@@ -243,6 +268,7 @@ fn origins_urls_and_gh_output() {
             path: "repos/acme/widgets/pulls",
             query: &q,
             body: None,
+            if_none_match: None,
         }),
         [
             "api",
@@ -263,6 +289,7 @@ fn origins_urls_and_gh_output() {
             path: "graphql",
             query: &[],
             body: Some(&body),
+            if_none_match: None,
         })
         .ends_with(&["--input".to_owned(), "-".to_owned()])
     );
@@ -306,6 +333,34 @@ fn pr_file_reading() {
 }
 
 // ---- GitHub reads -------------------------------------------------------------------------
+
+#[test]
+fn poll_asks_with_the_etag_and_reads_a_304_as_unchanged() {
+    let fx = fixture("poll");
+    let head = git(&fx.work, &["rev-parse", "HEAD"]);
+    let h = head.clone();
+    let fake = FakeGh::new(move |c| match (c.path.as_str(), c.if_none_match.as_deref()) {
+        ("repos/acme/widgets/pulls/5", Some("\"v1\"")) => Ok(GhResponse {
+            status: 304,
+            body: Value::Null,
+            etag: Some("\"v1\"".into()),
+        }),
+        ("repos/acme/widgets/pulls/5", _) => Ok(GhResponse {
+            status: 200,
+            body: pr_json(5, "open", &h),
+            etag: Some("\"v1\"".into()),
+        }),
+        other => panic!("unexpected {other:?}"),
+    });
+    let PrPoll::Changed { status: st, etag } = poll(&fx.work, fake.gh(), 5, None).unwrap() else {
+        panic!("first read is a change");
+    };
+    assert_eq!((st.number, st.state, st.head_sha.as_str()), (5, PrState::Open, head.as_str()));
+    assert_eq!(etag.as_deref(), Some("\"v1\""));
+    assert_eq!(poll(&fx.work, fake.gh(), 5, etag.as_deref()).unwrap(), PrPoll::Unchanged);
+    // One GET each, no review lookups.
+    assert_eq!(fake.calls().len(), 2);
+}
 
 #[test]
 fn status_gate_and_open_lookup() {
@@ -1137,6 +1192,7 @@ fn serve(mut stream: TcpStream, handler: &dyn Fn(&Call) -> (u16, Value), seen: &
             })
             .collect(),
         body: (!body.is_empty()).then(|| serde_json::from_slice(&body).unwrap()),
+        if_none_match: headers.get("if-none-match").cloned(),
     };
     let (status, answer) = handler(&call);
     seen.lock()
@@ -1172,6 +1228,7 @@ const LIST: GhRequest<'static> = GhRequest {
     path: "repos/acme/widgets/pulls",
     query: &[],
     body: None,
+    if_none_match: None,
 };
 
 #[test]
@@ -1217,13 +1274,15 @@ fn transport_sends_the_credential_token_over_https() {
             path: "graphql",
             query: &[],
             body: Some(&body),
+            if_none_match: None,
         })
         .unwrap();
     assert_eq!(
         res,
         GhResponse {
             status: 200,
-            body: json!({ "data": null })
+            body: json!({ "data": null }),
+            etag: None
         }
     );
     let seen = http.seen();
