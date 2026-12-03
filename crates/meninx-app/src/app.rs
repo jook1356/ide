@@ -495,10 +495,17 @@ pub struct CloseForm {
     pub busy: bool,
 }
 
+/// How long the stop dialog waits for the server's answer before it offers 강제 종료.
+pub const STOP_SLOW_AFTER: Duration = Duration::from_secs(15);
+
 #[derive(Default)]
 pub struct StopServerForm {
     pub error: Option<String>,
     pub busy: bool,
+    /// No answer for [`STOP_SLOW_AFTER`]: the dialog offers 강제 종료.
+    pub slow: bool,
+    /// The number of this stop attempt (a late "slow" timer of an earlier one is ignored).
+    pub attempt: u64,
     /// The server to stop (settings -> servers: any connected one) and its name.
     pub server: String,
     pub name: String,
@@ -690,10 +697,12 @@ pub enum SettingsOp {
     ConfigDeleted(String),
 }
 
+/// The lists of [`ServerApp::refresh`]: the session list, and the others as they came (a
+/// failed one keeps what the app had, so it never holds the session list back).
 type Lists = (
-    Vec<ProviderInfo>,
-    Vec<AccountInfo>,
-    Vec<ConfigurationInfo>,
+    Result<Vec<ProviderInfo>, ProtoError>,
+    Result<Vec<AccountInfo>, ProtoError>,
+    Result<Vec<ConfigurationInfo>, ProtoError>,
     Vec<SessionInfo>,
 );
 
@@ -808,6 +817,13 @@ pub enum Message {
     StopServerConfirm,
     /// Stop this server: the shell hands it to that server's `ServerApp`, which asks its daemon.
     ShutdownServer(String),
+    /// The stop dialog's attempt `.1` for server `.0` still has no answer ([`STOP_SLOW_AFTER`]).
+    StopServerSlow(String, u64),
+    /// 강제 종료: end server `.0`'s daemon by its pid (its `ServerApp`); the reply is
+    /// `ServerStopped`.
+    ForceStopServer(String),
+    /// The stop dialog's 강제 종료 button.
+    StopServerForce,
     /// Server `id` was stopped (or not): its `ServerApp` disconnects; the shell also tells the shown
     /// `ServerApp`, whose dialog waits for it.
     ServerStopped(String, Result<(), ProtoError>),
@@ -1108,6 +1124,20 @@ pub struct Target {
     pub local: bool,
     /// `ssh <host>` for remote servers (empty for local).
     pub remote: String,
+    /// How 강제 종료 of the stop dialog ends this server's daemon without asking it.
+    pub force: ForceStop,
+}
+
+/// Ending a daemon that does not answer `server.shutdown` (the stop dialog's 강제 종료).
+#[derive(Clone, Default)]
+pub enum ForceStop {
+    /// Unknown connection: nothing to do.
+    #[default]
+    None,
+    /// Local: the daemon named in the data dir's pid file, with its process tree.
+    Local,
+    /// A remote host: the daemon named in its pid file (`remote_install::restart`).
+    Remote { remote: meninx_client::Remote, windows: bool },
 }
 
 /// `MENINX_REMOTE=ssh:<host>` (tests, scripts) overrides the server setting.
@@ -1115,6 +1145,13 @@ pub fn build_target(pref: &ServerPref, remote_override: Option<&str>) -> Target 
     let reach = |pref: &ServerPref| match crate::connections::remote_for(pref) {
         Ok(r) => Target {
             remote: r.describe(),
+            force: ForceStop::Remote {
+                remote: r.clone(),
+                windows: matches!(
+                    pref,
+                    ServerPref::Ssh { windows: true, .. } | ServerPref::Exec { windows: true, .. }
+                ),
+            },
             transport: Ok(Arc::new(r) as Arc<dyn Transport>),
             local: false,
         },
@@ -1122,6 +1159,7 @@ pub fn build_target(pref: &ServerPref, remote_override: Option<&str>) -> Target 
             remote: crate::connections::describe(pref),
             transport: Err(e),
             local: false,
+            force: ForceStop::None,
         },
     };
     if let Some(remote) = remote_override {
@@ -1145,6 +1183,7 @@ pub fn build_target(pref: &ServerPref, remote_override: Option<&str>) -> Target 
                 transport: Err(format!("MENINX_REMOTE={remote:?} (expected ssh:<host> or <connection>:<target>)")),
                 local: false,
                 remote: remote.to_owned(),
+                force: ForceStop::None,
             },
         };
     }
@@ -1166,6 +1205,7 @@ pub fn build_target(pref: &ServerPref, remote_override: Option<&str>) -> Target 
                 transport,
                 local: true,
                 remote: String::new(),
+                force: ForceStop::Local,
             }
         }
     }
@@ -1855,11 +1895,11 @@ impl ServerApp {
         self.lists_asked.set(seq);
         Task::perform(
             async move {
-                let p = c.providers(false).await?;
-                let a = c.accounts().await?;
-                let k = c.configurations().await?;
-                let s = c.sessions().await?;
-                Ok((p, a, k, s))
+                // At once, not one after the other: a slow or failing list (providers run
+                // detection on the server) must not keep the session list from showing.
+                let (p, a, k, s) =
+                    futures::join!(c.providers(false), c.accounts(), c.configurations(), c.sessions());
+                Ok((p, a, k, s?))
             },
             move |r| Message::Lists(generation, seq, r),
         )
@@ -1907,9 +1947,28 @@ impl ServerApp {
     /// Merge the server's session list: keep terminal models and web views of known sessions.
     fn apply_lists(&mut self, pc: &mut Pc, lists: Lists) -> Task<Message> {
         let (providers, accounts, configs, list) = lists;
-        self.providers = providers;
-        self.accounts = accounts;
-        self.configs = configs;
+        let mut failed = None;
+        match providers {
+            Ok(v) => self.providers = v,
+            Err(e) => failed = Some(e),
+        }
+        match accounts {
+            Ok(v) => self.accounts = v,
+            Err(e) => failed = Some(e),
+        }
+        match configs {
+            Ok(v) => self.configs = v,
+            Err(e) => failed = Some(e),
+        }
+        if let Some(e) = failed.filter(|e| e.id != "disconnected") {
+            self.notify(
+                pc,
+                Notice::error(Text::tr(tr::err_lists_failed))
+                    .body(i18n::proto_error(&e))
+                    .key(NoticeKey::Other("lists".into()))
+                    .toast(),
+            );
+        }
         self.sync_profile_edit();
         let mut next = Vec::with_capacity(list.len());
         let mut old: Vec<Live> = std::mem::take(&mut self.sessions);
@@ -3690,9 +3749,42 @@ impl ServerApp {
                     let r = Err(ProtoError::new("disconnected"));
                     return Task::done(Message::ServerStopped(id, r));
                 };
-                Task::perform(async move { c.shutdown_server().await }, move |r| {
-                    Message::ServerStopped(id.clone(), r)
-                })
+                Task::perform(
+                    async move {
+                        // The daemon exits right after its reply: a connection lost while
+                        // waiting for it means the server went away, which was asked for.
+                        c.shutdown_server()
+                            .await
+                            .or_else(|e| if e.id == "disconnected" { Ok(()) } else { Err(e) })
+                    },
+                    move |r| Message::ServerStopped(id.clone(), r),
+                )
+            }
+            Message::ForceStopServer(id) => {
+                crate::script::log(&format!("server {id}: force stop"));
+                let force = self.target.force.clone();
+                let data = pc.data_dir.clone();
+                Task::perform(
+                    async move {
+                        use meninx_client::remote_install as ri;
+                        match force {
+                            ForceStop::None => Err(ProtoError::new("disconnected")),
+                            ForceStop::Local => {
+                                tokio::task::spawn_blocking(move || crate::old_server::stop_daemon(&data))
+                                    .await
+                                    .unwrap_or_else(|e| Err(e.to_string()))
+                                    .map_err(|e| ProtoError::new("force-stop-failed").arg("detail", e))
+                            }
+                            ForceStop::Remote { remote, windows } => {
+                                let platform = if windows { "windows-x86_64" } else { "linux-x86_64" };
+                                ri::restart(&remote, platform)
+                                    .await
+                                    .map_err(|e| ProtoError::new("force-stop-failed").arg("detail", e.to_string()))
+                            }
+                        }
+                    },
+                    move |r| Message::ServerStopped(id.clone(), r),
+                )
             }
             Message::ServerStopped(id, r) => {
                 if id == self.server_id && r.is_ok() {
@@ -4162,6 +4254,8 @@ impl ServerApp {
             | Message::Update(_)
             | Message::AskStopServer(_)
             | Message::StopServerConfirm
+            | Message::StopServerSlow(..)
+            | Message::StopServerForce
             | Message::CloseRequested
             | Message::CloseRemember(_)
             | Message::CloseKeep
