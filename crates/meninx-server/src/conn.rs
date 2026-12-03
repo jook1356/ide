@@ -19,6 +19,10 @@ use crate::pty::TermHost;
 use crate::service::{Server, UserCtx};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long `server.shutdown` waits for the sessions to stop gracefully before it exits
+/// anyway (the daemon then kills what is left: `Server::kill_all`). Without a limit, one
+/// session that cannot be stopped held the stop dialog for minutes (2026-12-03).
+const SHUTDOWN_STOP_WAIT: Duration = Duration::from_secs(20);
 const CHUNK: usize = 64 * 1024;
 
 struct Conn {
@@ -310,7 +314,12 @@ where
                 tokio::spawn(async move {
                     conn.ctx.audit_action("server.shutdown", "");
                     let s = server.clone();
-                    let _ = tokio::task::spawn_blocking(move || s.stop_all()).await;
+                    let stop = tokio::task::spawn_blocking(move || s.stop_all());
+                    if tokio::time::timeout(SHUTDOWN_STOP_WAIT, stop).await.is_err() {
+                        tracing::warn!(
+                            "sessions did not all stop within {SHUTDOWN_STOP_WAIT:?}; exiting anyway"
+                        );
+                    }
                     conn.reply(id, Ok(Response::Unit));
                     tracing::info!("shutdown requested by a client");
                     server.request_shutdown();

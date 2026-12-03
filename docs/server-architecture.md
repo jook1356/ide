@@ -186,7 +186,9 @@ Deviations and details fixed during implementation:
   dir is appended so separate data dirs get separate daemons; `MENINX_SERVER_SOCKET` overrides it.
   Unix: `<data>/meninx-server.sock` (data dir chmod 700); when that is longer than `sun_path` allows,
   `meninx-<user>-<hash>.sock` in `$XDG_RUNTIME_DIR`, `$TMPDIR` or `/tmp` (`user.rs` `unix_socket_path`).
-- **Daemon lifetime**: runs until killed, `server.shutdown` (stops every session, replies, exits),
+- **Daemon lifetime**: runs until killed, `server.shutdown` (stops every session, replies, exits;
+  it waits at most 20 s for the sessions, then exits anyway and kills what is left; a daemon that
+  has not exited 10 s after leaving its loop exits by force, `main.rs` `EXIT_WATCHDOG`),
   or until idle (no connections, no running sessions) for `--idle-exit SECS` /
   `MENINX_SERVER_IDLE_EXIT_SECS` (default 600; 0 = never). Writes `<data>/meninx-server.pid`; logs to
   `<data>/logs/meninx-server.log` (`MENINX_SERVER_LOG` filter); audit to `<data>/audit.log` (JSON lines).
@@ -213,6 +215,12 @@ Deviations and details fixed during implementation:
   `repo.list` once held the session lock across git runs for every repo and stalled every
   terminal and file request). Agent hooks also run on blocking threads. `repo.list` detects
   base branches in parallel and reuses them for 20 s.
+- **No ConPTY call under the `proc` lock on a request**: `term.resize` updates the server Term and
+  hands the PTY size to the process' `size` thread (`pty.rs`, newest size wins); only that thread
+  calls `ResizePseudoConsole`. It used to run inline, holding the host's `proc` lock, which `kill`,
+  `is_running` (every `session.list` entry) and `server.shutdown` take too: a resize that waited on
+  conhost would have stalled that connection, the session list and the stop together. Still under
+  the `proc` lock: `start` (CreatePseudoConsole + CreateProcess).
 - **Colour query replies** (OSC 4/10/11/12) use the client's default dark palette; there is no
   RPC to set the palette yet.
 - **UserInfo**: name from `USERNAME`/`USER`, id `DOMAIN\name` on Windows (not a SID/uid).

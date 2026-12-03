@@ -153,6 +153,13 @@ fn main() {
                     });
                 let server = Server::new(config);
                 let r = daemon::run_daemon(server.clone(), &name, idle_exit).await;
+                // Killing takes the sessions' locks: should one be stuck, exit anyway (the
+                // pid file is gone, a client would otherwise wait on a daemon that never ends).
+                std::thread::spawn(|| {
+                    std::thread::sleep(EXIT_WATCHDOG);
+                    tracing::error!("daemon did not exit within {EXIT_WATCHDOG:?}; forcing exit");
+                    std::process::exit(1);
+                });
                 server.kill_all();
                 match r {
                     Ok(()) => 0,
@@ -180,6 +187,9 @@ fn main() {
     // tokio's stdin reader thread may still block on a read: exit without waiting for it.
     std::process::exit(code);
 }
+
+/// How long a daemon may take from leaving its loop to exiting (`Mode::Daemon`).
+const EXIT_WATCHDOG: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
