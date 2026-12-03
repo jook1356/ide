@@ -38,8 +38,8 @@ async fn previews_end_to_end() {
             provider: "shell".into(),
             account: None,
             configuration: "default".into(),
-            repos: Vec::new(),
-            original_repo: Some(repo_id),
+            repos: vec![repo_id],
+            original: true,
             refresh_base: false,
             background: false,
             bases: Default::default(),
@@ -51,12 +51,14 @@ async fn previews_end_to_end() {
         .await
         .unwrap();
     let sid = s.id.as_str().to_owned();
-    // The session folder of an original-repo session is the repository.
-    write(&repo.join("site").join("index.html"), "<link href=\"css/a.css\">");
-    write(&repo.join("site").join("css").join("a.css"), "p{}");
+    // Relative paths are in the session folder; the original repo (outside it) is reached by
+    // absolute path.
+    let root = std::path::PathBuf::from(&s.root);
+    write(&root.join("site").join("index.html"), "<link href=\"css/a.css\">");
+    write(&root.join("site").join("css").join("a.css"), "p{}");
     write(&repo.join("docs").join("README.md"), "# Read me\n\n- [ ] todo\n");
-    write(&repo.join("shot.png"), "PNG");
-    write(&repo.join("src.rs"), "fn main() {}");
+    write(&root.join("shot.png"), "PNG");
+    write(&root.join("src.rs"), "fn main() {}");
     write(&dir.join("outside.html"), "secret");
 
     let ctx = server.authorize(server.user()).unwrap();

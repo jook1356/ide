@@ -304,8 +304,6 @@ pub struct ServerUi {
     /// were migrated to configurations with the same slug).
     #[serde(alias = "profile")]
     pub configuration: Option<String>,
-    /// Last repository folder used in the new-session dialog.
-    pub last_repo: Option<String>,
     /// Open detail items per session id.
     #[serde(deserialize_with = "lenient")]
     pub detail: BTreeMap<String, DetailUi>,

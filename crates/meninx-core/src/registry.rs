@@ -132,7 +132,7 @@ impl RepoStore {
         })
     }
 
-    /// Whether `repos.json` exists (the browse-roots migration ran or a repo was registered).
+    /// Whether `repos.json` exists (a repo was registered).
     pub fn exists(paths: &Paths) -> bool {
         paths.repos_file().exists()
     }
@@ -199,29 +199,6 @@ impl RepoStore {
             id,
             name,
             path: repo.root().to_path_buf(),
-            base_branch: None,
-            base_branch_rule: None,
-            rule_resolved: None,
-            created_at: now_unix(),
-        };
-        self.repos.push(r.clone());
-        self.save()?;
-        Ok(r)
-    }
-
-    /// Keep a session's repository whose folder is gone (migration): registered by path without
-    /// opening it, so the session can still be listed and deleted.
-    pub fn adopt_missing(&mut self, path: &Path) -> Result<RegisteredRepo> {
-        if let Some(r) = self.find_path(path) {
-            return Ok(r.clone());
-        }
-        let r = RegisteredRepo {
-            id: RepoId::new(),
-            name: path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "repo".into()),
-            path: path.to_path_buf(),
             base_branch: None,
             base_branch_rule: None,
             rule_resolved: None,

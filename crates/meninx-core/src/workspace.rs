@@ -4,14 +4,14 @@
 //! text), attach / detach, and deletion cleanup. Original-repo sessions (Desk's "워크트리 사용"
 //! off) run in the registered repository itself and own no files there.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::error::{Error, IoAction, Result};
 use crate::paths::{Paths, ensure_dir};
 use crate::base::{BasePlan, plan_base, repo_default_base, short_branch};
 use crate::registry::{RegisteredRepo, RepoId, RepoStore, detect_base};
 use crate::repo::{Repo, normalize_path};
-use crate::session::{AutoTitle, Session, SessionId, SessionKind, SessionMode, SessionTarget, SessionWorktree};
+use crate::session::{AutoTitle, Session, SessionId, SessionMode, SessionTarget, SessionWorktree};
 use crate::worktree::BRANCH_PREFIX;
 
 /// Input of [`create_session`] (what the new-session dialog collects).
@@ -23,10 +23,12 @@ pub struct NewSession {
     pub title: String,
     /// Provider display name for the default title.
     pub provider_name: String,
-    /// Repositories to give worktrees (workspace mode; may be empty: an empty workspace).
+    /// Repositories to give worktrees (workspace mode; may be empty: an empty workspace), or
+    /// with `original` the repositories worked on in their own checkouts.
     pub repos: Vec<RepoId>,
-    /// Original-repo mode: run in this registered repository's checkout instead.
-    pub original_repo: Option<RepoId>,
+    /// Original-repo mode: the session folder is still the cwd, but `repos` are recorded with
+    /// their own path and current branch instead of getting a worktree.
+    pub original: bool,
     /// 기준 브랜치 최신화: fetch each base from its remote first (Desk default: on).
     pub refresh_base: bool,
     /// Base branch picked per repository (origin's branch name); others use the repo default.
@@ -77,9 +79,11 @@ pub struct RepoFailure {
 }
 
 /// Create a session without persisting it. `precheck` sees the planned session first (e.g.
-/// resolve the agent program) so a failure leaves nothing behind. Workspace mode: create the
-/// folder, then one worktree per repo in registry order (Desk: `state.repos.filter(...)`);
-/// a failing repo is returned in the failures, not fatal.
+/// resolve the agent program) so a failure leaves nothing behind. Both modes create the
+/// session folder (the agent's cwd). Workspace mode: then one worktree per repo in registry
+/// order (Desk: `state.repos.filter(...)`); a failing repo is returned in the failures, not
+/// fatal. Original-repo mode: each repo is recorded with its own folder and current branch
+/// (nothing is created in it; a repo that cannot be opened fails the whole request).
 /// Also returns each created worktree's [`BasePlan`] (the caller records rule picks with
 /// [`RepoStore::record_plan`]).
 pub fn create_session(
@@ -89,33 +93,6 @@ pub fn create_session(
     precheck: impl FnOnce(&Session) -> Result<()>,
 ) -> Result<Created> {
     let id = SessionId::new();
-    if let Some(rid) = &req.original_repo {
-        let r = repos.require(rid)?.clone();
-        let repo = Repo::open(&r.path)?;
-        let title = match req.title.trim() {
-            "" => format!("{} · {}", req.provider_name, r.name),
-            t => t.to_owned(),
-        };
-        let mut s = Session::new(
-            id,
-            title,
-            req.target.clone(),
-            SessionMode::OriginalRepo,
-            r.path.clone(),
-        );
-        if req.title.trim().is_empty() {
-            s.auto_title = AutoTitle::Pending;
-        }
-        s.worktrees.push(SessionWorktree {
-            repo: r.id.clone(),
-            name: r.name.clone(),
-            path: r.path.clone(),
-            branch: repo.current_branch()?.unwrap_or_default(),
-            base: String::new(),
-        });
-        precheck(&s)?;
-        return Ok((s, Vec::new(), Vec::new()));
-    }
     let picked: Vec<RegisteredRepo> = repos
         .list()
         .iter()
@@ -139,21 +116,36 @@ pub fn create_session(
         t => t.to_owned(),
     };
     let root = paths.workspace_dir(id.as_str());
-    let mut s = Session::new(
-        id,
-        title,
-        req.target.clone(),
-        SessionMode::Workspace,
-        root.clone(),
-    );
+    let mode = if req.original {
+        SessionMode::OriginalRepo
+    } else {
+        SessionMode::Workspace
+    };
+    let mut s = Session::new(id, title, req.target.clone(), mode, root.clone());
     if req.title.trim().is_empty() {
         s.auto_title = AutoTitle::Pending;
+    }
+    if req.original {
+        for r in &picked {
+            let repo = Repo::open(&r.path)?;
+            let name = free_name(&s, &r.name);
+            s.worktrees.push(SessionWorktree {
+                repo: r.id.clone(),
+                name,
+                path: r.path.clone(),
+                branch: repo.current_branch()?.unwrap_or_default(),
+                base: String::new(),
+            });
+        }
     }
     precheck(&s)?;
     if root.exists() {
         return Err(Error::WorktreeExists(root));
     }
     ensure_dir(&root)?;
+    if req.original {
+        return Ok((s, Vec::new(), Vec::new()));
+    }
     let mut failures = Vec::new();
     let mut plans = Vec::new();
     if req.background {
@@ -514,8 +506,10 @@ fn remove_worktree(
 
 /// The disk part of deleting a session (Desk's `removeSession`): every worktree removed (and
 /// with `remove_worktrees` its `meninx/` branch deleted), then the session folder (only inside
-/// `workspaces/`) and `sessions/<id>/`. Original-repo and login sessions only lose
-/// `sessions/<id>/`. Without `remove_worktrees` the worktrees and folder are kept.
+/// `workspaces/`) and `sessions/<id>/`. An original-repo session loses only its session folder
+/// and `sessions/<id>/`: its repositories are the user's own checkouts and are never touched.
+/// Login sessions only lose `sessions/<id>/`. Without `remove_worktrees` the worktrees and
+/// folder are kept.
 pub fn remove_session_files(
     paths: &Paths,
     s: &Session,
@@ -523,9 +517,12 @@ pub fn remove_session_files(
     remove_worktrees: bool,
 ) -> Result<()> {
     // A bot's root is the parent of every workspace: it is never removed (`docs/bots.md`).
-    if remove_worktrees && s.is_workspace() && !s.is_bot() {
-        for wt in &s.worktrees {
-            remove_worktree(paths, wt, repos.get(&wt.repo), true)?;
+    let own_folder = s.is_workspace() || s.is_original_in_folder();
+    if remove_worktrees && own_folder && !s.is_bot() && !s.shared {
+        if s.is_workspace() {
+            for wt in &s.worktrees {
+                remove_worktree(paths, wt, repos.get(&wt.repo), true)?;
+            }
         }
         if is_inside(&s.root, &paths.workspaces_dir()) && s.root.exists() {
             std::fs::remove_dir_all(&s.root)
@@ -546,6 +543,9 @@ fn is_inside(path: &Path, dir: &Path) -> bool {
 /// its worktrees (folder, repo, branch, base) and the working rules. Providers put it where
 /// their CLI reads project context from the cwd. `None` for sessions without a workspace.
 pub fn session_guidance(s: &Session, repos: &RepoStore) -> Option<String> {
+    if s.is_original_in_folder() {
+        return Some(original_guidance(s, repos));
+    }
     if !s.is_workspace() {
         return None;
     }
@@ -557,7 +557,7 @@ pub fn session_guidance(s: &Session, repos: &RepoStore) -> Option<String> {
             let repo = repos
                 .get(&w.repo)
                 .map_or_else(|| "repository".to_owned(), |r| r.name.clone());
-            // A worktree from before workspaces stays where it was: name it by absolute path.
+            // A repository outside the session folder: name it by absolute path.
             let folder = if w.path.parent().is_some_and(|p| crate::repo::same_path(p, &s.root)) {
                 format!("{}/", w.name)
             } else {
@@ -648,77 +648,53 @@ pub fn session_guidance(s: &Session, repos: &RepoStore) -> Option<String> {
     ))
 }
 
-/// What [`migrate_workspaces`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct WorkspaceMigration {
-    /// Repositories registered (from sessions and browse roots).
-    pub repos: usize,
-    /// Single-repo sessions moved to the workspace layout (files not moved).
-    pub sessions: usize,
-}
-
-/// Migrate to the registry/workspace model. While `repos.json` does not exist: register
-/// every repository a session uses and every `browse_roots` folder that is itself a git top
-/// level. Always (idempotent): every session without a `root` gets one: login sessions their
-/// old cwd; agent sessions the folder `workspaces/<id>/` with their old worktree recorded (in
-/// place) as the one attached repository. A session whose repository is gone keeps a
-/// registration of its old path so it can still be deleted.
-pub fn migrate_workspaces(
-    paths: &Paths,
-    repos: &mut RepoStore,
-    sessions: &mut crate::session::SessionStore,
-    browse_roots: &[PathBuf],
-) -> Result<WorkspaceMigration> {
-    let mut report = WorkspaceMigration::default();
-    let first = !RepoStore::exists(paths);
-    let before = repos.list().len();
-    for s in sessions.all_mut() {
-        if !s.root.as_os_str().is_empty() {
-            continue;
-        }
-        let old_cwd = s.legacy_worktree_path.take().unwrap_or_default();
-        let old_repo = s.legacy_repo_path.take();
-        let old_branch = s.legacy_branch.take().unwrap_or_default();
-        if s.kind == SessionKind::Login || old_repo.is_none() {
-            s.root = old_cwd;
-            continue;
-        }
-        let old_repo = old_repo.unwrap_or_default();
-        let r = match repos.register(&old_repo, false) {
-            Ok(r) => r,
-            Err(Error::NotAGitRepo { .. } | Error::FolderNotFound(_) | Error::NotAGitFolder(_)) => {
-                repos.adopt_missing(&old_repo)?
-            }
-            Err(e) => return Err(e),
-        };
-        let root = paths.workspace_dir(s.id.as_str());
-        ensure_dir(&root)?;
-        s.root = root;
-        s.mode = SessionMode::Workspace;
-        s.worktrees = vec![SessionWorktree {
-            repo: r.id.clone(),
-            name: r.name.clone(),
-            path: old_cwd,
-            branch: old_branch,
-            base: String::new(),
-        }];
-        report.sessions += 1;
-    }
-    if first {
-        for root in browse_roots {
-            if let Ok(repo) = Repo::open(root)
-                && crate::repo::same_path(repo.root(), root)
-            {
-                repos.register(root, false)?;
-            }
-        }
-        repos.save()?;
-    }
-    report.repos = repos.list().len() - before;
-    if report.sessions > 0 {
-        sessions.persist()?;
-    }
-    Ok(report)
+/// The guidance of an original-repo session ([`Session::is_original_in_folder`]): the session
+/// folder is the cwd, the repositories are the user's own checkouts outside it.
+fn original_guidance(s: &Session, repos: &RepoStore) -> String {
+    let root = s.root.display().to_string().replace('\\', "/");
+    let rows: Vec<String> = s
+        .worktrees
+        .iter()
+        .map(|w| {
+            let repo = repos
+                .get(&w.repo)
+                .map_or_else(|| "repository".to_owned(), |r| r.name.clone());
+            let folder = w.path.display().to_string().replace('\\', "/");
+            let branch = if w.branch.is_empty() {
+                "detached HEAD at session start".to_owned()
+            } else {
+                format!("branch `{}` at session start", w.branch)
+            };
+            format!("- `{folder}/` — {repo} ({branch})")
+        })
+        .collect();
+    let list = if rows.is_empty() {
+        "- (no repositories are connected to this session)".to_owned()
+    } else {
+        rows.join("\n")
+    };
+    format!(
+        "# Session workspace {id}\n\n\
+         This folder is this session's private workspace. The session works directly in the \
+         original checkouts of these repositories, outside this folder (no worktree, no session \
+         branch):\n\n\
+         {list}\n\n\
+         Rules:\n\
+         - Make repository changes in the folders listed above, by absolute path; `cd` there to \
+         run git, build and test commands.\n\
+         - These are the user's own checkouts: the user and other sessions may be working in them \
+         too. Work on the branch that is checked out and commit there. Do not switch branches, \
+         reset, stash, or discard changes you did not make, unless the user asks.\n\
+         - Session output that is not part of a repository's change (analysis notes, reports, \
+         plans, scratch files, e.g. `analysis/`) goes in this folder, written by absolute path: \
+         `{root}/analysis/…`.\n\
+         - Never create other checkouts of a repository (`git worktree add`, `git clone`, a \
+         copy): Meninx does not track them (changes, history, cleanup).\n\
+         - Before working in a repository, read its own AGENTS.md / CLAUDE.md / README if \
+         present: they are not loaded automatically, because this folder is the working folder.\n\
+         - If the task needs another registered repository, ask the user.\n",
+        id = s.id,
+    )
 }
 
 #[cfg(test)]
@@ -743,7 +719,7 @@ mod tests {
             title: String::new(),
             provider_name: "Shell".into(),
             repos,
-            original_repo: None,
+            original: false,
             refresh_base: false,
             background: false,
             bases: Default::default(),
@@ -899,29 +875,48 @@ mod tests {
         assert_eq!(s2.worktrees.len(), 1);
         remove_session_files(&paths, &s2, &repos, true).unwrap();
 
-        // Original-repo mode: runs in the repo, nothing created; deleting keeps the repo.
-        let (o, _, _) = create_session(
+        // Original-repo mode: its own session folder as cwd, the repos recorded in place (no
+        // worktree; same-named repos get distinct names); deleting removes only the folder.
+        let b = t.0.join("b").join("a");
+        test_repo::init(&b);
+        let rb = repos.register(&b, false).unwrap();
+        let (o, f, plans) = create_session(
             &paths,
             &repos,
             &NewSession {
-                original_repo: Some(ra.id.clone()),
-                ..req(vec![])
+                original: true,
+                ..req(vec![ra.id.clone(), rb.id.clone()])
             },
             |_| Ok(()),
         )
         .unwrap();
+        assert!(f.is_empty() && plans.is_empty());
         assert_eq!(o.mode, SessionMode::OriginalRepo);
-        assert!(same_path(&o.root, &a));
+        assert!(o.is_original_in_folder() && !o.is_workspace());
+        assert!(same_path(&o.root, &paths.workspace_dir(o.id.as_str())));
+        assert!(o.root.is_dir());
+        assert_eq!(o.worktrees.len(), 2);
+        assert!(same_path(&o.worktrees[0].path, &a) && same_path(&o.worktrees[1].path, &b));
         assert_eq!(o.worktrees[0].branch, "main");
-        assert!(session_guidance(&o, &repos).is_none());
+        assert_eq!(
+            o.worktrees.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(),
+            ["a", "a-2"]
+        );
+        let g = session_guidance(&o, &repos).unwrap();
+        assert!(g.contains(&a.display().to_string().replace('\\', "/")), "{g}");
+        assert!(g.contains("branch `main` at session start"), "{g}");
         let mut o2 = o.clone();
         assert!(matches!(
             attach_repo(&mut o2, &ra, None),
             Err(Error::NotAWorkspaceSession(_))
         ));
         remove_session_files(&paths, &o, &repos, true).unwrap();
-        assert!(a.join("README.md").is_file());
-        assert_eq!(Repo::open(&a).unwrap().list_worktrees().unwrap().len(), 1);
+        assert!(!o.root.exists());
+        for d in [&a, &b] {
+            assert!(d.join("README.md").is_file());
+            assert_eq!(Repo::open(d).unwrap().list_worktrees().unwrap().len(), 1);
+            assert_eq!(Repo::open(d).unwrap().current_branch().unwrap().as_deref(), Some("main"));
+        }
     }
 
     #[test]
@@ -1024,67 +1019,5 @@ mod tests {
         for s in [&s1, &s2, &s3, &s4, &s5, &s6, &s7] {
             remove_session_files(&paths, s, &repos, true).unwrap();
         }
-    }
-
-    #[test]
-    fn migration_from_single_repo_sessions() {
-        let t = TempDir::new("ws-mig");
-        let paths = Paths::new(t.0.join("data"));
-        let a = t.0.join("src").join("app");
-        test_repo::init(&a);
-        let other = t.0.join("src").join("other");
-        test_repo::init(&other);
-        // A legacy worktree + session file written by the old layout.
-        let id = SessionId::new();
-        let wt = Repo::open(&a)
-            .unwrap()
-            .create_worktree(&paths, &id, None)
-            .unwrap();
-        let login = SessionId::new();
-        let login_cwd = paths.session_dir(login.as_str()).join("cwd");
-        std::fs::create_dir_all(&login_cwd).unwrap();
-        let json = serde_json::json!({ "sessions": [
-            { "id": id.as_str(), "title": "old", "provider": "shell", "configuration": "default",
-              "repo_path": a, "worktree_path": wt.path, "branch": wt.branch,
-              "created_at": 1, "last_active": 1 },
-            { "id": login.as_str(), "title": "login", "kind": "login", "provider": "claude",
-              "account": "x", "configuration": "", "repo_path": login_cwd,
-              "worktree_path": login_cwd, "branch": "", "created_at": 1, "last_active": 1 }
-        ]});
-        std::fs::create_dir_all(paths.root()).unwrap();
-        std::fs::write(paths.sessions_file(), json.to_string()).unwrap();
-
-        let mut repos = RepoStore::open(&paths).unwrap();
-        let mut store = SessionStore::open(&paths).unwrap();
-        let roots = vec![t.0.join("src"), other.clone()];
-        let r = migrate_workspaces(&paths, &mut repos, &mut store, &roots).unwrap();
-        // app (used by a session) + other (a browse root that is a repo); `src` is no repo.
-        assert_eq!(r, WorkspaceMigration { repos: 2, sessions: 1 });
-        let s = store.get(&id).unwrap().clone();
-        assert!(same_path(&s.root, &paths.workspace_dir(id.as_str())));
-        assert!(s.root.is_dir());
-        assert_eq!(s.worktrees.len(), 1);
-        assert!(same_path(&s.worktrees[0].path, &wt.path));
-        assert_eq!(s.worktrees[0].branch, wt.branch);
-        assert!(worktree_exists(&wt.path));
-        let g = session_guidance(&s, &repos).unwrap();
-        assert!(g.contains(&wt.path.display().to_string().replace('\\', "/")), "{g}");
-        let l = store.get(&login).unwrap();
-        assert!(same_path(&l.root, &login_cwd) && l.worktrees.is_empty());
-        // Saved without the legacy fields; a second run changes nothing.
-        let reopened = SessionStore::open(&paths).unwrap();
-        assert_eq!(reopened.get(&id).unwrap().worktrees, s.worktrees);
-        let text = std::fs::read_to_string(paths.sessions_file()).unwrap();
-        assert!(!text.contains("worktree_path"), "{text}");
-        let mut store = reopened;
-        let mut repos = RepoStore::open(&paths).unwrap();
-        assert_eq!(
-            migrate_workspaces(&paths, &mut repos, &mut store, &roots).unwrap(),
-            WorkspaceMigration::default()
-        );
-        // Deleting the migrated session removes the old worktree and branch.
-        remove_session_files(&paths, &s, &repos, true).unwrap();
-        assert!(!wt.path.exists() && !s.root.exists());
-        assert!(!branch_exists(&Repo::open(&a).unwrap(), &wt.branch));
     }
 }

@@ -537,10 +537,13 @@ pub struct NewSession {
     pub account: Option<String>,
     /// Configuration slug.
     pub configuration: String,
-    /// Registered repos to give worktrees (workspace mode; empty = an empty workspace).
+    /// Registered repos: each gets a worktree (workspace mode; empty = an empty workspace), or
+    /// with `original` the session works in their own checkouts.
     pub repos: Vec<String>,
-    /// Original-repo mode: run in this registered repo's checkout (no workspace).
-    pub original_repo: Option<String>,
+    /// Original-repo mode: the session folder is the cwd and `repos` are worked on in place
+    /// (no worktree, no session branch).
+    #[serde(default)]
+    pub original: bool,
     /// 기준 브랜치 최신화: fetch each base from its remote before creating the worktree (a
     /// failed fetch fails that repo).
     #[serde(default)]

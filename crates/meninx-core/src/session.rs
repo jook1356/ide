@@ -178,7 +178,7 @@ pub struct Session {
     #[serde(default)]
     pub mode: SessionMode,
     /// The agent's cwd: the session folder, the original repository, or a login session's
-    /// empty dir. Empty only in files written before workspaces, until migrated.
+    /// empty dir.
     #[serde(default)]
     pub root: PathBuf,
     /// Attached repositories.
@@ -236,15 +236,6 @@ pub struct Session {
     /// Legacy `agent` field (`"claude"`/`"codex"`/`"shell"`; read only, for migration).
     #[serde(default, rename = "agent", skip_serializing)]
     pub legacy_agent: Option<String>,
-    /// Legacy single-repo `repo_path` (read only, for migration).
-    #[serde(default, rename = "repo_path", skip_serializing)]
-    pub legacy_repo_path: Option<PathBuf>,
-    /// Legacy single-repo `worktree_path` (read only, for migration).
-    #[serde(default, rename = "worktree_path", skip_serializing)]
-    pub legacy_worktree_path: Option<PathBuf>,
-    /// Legacy single-repo `branch` (read only, for migration).
-    #[serde(default, rename = "branch", skip_serializing)]
-    pub legacy_branch: Option<String>,
 }
 
 /// Most [`Session::previous_conversations`] kept.
@@ -336,9 +327,6 @@ impl Session {
             auto_title: AutoTitle::Off,
             legacy_profile: None,
             legacy_agent: None,
-            legacy_repo_path: None,
-            legacy_worktree_path: None,
-            legacy_branch: None,
         }
     }
 
@@ -374,6 +362,27 @@ impl Session {
     /// Whether this session has its own workspace folder (attach/detach are possible).
     pub fn is_workspace(&self) -> bool {
         self.kind == SessionKind::Agent && self.mode == SessionMode::Workspace
+    }
+
+    /// The folders the session works in: its root, then attached repositories outside it (an
+    /// original-repo session's checkouts). Previews may show files from any of them.
+    pub fn area(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.root.clone()];
+        for w in &self.worktrees {
+            if !w.path.starts_with(&self.root) && !out.iter().any(|o| crate::repo::same_path(o, &w.path)) {
+                out.push(w.path.clone());
+            }
+        }
+        out
+    }
+
+    /// An original-repo session whose cwd is its own session folder (`workspaces/<id>`), with
+    /// the repositories worked on in place outside it. Original-repo sessions made before that
+    /// ran in the repository itself (`root` = its path) and get no files written into it.
+    pub fn is_original_in_folder(&self) -> bool {
+        self.kind == SessionKind::Agent
+            && self.mode == SessionMode::OriginalRepo
+            && !self.worktrees.iter().any(|w| crate::repo::same_path(&w.path, &self.root))
     }
 
     /// The provider, account and configuration of this session.

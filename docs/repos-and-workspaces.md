@@ -25,7 +25,7 @@ what it does, and where Meninx does the same. Deviations are listed at the end.
 | Session cwd = the workspace folder | Agent root | `Session::root` = the workspace folder (agent cwd); `--add-dir <repo>/.git` for Claude/Codex so commits in the worktrees can write the shared git dir |
 | `NewSessionModal.tsx`: repos pre-checked from `defaultReposFor(agent, repoIds)` (agent's saved list, every repo when none is saved), user adds/removes any, zero repos = empty workspace ("레포를 고르지 않으면 빈 워크스페이스로 시작해요") | New-session dialog | New-session modal: configuration picker -> its `default_repos` pre-checked; check/uncheck any registered repo; zero allowed |
 | `lib/agentRepos.ts` (per agent/profile, renderer localStorage) + `AgentsPage.tsx` MultiSelect "기본 레포" ("새 세션을 만들 때 미리 선택되는 레포입니다") | Default repos | `Configuration::default_repos: Option<Vec<RepoId>>` (`None` = every registered repo, as Desk), edited on the 구성 page as a checklist |
-| `NewSessionModal` "워크트리 사용" unchecked -> `direct` session: runs in the registered repo's own checkout, no workspace, no worktree | Original-repo mode | `NewSession.original_repo` (`SessionMode::OriginalRepo`): `Session::root` = the repo path, one `SessionWorktree` pointing at the checkout; nothing is written into the repo (providers inject only through flags/scratch files) |
+| `NewSessionModal` "워크트리 사용" unchecked -> `direct` session: runs in the registered repo's own checkout, no workspace, no worktree | Original-repo mode | Kind 원본 레포 in the dialog (picked like the profile dialog's 일반 / 봇), any number of checked repos: `NewSession { original: true, repos }` (`SessionMode::OriginalRepo`). `Session::root` = its own session folder `<data>/workspaces/<id>` (the agent's cwd, guidance and skills files there, like a workspace); one `SessionWorktree` per repo pointing at its own checkout and current branch, passed with `--add-dir`; nothing is written into the repos. No attach/detach, base, merge or worktree cleanup: deleting removes only the session folder |
 | `SessionSettingsModal.tsx` + `addRepoToSessions(repoId, [key])` (+ the agent's `desk_repo attach`) | Attach a repo to a running session; guidance rewritten | RPC `session.attach_repo { id, repo }` from the session repos dialog (⚙ next to the Changes/Explore repo picker; Desk's "세션 설정" repo table: add = check + 저장); guidance regenerated at once (`refresh_root`) |
 | `removeSession(key, deleteBranches)` -> `removeWorktree` each (`git worktree remove --force`, `rm` fallback inside managed folders, `worktree prune`, `branch -D`), then `rm -r` of the folder | Delete cleanup | `meninx_core::workspace::remove_session_files` (same steps; folder removed only inside `<data>/workspaces`) |
 | `ChangesPanel.tsx` + `BranchSelect.tsx` `repo / branch` button; popover "레포" lists the session's worktrees (`dirOptions` in `pages/Workspace.tsx`), picking one switches the panel; Changes / History / Explore share it | Repo selector | Detail side panel: a `repo / branch` pick list above Changes and Explore (one selection per session, like Desk's per-tab folder), ⚙ opens the session repos dialog. Items (files, diffs) are keyed `<repo id>:<path>` so tabs of several repos coexist |
@@ -40,18 +40,7 @@ what it does, and where Meninx does the same. Deviations are listed at the end.
     CLAUDE.md | AGENTS.md                 session guidance (by provider)
     .claude/skills/ | .agents/skills/     configuration skills (by provider)
 <data>/sessions/<session-id>/agent/       scratch files (MCP JSON, instructions file, plugin)
-<data>/server.json browse_roots           read once for the migration, no longer a jail
 ```
-
-## Migration (server start, `meninx_core::workspace::migrate_workspaces`)
-- Runs while `repos.json` does not exist: registers every repo used by an existing session and
-  every browse root (`server.json`) that is itself a git top level.
-- Every session without `worktrees` (single-repo layout): keeps its worktree where it is
-  (`<data>/worktrees/<slug>/<id>`, files are not moved), records it as the one attached repo, and
-  gets a session folder `<data>/workspaces/<id>/` as its new cwd. The guidance lists the worktree by
-  absolute path and the provider passes it with `--add-dir`. Deleting such a session removes the old
-  worktree and branch as before.
-- `server.json` is left in place; the browse-roots RPCs and settings UI are removed.
 
 ## Background worktree creation
 The new-session dialog sends `NewSession.background` (workspace sessions with repos):
@@ -94,8 +83,9 @@ synchronous mode (the app shows the same notices). Meanwhile:
   Desk has no repo-wide text search panel to mirror, so this follows the task spec. Quick open
   (Ctrl+P) also covers every repo.
 - Agent guidance per provider: Claude `CLAUDE.md`, Codex `AGENTS.md` in the session folder (the
-  file Desk calls `HERMES.md`); original-repo sessions get the same text through the
-  instructions flags (`--append-system-prompt-file` / `developer_instructions`). See
+  file Desk calls `HERMES.md`); original-repo sessions get their own text (the checkouts by
+  absolute path, work on their checked-out branch, outputs in the session folder) in the same
+  file. See
   `agent-providers.md` for what was verified.
 - The new-session dialog uses one checkbox per registered repo instead of Desk's add/remove table
   (same result: pre-checked defaults, any subset, zero = empty workspace). The list is ordered

@@ -190,13 +190,18 @@ fn is_markdown(path: &Path) -> bool {
     matches!(ext(path).as_str(), "md" | "markdown")
 }
 
-/// `path` (relative to `root`, or absolute) as a canonical file inside `root`.
-fn inside(root: &Path, path: &Path, shown: &str) -> Result<PathBuf, PreviewError> {
+/// `path` (relative to the first of `roots`, or absolute) as a canonical file inside one of
+/// `roots` (the session folder, then the session's repositories outside it).
+fn inside(roots: &[PathBuf], path: &Path, shown: &str) -> Result<PathBuf, PreviewError> {
     let no = || PreviewError::NoFile(shown.to_owned());
-    let real_root = std::fs::canonicalize(root).map_err(|_| no())?;
+    let root = roots.first().ok_or_else(no)?;
     let full = if path.is_absolute() { path.to_owned() } else { root.join(path) };
     let real = std::fs::canonicalize(&full).map_err(|_| no())?;
-    if !real.starts_with(&real_root) || !real.is_file() {
+    let within = roots
+        .iter()
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .any(|r| real.starts_with(&r));
+    if !within || !real.is_file() {
         return Err(no());
     }
     let len = std::fs::metadata(&real).map_err(|_| no())?.len();
@@ -206,11 +211,12 @@ fn inside(root: &Path, path: &Path, shown: &str) -> Result<PathBuf, PreviewError
     Ok(real)
 }
 
-/// Show a file inside the session folder `root` (`path`: relative to it, or absolute).
+/// Show a file inside the session's area `roots` (the session folder first, then its
+/// repositories outside it; `path`: relative to the session folder, or absolute).
 pub fn put_file(
     paths: &Paths,
     session: &str,
-    root: &Path,
+    roots: &[PathBuf],
     id: &str,
     title: &str,
     path: &str,
@@ -220,7 +226,7 @@ pub fn put_file(
     if path.is_empty() {
         return Err(PreviewError::Invalid("`path` is required for a file preview".into()));
     }
-    let real = inside(root, Path::new(path), path)?;
+    let real = inside(roots, Path::new(path), path)?;
     if !showable(&real) {
         return Err(PreviewError::Invalid(format!(
             "`{path}`: a file preview shows HTML, Markdown, text or an image (png, jpg, gif, webp, svg, ico, bmp)"
@@ -297,14 +303,14 @@ pub fn remove(paths: &Paths, session: &str, id: &str) -> bool {
     a
 }
 
-/// A file of preview `id` of `session`, whose folder is `root`: `rel` empty = the preview's
-/// page (Markdown rendered); else a file the page loads, relative to the shown file's folder
-/// (file previews) or to the session folder (HTML / Markdown text), never outside the session
-/// folder. Bytes and media type.
+/// A file of preview `id` of `session`, whose area is `roots` (as for [`put_file`]): `rel`
+/// empty = the preview's page (Markdown rendered); else a file the page loads, relative to the
+/// shown file's folder (file previews) or to the session folder (HTML / Markdown text), never
+/// outside that area. Bytes and media type.
 pub fn read(
     paths: &Paths,
     session: &str,
-    root: &Path,
+    roots: &[PathBuf],
     id: &str,
     rel: &str,
 ) -> Result<(Vec<u8>, &'static str), PreviewError> {
@@ -320,7 +326,7 @@ pub fn read(
             Kind::File => {
                 let file = p.file.as_deref().ok_or_else(|| PreviewError::NotFound(id.to_owned()))?;
                 // Checked again: the file may have moved or grown since.
-                let real = inside(root, file, &file.display().to_string())?;
+                let real = inside(roots, file, &file.display().to_string())?;
                 let bytes = std::fs::read(&real).map_err(io)?;
                 if is_markdown(&real) {
                     let text = String::from_utf8_lossy(&bytes);
@@ -339,11 +345,14 @@ pub fn read(
             .and_then(Path::parent)
             .map(Path::to_owned)
             .ok_or_else(|| PreviewError::NoFile(rel.to_owned()))?,
-        Kind::Html | Kind::Markdown => root.to_owned(),
+        Kind::Html | Kind::Markdown => roots
+            .first()
+            .cloned()
+            .ok_or_else(|| PreviewError::NoFile(rel.to_owned()))?,
         Kind::Url => return Err(PreviewError::NoFile(rel.to_owned())),
     };
     let sub = safe_relative(rel).ok_or_else(|| PreviewError::NoFile(rel.to_owned()))?;
-    let real = inside(root, &base.join(sub), rel)?;
+    let real = inside(roots, &base.join(sub), rel)?;
     let bytes = std::fs::read(&real).map_err(io)?;
     Ok((bytes, crate::widget::mime(&real)))
 }
@@ -425,9 +434,9 @@ mod tests {
         std::fs::write(root.join("img/a.png"), b"PNG").unwrap();
         let p = put_content(&paths, "s1", "page", " Page ", Kind::Html, "<p>one</p>").unwrap();
         assert_eq!(p.title, "Page");
-        assert_eq!(read(&paths, "s1", &root, "page", "/").unwrap().0, b"<p>one</p>");
+        assert_eq!(read(&paths, "s1", std::slice::from_ref(&root), "page", "/").unwrap().0, b"<p>one</p>");
         put_content(&paths, "s1", "page", "Page", Kind::Html, "<p>two</p>").unwrap();
-        let (body, mime) = read(&paths, "s1", &root, "page", "").unwrap();
+        let (body, mime) = read(&paths, "s1", std::slice::from_ref(&root), "page", "").unwrap();
         assert_eq!(body, b"<p>two</p>");
         assert!(mime.starts_with("text/html"));
         // Rendered Markdown runs no scripts (raw HTML in it is kept, the policy blocks it).
@@ -436,16 +445,16 @@ mod tests {
         assert!(!md.contains("script-src"), "no script source is allowed");
         assert!(previews_dir(&paths, "s1").join("page.html").is_file());
         // Relative files come from the session folder, never from outside it.
-        let (img, mime) = read(&paths, "s1", &root, "page", "/img/a.png").unwrap();
+        let (img, mime) = read(&paths, "s1", std::slice::from_ref(&root), "page", "/img/a.png").unwrap();
         assert_eq!((img.as_slice(), mime), (&b"PNG"[..], "image/png"));
-        assert!(matches!(read(&paths, "s1", &root, "page", "/../data/x"), Err(PreviewError::NoFile(_))));
-        assert!(matches!(read(&paths, "s1", &root, "page", "/nope.css"), Err(PreviewError::NoFile(_))));
+        assert!(matches!(read(&paths, "s1", std::slice::from_ref(&root), "page", "/../data/x"), Err(PreviewError::NoFile(_))));
+        assert!(matches!(read(&paths, "s1", std::slice::from_ref(&root), "page", "/nope.css"), Err(PreviewError::NoFile(_))));
         // Another session does not see it.
-        assert!(matches!(read(&paths, "s2", &root, "page", ""), Err(PreviewError::NotFound(_))));
+        assert!(matches!(read(&paths, "s2", std::slice::from_ref(&root), "page", ""), Err(PreviewError::NotFound(_))));
 
         let md = put_content(&paths, "s1", "notes", "Notes <1>", Kind::Markdown, "# Hi\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- [x] done\n").unwrap();
         assert_eq!(md.kind, Kind::Markdown);
-        let html = String::from_utf8(read(&paths, "s1", &root, "notes", "").unwrap().0).unwrap();
+        let html = String::from_utf8(read(&paths, "s1", std::slice::from_ref(&root), "notes", "").unwrap().0).unwrap();
         assert!(html.contains("<h1>Hi</h1>"), "{html}");
         assert!(html.contains("<table>"));
         assert!(html.contains("checkbox"));
@@ -476,31 +485,31 @@ mod tests {
         std::fs::write(root.join("main.rs"), "fn main(){}").unwrap();
         std::fs::write(t.0.join("secret.html"), "x").unwrap();
 
-        put_file(&paths, "s1", &root, "site", "Site", "site/index.html").unwrap();
-        let (b, mime) = read(&paths, "s1", &root, "site", "").unwrap();
+        put_file(&paths, "s1", std::slice::from_ref(&root), "site", "Site", "site/index.html").unwrap();
+        let (b, mime) = read(&paths, "s1", std::slice::from_ref(&root), "site", "").unwrap();
         assert_eq!((b.as_slice(), mime), (&b"<link href=\"css/a.css\">"[..], "text/html; charset=utf-8"));
         // Relative to the file's folder.
-        assert_eq!(read(&paths, "s1", &root, "site", "/css/a.css").unwrap().0, b"p{}");
+        assert_eq!(read(&paths, "s1", std::slice::from_ref(&root), "site", "/css/a.css").unwrap().0, b"p{}");
         // `..` is refused even when it stays inside the folder.
-        assert!(read(&paths, "s1", &root, "site", "/../README.md").is_err());
+        assert!(read(&paths, "s1", std::slice::from_ref(&root), "site", "/../README.md").is_err());
 
         // Absolute paths inside the folder are fine; Markdown files are rendered.
         let abs = root.join("README.md").display().to_string();
-        put_file(&paths, "s1", &root, "readme", "Readme", &abs).unwrap();
-        let html = String::from_utf8(read(&paths, "s1", &root, "readme", "").unwrap().0).unwrap();
+        put_file(&paths, "s1", std::slice::from_ref(&root), "readme", "Readme", &abs).unwrap();
+        let html = String::from_utf8(read(&paths, "s1", std::slice::from_ref(&root), "readme", "").unwrap().0).unwrap();
         assert!(html.contains("<h1>Readme</h1>"));
 
         // Outside the folder, missing, or not something a preview shows.
         let out = t.0.join("secret.html").display().to_string();
-        assert!(matches!(put_file(&paths, "s1", &root, "x", "X", &out), Err(PreviewError::NoFile(_))));
-        assert!(matches!(put_file(&paths, "s1", &root, "x", "X", "../secret.html"), Err(PreviewError::NoFile(_))));
-        assert!(matches!(put_file(&paths, "s1", &root, "x", "X", "nope.html"), Err(PreviewError::NoFile(_))));
-        assert!(matches!(put_file(&paths, "s1", &root, "x", "X", "main.rs"), Err(PreviewError::Invalid(_))));
-        assert!(matches!(put_file(&paths, "s1", &root, "x", "X", ""), Err(PreviewError::Invalid(_))));
+        assert!(matches!(put_file(&paths, "s1", std::slice::from_ref(&root), "x", "X", &out), Err(PreviewError::NoFile(_))));
+        assert!(matches!(put_file(&paths, "s1", std::slice::from_ref(&root), "x", "X", "../secret.html"), Err(PreviewError::NoFile(_))));
+        assert!(matches!(put_file(&paths, "s1", std::slice::from_ref(&root), "x", "X", "nope.html"), Err(PreviewError::NoFile(_))));
+        assert!(matches!(put_file(&paths, "s1", std::slice::from_ref(&root), "x", "X", "main.rs"), Err(PreviewError::Invalid(_))));
+        assert!(matches!(put_file(&paths, "s1", std::slice::from_ref(&root), "x", "X", ""), Err(PreviewError::Invalid(_))));
 
         // A file that went away later.
         std::fs::remove_file(root.join("README.md")).unwrap();
-        assert!(matches!(read(&paths, "s1", &root, "readme", ""), Err(PreviewError::NoFile(_))));
+        assert!(matches!(read(&paths, "s1", std::slice::from_ref(&root), "readme", ""), Err(PreviewError::NoFile(_))));
     }
 
     #[test]
@@ -512,6 +521,6 @@ mod tests {
         assert!(put_url(&paths, "s1", "x", "X", "javascript:alert(1)").is_err());
         assert!(put_url(&paths, "s1", "x", "X", "file:///c:/x").is_err());
         assert!(put_url(&paths, "s1", "x", "X", "https://").is_err());
-        assert!(read(&paths, "s1", &t.0, "docs", "").is_err());
+        assert!(read(&paths, "s1", std::slice::from_ref(&t.0), "docs", "").is_err());
     }
 }
