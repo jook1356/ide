@@ -17,7 +17,7 @@ the user.
 ## The session's own area (free)
 
 - The session folder (`Session::root`: the workspace folder; original-repo sessions: the
-  repository) and legacy worktrees outside it.
+  repository) and attached repositories outside it.
 - Git writes in the session's worktrees **on the session's branch** (`meninx/<id>`); an
   original-repo session on the repository's **current** branch.
 - The session's data folder (`<data>/sessions/<id>`: scratch files, attachments), the agents'

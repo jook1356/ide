@@ -178,7 +178,7 @@ pub struct Session {
     #[serde(default)]
     pub mode: SessionMode,
     /// The agent's cwd: the session folder, the original repository, or a login session's
-    /// empty dir. Empty only in files written before workspaces, until migrated.
+    /// empty dir.
     #[serde(default)]
     pub root: PathBuf,
     /// Attached repositories.
@@ -236,15 +236,6 @@ pub struct Session {
     /// Legacy `agent` field (`"claude"`/`"codex"`/`"shell"`; read only, for migration).
     #[serde(default, rename = "agent", skip_serializing)]
     pub legacy_agent: Option<String>,
-    /// Legacy single-repo `repo_path` (read only, for migration).
-    #[serde(default, rename = "repo_path", skip_serializing)]
-    pub legacy_repo_path: Option<PathBuf>,
-    /// Legacy single-repo `worktree_path` (read only, for migration).
-    #[serde(default, rename = "worktree_path", skip_serializing)]
-    pub legacy_worktree_path: Option<PathBuf>,
-    /// Legacy single-repo `branch` (read only, for migration).
-    #[serde(default, rename = "branch", skip_serializing)]
-    pub legacy_branch: Option<String>,
 }
 
 /// Most [`Session::previous_conversations`] kept.
@@ -336,9 +327,6 @@ impl Session {
             auto_title: AutoTitle::Off,
             legacy_profile: None,
             legacy_agent: None,
-            legacy_repo_path: None,
-            legacy_worktree_path: None,
-            legacy_branch: None,
         }
     }
 

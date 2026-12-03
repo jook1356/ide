@@ -8,7 +8,7 @@
 //! | Guidance | workspace: `<session folder>/CLAUDE.md` (project memory of the cwd) |
 //! | MCP | `<scratch>/mcp.json` (`{"mcpServers": ...}`) via `--mcp-config` (a project `.mcp.json` would wait for approval: verified) |
 //! | Instructions | `<scratch>/instructions.md` via `--append-system-prompt-file` |
-//! | Outside dirs | `--add-dir` (legacy worktrees, the repositories' git dirs) |
+//! | Outside dirs | `--add-dir` (repositories outside the session folder, the repositories' git dirs, the handoff folder) |
 //! | Integration | Meninx's folders trusted in the account's `.claude.json` (`claude_trust.rs`): no folder trust questions |
 //! | Session name | `-n <title>` |
 //! | First prompt | `-- "<prompt>"` (last; a child session's task, new conversations only) |

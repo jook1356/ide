@@ -40,18 +40,7 @@ what it does, and where Meninx does the same. Deviations are listed at the end.
     CLAUDE.md | AGENTS.md                 session guidance (by provider)
     .claude/skills/ | .agents/skills/     configuration skills (by provider)
 <data>/sessions/<session-id>/agent/       scratch files (MCP JSON, instructions file, plugin)
-<data>/server.json browse_roots           read once for the migration, no longer a jail
 ```
-
-## Migration (server start, `meninx_core::workspace::migrate_workspaces`)
-- Runs while `repos.json` does not exist: registers every repo used by an existing session and
-  every browse root (`server.json`) that is itself a git top level.
-- Every session without `worktrees` (single-repo layout): keeps its worktree where it is
-  (`<data>/worktrees/<slug>/<id>`, files are not moved), records it as the one attached repo, and
-  gets a session folder `<data>/workspaces/<id>/` as its new cwd. The guidance lists the worktree by
-  absolute path and the provider passes it with `--add-dir`. Deleting such a session removes the old
-  worktree and branch as before.
-- `server.json` is left in place; the browse-roots RPCs and settings UI are removed.
 
 ## Background worktree creation
 The new-session dialog sends `NewSession.background` (workspace sessions with repos):

@@ -488,13 +488,6 @@ async fn files_over_real_child() {
     let repo = repo(&root);
     let data = dir.join("data");
     std::fs::create_dir_all(&data).unwrap();
-    std::fs::write(
-        data.join(meninx_server::SERVER_CONFIG_FILE),
-        serde_json::json!({ "browse_roots": [root.display().to_string()] }).to_string(),
-    )
-    .unwrap();
-    // Legacy browse roots: the migration registers the ones that are git repositories (the
-    // roots folder itself is none, the repo inside it is not a root).
     let t = LocalChild::new(env!("CARGO_BIN_EXE_meninx-server"))
         .no_daemon()
         .env("MENINX_DATA_DIR", data.display().to_string())
