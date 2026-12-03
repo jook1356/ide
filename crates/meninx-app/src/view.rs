@@ -84,7 +84,8 @@ pub(crate) fn tip<'a>(content: impl Into<El<'a>>, label: String) -> El<'a> {
 
 /// [`tip`] with any element as its body (several lines, colours).
 pub(crate) fn tip_el<'a>(content: impl Into<El<'a>>, body: El<'a>) -> El<'a> {
-    tooltip(content.into(), container(body).padding([3, 7]).style(style::modal_card))
+    // A tooltip takes no clicks: composited over a page it leaves them to the page.
+    tooltip(content.into(), meninx_web::no_input(container(body).padding([3, 7]).style(style::modal_card)))
         .position(tooltip::Position::Bottom)
         .boxed()
 }
@@ -350,7 +351,8 @@ impl ServerApp {
         let page: El<'_> = if self.on_work_page(pc) {
             space().boxed()
         } else {
-            opaque(self.page_view(pc)).into()
+            // Opaque over the whole work page: composited, its browser windows hide.
+            meninx_web::hiding_web(opaque(self.page_view(pc))).into()
         };
         stack![work, page].width(Fill).height(Fill).boxed()
     }
@@ -3042,9 +3044,7 @@ impl Pc {
         let tip = |content: El<'static>, label: String| -> El<'static> {
             tooltip(
                 content,
-                container(text(label).size(14))
-                    .padding([5, 10])
-                    .style(style::rail_tip),
+                meninx_web::no_input(container(text(label).size(14)).padding([5, 10]).style(style::rail_tip)),
             )
             .position(tooltip::Position::Right)
             .gap(8)

@@ -866,6 +866,7 @@ async fn account_integration() {
 async fn write_guard_asks_per_folder() {
     use meninx_proto::AgentHookEvent;
     let dir = tmp_dir("bridge-write-guard");
+    outside_system_temp(&dir);
     let repo = dir.join("repo");
     init_repo(&repo);
     let other = dir.join("other");
@@ -988,6 +989,7 @@ async fn write_guard_asks_per_folder() {
 async fn bots_reach_every_session() {
     use meninx_proto::{AgentHookEvent, BotWritePolicy};
     let dir = tmp_dir("bridge-bots");
+    outside_system_temp(&dir);
     let repo = dir.join("repo");
     init_repo(&repo);
     let data = dir.join("data");

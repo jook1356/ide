@@ -72,6 +72,9 @@ mod rbrowser_steps;
 /// Windowed browsers (spike, `script_windowed.rs`).
 #[path = "script_windowed.rs"]
 mod windowed_steps;
+/// Scroll smoothness of a browser tab (`script_scroll.rs`).
+#[path = "script_scroll.rs"]
+mod scroll_steps;
 /// Input to windowed pages: focus, activation, mouse buttons, drag and drop (`script_windowed_input.rs`).
 #[path = "script_windowed_input.rs"]
 mod input_steps;
@@ -82,6 +85,9 @@ pub(crate) use overlay_steps::hover_pin;
 /// The 브라우저 방식 setting (`script_browser_mode.rs`).
 #[path = "script_browser_mode.rs"]
 mod browser_mode_steps;
+/// The trial use checklist items a script can check (`script_windowed_trial.rs`).
+#[path = "script_windowed_trial.rs"]
+mod trial_steps;
 
 /// Session index meaning "the phase 2 session" (created through the folder browser).
 const P2: usize = 99;
@@ -434,9 +440,11 @@ enum Step {
     RBrowser(rbrowser_steps::RStep),
     Windowed(windowed_steps::WStep),
     Input(input_steps::IStep),
+    Scroll(scroll_steps::SStep),
     Overlays(overlay_steps::OStep),
     NewRepos(new_repos_steps::NStep),
     BrowserMode(browser_mode_steps::MStep),
+    Trial(trial_steps::TStep),
 }
 
 /// SSH host that never resolves (`.invalid` is reserved).
@@ -590,6 +598,12 @@ impl Script {
         // `windowed-detail`: startup, a windowed tab in the detail window and quitting with it
         // (`script_windowed.rs`).
         let only_windowed_detail = only == "windowed-detail";
+        // `windowed-create`: startup, the creation flash checks (new tabs, DevTools, the detail
+        // window; `script_windowed.rs` `flash_steps`), server stop.
+        let only_windowed_create = only == "windowed-create";
+        // `scroll`: startup, a long page scrolled without OS input, frame measurements
+        // (`script_scroll.rs`; windowed or off-screen by `MENINX_BROWSER_WINDOWED`), server stop.
+        let only_scroll = only == "scroll";
         // `windowed-manual`: the manual check page, waiting for a person (`script_windowed.rs`).
         let only_windowed_manual = only == "windowed-manual";
         // `windowed-devtools`: startup, windowed DevTools (docked, own window, detail window) and
@@ -598,12 +612,19 @@ impl Script {
         // `overlays`: startup, every overlay over a windowed page checked against the browser
         // window's holes (`script_overlays.rs`, with `MENINX_BROWSER_WINDOWED=1`), server stop.
         let only_overlays = only == "overlays";
+        // `composite`: startup, the user's overlays over a windowed page captured as DWM composes
+        // the window, checked for the page around the cards (plan ②, the default;
+        // `MENINX_BROWSER_COMPOSITE=0` gives the "before" pictures; `script_overlays.rs`), server stop.
+        let only_composite = only == "composite";
         // `windowed-input`: startup, a session, the input checks of windowed pages (focus,
         // activation, mouse buttons, Ctrl+wheel, drag and drop; `script_windowed_input.rs`).
         let only_windowed_input = only == "windowed-input";
         // `browser-mode`: startup, the 브라우저 방식 setting (saved, the mode in effect, a new tab;
         // `script_browser_mode.rs`), server stop.
         let only_browser_mode = only == "browser-mode";
+        // `windowed-trial`: startup, the trial use checklist items a script can check
+        // (`script_windowed_trial.rs`, with `MENINX_BROWSER_WINDOWED=1`), server stop.
+        let only_windowed_trial = only == "windowed-trial";
         log(&format!(
             "script {mode:?}: data dir {}, repo {}, evidence {}, claude {claude}",
             data.display(),
@@ -613,16 +634,24 @@ impl Script {
         Some(Script {
             ask_answered: None,
             steps: {
-                let mut s = if only_browser_mode {
+                let mut s = if only_windowed_trial {
+                    trial_steps::steps_only()
+                } else if only_browser_mode {
                     browser_mode_steps::steps_only()
                 } else if only_windowed_input {
                     input_steps::steps_only()
                 } else if only_windowed_manual {
                     windowed_steps::steps_manual()
+                } else if only_composite {
+                    overlay_steps::steps_composite_only()
                 } else if only_overlays {
                     overlay_steps::steps_only()
                 } else if only_windowed_devtools {
                     windowed_steps::steps_devtools_only()
+                } else if only_scroll {
+                    scroll_steps::steps_only()
+                } else if only_windowed_create {
+                    windowed_steps::steps_create_only()
                 } else if only_windowed_detail {
                     windowed_steps::steps_detail_only()
                 } else if only_windowed {
@@ -652,7 +681,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots {
+                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots && !only_windowed_trial && !only_composite {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -3316,6 +3345,8 @@ pub fn tick(pc: &mut Pc, app: &mut ServerApp) -> Task<Message> {
     let Some(mut script) = app.script.take() else {
         return Task::none();
     };
+    // `windowed-trial`'s dialog watch samples the page's window on every tick.
+    trial_steps::sample(app);
     let task = step(pc, &mut script, app);
     if app.script.is_none() {
         app.script = Some(script);
@@ -4680,6 +4711,11 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 next = n;
                 tasks.push(t);
             }
+            Step::Scroll(x) => {
+                let (n, t) = scroll_steps::run(pc, sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
             Step::Input(x) => {
                 let (n, t) = input_steps::run(pc, sc, app, x, el);
                 next = n;
@@ -4697,6 +4733,11 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             }
             Step::BrowserMode(x) => {
                 let (n, t) = browser_mode_steps::run(pc, sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
+            Step::Trial(x) => {
+                let (n, t) = trial_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }

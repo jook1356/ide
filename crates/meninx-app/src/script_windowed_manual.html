@@ -40,7 +40,12 @@ button{font-size:14px}
 </div>
 
 <h2>5. Type Korean (IME) here</h2>
-<input id="ime" style="width:300px;font-size:16px" placeholder="한글을 입력해 보세요">
+<p>a. Click into the box and type <b>한글 입력</b> slowly: each jamo must show at once (ㅎ, 하, 한, 한ㄱ, 한그, 한글), not one key late.<br>
+b. Click the app's terminal, type a few Korean letters there, then click back into the box and type <b>가나다</b> right away.<br>
+c. Type <b>안녕</b>, press 한/영 and type <b>abc</b>, press 한/영 again and type <b>하세요</b>.<br>
+Then press <b>ime events</b>: the event order (keydown / compositionstart / compositionupdate / compositionend / input) goes to the log; a lag shows as a compositionupdate whose text is one key behind its keydown.</p>
+<input id="ime" style="width:300px;font-size:16px" placeholder="한글을 입력해 보세요"> <button id="imelog">ime events</button> <button id="imeclear">clear</button>
+<div class="row" data-check="ime"></div>
 
 <h2>6. App shortcuts with the page focused</h2>
 <p>Click into the Korean box above, then press Ctrl+P (the app's quick open should appear; Esc closes it) and F12 (the app's developer tools).</p>
@@ -109,6 +114,19 @@ const ime = document.getElementById('ime');
 ime.addEventListener('compositionstart', () => log('compositionstart'));
 ime.addEventListener('compositionend', e => log('compositionend: ' + e.data));
 ime.addEventListener('change', () => log('ime value: ' + ime.value));
+// Every key and composition event of the box, with a time (ms), kept apart from the main log
+// (one line per event would flood it): "ime events" writes them out.
+const imeEvents = [];
+const t0 = performance.now();
+const ev = s => imeEvents.push(Math.round(performance.now() - t0) + ' ' + s);
+for (const t of ['keydown', 'keyup']) ime.addEventListener(t, e => ev(t + ' ' + e.key + ' code=' + e.code + ' keyCode=' + e.keyCode + (e.isComposing ? ' composing' : '')));
+for (const t of ['compositionstart', 'compositionupdate', 'compositionend']) ime.addEventListener(t, e => ev(t + ' "' + e.data + '"'));
+ime.addEventListener('beforeinput', e => ev('beforeinput ' + e.inputType + ' "' + (e.data ?? '') + '"'));
+ime.addEventListener('input', e => ev('input ' + e.inputType + ' "' + (e.data ?? '') + '" value="' + ime.value + '"'));
+ime.addEventListener('focus', () => ev('focus'));
+ime.addEventListener('blur', () => ev('blur'));
+document.getElementById('imelog').onclick = () => { log('ime events (' + imeEvents.length + '):\n  ' + imeEvents.join('\n  ')); imeEvents.length = 0; };
+document.getElementById('imeclear').onclick = () => { imeEvents.length = 0; ime.value = ''; log('ime events cleared'); };
 // 6
 window.addEventListener('keydown', e => { if (e.ctrlKey || e.key === 'F12') log('page got key ' + (e.ctrlKey ? 'Ctrl+' : '') + e.key + ' (should have gone to the app)'); });
 window.addEventListener('focus', () => log('page focused'));

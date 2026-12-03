@@ -236,3 +236,154 @@ impl Drop for Occluder {
         }
     }
 }
+
+// ------------------------------------------------------------------ window state recorder
+
+/// One state of a browser window as the OS had it, recorded on CEF's UI thread right after a
+/// message that changes it reached the window (`WH_CALLWNDPROCRET`), or the app's placement.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct WinRec {
+    /// Since the recording started.
+    pub at: std::time::Duration,
+    pub hwnd: isize,
+    /// Its parent window (an app window).
+    pub parent: isize,
+    /// The message (`WM_*`) after which this was read; 0: the app placed it (`placed`).
+    pub message: u32,
+    /// `Some(rect)`: the app's placement task asked for this rectangle (`windowed_win::place`).
+    pub placed: Option<Px>,
+    pub visible: bool,
+    /// The window's rectangle in its parent's client pixels.
+    pub rect: Px,
+    /// The parent's client size.
+    pub client: (u32, u32),
+    /// The window region's bounding box (window-relative); `None`: no region; `Some((0,0,0,0))`:
+    /// an empty region.
+    pub region: Option<Px>,
+}
+
+struct Recorder {
+    start: std::time::Instant,
+    recs: Vec<WinRec>,
+}
+
+static RECORDER: std::sync::Mutex<Option<Recorder>> = std::sync::Mutex::new(None);
+static HOOK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// The window's parent when that parent belongs to another thread (an app window: the browser
+/// windows of CEF's UI thread are children of iced's windows); else 0. Sends nothing.
+fn foreign_parent(h: HWND) -> isize {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GA_PARENT, GetAncestor, GetDesktopWindow, GetWindowThreadProcessId};
+    // SAFETY: these take window handles by value and only read window data.
+    unsafe {
+        let p = GetAncestor(h, GA_PARENT);
+        if p.is_null() || p == GetDesktopWindow() {
+            return 0;
+        }
+        if GetWindowThreadProcessId(p, std::ptr::null_mut()) == GetCurrentThreadId() {
+            return 0;
+        }
+        p as isize
+    }
+}
+
+/// Reads window `h`'s state (child of `parent`) into a record. Sends nothing.
+fn read_state(h: isize, parent: isize, message: u32, placed: Option<Px>, start: std::time::Instant) -> Option<WinRec> {
+    use windows_sys::Win32::Graphics::Gdi::GetWindowRgnBox;
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut c = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    let mut rb = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: valid out buffers; MapWindowPoints converts the RECT's two points from screen to
+    // `parent`'s client coordinates. GetWindowRect / GetClientRect / GetWindowRgnBox /
+    // IsWindowVisible read window data and send nothing.
+    unsafe {
+        if GetWindowRect(hwnd(h), &mut r) == 0 {
+            return None;
+        }
+        MapWindowPoints(std::ptr::null_mut(), hwnd(parent), (&mut r as *mut RECT).cast::<POINT>(), 2);
+        GetClientRect(hwnd(parent), &mut c);
+        let kind = GetWindowRgnBox(hwnd(h), &mut rb);
+        let px = |r: &RECT| (r.left, r.top, (r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32);
+        Some(WinRec {
+            at: start.elapsed(),
+            hwnd: h,
+            parent,
+            message,
+            placed,
+            visible: IsWindowVisible(hwnd(h)) != 0,
+            rect: px(&r),
+            client: ((c.right - c.left).max(0) as u32, (c.bottom - c.top).max(0) as u32),
+            region: match kind {
+                ERROR => None,
+                NULLREGION => Some((0, 0, 0, 0)),
+                _ => Some(px(&rb)),
+            },
+        })
+    }
+}
+
+unsafe extern "system" fn record_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CWPRETSTRUCT, CallNextHookEx, WM_MOVE, WM_SHOWWINDOW, WM_SIZE, WM_WINDOWPOSCHANGED,
+    };
+    // SAFETY: for `code >= 0` a WH_CALLWNDPROCRET hook gets a valid CWPRETSTRUCT in `lp`; the
+    // hook is passed on with CallNextHookEx as the system requires.
+    unsafe {
+        if code >= 0 {
+            let m = &*(lp as *const CWPRETSTRUCT);
+            if matches!(m.message, WM_WINDOWPOSCHANGED | WM_SHOWWINDOW | WM_MOVE | WM_SIZE) {
+                let parent = foreign_parent(m.hwnd);
+                if parent != 0
+                    && let Ok(mut g) = RECORDER.lock()
+                    && let Some(r) = g.as_mut()
+                    && let Some(rec) = read_state(m.hwnd as isize, parent, m.message, None, r.start)
+                {
+                    r.recs.push(rec);
+                }
+            }
+        }
+        CallNextHookEx(std::ptr::null_mut(), code, wp, lp)
+    }
+}
+
+/// CEF's UI thread: starts (`true`) or stops recording the states of the browser windows of
+/// this thread (every child window of an app window), from now on. Sends nothing.
+pub(crate) fn record_states(on: bool) {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowsHookExW, UnhookWindowsHookEx, WH_CALLWNDPROCRET};
+    let old = HOOK.swap(0, std::sync::atomic::Ordering::SeqCst);
+    if old != 0 {
+        // SAFETY: a hook this function installed.
+        unsafe { UnhookWindowsHookEx(old as _) };
+    }
+    if !on {
+        return;
+    }
+    *RECORDER.lock().unwrap() = Some(Recorder { start: std::time::Instant::now(), recs: Vec::new() });
+    // SAFETY: a thread-local hook (this thread's windows only) with a procedure of this module;
+    // no module handle is needed for a thread of this process.
+    let h = unsafe { SetWindowsHookExW(WH_CALLWNDPROCRET, Some(record_proc), std::ptr::null_mut(), GetCurrentThreadId()) };
+    HOOK.store(h as isize, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// `windowed_win::place` (CEF's UI thread): the app places window `h` at `rect` (parent
+/// client px); recorded before the move, while recording.
+pub(crate) fn record_placed(h: isize, rect: Px) {
+    if HOOK.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        return;
+    }
+    let parent = foreign_parent(hwnd(h));
+    if let Ok(mut g) = RECORDER.lock()
+        && let Some(r) = g.as_mut()
+        && let Some(rec) = read_state(h, parent, 0, Some(rect), r.start)
+    {
+        r.recs.push(rec);
+    }
+}
+
+/// The states recorded so far (the recording goes on).
+pub(crate) fn recorded_states() -> Vec<WinRec> {
+    RECORDER.lock().unwrap().as_ref().map(|r| r.recs.clone()).unwrap_or_default()
+}
+

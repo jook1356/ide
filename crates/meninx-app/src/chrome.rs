@@ -18,6 +18,7 @@ impl Shell {
         let s = &self.slots[self.cur];
         let serial = s.serial;
         let app = &s.app;
+        let mut app_window = false;
         let el: El<'_> = if Some(window) == self.pc.detail_win.closing {
             // Its pages are moving back to the app window: nothing is placed in it again.
             space().boxed()
@@ -42,14 +43,26 @@ impl Shell {
                 None => el,
             }
         } else {
+            app_window = true;
             self.app_window(app)
         };
-        let el: Element<'_, ShellMsg> = el.map(move |m| ShellMsg::Server(serial, m)).boxed();
+        let mut el: Element<'_, ShellMsg> = el.map(move |m| ShellMsg::Server(serial, m)).boxed();
+        if !app_window {
+            return el;
+        }
         // ssh's question over the app window (not the detail window).
-        if self.pc.win.id == Some(window)
-            && let Some(ask) = self.pc.ask.view(|who| self.server_of(who))
-        {
-            return stack![el, ask.map(ShellMsg::Ask)].boxed();
+        if let Some(ask) = self.pc.ask.view(|who| self.server_of(who)) {
+            el = stack![el, ask.map(ShellMsg::Ask)].boxed();
+        }
+        // Windowed browsers (`MENINX_BROWSER_WINDOWED=1`): placed and cut out per frame. The host
+        // wraps the ssh question too, so its dialog covers the pages like every other one.
+        if let Some(hwnd) = crate::browser::windowed_parent(&self.pc) {
+            el = meninx_web::WindowedHost::new(hwnd, el).into();
+        }
+        // The script's input goes in outside the host, as the OS's would (the host takes the
+        // keyboard focus back from a page on a click into the app).
+        if app.script.is_some() {
+            el = meninx_web::testing::Injector::new(el).into();
         }
         el
     }
@@ -85,7 +98,8 @@ impl Shell {
                 column![bar, root],
                 over_page(app.item_menu_layer(pc, false)),
                 over_page(app.session_menu_layer(pc)),
-                over_page(app.drag_ghost()),
+                // The ghost follows the pointer and takes no clicks: composited, no hole.
+                El::from(meninx_web::web_layer_no_input(app.drag_ghost())),
                 over_page(app.side_menu_layer(pc)),
                 over_page(pc.server_menu_layer()),
             ]
@@ -93,15 +107,9 @@ impl Shell {
             .height(Fill);
             root = crate::frame::with_grips(id, window.boxed(), max);
         }
-        // Windowed browsers (spike, `MENINX_BROWSER_WINDOWED=1`): placed and cut out per frame.
-        if let Some(hwnd) = crate::browser::windowed_parent(pc) {
-            root = meninx_web::WindowedHost::new(hwnd, root).into();
-        }
-        if app.script.is_some() {
-            meninx_web::testing::Injector::new(crate::script::hover_pin(root)).into()
-        } else {
-            root
-        }
+        // Windowed browsers: the window's `WindowedHost` is added in `view`, around the ssh
+        // question too; the script's input injector goes around that host.
+        if app.script.is_some() { crate::script::hover_pin(root) } else { root }
     }
 
     /// The (server, session) the open detail window shows: its toasts go there.

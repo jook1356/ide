@@ -191,6 +191,7 @@ mod imp {
         _id: usize,
         _data: usize,
     ) -> LRESULT {
+        crate::ime_win::trace_message("app", hwnd, msg, wparam, lparam);
         if msg == WM_KILLFOCUS {
             // SAFETY: forwards the message unchanged to the next window procedure (winit's).
             let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };

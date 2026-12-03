@@ -144,6 +144,9 @@ pub(crate) struct Windowed {
     applied: Mutex<Applied>,
     /// Progress of the current freeze (render pass + capture task).
     freeze: Mutex<Freeze>,
+    /// Tests: UI over the page that takes no clicks in the last frame (window-relative px; the
+    /// composited UI gives it no hole: tooltips, the drag ghost).
+    passive: Mutex<Vec<PhysRect>>,
     /// The view this is part of (the posted task's way back to it).
     view: Weak<ViewShared>,
 }
@@ -156,8 +159,9 @@ pub(crate) enum Target {
     /// drives a page of a tab that is not shown).
     Ghost,
     /// A child of window `parent` (moved there first if it is not), over `rect` (that window's
-    /// client px) minus `holes` (window-relative px; `None`: no region).
-    Visible { parent: isize, rect: PhysRect, holes: Option<Vec<PhysRect>> },
+    /// client px) minus `holes` (window-relative px; `None`: no region). `input: false`: shown
+    /// but disabled (a dialog over the live page, composited UI): its clicks go to `parent`.
+    Visible { parent: isize, rect: PhysRect, holes: Option<Vec<PhysRect>>, input: bool },
     /// Capture the shown window's picture into the view's frame (freeze `epoch`); the window
     /// stays as it is.
     Capture { epoch: u64 },
@@ -171,6 +175,8 @@ struct Applied {
     /// The holes of the region, `None`: no region.
     holes: Option<Vec<PhysRect>>,
     shown: Shown,
+    /// Disabled by the app (`Target::Visible { input: false }`).
+    blocked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -221,6 +227,7 @@ impl Windowed {
             posted: AtomicBool::new(false),
             applied: Mutex::new(Applied { parent, ..Applied::default() }),
             freeze: Mutex::new(Freeze::default()),
+            passive: Mutex::new(Vec::new()),
             view,
         }
     }
@@ -296,8 +303,9 @@ impl Windowed {
 
     /// Places the window over `rect` (client px of window `parent`, the host that drew it; the
     /// browser window moves there if it is a child of another window) minus `holes`
-    /// (window-relative px) and shows it. Render pass (app thread).
-    pub fn show_at(&self, parent: isize, rect: PhysRect, holes: Vec<PhysRect>) {
+    /// (window-relative px) and shows it; `input: false` keeps it from the mouse and keys (a
+    /// dialog over the live page, composited UI). Render pass (app thread).
+    pub fn show_at(&self, parent: isize, rect: PhysRect, holes: Vec<PhysRect>, input: bool) {
         // Not created yet: placed by the frame its creation asks for (`unplaced`).
         if self.hwnd() == 0 {
             return;
@@ -312,8 +320,13 @@ impl Windowed {
                 f.step = Step::Off;
             }
         }
-        let holes = (!holes.is_empty()).then_some(holes);
-        self.request(Target::Visible { parent, rect, holes });
+        let holes = (!holes.is_empty() && input).then_some(holes);
+        self.request(Target::Visible { parent, rect, holes, input });
+    }
+
+    /// Render pass: the UI that takes no clicks over the page this frame (tests, [`applied_holes`]).
+    pub fn set_passive(&self, rects: Vec<PhysRect>) {
+        *self.passive.lock().unwrap() = rects;
     }
 
     /// The view is frozen (under a dialog's backdrop, dimmed): one step per frame of the render
@@ -380,6 +393,7 @@ impl Windowed {
         *self.pending.lock().unwrap() = Some(t);
         drop(asked);
         if !self.posted.swap(true, SeqCst) {
+            POSTED.fetch_add(1, Relaxed);
             let view = self.view.clone();
             crate::devtools::on_ui(move || {
                 if let Some(sh) = view.upgrade()
@@ -424,7 +438,7 @@ impl Windowed {
                 a.holes = Some(Vec::new());
                 a.shown = Shown::Ghost;
             }
-            Target::Visible { parent, rect, holes } => {
+            Target::Visible { parent, rect, holes, input } => {
                 if a.parent != parent {
                     // Another window drew the view (the pane moved into or out of the detail
                     // window): the browser window becomes its child, hidden until placed below.
@@ -454,6 +468,14 @@ impl Windowed {
                 a.rect = Some(rect);
                 a.holes = holes;
                 a.shown = Shown::Visible;
+                // A dialog over the live page (composited UI): disabled, so the OS sends every
+                // click to the app window; enabled again when it goes (compared with the OS's
+                // state: nothing else changes it).
+                if input != win::enabled(h) {
+                    win::set_enabled(h, parent, input);
+                    tracing::debug!(view = sh.id.0, input, "windowed browser input");
+                }
+                a.blocked = !input;
             }
             Target::Capture { epoch } => {
                 let picture = match (a.shown, a.rect) {
@@ -587,8 +609,11 @@ pub struct WindowedState {
     /// The window (HWND) the browser window is a child of, as the OS has it; `rect` is in its
     /// client area.
     pub parent: isize,
-    /// The last frame froze the view and its snapshot was drawn.
+    /// The last frame froze the view and its snapshot was drawn (plan ①).
     pub frozen: bool,
+    /// The window takes input as the OS has it (`IsWindowEnabled`); `false` under a dialog with
+    /// the composited UI (plan ②: the page stays live, the clicks go to the app).
+    pub enabled: bool,
 }
 
 /// Test / diagnostics: see [`WindowedState`]. `None` for an off-screen view or before its
@@ -606,7 +631,8 @@ pub fn windowed_state(view: &crate::WebView) -> Option<WindowedState> {
     {
         let parent = crate::windowed_win::parent_of(w.hwnd());
         let (visible, rect, region) = crate::windowed_win::window_state(parent, w.hwnd())?;
-        Some(WindowedState { visible, rect: t(rect), region: region.map(t), asked, frozen, parent })
+        let enabled = crate::windowed_win::enabled(w.hwnd());
+        Some(WindowedState { visible, rect: t(rect), region: region.map(t), asked, frozen, parent, enabled })
     }
     #[cfg(not(windows))]
     {
@@ -624,7 +650,11 @@ struct HostFrame {
     drawn: Vec<ViewId>,
     /// Rectangles of UI over web views (window logical coordinates, shadows included).
     holes: Vec<Rectangle>,
+    /// UI over web views that takes no clicks and got no hole (composited UI; tests).
+    passive: Vec<Rectangle>,
     covered: bool,
+    /// Opaque UI covering web views whole ([`hiding_web`]: another page over the work page).
+    hiding: Vec<Rectangle>,
 }
 
 /// How far a floating card's shadow reaches past its bounds (logical px).
@@ -667,6 +697,12 @@ fn grown(r: Rectangle, s: Reach) -> Rectangle {
 /// Adds holes (logical, the shadow is added here) to the frame of window `parent` (0: the
 /// window whose `draw` pass runs).
 fn add_holes(parent: isize, rects: impl IntoIterator<Item = Rectangle>) {
+    add_holes_as(parent, rects, false);
+}
+
+/// [`add_holes`]; `exact`: the rectangles as they are (input areas such as a window's resize
+/// grips: no shadow, no inset).
+fn add_holes_as(parent: isize, rects: impl IntoIterator<Item = Rectangle>, exact: bool) {
     let parent = if parent == 0 { CURRENT.load(SeqCst) } else { parent };
     if parent == 0 {
         return;
@@ -678,8 +714,23 @@ fn add_holes(parent: isize, rects: impl IntoIterator<Item = Rectangle>) {
             rects
                 .into_iter()
                 .filter(|r| r.width > 0.0 && r.height > 0.0)
-                .map(|r| grown(r, s)),
+                // Composited UI (plan ②): the hole only routes the mouse, alpha shows the rest.
+                .map(|r| match (exact, crate::composite::composite()) {
+                    (true, _) => r,
+                    (false, true) => crate::composite::input_hole(r),
+                    (false, false) => grown(r, s),
+                }),
         );
+    }
+}
+
+/// Records UI that takes no clicks (no hole, composited UI) in the frame of window `parent` (0:
+/// the window whose `draw` pass runs), for tests.
+fn add_passive(parent: isize, rects: impl IntoIterator<Item = Rectangle>) {
+    let parent = if parent == 0 { CURRENT.load(SeqCst) } else { parent };
+    let mut frames = FRAMES.lock().unwrap();
+    if let Some(f) = frames.iter_mut().find(|f| f.parent == parent) {
+        f.passive.extend(rects.into_iter().filter(|r| r.width > 0.0 && r.height > 0.0));
     }
 }
 
@@ -698,7 +749,16 @@ fn with_current(f: impl FnOnce(&mut HostFrame)) {
     }
 }
 
+/// Diagnostics (`testing::windowed_counters`): draw passes of any host, placement tasks posted.
+pub(crate) static HOST_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static POSTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Diagnostics: draws of web view widgets (windowed or not).
+pub(crate) static WIDGET_DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Tests (`testing::force_redraws`): windowed widgets redraw at every wake.
+pub(crate) static FORCE_REDRAWS: AtomicBool = AtomicBool::new(false);
+
 fn begin_frame(parent: isize) {
+    HOST_FRAMES.fetch_add(1, Relaxed);
     CURRENT.store(parent, SeqCst);
     #[cfg(windows)]
     CLOSING.lock().unwrap().retain(|&h| crate::windowed_win::alive(h));
@@ -748,15 +808,43 @@ pub(crate) fn mark_drawn(sh: &ViewShared) {
     }
 }
 
-/// For the render pass of a windowed view: the holes over it (window-relative px) and whether
-/// a covering layer is up.
-pub(crate) fn frame_of(parent: isize, rect: PhysRect, scale: f32) -> (Vec<PhysRect>, bool) {
+/// What the render pass of a windowed view needs from its window's frame.
+pub(crate) struct ViewFrame {
+    /// Holes over it (window-relative px).
+    pub holes: Vec<PhysRect>,
+    /// A covering layer (a dialog's backdrop) is up.
+    pub covered: bool,
+    /// Opaque UI ([`hiding_web`]) covers it whole: nothing of it can show.
+    pub hidden: bool,
+    /// UI over it that takes no clicks (tests).
+    pub passive: Vec<PhysRect>,
+}
+
+/// See [`ViewFrame`]; `rect` is the view's (window px).
+pub(crate) fn frame_of(parent: isize, rect: PhysRect, scale: f32) -> ViewFrame {
     let frames = FRAMES.lock().unwrap();
     let Some(f) = frames.iter().find(|f| f.parent == parent) else {
-        return (Vec::new(), false);
+        return ViewFrame { holes: Vec::new(), covered: false, hidden: false, passive: Vec::new() };
     };
-    let holes = f
-        .holes
+    let hidden = f.hiding.iter().any(|h| {
+        let p = PhysRect::of(h, scale);
+        // A pixel of slack for the rounding of logical bounds.
+        p.x <= rect.x + 1
+            && p.y <= rect.y + 1
+            && p.x + p.width as i32 >= rect.x + rect.width as i32 - 1
+            && p.y + p.height as i32 >= rect.y + rect.height as i32 - 1
+    });
+    ViewFrame {
+        holes: clip_to(&f.holes, rect, scale),
+        covered: f.covered,
+        hidden,
+        passive: clip_to(&f.passive, rect, scale),
+    }
+}
+
+/// `rects` (window logical) as physical rectangles relative to `rect`, clipped to it.
+fn clip_to(rects: &[Rectangle], rect: PhysRect, scale: f32) -> Vec<PhysRect> {
+    rects
         .iter()
         .filter_map(|h| {
             let p = PhysRect::of(h, scale);
@@ -771,8 +859,7 @@ pub(crate) fn frame_of(parent: isize, rect: PhysRect, scale: f32) -> (Vec<PhysRe
                 height: (y1 - y0) as u32,
             })
         })
-        .collect();
-    (holes, f.covered)
+        .collect()
 }
 
 // ------------------------------------------------------------------ app shortcuts
@@ -813,9 +900,20 @@ pub(crate) fn is_app_shortcut(vk: i32, flags: u32) -> bool {
 enum Kind {
     Host(isize),
     Over,
+    Grip,
     Layer,
+    /// A layer that takes no clicks (the drag ghost): holes only with plan ①.
+    LayerNoInput,
+    /// UI that takes no clicks (a tooltip's body): marks its overlay ([`no_input`]).
+    NoInput,
     Cover,
+    /// Opaque UI covering the web views under it whole ([`hiding_web`]).
+    Hide,
 }
+
+/// Reported by a [`no_input`] wrapper to an [`Operation`] (`custom`): the overlay it is in takes
+/// no clicks.
+struct NoInputMarker;
 
 /// See the module docs: [`WindowedHost::new`], [`over_web`], [`web_layer`], [`covering_web`].
 pub struct WindowedHost<'a, Message, Theme, Renderer> {
@@ -837,13 +935,49 @@ pub fn over_web<'a, Message>(
     WindowedHost { content: content._boxed(), kind: Kind::Over }
 }
 
+/// Marks an invisible input area over web views, such as a frameless window's resize grip along
+/// its edge: windowed browsers leave exactly its rectangle (no shadow) to the app, so a press
+/// there reaches the app window and not the page under it.
+pub fn grip_over_web<'a, Message>(
+    content: impl Widget<Message, iced::Theme, iced::Renderer> + 'a,
+) -> WindowedHost<'a, Message, iced::Theme, iced::Renderer> {
+    WindowedHost { content: content._boxed(), kind: Kind::Grip }
+}
+
+/// Marks UI that takes no clicks, such as a tooltip's body: with the composited UI (plan ②)
+/// the overlay it is in gets no hole, so the page under it keeps its clicks; with holes (plan
+/// ①) it still gets one, so it shows. Wrap the tooltip's content, not the widget it explains.
+pub fn no_input<'a, Message>(
+    content: impl Widget<Message, iced::Theme, iced::Renderer> + 'a,
+) -> WindowedHost<'a, Message, iced::Theme, iced::Renderer> {
+    WindowedHost { content: content._boxed(), kind: Kind::NoInput }
+}
+
+/// [`web_layer`] for a layer that takes no clicks (the drag ghost, which follows the pointer):
+/// with the composited UI (plan ②) it gets no hole, with holes (plan ①) the same as a layer.
+pub fn web_layer_no_input<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message, iced::Theme, iced::Renderer>>,
+) -> WindowedHost<'a, Message, iced::Theme, iced::Renderer> {
+    WindowedHost { content: content.into(), kind: Kind::LayerNoInput }
+}
+
 /// Marks a layer stacked over the whole window (menus placed at a point, toasts, the
-/// notification centre, a drag ghost): windowed browsers leave the visible parts of its layout
-/// to the app ([`layer_holes`]), not the layer's transparent rest.
+/// notification centre): windowed browsers leave the visible parts of its layout to the app
+/// ([`layer_holes`]), not the layer's transparent rest.
 pub fn web_layer<'a, Message: 'a>(
     content: impl Into<Element<'a, Message, iced::Theme, iced::Renderer>>,
 ) -> WindowedHost<'a, Message, iced::Theme, iced::Renderer> {
     WindowedHost { content: content.into(), kind: Kind::Layer }
+}
+
+/// Marks `content`, opaque, as covering the web views under it whole (another page drawn over
+/// the work page): with the composited UI (plan ②) their browser windows hide instead of
+/// staying live and disabled as under a dialog; with plan ① nothing changes (the dimmed widget
+/// freezes them, which hides them too). Draw the views under it dimmed as before.
+pub fn hiding_web<'a, Message>(
+    content: impl Widget<Message, iced::Theme, iced::Renderer> + 'a,
+) -> WindowedHost<'a, Message, iced::Theme, iced::Renderer> {
+    WindowedHost { content: content._boxed(), kind: Kind::Hide }
 }
 
 /// Marks `content` as covering every web view of the window (a dialog's backdrop): windowed
@@ -894,12 +1028,28 @@ where
         match self.kind {
             Kind::Host(parent) => begin_frame(parent),
             Kind::Over => add_holes(0, [layout.bounds()]),
+            Kind::Grip => add_holes_as(0, [layout.bounds()], true),
             Kind::Layer => {
                 let mut out = Vec::new();
                 layer_holes(layout, tree, &mut out);
                 add_holes(0, out);
             }
+            // Composited, UI that takes no clicks needs no hole: alpha shows it.
+            Kind::LayerNoInput => {
+                let mut out = Vec::new();
+                layer_holes(layout, tree, &mut out);
+                if crate::composite::composite() {
+                    add_passive(0, out);
+                } else {
+                    add_holes(0, out);
+                }
+            }
+            Kind::NoInput => {}
             Kind::Cover => with_current(|f| f.covered = true),
+            Kind::Hide => {
+                let b = layout.bounds();
+                with_current(|f| f.hiding.push(b));
+            }
         }
         let (child, t) = layout.iter(&tree.children).next().unwrap();
         self.content.draw(t, renderer, theme, style, child, cursor, viewport);
@@ -916,6 +1066,9 @@ where
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
+        if let Kind::NoInput = self.kind {
+            operation.custom(None, layout.bounds(), &mut NoInputMarker);
+        }
         let (layout, tree) = layout.iter_mut(&mut tree.children).next().unwrap();
         self.content.operate(tree, layout, viewport, renderer, operation);
     }
@@ -988,10 +1141,13 @@ where
 
 // ------------------------------------------------------------------ overlays
 
-/// An iced overlay of a [`WindowedHost`]'s content: drawing it makes its rectangles holes.
+/// An iced overlay of a [`WindowedHost`]'s content: drawing it makes its rectangles holes
+/// (none when it takes no clicks and the UI is composited: [`no_input`]).
 struct HoleOverlay<'a, Message, Theme, Renderer> {
     parent: isize,
     rects: Vec<Rectangle>,
+    /// Takes no clicks and the UI is composited: `rects` are no holes.
+    passive: bool,
     inner: overlay::Element<'a, Message, Theme, Renderer>,
 }
 
@@ -1001,8 +1157,9 @@ impl<'a, Message: 'a, Theme: 'a, Renderer: renderer::Renderer + 'a> HoleOverlay<
         mut inner: overlay::Element<'a, Message, Theme, Renderer>,
         renderer: &Renderer,
     ) -> overlay::Element<'a, Message, Theme, Renderer> {
-        let rects = overlay_bounds(inner.as_overlay_mut(), renderer);
-        overlay::Element::new(Box::new(Self { parent, rects, inner }))
+        let (rects, no_input) = overlay_shape(inner.as_overlay_mut(), renderer);
+        let passive = no_input && crate::composite::composite();
+        overlay::Element::new(Box::new(Self { parent, rects, passive, inner }))
     }
 }
 
@@ -1010,7 +1167,11 @@ impl<'a, Message: 'a, Theme: 'a, Renderer: renderer::Renderer + 'a> overlay::Ove
     for HoleOverlay<'a, Message, Theme, Renderer>
 {
     fn draw(&self, renderer: &mut Renderer, theme: &Theme, style: &renderer::Style, cursor: mouse::Cursor) {
-        add_holes(self.parent, self.rects.iter().copied());
+        if self.passive {
+            add_passive(self.parent, self.rects.iter().copied());
+        } else {
+            add_holes(self.parent, self.rects.iter().copied());
+        }
         self.inner.as_overlay().draw(renderer, theme, style, cursor);
     }
 
@@ -1049,10 +1210,18 @@ pub fn overlay_bounds<Message, Theme, Renderer>(
     overlay: &mut dyn overlay::Overlay<Message, Theme, Renderer>,
     renderer: &Renderer,
 ) -> Vec<Rectangle> {
+    overlay_shape(overlay, renderer).0
+}
+
+/// [`overlay_bounds`] and whether the overlay takes no clicks (it holds a [`no_input`]).
+fn overlay_shape<Message, Theme, Renderer>(
+    overlay: &mut dyn overlay::Overlay<Message, Theme, Renderer>,
+    renderer: &Renderer,
+) -> (Vec<Rectangle>, bool) {
     let mut op = Outermost::default();
     overlay.operate(renderer, &mut op);
     let top = op.top;
-    op.rects.into_iter().filter(|(d, _)| Some(*d) == top).map(|(_, r)| r).collect()
+    (op.rects.into_iter().filter(|(d, _)| Some(*d) == top).map(|(_, r)| r).collect(), op.no_input)
 }
 
 #[derive(Default)]
@@ -1061,6 +1230,8 @@ struct Outermost {
     /// The least depth a rectangle was reported at.
     top: Option<usize>,
     rects: Vec<(usize, Rectangle)>,
+    /// A [`no_input`] was found.
+    no_input: bool,
 }
 
 impl Outermost {
@@ -1107,7 +1278,11 @@ impl Operation for Outermost {
         self.push(bounds);
     }
 
-    fn custom(&mut self, _: Option<&widget::Id>, bounds: Rectangle, _: &mut dyn std::any::Any) {
+    fn custom(&mut self, _: Option<&widget::Id>, bounds: Rectangle, state: &mut dyn std::any::Any) {
+        if state.is::<NoInputMarker>() {
+            self.no_input = true;
+            return;
+        }
         self.push(bounds);
     }
 }
@@ -1199,6 +1374,11 @@ pub struct AppliedView {
     pub holes: Vec<PxRect>,
     /// Shown live to the user (not hidden, not frozen).
     pub visible: bool,
+    /// Takes the mouse (not disabled under a dialog, plan ②).
+    pub input: bool,
+    /// UI over the page in the last frame that takes no clicks and has no hole (window px;
+    /// composited UI: tooltips, the drag ghost).
+    pub passive: Vec<PxRect>,
 }
 
 /// The windowed browsers of window `parent` as last applied to their windows (tests).
@@ -1218,6 +1398,16 @@ pub fn applied_holes(parent: isize) -> Vec<AppliedView> {
                     .collect(),
                 // A frozen view's window is hidden once its snapshot is drawn (`Windowed::freeze`).
                 visible: a.shown == Shown::Visible,
+                input: !a.blocked,
+                passive: v
+                    .windowed
+                    .as_ref()?
+                    .passive
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|h| PxRect { x: h.x + page.x, y: h.y + page.y, width: h.width, height: h.height })
+                    .collect(),
             })
         })
         .collect()
@@ -1323,6 +1513,84 @@ pub fn check_probe(rgba: &[u8], width: u32, color: iced::Color, view: &AppliedVi
     out
 }
 
+/// [`check_composited`]'s findings.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CompositedCheck {
+    /// Pixels of iced's UI over the page (alpha above 0).
+    pub ui: u64,
+    /// Opaque UI pixels over the page outside every hole and every passive rectangle (UI that
+    /// takes no clicks): a click there would reach the page under a menu or a card.
+    pub uncovered: u64,
+    /// Their bounding box.
+    pub uncovered_box: Option<PxRect>,
+    /// Hole pixels that are not opaque UI: there the window's own surface, not the page,
+    /// shows through iced's translucent pixels (a hole must lie inside opaque UI).
+    pub leaks: u64,
+    /// Their bounding box.
+    pub leak_box: Option<PxRect>,
+}
+
+/// The overlay check with the composited UI (plan ②, `composite.rs`): `rgba` is iced's
+/// screenshot (`width` px wide, no probe colour) whose alpha is 0 where the page shows, 255
+/// where the UI is opaque. Every opaque UI pixel over the page must be in a hole or a passive
+/// rectangle (`slack` px of rounding allowed: holes are inset from the cards' edges, see
+/// `composite::INPUT_INSET`, so the slack covers that inset), and every hole pixel must be opaque
+/// UI (`slack` px in from its edges).
+pub fn check_composited(rgba: &[u8], width: u32, view: &AppliedView, slack: i32) -> CompositedCheck {
+    let height = (rgba.len() / 4 / width.max(1) as usize) as i32;
+    let alpha = |x: i32, y: i32| -> Option<u8> {
+        if x < 0 || y < 0 || x >= width as i32 || y >= height {
+            return None;
+        }
+        rgba.get((y as usize * width as usize + x as usize) * 4 + 3).copied()
+    };
+    let grow = |h: &PxRect, d: i32| PxRect {
+        x: h.x - d,
+        y: h.y - d,
+        width: (h.width as i32 + 2 * d).max(0) as u32,
+        height: (h.height as i32 + 2 * d).max(0) as u32,
+    };
+    let s = slack.max(0);
+    let allowed: Vec<PxRect> = view.holes.iter().map(|h| grow(h, s)).chain(view.passive.iter().map(|h| grow(h, 1))).collect();
+    let mut out = CompositedCheck::default();
+    let page = view.page;
+    let bbox = |b: &mut Option<PxRect>, x: i32, y: i32| {
+        *b = Some(match *b {
+            None => PxRect { x, y, width: 1, height: 1 },
+            Some(r) => {
+                let (x0, y0) = (r.x.min(x), r.y.min(y));
+                let (x1, y1) = ((r.x + r.width as i32).max(x + 1), (r.y + r.height as i32).max(y + 1));
+                PxRect { x: x0, y: y0, width: (x1 - x0) as u32, height: (y1 - y0) as u32 }
+            }
+        })
+    };
+    for y in page.y + s..page.y + page.height as i32 - s {
+        for x in page.x + s..page.x + page.width as i32 - s {
+            let Some(a) = alpha(x, y) else { continue };
+            if a == 0 {
+                continue;
+            }
+            out.ui += 1;
+            if a == 255 && !allowed.iter().any(|h| h.contains(x, y)) {
+                out.uncovered += 1;
+                bbox(&mut out.uncovered_box, x, y);
+            }
+        }
+    }
+    for h in &view.holes {
+        let inner = grow(h, -s);
+        for y in inner.y..inner.y + inner.height as i32 {
+            for x in inner.x..inner.x + inner.width as i32 {
+                if alpha(x, y).is_some_and(|a| a < 255) {
+                    out.leaks += 1;
+                    bbox(&mut out.leak_box, x, y);
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1353,24 +1621,50 @@ mod tests {
         let page = r(10, 10, 80, 60);
         let menu = r(30, 20, 20, 20);
         let pic = picture(100, 80, &[menu]);
-        let ok = check_probe(&pic, 100, PROBE, &AppliedView { page, holes: vec![menu], visible: true }, 1, 4);
+        let ok = check_probe(&pic, 100, PROBE, &AppliedView { page, holes: vec![menu], visible: true, input: true, passive: vec![] }, 1, 4);
         assert_eq!((ok.ui, ok.covered, ok.loose.len()), (400, 0, 0));
-        let none = check_probe(&pic, 100, PROBE, &AppliedView { page, holes: vec![], visible: true }, 1, 4);
+        let none = check_probe(&pic, 100, PROBE, &AppliedView { page, holes: vec![], visible: true, input: true, passive: vec![] }, 1, 4);
         assert_eq!(none.covered, 400);
         assert_eq!(none.covered_box, Some(menu));
         // A blended column on the page's own edge is not UI.
         let edge = picture(100, 80, &[r(10, 10, 1, 60)]);
-        assert_eq!(check_probe(&edge, 100, PROBE, &AppliedView { page, holes: vec![], visible: true }, 1, 4).covered, 0);
+        assert_eq!(check_probe(&edge, 100, PROBE, &AppliedView { page, holes: vec![], visible: true, input: true, passive: vec![] }, 1, 4).covered, 0);
         // A hole cut short: the card's last rows are under the page.
-        let short = check_probe(&pic, 100, PROBE, &AppliedView { page, holes: vec![r(30, 20, 20, 15)], visible: true }, 1, 4);
+        let short = check_probe(&pic, 100, PROBE, &AppliedView { page, holes: vec![r(30, 20, 20, 15)], visible: true, input: true, passive: vec![] }, 1, 4);
         assert_eq!(short.covered, 4 * 20);
         // A hole far larger than the card: loose.
-        let big = check_probe(&pic, 100, PROBE, &AppliedView { page, holes: vec![r(20, 15, 50, 40)], visible: true }, 1, 4);
+        let big = check_probe(&pic, 100, PROBE, &AppliedView { page, holes: vec![r(20, 15, 50, 40)], visible: true, input: true, passive: vec![] }, 1, 4);
         assert_eq!(big.covered, 0);
         assert_eq!(big.loose, vec![(r(20, 15, 50, 40), 20)]);
         // An edge on the page's edge is a clipped one, not loose.
-        let clipped = check_probe(&pic, 100, PROBE, &AppliedView { page, holes: vec![r(10, 10, 40, 30)], visible: true }, 1, 4);
+        let clipped = check_probe(&pic, 100, PROBE, &AppliedView { page, holes: vec![r(10, 10, 40, 30)], visible: true, input: true, passive: vec![] }, 1, 4);
         assert!(clipped.loose.is_empty(), "{clipped:?}");
+    }
+
+    #[test]
+    fn composited_check_finds_uncovered_ui_and_leaky_holes() {
+        // 100 x 80 transparent picture with an opaque card (30, 20, 20 x 20) and a 50 % shadow
+        // band of 4 px around it.
+        let (w, h) = (100u32, 80u32);
+        let mut pic = vec![0u8; (w * h * 4) as usize];
+        for y in 16..44 {
+            for x in 26..54 {
+                let a = if (30..50).contains(&x) && (20..40).contains(&y) { 255 } else { 128 };
+                pic[((y * w + x) * 4 + 3) as usize] = a;
+            }
+        }
+        let page = r(10, 10, 80, 60);
+        let view = |holes: Vec<PxRect>, passive: Vec<PxRect>| AppliedView { page, holes, visible: true, input: true, passive };
+        // An input hole 3 px inside the card: nothing uncovered (slack 4), no leak.
+        let ok = check_composited(&pic, w, &view(vec![r(33, 23, 14, 14)], vec![]), 4);
+        assert_eq!((ok.uncovered, ok.leaks), (0, 0), "{ok:?}");
+        assert_eq!(ok.ui, 28 * 28);
+        // No hole: the card is uncovered, unless it takes no clicks (passive).
+        assert_eq!(check_composited(&pic, w, &view(vec![], vec![]), 1).uncovered, 20 * 20);
+        assert_eq!(check_composited(&pic, w, &view(vec![], vec![r(30, 20, 20, 20)]), 1).uncovered, 0);
+        // A hole over the shadow (plan ①'s grown hole): it leaks.
+        let leak = check_composited(&pic, w, &view(vec![r(26, 16, 28, 28)], vec![]), 1);
+        assert!(leak.leaks > 0, "{leak:?}");
     }
 
     #[test]

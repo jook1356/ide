@@ -25,7 +25,7 @@ use meninx_core::McpServer;
 use meninx_proto::{
     AgentActivity, AgentHookEvent, AgentTool, AgentToolResult, Notify, ProtoError, SessionInfo,
 };
-use tokio::sync::oneshot;
+use tokio::sync::mpsc;
 
 /// Name of the bridge's MCP server (reserved: a configuration server of this name is left out).
 /// Not `ide`: Claude Code takes an MCP server of that name for its own IDE integration (VS Code
@@ -248,8 +248,57 @@ pub struct BridgeState {
     expecting: Mutex<HashMap<String, std::time::Instant>>,
     /// Messages waiting to be typed into a session (`meninx_send_to_session`, first prompts).
     queue: Mutex<HashMap<String, std::collections::VecDeque<Queued>>>,
-    pending: Mutex<HashMap<u64, oneshot::Sender<Result<String, String>>>>,
+    /// Questions to the apps in flight (`Notify::AgentRequest`), by request id.
+    pending: Mutex<HashMap<u64, Waiting>>,
     seq: AtomicU64,
+    /// The app connections (subscribed clients) of this user: who is asked what
+    /// (`docs/browser-control.md`, "Several windows").
+    apps: Mutex<AppClients>,
+}
+
+/// A question to the apps in flight.
+struct Waiting {
+    /// The app connections asked (`None`: any app, the first answer wins).
+    to: Option<Vec<u64>>,
+    tx: mpsc::UnboundedSender<Heard>,
+}
+
+/// What a question in flight hears.
+enum Heard {
+    /// An app connection's answer.
+    Answer(u64, Result<String, String>),
+    /// An asked app connection went away.
+    Left(u64),
+}
+
+/// The connected apps.
+#[derive(Default)]
+struct AppClients {
+    /// In connection order.
+    list: Vec<AppClient>,
+    /// The number each app (by its resume token) got: stays the same when it reconnects.
+    numbers: HashMap<String, u32>,
+    next_conn: u64,
+}
+
+struct AppClient {
+    conn: u64,
+    number: u32,
+    /// The user's last input in this app (typing in a terminal).
+    input: Option<std::time::Instant>,
+}
+
+/// How [`ask_apps`] decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    /// The first answer, whatever it says (a question to the user: a refusal is an answer).
+    First,
+    /// The first success; a failure ("no tab", "not open in this window") waits for the
+    /// other apps and is the answer only when every asked app failed (or went, or the time
+    /// is up).
+    FirstOk,
+    /// Every asked app's answer (until the time is up: what came by then).
+    All,
 }
 
 /// How long a prompt on a CLI's command line counts as not started yet
@@ -830,23 +879,97 @@ impl BridgeState {
         self.reset(session);
     }
 
-    /// Register an app call: its request id and the receiver of the answer.
-    fn begin(&self) -> (u64, oneshot::Receiver<Result<String, String>>) {
+    /// Register an app call to `to` (`None`: any app): its request id, the asked connections
+    /// still there and the receiver of what it hears.
+    fn begin(&self, to: Option<Vec<u64>>) -> (u64, Option<Vec<u64>>, mpsc::UnboundedReceiver<Heard>) {
+        let apps = self.apps.lock().unwrap();
+        let to = to.map(|t| {
+            t.into_iter()
+                .filter(|c| apps.list.iter().any(|a| a.conn == *c))
+                .collect::<Vec<_>>()
+        });
         let id = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, tx);
-        (id, rx)
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.pending.lock().unwrap().insert(id, Waiting { to: to.clone(), tx });
+        (id, to, rx)
     }
 
     fn end(&self, id: u64) {
         self.pending.lock().unwrap().remove(&id);
     }
 
-    /// An app's answer (`agent.reply`); later answers to the same request are ignored.
-    pub fn reply(&self, id: u64, result: Result<String, String>) {
-        if let Some(tx) = self.pending.lock().unwrap().remove(&id) {
-            let _ = tx.send(result);
+    /// An app's answer (`agent.reply`) from connection `conn`; answers of connections not
+    /// asked and to requests that ended are ignored.
+    pub fn reply(&self, id: u64, conn: u64, result: Result<String, String>) {
+        if let Some(w) = self.pending.lock().unwrap().get(&id)
+            && w.to.as_ref().is_none_or(|t| t.contains(&conn))
+        {
+            let _ = w.tx.send(Heard::Answer(conn, result));
         }
+    }
+
+    /// Is app connection `conn` asked request `id` (its `Notify::AgentRequest` goes to it)?
+    pub fn addressed(&self, id: u64, conn: u64) -> bool {
+        self.pending
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|w| w.to.as_ref().is_none_or(|t| t.contains(&conn)))
+    }
+
+    /// An app connected (`token`: its resume token, which keeps its number across reconnects):
+    /// its connection id.
+    pub fn app_connected(&self, token: &str) -> u64 {
+        let mut apps = self.apps.lock().unwrap();
+        apps.next_conn += 1;
+        let conn = apps.next_conn;
+        let next = apps.numbers.len() as u32 + 1;
+        if apps.numbers.len() > 10_000 {
+            apps.numbers.clear();
+        }
+        let number = *apps.numbers.entry(token.to_owned()).or_insert(next);
+        // A reconnect of the same app may arrive before its old connection's end.
+        apps.list.retain(|a| a.number != number);
+        apps.list.push(AppClient { conn, number, input: None });
+        conn
+    }
+
+    /// An app connection closed: questions waiting for it stop waiting.
+    pub fn app_left(&self, conn: u64) {
+        let mut apps = self.apps.lock().unwrap();
+        apps.list.retain(|a| a.conn != conn);
+        for w in self.pending.lock().unwrap().values() {
+            if w.to.as_ref().is_some_and(|t| t.contains(&conn)) {
+                let _ = w.tx.send(Heard::Left(conn));
+            }
+        }
+    }
+
+    /// The user typed in app connection `conn`.
+    pub fn app_input(&self, conn: u64) {
+        if let Some(a) = self.apps.lock().unwrap().list.iter_mut().find(|a| a.conn == conn) {
+            a.input = Some(std::time::Instant::now());
+        }
+    }
+
+    /// The connected apps as (connection, number), the one the user typed in last first, then
+    /// the others in connection order.
+    pub fn apps_by_use(&self) -> Vec<(u64, u32)> {
+        let apps = self.apps.lock().unwrap();
+        let mut list: Vec<&AppClient> = apps.list.iter().collect();
+        // Stable: equal (no input) keep the connection order.
+        list.sort_by_key(|a| std::cmp::Reverse(a.input));
+        list.iter().map(|a| (a.conn, a.number)).collect()
+    }
+
+    /// The connection of the app with `number`, if connected.
+    pub fn app_conn(&self, number: u32) -> Option<u64> {
+        self.apps.lock().unwrap().list.iter().find(|a| a.number == number).map(|a| a.conn)
+    }
+
+    /// The number of the app on connection `conn`.
+    pub fn app_number(&self, conn: u64) -> Option<u32> {
+        self.apps.lock().unwrap().list.iter().find(|a| a.conn == conn).map(|a| a.number)
     }
 }
 
@@ -1237,7 +1360,19 @@ pub async fn call(
                 return err("`message` is required");
             };
             let args = serde_json::json!({ "message": message }).to_string();
-            ask_app(state, session, tool, args, apps, notify).await
+            if !apps {
+                return err(NO_WINDOW);
+            }
+            // A window that does not show the session declines: another may.
+            let to = state.apps_by_use().into_iter().map(|(c, _)| c).collect();
+            match ask_apps(state, session, tool, args, to, Wait::FirstOk, notify, Some(APP_TIMEOUT)).await {
+                Ok(mut a) => match a.pop() {
+                    Some((_, Ok(text))) => ok(text),
+                    Some((_, Err(e))) => err(e),
+                    None => err(GONE),
+                },
+                Err(why) => err(why),
+            }
         }
         _ => err(format!("unknown tool `{tool}`")),
     }
@@ -1263,7 +1398,8 @@ pub const MAX_ASK: Duration = Duration::from_secs(meninx_agents::hooks::TOOL_HOO
 /// How often a question without a time limit checks that an app is still connected.
 const APPS_CHECK: Duration = Duration::from_secs(2);
 
-/// [`ask_app`] waiting at most `timeout` (a question to the user takes longer).
+/// [`ask_app`] waiting at most `timeout` (a question to the user takes longer). Asks every
+/// app; the first answer wins.
 pub async fn ask_app_within(
     state: &BridgeState,
     session: &str,
@@ -1276,7 +1412,94 @@ pub async fn ask_app_within(
     if !apps() {
         return err(NO_WINDOW);
     }
-    let (id, mut rx) = state.begin();
+    match ask(state, session, tool, args, None, Wait::First, apps, notify, timeout).await {
+        Ok(mut answers) => match answers.pop() {
+            Some((_, Ok(text))) => ok(text),
+            Some((_, Err(e))) => err(e),
+            None => err(GONE),
+        },
+        Err(why) => err(why),
+    }
+}
+
+/// Ask the app connections `to` (from [`BridgeState::apps_by_use`]) and wait as `wait`
+/// says, at most `timeout` ([`MAX_ASK`] at most): the deciding answers as (connection,
+/// answer), one for [`Wait::First`] / [`Wait::FirstOk`] (with `FirstOk` a failure only when
+/// no app succeeded), each one that came for [`Wait::All`]. `Err`: [`NO_WINDOW`] (none of
+/// them connected), [`TIMED_OUT`], [`GONE`].
+#[allow(clippy::too_many_arguments)]
+pub async fn ask_apps(
+    state: &BridgeState,
+    session: &str,
+    tool: &str,
+    args: String,
+    to: Vec<u64>,
+    wait: Wait,
+    notify: impl Fn(Notify),
+    timeout: Option<Duration>,
+) -> Result<Vec<(u64, Result<String, String>)>, &'static str> {
+    ask(state, session, tool, args, Some(to), wait, || true, notify, timeout).await
+}
+
+/// Ask the app connections `order` one after the other until one succeeds (a call that acts,
+/// such as opening a tab, runs in one window only), within `timeout` for all of them: that
+/// connection and its answer, else the first failure.
+pub async fn ask_apps_in_turn(
+    state: &BridgeState,
+    session: &str,
+    tool: &str,
+    args: String,
+    order: Vec<u64>,
+    notify: impl Fn(Notify),
+    timeout: Duration,
+) -> Result<(u64, Result<String, String>), &'static str> {
+    let start = tokio::time::Instant::now();
+    let mut failed: Option<(u64, Result<String, String>)> = None;
+    let mut why = NO_WINDOW;
+    for conn in order {
+        let left = timeout.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            why = TIMED_OUT;
+            break;
+        }
+        match ask(state, session, tool, args.clone(), Some(vec![conn]), Wait::FirstOk, || true, &notify, Some(left)).await {
+            Ok(mut a) => match a.pop() {
+                Some(ok @ (_, Ok(_))) => return Ok(ok),
+                Some(f) => {
+                    failed.get_or_insert(f);
+                }
+                None => {}
+            },
+            Err(w) => {
+                if w != NO_WINDOW {
+                    why = w;
+                }
+            }
+        }
+    }
+    failed.ok_or(why)
+}
+
+/// The question itself: `to` `None` asks every app ([`Wait::First`] only).
+#[allow(clippy::too_many_arguments)]
+async fn ask(
+    state: &BridgeState,
+    session: &str,
+    tool: &str,
+    args: String,
+    to: Option<Vec<u64>>,
+    wait: Wait,
+    apps: impl Fn() -> bool,
+    notify: impl Fn(Notify),
+    timeout: Option<Duration>,
+) -> Result<Vec<(u64, Result<String, String>)>, &'static str> {
+    let (id, to, mut rx) = state.begin(to);
+    // Still waited for (`None`: any app).
+    let mut waiting: Option<Vec<u64>> = to;
+    if waiting.as_ref().is_some_and(Vec::is_empty) {
+        state.end(id);
+        return Err(NO_WINDOW);
+    }
     notify(Notify::AgentRequest {
         request: id,
         session: session.to_owned(),
@@ -1285,18 +1508,49 @@ pub async fn ask_app_within(
     });
     let limit = timeout.unwrap_or(MAX_ASK).min(MAX_ASK);
     let start = tokio::time::Instant::now();
+    let mut heard: Vec<(u64, Result<String, String>)> = Vec::new();
+    // What the answers decide once nobody else is waited for.
+    let settle = |heard: &mut Vec<(u64, Result<String, String>)>| -> Result<Vec<_>, &'static str> {
+        match wait {
+            Wait::All if !heard.is_empty() => Ok(std::mem::take(heard)),
+            // `FirstOk`: no success came, the first failure says why.
+            Wait::First | Wait::FirstOk if !heard.is_empty() => Ok(vec![heard.swap_remove(0)]),
+            _ => Err(GONE),
+        }
+    };
     // Waits in steps: a question without a time limit gives up when the last app went (it
     // would wait for nobody).
     let r = loop {
         let left = limit.saturating_sub(start.elapsed());
         if left.is_zero() {
-            break Err(TIMED_OUT);
+            break match settle(&mut heard) {
+                Ok(a) => Ok(a),
+                Err(_) => Err(TIMED_OUT),
+            };
         }
-        match tokio::time::timeout(left.min(APPS_CHECK), &mut rx).await {
-            Ok(Ok(answer)) => break Ok(answer),
-            Ok(Err(_)) => break Err(GONE),
+        let conn = match tokio::time::timeout(left.min(APPS_CHECK), rx.recv()).await {
+            Ok(Some(Heard::Answer(conn, answer))) => {
+                let decides = match wait {
+                    Wait::First => true,
+                    Wait::FirstOk => answer.is_ok(),
+                    Wait::All => false,
+                };
+                if decides {
+                    break Ok(vec![(conn, answer)]);
+                }
+                heard.push((conn, answer));
+                conn
+            }
+            Ok(Some(Heard::Left(conn))) => conn,
+            Ok(None) => break Err(GONE),
             Err(_) if !apps() => break Err(GONE),
-            Err(_) => {}
+            Err(_) => continue,
+        };
+        if let Some(w) = waiting.as_mut() {
+            w.retain(|c| *c != conn);
+            if w.is_empty() {
+                break settle(&mut heard);
+            }
         }
     };
     state.end(id);
@@ -1304,11 +1558,7 @@ pub async fn ask_app_within(
         request: id,
         timed_out: r == Err(TIMED_OUT),
     });
-    match r {
-        Ok(Ok(text)) => ok(text),
-        Ok(Err(e)) => err(e),
-        Err(why) => err(why),
-    }
+    r
 }
 
 /// Why an app did not answer (also shown in the audit, `docs/approvals.md`).
@@ -1476,12 +1726,13 @@ pub async fn run_open_url(args: &[String]) -> i32 {
     }
 }
 
-/// `meninx.open_url` (from [`run_open_url`]): checked here, opened by an app.
+/// `meninx.open_url` (from [`run_open_url`]): checked here, opened by an app. The apps are
+/// asked one after the other, the one the user typed in last first, until one opens it: a
+/// window on this machine declines, and only one window opens the tab.
 pub async fn open_url(
     state: &BridgeState,
     session: &str,
     args: &str,
-    apps: bool,
     notify: impl Fn(Notify),
 ) -> AgentToolResult {
     let url = serde_json::from_str::<serde_json::Value>(args)
@@ -1493,8 +1744,13 @@ pub async fn open_url(
         return err("only http(s) addresses up to 8 KiB are opened");
     }
     let args = serde_json::json!({ "url": url }).to_string();
-    let wait = Some(OPEN_URL_WAIT - Duration::from_secs(3));
-    ask_app_within(state, session, meninx_proto::browser::OPEN_URL, args, || apps, notify, wait).await
+    let wait = OPEN_URL_WAIT - Duration::from_secs(3);
+    let order = state.apps_by_use().into_iter().map(|(c, _)| c).collect();
+    match ask_apps_in_turn(state, session, meninx_proto::browser::OPEN_URL, args, order, notify, wait).await {
+        Ok((_, Ok(text))) => ok(text),
+        Ok((_, Err(e))) => err(e),
+        Err(why) => err(why),
+    }
 }
 
 // ---------------------------------------------------------------- `meninx-server mcp`
@@ -1919,7 +2175,7 @@ mod tests {
         let ask = ask_app_within(&state, "s", "t", "{}".into(), || true, notify, None);
         let answer = async {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            state.reply(3, Ok("once".into()));
+            state.reply(3, 0, Ok("once".into()));
         };
         let (r, ()) = tokio::join!(ask, answer);
         assert!(!r.is_error && r.text == "once");
@@ -1928,6 +2184,122 @@ mod tests {
         let r = ask_app_within(&state, "s", "t", "{}".into(), || false, notify, None).await;
         assert!(r.is_error && r.text == NO_WINDOW);
         assert_eq!(sent.lock().unwrap().len(), 6);
+    }
+
+    /// Several apps (`docs/browser-control.md`, "Several windows"): a failure waits for the
+    /// other apps' success, the time limit may come after the failures, `All` gathers, an
+    /// app that goes stops being waited for, a request goes only to the apps it asks.
+    #[tokio::test]
+    async fn questions_to_several_apps() {
+        let state = BridgeState::default();
+        let (a, b) = (state.app_connected("ta"), state.app_connected("tb"));
+        assert_eq!(state.apps_by_use(), vec![(a, 1), (b, 2)]);
+        let sent = Mutex::new(Vec::new());
+        let notify = |n: Notify| sent.lock().unwrap().push(n);
+        let last_request = || {
+            sent.lock().unwrap().iter().rev().find_map(|n| match n {
+                Notify::AgentRequest { request, .. } => Some(*request),
+                _ => None,
+            })
+        };
+        let wait_request = async || loop {
+            if let Some(r) = last_request() && state.pending.lock().unwrap().contains_key(&r) {
+                return r;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let long = Some(Duration::from_secs(10));
+
+        // FirstOk: a's "no tab" first, b's success later wins.
+        let ask = ask_apps(&state, "s", "t", "{}".into(), vec![a, b], Wait::FirstOk, notify, long);
+        let answer = async {
+            let r = wait_request().await;
+            assert!(state.addressed(r, a) && state.addressed(r, b) && !state.addressed(r, 99));
+            state.reply(r, a, Err("no tab".into()));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            state.reply(r, 99, Ok("not asked".into()));
+            state.reply(r, b, Ok("b".into()));
+        };
+        let (r, ()) = tokio::join!(ask, answer);
+        assert_eq!(r, Ok(vec![(b, Ok("b".into()))]));
+
+        // Every app failed: the first failure, at once.
+        let ask = ask_apps(&state, "s", "t", "{}".into(), vec![a, b], Wait::FirstOk, notify, long);
+        let answer = async {
+            let r = wait_request().await;
+            state.reply(r, b, Err("no tab b".into()));
+            state.reply(r, a, Err("no tab a".into()));
+        };
+        let start = std::time::Instant::now();
+        let (r, ()) = tokio::join!(ask, answer);
+        assert_eq!(r, Ok(vec![(b, Err("no tab b".into()))]));
+        assert!(start.elapsed() < Duration::from_secs(5));
+
+        // b never answers: the failure is the answer when the time is up, not before.
+        let ask = ask_apps(&state, "s", "t", "{}".into(), vec![a, b], Wait::FirstOk, notify, Some(Duration::from_millis(300)));
+        let answer = async {
+            let r = wait_request().await;
+            state.reply(r, a, Err("no tab".into()));
+        };
+        let start = std::time::Instant::now();
+        let (r, ()) = tokio::join!(ask, answer);
+        assert_eq!(r, Ok(vec![(a, Err("no tab".into()))]));
+        assert!(start.elapsed() >= Duration::from_millis(250));
+        // Nobody answers at all: timed out.
+        let r = ask_apps(&state, "s", "t", "{}".into(), vec![a], Wait::FirstOk, notify, Some(Duration::from_millis(50))).await;
+        assert_eq!(r, Err(TIMED_OUT));
+
+        // b goes while it is waited for: a's failure at once.
+        let ask = ask_apps(&state, "s", "t", "{}".into(), vec![a, b], Wait::FirstOk, notify, long);
+        let answer = async {
+            let r = wait_request().await;
+            state.reply(r, a, Err("no tab".into()));
+            state.app_left(b);
+        };
+        let (r, ()) = tokio::join!(ask, answer);
+        assert_eq!(r, Ok(vec![(a, Err("no tab".into()))]));
+        assert_eq!(state.apps_by_use(), vec![(a, 1)]);
+
+        // b reconnects: the same number; the last one typed in comes first.
+        let b = state.app_connected("tb");
+        assert_eq!(state.app_conn(2), Some(b));
+        state.app_input(b);
+        assert_eq!(state.apps_by_use(), vec![(b, 2), (a, 1)]);
+
+        // All: both answers.
+        let ask = ask_apps(&state, "s", "t", "{}".into(), vec![a, b], Wait::All, notify, long);
+        let answer = async {
+            let r = wait_request().await;
+            state.reply(r, a, Ok("a".into()));
+            state.reply(r, b, Err("b".into()));
+        };
+        let (r, ()) = tokio::join!(ask, answer);
+        assert_eq!(r, Ok(vec![(a, Ok("a".into())), (b, Err("b".into()))]));
+
+        // In turn: b (typed last) declines, a takes it; a is not asked before b answered.
+        let ask = ask_apps_in_turn(&state, "s", "t", "{}".into(), vec![b, a], notify, Duration::from_secs(10));
+        let answer = async {
+            let r1 = wait_request().await;
+            assert!(state.addressed(r1, b) && !state.addressed(r1, a));
+            state.reply(r1, b, Err("not here".into()));
+            let r2 = loop {
+                let r = wait_request().await;
+                if r != r1 {
+                    break r;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            assert!(state.addressed(r2, a) && !state.addressed(r2, b));
+            state.reply(r2, a, Ok("opened".into()));
+        };
+        let (r, ()) = tokio::join!(ask, answer);
+        assert_eq!(r, Ok((a, Ok("opened".into()))));
+
+        // Nobody asked is connected: no request at all.
+        let n = sent.lock().unwrap().len();
+        let r = ask_apps(&state, "s", "t", "{}".into(), vec![77], Wait::FirstOk, notify, long).await;
+        assert_eq!(r, Err(NO_WINDOW));
+        assert_eq!(sent.lock().unwrap().len(), n);
     }
 
     #[test]

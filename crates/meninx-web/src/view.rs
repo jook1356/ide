@@ -349,18 +349,20 @@ fn windowed_info(parent: isize, sh: &ViewShared) -> WindowInfo {
     };
     let scale = sh.scale();
     let (w, h) = sh.logical_size();
+    let (width, height) = (((w as f32 * scale) as i32).max(1), ((h as f32 * scale) as i32).max(1));
+    // The next window CEF creates in `parent` is this browser's: kept hidden until placed.
+    crate::windowed_win::expect_browser_window(parent);
     WindowInfo {
         style: WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_TABSTOP,
         // No WM_PARENTNOTIFY sent to the app window when CEF's UI thread creates or destroys
         // it: one wait for iced's thread less (`docs/windowed-browser.md`, Threads).
         ex_style: WS_EX_NOPARENTNOTIFY,
         parent_window: cef::sys::HWND(parent as *mut _),
-        bounds: Rect {
-            x: 0,
-            y: 0,
-            width: (w as f32 * scale) as i32,
-            height: (h as f32 * scale) as i32,
-        },
+        // At the widget's size (the page is laid out once, before it is placed); CEF moves it to
+        // (0, 0) of the parent itself and shows it at once, which the app keeps off the screen
+        // until it places the window (`windowed_win::expect_browser_window`, "CEF shows
+        // windows itself" in `docs/windowed-browser.md`).
+        bounds: Rect { x: 0, y: 0, width, height },
         ..Default::default()
     }
 }
@@ -849,6 +851,20 @@ wrap_keyboard_handler! {
         ) -> ::std::os::raw::c_int {
             // A windowed page gets the keys from the OS: the app's shortcuts go to the app.
             let (Some(w), Some(event)) = (&self.h.shared.windowed, event) else { return 0 };
+            #[cfg(windows)]
+            if crate::ime_win::tracing_on() {
+                tracing::info!(
+                    target: "meninx_web::ime",
+                    view = self.h.shared.id.0,
+                    kind = event.type_.get_raw(),
+                    vk = event.windows_key_code,
+                    native = event.native_key_code,
+                    character = event.character,
+                    modifiers = event.modifiers,
+                    os_msg = os_event.as_ref().map_or(0, |m| m.message),
+                    "ime-trace on_pre_key_event"
+                );
+            }
             if event.type_ != KeyEventType::RAWKEYDOWN
                 || !crate::windowed::is_app_shortcut(event.windows_key_code, event.modifiers)
             {
@@ -894,6 +910,8 @@ wrap_focus_handler! {
             // them (`docs/windowed-browser.md`, Focus). Off-screen pages get the focus from that
             // click, the app knows it already.
             if self.h.current() && self.h.shared.windowed.is_some() {
+                #[cfg(windows)]
+                crate::ime_win::trace_focused_window();
                 emit(self.h.shared.id, WebEvent::PageFocused);
             }
         }

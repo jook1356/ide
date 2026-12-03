@@ -1083,8 +1083,7 @@ impl UserCtx {
     /// asks the connected apps).
     pub async fn agent_call(self: &Arc<Self>, session: &str, tool: &str, args: &str) -> meninx_proto::AgentToolResult {
         if tool == meninx_proto::browser::OPEN_URL {
-            let apps = self.subscriber_count() > 0;
-            return crate::bridge::open_url(&self.bridge, session, args, apps, |n| self.notify(n)).await;
+            return crate::bridge::open_url(&self.bridge, session, args, |n| self.notify(n)).await;
         }
         if let Some(r) = self.terminal_tool(session, tool, args).await {
             return r;
@@ -1443,9 +1442,36 @@ impl UserCtx {
         }
     }
 
-    /// Agent bridge: an app's answer to a `Notify::AgentRequest`.
-    pub fn agent_reply(&self, request: u64, result: Result<String, String>) {
-        self.bridge.reply(request, result);
+    /// Agent bridge: an app's answer to a `Notify::AgentRequest`, from app connection `conn`
+    /// ([`UserCtx::app_connected`]).
+    pub fn agent_reply(&self, request: u64, conn: u64, result: Result<String, String>) {
+        self.bridge.reply(request, conn, result);
+    }
+
+    /// An app connected (`token`: its resume token): its connection id for
+    /// [`UserCtx::agent_reply`], [`UserCtx::app_left`], [`UserCtx::app_input`] and
+    /// [`UserCtx::addressed`].
+    pub fn app_connected(&self, token: &str) -> u64 {
+        self.bridge.app_connected(token)
+    }
+
+    /// An app connection closed.
+    pub fn app_left(&self, conn: u64) {
+        self.bridge.app_left(conn);
+    }
+
+    /// The user typed in app connection `conn` (the window in use gets calls that act).
+    pub fn app_input(&self, conn: u64) {
+        self.bridge.app_input(conn);
+    }
+
+    /// Is a notification for app connection `conn`? A `Notify::AgentRequest` goes only to the
+    /// apps it asks (`docs/browser-control.md`, "Several windows").
+    pub fn addressed(&self, n: &Notify, conn: u64) -> bool {
+        match n {
+            Notify::AgentRequest { request, .. } => self.bridge.addressed(*request, conn),
+            _ => true,
+        }
     }
 
     fn audit(&self, action: &str, target: &str) {

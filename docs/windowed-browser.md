@@ -3,7 +3,9 @@
 Status: trial, Windows only. Off by default: Settings -> 이 PC -> 브라우저 방식 (창 모드 / 기존
 방식(오프스크린)) turns it on from the next start, `MENINX_BROWSER_WINDOWED=1` / `0` overrides the
 setting (see "Browser mode setting"). Off, the browser stays the off-screen (OSR) texture of
-`meninx-web` (`docs/architecture.md`), unchanged.
+`meninx-web` (`docs/architecture.md`), unchanged. Windowed, the app's UI is composited over the
+pages by default (plan ②, "Plan ②: composited UI"; `MENINX_BROWSER_COMPOSITE=0`, or a PC that
+cannot, falls back to plan ①'s holes).
 
 ## Browser mode setting
 
@@ -83,11 +85,19 @@ Chrome on macOS and Linux.
   UI thread places and shows it (see Threads). `meninx_web::WindowedHost` wraps the
   window's whole content: it starts a frame, and after the content was drawn hides the windowed
   views that were not drawn (another page, collapsed pane, session switch).
-- **Airspace, plan ①: holes**. The child window covers whatever iced draws over it. The
-  rectangles of UI drawn above web views are removed from the browser window's region
-  (`SetWindowRgn`): iced's pixels show through and the OS sends their clicks to the app window.
-  The holes are collected where the UI is put together, not per widget (see "UI over pages"
-  below):
+- **Airspace.** A child window covers whatever its parent draws. Two answers, chosen once at
+  start (`meninx_web::set_composite`, `composite.rs`):
+  - **plan ② (default): composited UI.** iced's window is drawn into a DirectComposition visual
+    composed *above* the child windows; the page widget's pixels are transparent, so the page
+    shows there and everything iced draws over it (cards, shadows, rounded corners, tooltips,
+    the drag ghost, a dialog's backdrop) blends over the live page per pixel. The browser
+    window's region only routes the mouse ("input holes"). See "Plan ②: composited UI".
+  - **plan ① (fallback, `MENINX_BROWSER_COMPOSITE=0` or a failed start-up check): holes.** The
+    rectangles of UI drawn above web views are removed from the browser window's region
+    (`SetWindowRgn`): iced's pixels show through and the OS sends their clicks to the app
+    window.
+  Either way the holes are collected where the UI is put together, not per widget (see "UI
+  over pages" below):
   - **iced overlays** (every pop-over, tooltip, `pick_list` / `combo_box` menu, nested ones):
     `WindowedHost::overlay` wraps each overlay of the window's content; when it draws, its
     rectangles become holes. iced's `Overlay` has no layout, so the rectangles come from an
@@ -100,30 +110,61 @@ Chrome on macOS and Linux.
     several children (rows, columns, stacks) are looked into, a box much larger than its only
     child (32 px on a side: `center`, `align_*`, a `pin`'s area) is looked through, the rest (a
     card, a toast, a chip) is a hole.
-  - **shadows**: every hole grows by the reach of the floating cards' shadow
+  - **plan ①: shadows**: every hole grows by the reach of the floating cards' shadow
     (`set_overlay_shadow(style::modal_card(..).shadow)`, `main.rs`: 24 px blur, 8 px down, so
     24 px left / top / right and 32 px below). Around a card the hole shows the shadow on the
     app's background (the pane colour), not on the page: the price of plan ①. The drag ghost
     got the same shadow, so its hole is not larger than what is drawn.
+  - **plan ②: input holes**: a hole is the inside of UI that takes clicks, `INPUT_INSET` (3
+    logical px) in from its box, no shadow (`composite::input_hole`): every pixel of it is under
+    opaque UI, so the window's own surface under the visual never shows, and the page keeps the
+    clicks on the shadow and right beside the card. UI that takes no clicks gets no hole:
+    tooltips (their body is wrapped in `meninx_web::no_input`) and the drag ghost
+    (`web_layer_no_input`); a click there goes to the page under it, as in Chrome. Toasts, the
+    notification centre and every menu or pop-over take clicks: inset holes.
+  - the resize grips of frameless windows are holes of their exact rectangle
+    (`grip_over_web`), so a page at the window's edge does not take the press.
   - `meninx_web::over_web` still marks one widget by hand (UI over a page that is neither an
     overlay nor in a layer; nothing uses it now).
-- **Translucent backdrops** (dialogs) cannot be holes: every dialog is made by
-  `crate::browser::dialog` (card, backdrop, click-outside), which applies
-  `meninx_web::covering_web` (app dialogs, PC dialogs, the ssh question). Under one, and when the
-  widget is `dimmed` (another page over the work page), the view freezes, one step per frame
+- **Dialogs, plan ②: over the live page.** Every dialog is made by `crate::browser::dialog`
+  (card, backdrop, click-outside), which applies `meninx_web::covering_web` (app dialogs, PC
+  dialogs, ssh's question: the app window's `WindowedHost` wraps that one too, `chrome.rs`;
+  before, it was stacked outside the host and covered nothing). Under one, and when the widget is `dimmed` (another page over the work page), the
+  page stays shown and live; the widget writes premultiplied black with alpha `1 - dim` (the
+  page at 45 %, as an off-screen page's dimmed frame) and the dialog's backdrop and card blend
+  over it. The page must not take input meanwhile: its browser window is **disabled**
+  (`EnableWindow(false)`, `Target::Visible { input: false }`, on CEF's UI thread; the keyboard
+  focus first moves from the page to the app window). The OS's hit test skips a disabled child
+  window (and its Chromium children with it, though they stay enabled themselves): checked with
+  a test window, a disabled child with an enabled grandchild, `WindowFromPoint` returned the
+  parent. So every click over the page goes to the app window, where iced's dialog answers it
+  (its card, the click-outside). An emptied region was not an option: with plan ② the region
+  also decides what of the page DWM shows, so the page would vanish. When the dialog goes the
+  window is enabled again. Checked by `composite` (a page painted green over CDP while the dialog
+  is up shows green under the backdrop) and `windowed` (`ExpectBlocked`, `CheckFrozen`).
+- **Dialogs, plan ①: freeze.** Translucent backdrops cannot be holes. Under a dialog, and when the
+  widget is `dimmed`, the view freezes, one step per frame
   (`Windowed::freeze`): CEF's UI thread captures the window's picture (`PrintWindow`,
   `PW_RENDERFULLCONTENT`; screen copy as fallback) into the view's CPU frame while the window stays shown; the next frame draws it as
   the iced texture (dimmed as before); the frame after that hides the window. So the pane never
   shows a blank or stale picture; the cost is that the dialog shows over the page two or three
   frames later than over the rest of the window. When the layer goes, the window shows again
   over the snapshot (no blank frame either).
-- **CEF shows windows itself**: it shows a new browser window right after creating it (every
-  one, also created hidden) and its own DevTools window again later. A window the app wants
-  hidden is therefore hidden again whenever the OS has it shown: once after creation
-  (`Windowed::settle_created`, a task posted from `on_after_created`) and at every hide asked
-  while it is shown (`request` / `apply` read `IsWindowVisible`, which sends nothing). Before
-  this, DevTools opened under a dialog sat visible at their creation rectangle (0, 0) over the
-  dialog.
+- **CEF shows windows itself**: it moves a new browser window to (0, 0) of its parent (the
+  `WindowInfo` position is ignored) and shows it while creating it (every one, also created
+  hidden), and shows its own DevTools window again later. Before 2026-12-03 a new tab, DevTools
+  or a page in the detail window therefore sat at the window's top-left corner for ~50 ms
+  (3 frames) before the app hid it again and placed it ("the page flashes in the top-left
+  corner"). Now a window the app wants hidden cannot be shown at all
+  (`windowed_win::expect_browser_window`): `windowed_info` announces the browser window, a
+  `WH_CBT` hook on CEF's UI thread (installed once, by a task posted before CEF's creation task)
+  marks the next child window CEF creates in that parent and subclasses it, and while it is
+  marked (`MeninxWindowedHeld` property) its `WM_WINDOWPOSCHANGING` loses `SWP_SHOWWINDOW`
+  (`ShowWindow` and `SetWindowPos` both show a window through it). The app's own `place` (shown)
+  and `show(true)` release it; `show(false)` marks it again, so CEF re-showing a hidden
+  DevTools window does nothing either. The older re-hide (`Windowed::settle_created`, and every
+  hide asked while the OS has it shown, `IsWindowVisible`) stays as a fallback. Checked by
+  `windowed-create` (Testing).
 - **Hidden tabs and agents**: a hidden view hides its window. While an agent
   keeps it awake (`DevTools::awake`, CDP screenshots of a hidden tab) it stays shown with an
   empty region instead, so Chromium keeps painting (`document.visibilityState` stays
@@ -159,6 +200,17 @@ Chrome on macOS and Linux.
   `NAVIGATION`) is refused unless the app gave the view the focus: an agent opening a tab does
   not take the keys from the terminal (an off-screen page never did). Off Windows the app uses
   iced's `Focused` / `Unfocused` as before.
+- **IME** (`meninx-web/src/ime_win.rs`): the OS's IME composes in the page's own window
+  (CEF's UI thread, its own input context); the app forwards nothing (the off-screen IME path,
+  `ime_set_composition` and the caret probe, is skipped for windowed views). The app window
+  keeps iced's IME for the app's inputs; winit turning it off (`ImmAssociateContextEx(...,
+  IACE_CHILDREN)`) does not reach a page window, which belongs to another thread (checked with a
+  two-thread test program). `on_pre_key_event` passes composition keys (`VK_PROCESSKEY`, the
+  committed character) through: only the app's shortcuts are matched. `MENINX_IME_TRACE=1` logs
+  every key, character, IME (`WM_IME_*` with the composition / result string) and focus message
+  of the focused page window and of the app's windows, and every key event `on_pre_key_event`
+  sees (`meninx_web::ime` target, `ime-trace` lines with a millisecond clock); `=2` also the
+  other messages of those windows, except painting, the mouse and timers.
 - **Mouse**: the mouse's back / forward buttons navigate the page's history (Chromium's own
   handling; off-screen pages ignore them), Ctrl+wheel zooms the page.
 - **DevTools** (`docs/browser-devtools.md`): a windowed page's DevTools are CEF's own
@@ -191,7 +243,8 @@ Rules:
   region, rectangle or visibility cannot land after a newer one. One task is posted at a time
   (`posted`); a frame that asks for what was already asked posts nothing.
 - **What runs where** (`windowed_win.rs`):
-  - CEF's UI thread: `show_dev_tools` (a windowed page's DevTools, retried every 50 ms while
+  - CEF's UI thread: the `WH_CBT` creation hook and the held windows' subclass
+    (`expect_browser_window`, see "CEF shows windows itself"), `show_dev_tools` (a windowed page's DevTools, retried every 50 ms while
     the page's previous DevTools still close), `place` (`SetWindowPos`), `show` (`ShowWindow`), `set_region`
     (`SetWindowRgn`), `capture` (`PrintWindow`, screen copy), `set_parent` (`SetParent`, inside
     the placement task when the page moved to another window, and in
@@ -234,17 +287,34 @@ Rules:
 - A pop-over, tooltip, dropdown or any other **iced overlay** needs nothing: the host takes it.
   Keep its visible part inside the widgets it lays out (a card drawn outside its own bounds,
   other than the shared shadow, is not found).
+- UI that **takes no clicks** (a tooltip's body) is wrapped in `meninx_web::no_input`; a layer
+  that takes none (the drag ghost) goes through `meninx_web::web_layer_no_input`. Composited
+  (plan ②) they get no hole, so the page under them keeps its clicks; with plan ① they still
+  get one (to be seen). `view::tip` / `tip_el`, the rail's and the notification centre's
+  tooltips do it; a new `tooltip(..)` must too (the overlay check reports a tooltip with a
+  hole).
 - A **layer over the whole window** (a menu at a point, a panel, a ghost) goes into the stacks
   of `chrome.rs` through `over_page`. Its visible parts must be boxes of their own (a styled
   `container`, a `button`): a background drawn by a box much larger than its only child, or by a
   row / column / stack, is not seen as visible.
 - A **dialog** (anything with the dimmed backdrop) is made with `crate::browser::dialog`; do not
   build a backdrop by hand (`style::backdrop` is used only there).
-- A floating card uses `style::modal_card` (or its shadow): holes grow by that shadow only.
+- A floating card uses `style::modal_card` (or its shadow): plan ①'s holes grow by that
+  shadow only; plan ②'s input holes stay `INPUT_INSET` inside the card, so a card needs an
+  opaque inside at least that far in (every card has padding of 4 px or more).
 - New overlays and layers get a line in `script_overlays.rs` (`Ov`, opened over the page); the
   tooltip sweep there covers new buttons above the page by itself.
+- An invisible input area that may lie over a page (a frameless window's resize grip) is
+  `meninx_web::grip_over_web`: its exact rectangle becomes a hole (no shadow), so the press
+  reaches the app window.
 
 ## Overlay check (`MENINX_APP_SCRIPT_ONLY=overlays`, also at the end of `windowed`)
+
+With the composited UI (plan ②, the default) the check needs no probe colour: iced's screenshot
+is compared with the applied holes and the passive rectangles (`meninx_web::check_composited`):
+every hole lies under opaque UI, every opaque pixel of UI that takes clicks over the page lies in
+a hole (within `INPUT_INSET` + 1 px), tooltips and the drag ghost have no hole but a passive
+rectangle. The rest of this section is plan ①'s check (`MENINX_BROWSER_COMPOSITE=0`).
 
 With `MENINX_BROWSER_WINDOWED=1` and a windowed page shown, `script_overlays.rs` turns on the
 probe colour (`meninx_web::set_probe_color`: the page's widget paints magenta in iced, under the
@@ -294,7 +364,8 @@ app window was completely behind the person's own windows). So the app script co
 - `MENINX_APP_SCRIPT_ONLY=windowed MENINX_BROWSER_WINDOWED=1` (`script_windowed.rs`) checks on
   composites (`w_*.png`): the page fills its widget's rectangle (±1 px), fixture colours at
   known points, the item menu / open-items pop-over / toast are holes showing the app's pixels,
-  the dialog freezes it (no shown page, the pane darker), the second tab, a resize, DevTools. It
+  a dialog freezes it (plan ①: no shown page, the pane darker) or leaves it live, shown and
+  disabled (plan ②, `ExpectBlocked`), another page hides it, the second tab, a resize, DevTools. It
   also proves independence: `meninx_web::testing::cover_window_for_test` opens a plain topmost
   window (another "program", magenta, never activated, no input) over the page and the UI left
   of it; the screen copy (`win_01b_covered_screen.png`) shows it, the composite is equal to the
@@ -318,8 +389,12 @@ app window was completely behind the person's own windows). So the app script co
   (`WebView::set_focus`): the terminal loses its focus, `pc.win.active` stays what the OS says; a
   keyboard activation (`WM_ACTIVATE` `WA_ACTIVE` sent to the app window, the activation itself
   does not change) gives the keys back to the page, a click activation (`WA_CLICKACTIVE`) does
-  not; an injected click on the terminal takes the keys back from the page (the app window has the
-  OS focus, the terminal iced's); F12 in the page opens and closes its DevTools; the mouse's back
+  not; right after the terminal had the keys, a composition set in the page window's own IME
+  context (`ImmSetCompositionStringW`, then completed) reaches the page's input once
+  (`input insertText 한`); an injected click on the terminal takes the keys back from the page
+  (the app window has the OS focus, the terminal iced's); F12 in the page opens and closes its
+  DevTools (the page takes the focus back from the DevTools just opened before the second F12:
+  Chromium drops a key posted to a page window that lost the focus); the mouse's back
   / forward buttons (`WM_XBUTTONDOWN` / `UP` posted to the page's input window) go back and
   forward through `location.hash`; Ctrl+wheel (`WM_MOUSEWHEEL` with `MK_CONTROL` posted there)
   zooms in and back (`devicePixelRatio`; skipped, logged, when another program's window is over
@@ -350,6 +425,25 @@ app window was completely behind the person's own windows). So the app script co
   them (`ExpectPages` counts pages, not DevTools: the log names each composited window
   `page` or `DevTools`). The run ends by quitting with the page in the detail window and the
   DevTools in their own window (both move to the app window first).
+- **Creation flash** (`MENINX_APP_SCRIPT_ONLY=windowed-create`, also in `windowed`; no OS input,
+  no capture): `meninx_web::testing::record_windowed_states` puts a `WH_CALLWNDPROCRET` hook on
+  CEF's UI thread that reads every browser window's state from the OS (`IsWindowVisible`, its
+  rectangle in the parent, its region) right after each `WM_WINDOWPOSCHANGED` / `WM_SHOWWINDOW`
+  / `WM_MOVE` / `WM_SIZE`, and records each placement the app asks for (`windowed_win::place`).
+  Steps: two new tabs, a new tab under a dialog, DevTools docked and in their own window, the
+  page in the detail window with a new tab and DevTools there, back. `windowed_flash_report`
+  then counts the states where a window was on screen (visible, a non-empty region, inside the
+  parent's client area) anywhere the app had not placed it, and at (0, 0) in particular: both
+  must be 0. A one-frame flash a composite capture could miss is a recorded state here.
+- **Scrolling** (`MENINX_APP_SCRIPT_ONLY=scroll`, windowed or off-screen by
+  `MENINX_BROWSER_WINDOWED`; `script_scroll.rs`): a long page (400 sections, tables, shadows, a
+  sticky header) scrolled by CDP wheel events (one every 16 ms, 100 px) and by `scrollBy` in
+  every animation frame, 3 s each, also with the app window redrawing every frame (`+redraw`,
+  `testing::force_redraws`); logs `requestAnimationFrame` intervals and missed frames,
+  Chromium's frame trace (`Tracing`: `PipelineReporter` states, `DroppedFrame`), CDP
+  `Performance.getMetrics` deltas and the app's work meanwhile (`testing::windowed_counters`:
+  page widget draws, placement tasks, `SetWindowPos` / `SetWindowRgn` / `ShowWindow`). Results
+  in "Checked", "Scrolling".
 - **Manual checks** stay manual: `MENINX_APP_SCRIPT_ONLY=windowed-manual MENINX_BROWSER_WINDOWED=1`
   opens `script_windowed_manual.html` in a windowed tab and waits up to 30 minutes. A person
   does what the page lists with the real mouse and keyboard (drag and drop between elements and
@@ -383,7 +477,8 @@ the page, the window (app / detail / DevTools window), whether a dialog or menu 
   - Drag and drop inside a page, between pages, from Explorer into a page, from a page out to
     another program.
   - Korean IME in page inputs: composition, the candidate window's place, switching 한/영, then
-    typing in the app's own inputs (terminal, composer, search) right after.
+    typing in the app's own inputs (terminal, composer, search) right after. A lag: run with
+    `MENINX_IME_TRACE=1` and keep the `ime-trace` lines around it (Open, Korean IME lag).
   - Clipboard: copy / paste both ways between the page, the app and other programs.
   - Mouse back / forward buttons, wheel and Ctrl+wheel zoom, text selection by dragging.
 - **Focus and shortcuts**
@@ -506,6 +601,34 @@ Stage 7 (browser mode setting), 2026-12-03, same PC:
 - `browser` 57 / 57 windowed and off-screen; `windowed` 405 / 1 (the screen copy, as before);
   the whole app script 552 / 5 windowed and off-screen (the same 5 as stage 4); clippy clean.
 
+Trial fixes, 2026-12-03, same PC (scale 150 %, 59.9 Hz display):
+
+- **Creation flash**: `windowed-create` before the fix: 63 recorded states with a browser window
+  visible at (0, 0) before its placement (each new tab, DevTools window and detail-window page,
+  ~50 ms each: CEF moves it to (0, 0) and shows it while creating it; creating it outside the
+  client area did not help, CEF ignores the position). After (the held windows, "CEF shows
+  windows itself"): 0 of 195 states in 9 windows, 24 shows by CEF turned into nothing;
+  `windowed` 437 / 1 (the screen copy, as before; 438 / 0 in the run before), `browser` 57 / 57
+  windowed and off-screen.
+- **Scrolling** (`scroll`, three rounds each; 3 s per measurement, 180 frames expected):
+
+  | | rAF missed (wheel / scrollBy) | trace `STATE_DROPPED` (wheel / scrollBy) |
+  |---|---|---|
+  | windowed | 0–3 / 0–2 | 1–5 / 1–4 |
+  | windowed, app redrawing ~50/s | 0–1 / 0–3 | 1–2 / 1–4 |
+  | off-screen | 0–1 / 0 | 1–2 / 0 |
+  | Edge 158, same page, no app (`analysis/edge-scroll.ps1` of the session) | 0 / 0 | 0–1 / 0–1 |
+
+  While scrolling, the app made no `SetWindowPos` / `SetWindowRgn` / `ShowWindow` and posted
+  no placement task (a frame that asks what was already asked posts nothing); iced drawing
+  the window ~50 times per second instead of ~19 changed nothing. CEF's
+  `windowless_rendering_enabled` off for windowed runs changed nothing either (tried, not
+  kept). The page's main thread is as smooth in every mode; Chromium's compositor drops about
+  1 % more frames in a windowed CEF page than off-screen or in Edge, within the run-to-run
+  spread on this PC (other builds were running). No cause in the app was found; a visible
+  stutter that remains would come from Chromium's own windowed presentation (display vsync
+  and DirectComposition) rather than from placement, regions or app redraws.
+
 Overlay check, 2026-12-02, same PC (iced screenshots, no OS input):
 
 - `MENINX_APP_SCRIPT_ONLY=overlays`: 152 checks pass: item, session, Changes and server menus,
@@ -527,10 +650,186 @@ every event; a person uses the real mouse and keyboard, then presses Done), 2026
 - `<select>` pop-up, file chooser, `alert` / `confirm` / `prompt`, the context menu (the
   person's report; the page logs only the event);
 - Korean IME: composition per syllable, value `한글 입력 완료`; the candidate window in place
-  (the person's report);
+  (the person's report). Since 2026-12-03 step 5 also logs every key and composition event of
+  its box with a time (button `ime events`): typing slowly, right after the terminal, and with
+  한/영 switches;
 - Ctrl+P with the page focused: the page saw only the Ctrl key down, not P (the app took it).
 
-## Open (before moving everything over)
+## Plan ②: composited UI (default with windowed browsers; `MENINX_BROWSER_COMPOSITE=0`: plan ①)
+
+Goal: everything iced draws over a page (menus, pop-overs, tooltips, toasts, the drag ghost, a
+dialog's backdrop, their shadows and rounded corners) blends over the live page per pixel, as
+in Chrome. Plan ①'s holes (`SetWindowRgn`) only switch pixels on or off, so they cannot.
+
+### How powered_ide does it (Electron, read only)
+
+`D:\repository\powered_ide`, `src/main/nativeOverlays.ts`: pages are `WebContentsView`s; a
+second, transparent `WebContentsView` (a same-origin `about:blank` popup document the main
+renderer opened) is added above them (`addChildView` again after every layout). The app's portals
+(Mantine menus, tooltips, popovers, modals, notifications) render into that document while React
+state stays in the main renderer. Main clips the overlay view to the bounding box of the visible
+surfaces (a `View` named `clip`, the inner view offset by minus the box), and a
+`before-mouse-event` hook forwards a click inside the box but off every surface to the view
+underneath (`sendInputEvent`). Limits written there: in those gaps only clicks are forwarded
+(no drag selection, arrow cursor), a false `mouseLeave` on the host had to be suppressed, outside
+clicks on pages are synthesised for the overlay. The resize border is the OS's (`thickFrame`),
+outside the client area, so pages at the client edge never block it. Its idea in our terms:
+a transparent surface with the overlays, kept above the pages, input split by geometry.
+
+### Candidates
+
+| | (a) a transparent window with the overlays | (b) all of iced on a transparent surface, pages under it as separate windows | (c) one DirectComposition visual over the child windows (prototype) |
+|---|---|---|---|
+| What | a layered / DComp popup window owned by the app window, drawing only iced's overlay layer | iced's window transparent (DComp, premultiplied), browsers in another window beneath (iced's window owned by it) | iced keeps its window; its swapchain is a DComp visual whose target is **topmost**, i.e. above the window's own child windows (the browser windows); the page widget writes transparent pixels |
+| Build cost | large: iced has one surface per window, so the overlays must be drawn by a second iced window with a widget tree split from the first (state, events, focus, layout per overlay), or iced patched to render its overlay layer elsewhere | large: two top-level windows per app window (main, detail), kept in step on move / resize / maximise / snap / minimise / DPI change, z-order, taskbar, Alt+Tab | small: wgpu-hal one line (`third_party/wgpu-hal`, `CreateTargetForHwnd(hwnd, topmost)`), wgpu chooses the visual (`WGPU_DX12_PRESENTATION_SYSTEM=Visual`), iced picks premultiplied alpha itself, a clear pipeline in `gpu.rs`, holes become input-only |
+| Risk | a window's events and focus in two places; overlay position lags the main window by a frame while moving | moving two windows lags (one paints after the other); click-through needs `WS_EX_TRANSPARENT` toggling or `HTTRANSPARENT` (same thread only: CEF's windows run on CEF's UI thread) | a patched dependency until upstream (or iced) lets the app choose the target; RenderDoc does not see DComp swapchains; the GDI surface under a hole is never shown only while the holes stay inside opaque UI (see below) |
+| Input | the overlay window takes clicks on its surfaces; gaps need forwarding (as powered_ide) or a per-frame region | region / transparency of the top window; gaps fall through only with a layered window or a region | unchanged: the OS routes by the browser windows' regions; holes are now only where the UI is opaque (card minus 3 px), so a click beside a card, on its shadow, goes to the page |
+| Focus, IME | the overlay window activates or must refuse activation (`WS_EX_NOACTIVATE`), typing in an overlay's input (address field of "+ 새로 열기") needs the focus moved there | as today for the pages; iced's window is a separate top-level: activation ping-pong between the two | unchanged (same windows, same focus code) |
+| DPI | second window per monitor, same scale | two windows, may straddle monitors | unchanged |
+| Move, resize, maximise, snap | overlay window follows (one frame late) | both windows follow; snap / maximise apply to one of them | unchanged: one window, DWM composes visual and children together |
+| Detail window | a second overlay window | a second pair | the same, per window (each window has its own surface) |
+| Performance | one more swapchain, partial redraws | one more top-level surface | the same swapchain; DWM composes one more visual (no copies); per-frame region changes as today |
+| Dialogs | backdrop in the overlay window: page live under it | page live under it | page could stay live under the backdrop (input: the page's region emptied or the window disabled); the prototype keeps the freeze |
+
+Others looked at: `Windows.UI.Composition` with CEF's own visual (CEF's windowed browser is an
+HWND; hosting it in a visual tree is the same airspace problem); DComp visuals for both (CEF
+off-screen rendering into a shared texture is what the off-screen mode already is; plan ② only
+matters for windowed browsers); a layered window over the whole app (`UpdateLayeredWindow` needs
+a CPU copy of every frame).
+
+**Recommended: (c).** It changes neither the window structure nor input, focus, DPI, moving or
+the detail window; everything iced draws over a page gets real per-pixel alpha.
+
+### How it works
+
+- **Start** (`meninx_web::set_composite`, `composite.rs`, called in `main.rs` right after
+  `set_windowed`, before CEF or iced start a thread): with windowed browsers on Windows it is on
+  unless `MENINX_BROWSER_COMPOSITE=0`, `WGPU_BACKEND` names another backend than DX12, or the
+  start-up check fails. The check (`win::probe`; 0.3 s on the test PC, on the main thread
+  before CEF and the window start) builds what wgpu will build, on a hidden popup window of its
+  own: a D3D11 device, `CreateSwapChainForComposition` with
+  `DXGI_ALPHA_MODE_PREMULTIPLIED`, `DCompositionCreateDevice`, `CreateTargetForHwnd(hwnd,
+  topmost)`, a visual with the swapchain as content, `Commit`. Those are the calls that fail on a
+  PC that cannot (no DirectComposition, a driver without composition swapchains); the surface's
+  alpha modes would not tell (wgpu offers `PreMultiplied` for every visual surface, the failure
+  comes at `configure`, too late to choose). On success it sets `WGPU_BACKEND=dx12` (when unset),
+  `WGPU_DX12_PRESENTATION_SYSTEM=Visual` and `WGPU_DX12_DCOMP_TOPMOST=1`; wgpu then makes the
+  swapchain from a DirectComposition visual and the patched wgpu-hal
+  (`third_party/wgpu-hal/MENINX_PATCHES.md`) creates its target topmost: the visual is composed
+  above the window's child windows. iced chooses `CompositeAlphaMode::PreMultiplied` itself.
+- **Log** (`meninx.log`): `composited UI over windowed pages (plan ②)` with `why`, `remote`
+  (a remote desktop session: composition works there too, the line says so for reports) and the
+  check's `ms`; or the warning `composited UI off: windowed pages use holes (plan ①), dialogs
+  freeze them` with `why` (`MENINX_BROWSER_COMPOSITE=0`, `WGPU_BACKEND=...`, or the failed call
+  and its error). `MENINX_BROWSER_COMPOSITE_TEST_FAIL=1` makes the check fail (tests of the
+  fallback). `meninx_web::composite()` / `composite_status()` answer at run time.
+- **Pixels** (`gpu.rs`): a live windowed page's widget draws the `clear` pipeline over its
+  rectangle: colour 0 and the alpha of the blend constant, no blending. Live: alpha 0, the
+  browser window shows; iced draws overlays in later layers, blending over the transparent pixels,
+  so the visual holds premultiplied colour and DWM blends the card, its shadow and its
+  anti-aliased corners over the page. Under a dialog or `dimmed`: alpha `1 - dim` (dim 0.45:
+  the page at 45 %, as an off-screen page's dimmed frame), the dialog's backdrop blends over it.
+- **Input holes** (`windowed.rs`, `composite::input_hole`): see "UI over pages". Tooltips
+  (`no_input`) and the drag ghost (`web_layer_no_input`) get none; their rectangles are kept as
+  `passive` (`AppliedView::passive`) for the checks. The resize grips keep their exact
+  rectangle (input only, `grip_over_web`).
+- **Dialogs** (`gpu.rs` `prepare`, `windowed.rs` `Target::Visible { input }`): under a dialog the
+  page stays shown, its window disabled (`EnableWindow(false)` on CEF's UI thread, focus moved to
+  the app window first); enabled again when the dialog goes. See "How it works", Dialogs.
+- **Other pages** (Settings, Profiles, ... drawn opaque over the work page, which stays
+  mounted and `dimmed`): not a dialog. The page view (`view.rs`) is wrapped in
+  `meninx_web::hiding_web`; a windowed view it covers whole hides (`Target::Hidden`, or the
+  empty-region ghost while an agent uses it) instead of staying live and disabled under opaque
+  UI, where nobody sees it. Found by the full script: without it the page kept painting under
+  the profiles page and the app's answers there came 2-3 s later (a profile save took 5.3 s
+  instead of 2.5 s, past the script's 5 s). Checked by `windowed` (`w_06b_other_page`: no page
+  shown). Plan ①: unchanged (the dimmed widget freezes and hides it).
+- **Windows**: the same in every window iced draws (the app window, the detail window, a
+  DevTools window: each has its own surface and `WindowedHost`); docked DevTools are windowed
+  browsers like pages.
+- **Plan ①** stays whole for the fallback: shadow-sized holes, the freeze under dialogs, the
+  probe-colour overlay check.
+
+### Checking it
+
+iced's screenshot has no browser windows, and a screen copy shows whatever is on top of the app.
+`meninx_web::testing::capture_composed` takes a window as DWM composes it through
+Windows.Graphics.Capture (`testing_wgc.rs`): the browser windows and the visual over them, also
+while another window covers the app, nothing of other windows, no capture border. (`PrintWindow`
+with `PW_RENDERFULLCONTENT` of a browser window also returns DWM's composition of its rectangle,
+the app's visual over it included: the script's composites use it as it is where the page
+shows, `composite_windowed_pages`.)
+
+- `MENINX_APP_SCRIPT_ONLY=composite` (`script_overlays.rs` `steps_composite_only`) captures the
+  page alone, then every kind of UI over it: the tooltips of the buttons above the page, the
+  open-items pop-over and "+ 새로 열기", the item / session / side menus, the drag ghost, a toast,
+  the Changes branch picker, the DevTools `▾` menu, the notification centre and the server menu
+  (page widened), a dialog (QuickOpen) over the live page, docked DevTools with the item menu
+  over them, the DevTools window, and in the detail window the grips, the item menu and a dialog.
+  For each card (input hole): in a band 2-8 px outside, where the page alone is bright, at least
+  90 % of the pixels keep 40 % or more of the page's brightness (a shadow darkens, the app's
+  background would replace); the card's middle is the card; a click on it goes to the app, one 5
+  px beside it to the page (`testing::page_takes_click`: window rectangle, region and enabled
+  state, as the OS routes it). For UI without input (tooltips, the ghost): the same band, and a
+  click on it goes to the page under it. Dialogs: the page's window shown and disabled, five
+  points over the page go to the app, the page shows dimmed (8-45 % of its brightness) under the
+  backdrop, and a page painted green over CDP while the dialog is up shows green (live). The
+  DevTools window: its composed capture equals the DevTools' own picture. Run once more with
+  `MENINX_BROWSER_COMPOSITE=0` for the "before" pictures (`cmp_*.png`).
+- `overlays` (also in `windowed`) checks iced's screenshot against the applied holes without the
+  probe colour (`check_composited`): every hole lies under opaque UI (else the window's own
+  surface would show), every opaque UI pixel over the page that takes clicks is in a hole within
+  `INPUT_INSET` + 1 px, tooltips and the ghost have no hole. With plan ① the probe-colour check.
+- `windowed`: `ExpectBlocked` (under a dialog: the pages shown and disabled; plan ①: none shown),
+  `CheckFrozen` (plan ②: shown, disabled, not frozen, dimmed in the composite), DevTools under
+  a dialog shown and disabled.
+
+Results of the prototype (2026-12-03, release build, 150 % scale, Windows 11): 39 checks passed
+with composition, 15 failed without it (the page did not show beside any card); the surface
+offers `[Auto, Inherit, Opaque, PreMultiplied]`; before the instance patch it stayed `Opaque`;
+without `grip_over_web` the detail window's grips went to the page.
+
+Results as the default (2026-12-03, same PC):
+
+- `composite`: 86 passed, 0 failed (21 captures `cmp_*.png`: three tooltips, 11 menus and
+  pop-overs, the drag ghost, a dialog over the page and over the page painted green meanwhile,
+  the dialog closed, the item menu over docked DevTools, the DevTools window, the detail
+  window's item menu and dialog). With `MENINX_BROWSER_COMPOSITE=0` (plan ①, "before"): 46
+  passed, 35 failed (no page beside any card, under tooltips or the ghost, a frozen page under
+  the dialog).
+- `overlays` 164 / 0, `windowed` 467 / 0, `browser` 57 / 0 with plan ②; `windowed` with
+  `MENINX_BROWSER_COMPOSITE=0` 456 / 0; `overlays` with `MENINX_BROWSER_COMPOSITE_TEST_FAIL=1`
+  152 / 0 and the warning with the reason in the log.
+- The start-up check took 0.3 s (`ms=302` in the log line).
+- The full script: plan ② and plan ① share the failures of this PC's environment (git stash,
+  footer, a Markdown preview, a file view; off-screen 7 of them too). The first plan ② runs
+  also failed the profile save (5 s limit) because pages stayed live under the other pages
+  ("Other pages" above); with `hiding_web` the save took 2.8 s again. A last full run with the
+  fix was stopped at 430 s by the PC running out of memory (4 failures there, all of the shared
+  kind).
+- Scrolling (`scroll`, one run each, 60 Hz): `requestAnimationFrame` missed 0 frames in every
+  mode with plan ②, 0-2 of 180 with plan ①; Chromium's `DrawFrame` intervals p95 17.6-18.4 ms
+  with plan ② against 30-31 ms with plan ① (16-27 late frames per 3 s); the app's work the same
+  (page widget draws, no placement calls while scrolling). Composition costs the page nothing
+  measurable; the difference may be the region-less window (plan ① has none here either) or
+  run-to-run noise: repeat before relying on it.
+
+### Upstream
+
+Proposed, not sent (no issue or PR was filed): two changes would let `third_party/wgpu-hal` go.
+
+- wgpu: `Dx12BackendOptions::composition_target` (`BelowChildWindows` default,
+  `AboveChildWindows`), also from `WGPU_DX12_COMPOSITION_TARGET`, passed to
+  `CreateTargetForHwnd`'s `topmost` for `DxgiFromVisual` surfaces (wgpu-types, wgpu-hal
+  `instance.rs` / `mod.rs` / `dcomp.rs`).
+- iced: build the wgpu instance with `BackendOptions::from_env_or_default()` (`iced_wgpu`
+  `window/compositor.rs`), so `WGPU_DX12_*` variables work in iced apps.
+
+Meninx would then set `WGPU_DX12_COMPOSITION_TARGET=above` instead of its own
+`WGPU_DX12_DCOMP_TOPMOST=1`. The diffs and issue texts are kept outside the repository (the
+session's `analysis/wgpu-upstream-draft.md`).
+
+## Open
 
 - **DevTools**: done in stage 6 (CEF's own, windowed; see above and `docs/browser-devtools.md`).
   Not checked with real input: Chrome's dock-side items in the DevTools' own ⋮ menu, typing
@@ -555,11 +854,25 @@ every event; a person uses the real mouse and keyboard, then presses Done), 2026
   runs after the callback (posted). The script's `DevToolsChurn` step (open + close 8 times at
   once) crashed every off-screen run of the unfixed source (6 of 6) and passes with the fix (5
   of 5 windowed, 5 of 5 off-screen).
-- **Holes, limits**: a hole shows iced's pixels, so a card's shadow and a translucent overlay
-  (the drag ghost's chip) sit on the app's background, not on the page. Layers are read from
-  their layout's shape (see the rules above), which a widget drawing a background on a large or
-  many-child box would defeat; the overlay check finds that for the overlays it opens (in the
-  app window only; the detail window's item menu is checked by the `windowed` script).
+- **Holes, limits** (plan ①, the fallback): a hole shows iced's pixels, so a card's shadow and
+  a translucent overlay (the drag ghost's chip) sit on the app's background, not on the page.
+  Layers are read from their layout's shape (see the rules above), which a widget drawing a
+  background on a large or many-child box would defeat; the overlay check finds that for the
+  overlays it opens.
+- **Korean IME lag** (trial use, 2026-12-03: "한글 입력이 한 글자씩 밀림", composition shown or
+  committed one key late, windowed mode): not reproduced and no cause found in the app's code.
+  Ruled out (How it works, IME): `on_pre_key_event` (composition keys pass), winit's IME switch
+  on the app window, the off-screen IME path, focus moves (no message reaches the focused page
+  window while it is idle; `reclaim_focus` / `refocus_page` act on clicks and activations only).
+  No script can type into the Korean IME: it composes only keys typed into the foreground
+  window, and neither key messages posted to the page window nor the thread's TSF keystroke
+  manager (`ITfKeystrokeMgr::KeyDown`) reach it (tried; the test runs keep the app behind the
+  person's windows); `ImmSetCompositionStringW` gives only the committed text. Next: the person
+  runs `windowed-manual` step 5 with `MENINX_IME_TRACE=1` (or the app itself with it) and
+  compares the event log (a `compositionupdate` one key behind its `keydown`) and the
+  `ime-trace` lines with the same typing in Chrome and with 기존 방식; on Windows 11 also with
+  the Microsoft IME's compatibility option (이전 버전의 Microsoft IME 사용), a known cause of
+  late Korean composition in other programs.
 - **Focus**: done (How it works, Focus). Off-screen pages still ignore the mouse's back /
   forward buttons (windowed ones navigate). The IME keeps working per page (the OS's, in the
   page's window); the app's own IME state is iced's and only matters for the app's inputs.
@@ -567,13 +880,26 @@ every event; a person uses the real mouse and keyboard, then presses Done), 2026
   not waited for): a menu opened over the page can show under it for a few milliseconds; not
   seen in the captures. CEF's GPU process exits (`exit_code=-2147483645`) about three times per
   windowed run, as in the spike's runs before this change; Chromium restarts it.
-- **Plan ②** (an extra transparent top window drawing only iced's overlays): not needed so far.
-  Everything the app draws over a page is rectangular and opaque enough as a hole; what holes
-  cannot show is the page *under* translucent pixels (a card's shadow, the drag ghost's 30 %
-  chip, rounded card corners): there the app's background shows instead. No overlay animates
-  its size (the holes are taken every frame anyway). Plan ② is worth it only if translucent UI
-  over a live page becomes a requirement (a glass panel, a live page under a dialog instead of
-  the frozen snapshot).
+- **Plan ②** (default): left to do or watch.
+  - wgpu-hal stays patched (`third_party/wgpu-hal/MENINX_PATCHES.md`) until wgpu has a topmost
+    option and iced reads wgpu's environment; the proposed changes are drafted, not sent.
+  - The start-up check costs 0.3 s before the window opens.
+  - RenderDoc does not see DirectComposition swapchains (debugging the UI's GPU frames: start
+    with `MENINX_BROWSER_COMPOSITE=0`).
+  - Remote desktop: logged (`remote=true`), not tested; the check decides as anywhere.
+  - Input holes stay `INPUT_INSET` inside a card: a card with less padding than that, or a
+    translucent inside, would show the window's own surface (the overlay check reports it).
+  - A page under a dialog stays live and keeps painting (by design, as in Chrome).
+  - Not checked with real input yet: clicks beside cards and on tooltips reaching the page,
+    dialogs over a page, DevTools under a dialog (the trial use list).
+- **Resize grips over a page**: fixed. A page reaching an edge of a frameless window (the
+  detail window, the app window) took the presses on the 5 px resize grip there (`frame.rs`
+  `with_grips`, a plain stack layer, not an overlay nor a `web_layer`): its browser window covers
+  the grip. The grips are now `meninx_web::grip_over_web`: their exact rectangle (no shadow) is
+  a hole, so the press reaches the app window. That 5 px strip shows the app's pixels, not the
+  page (plan ① and ②). Checked by `OStep::Grips` (`overlays`; `composite` in the detail
+  window, whose page reaches its right and bottom edges: without the fix both presses went to
+  the page).
 
 ## Other systems (not started)
 

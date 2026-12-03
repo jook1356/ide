@@ -37,6 +37,14 @@ fn hwnd(h: isize) -> HWND {
     h as HWND
 }
 
+/// Diagnostics (`testing::windowed_counters`): calls of [`place`], [`set_region`], [`show`].
+pub(crate) static CALLS: [std::sync::atomic::AtomicU64; 3] =
+    [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
+
+fn count(i: usize) {
+    CALLS[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// `true` while `h` names a live window.
 pub(crate) fn alive(h: isize) -> bool {
     // SAFETY: `IsWindow` accepts any value and only reports whether it is a window handle.
@@ -49,10 +57,15 @@ pub(crate) fn place(h: isize, rect: PhysRect, show: bool) {
     if !alive(h) {
         return;
     }
+    count(0);
     let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
     if show {
+        hold(h, false);
         flags |= windows_sys::Win32::UI::WindowsAndMessaging::SWP_SHOWWINDOW;
     }
+    // Tests: the creation flash check (`testing::record_windowed_states`) compares every state
+    // the OS reports with the placements asked for.
+    crate::testing_win::record_placed(h, (rect.x, rect.y, rect.width, rect.height));
     // SAFETY: `h` is a live window of this process (checked above) owned by the calling thread;
     // SetWindowPos only reads the integer arguments.
     unsafe {
@@ -86,21 +99,55 @@ pub(crate) fn parent_of(h: isize) -> isize {
     unsafe { GetParent(hwnd(h)) as isize }
 }
 
-/// Shows (without activating) or hides the browser window. CEF's UI thread.
 /// Whether the window is shown (`IsWindowVisible`: reads a style bit, sends nothing).
 pub(crate) fn visible(h: isize) -> bool {
     // SAFETY: `IsWindowVisible` accepts any value and only reads the window's state.
     alive(h) && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd(h)) } != 0
 }
 
+/// Whether the window takes input (`IsWindowEnabled`: reads a style bit, sends nothing).
+pub(crate) fn enabled(h: isize) -> bool {
+    // SAFETY: `IsWindowEnabled` accepts any value and only reads the window's state.
+    alive(h) && unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd(h)) } != 0
+}
+
+/// Lets the browser window (and its Chromium children, implicitly) take the mouse and keys
+/// again, or not (a dialog over a live page, plan ②). A disabled child window is skipped by the
+/// OS's hit test: its clicks go to `parent` (the app window: iced's dialog gets them). Before
+/// disabling, the keyboard focus moves from the page to `parent` ([`reclaim_focus`]). CEF's UI
+/// thread (`EnableWindow` sends `WM_ENABLE` / `WM_CANCELMODE` to the window).
+pub(crate) fn set_enabled(h: isize, parent: isize, on: bool) {
+    if !alive(h) {
+        return;
+    }
+    if !on {
+        reclaim_focus(parent);
+    }
+    // SAFETY: live window of this process owned by the calling thread; EnableWindow takes it and
+    // a flag by value.
+    unsafe {
+        windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow(hwnd(h), on as i32);
+    }
+}
+
+/// Shows (without activating) or hides the browser window. CEF's UI thread.
 pub(crate) fn show(h: isize, visible: bool) {
     if !alive(h) {
         return;
+    }
+    count(2);
+    // Hidden by the app: held so (CEF shows its DevTools window again on its own); shown:
+    // released first.
+    if visible {
+        hold(h, false);
     }
     // SAFETY: live window of this process owned by the calling thread; ShowWindow takes it and
     // a show command by value.
     unsafe {
         ShowWindow(hwnd(h), if visible { SW_SHOWNA } else { SW_HIDE });
+    }
+    if !visible {
+        hold(h, true);
     }
 }
 
@@ -112,6 +159,7 @@ pub(crate) fn set_region(h: isize, width: u32, height: u32, holes: Option<&[Phys
     if !alive(h) {
         return;
     }
+    count(1);
     // SAFETY: GDI regions are created and combined here; `SetWindowRgn` takes ownership of the
     // region it is given (it must not be deleted after a successful call), every other region is
     // deleted. `h` is a live window of this process.
@@ -539,4 +587,143 @@ pub(crate) fn post_ctrl_wheel_to_page(h: isize, delta: i16) -> Result<(), String
         PostMessageW(hwnd(target), WM_MOUSEWHEEL, wparam, lparam);
     }
     Ok(())
+}
+
+// ------------------------------------------------------------------ held hidden
+
+/// Browser windows about to be created per parent window (`expect_browser_window`): the next
+/// child windows CEF's UI thread creates in that parent are theirs.
+static EXPECTED: std::sync::Mutex<Vec<(isize, u32)>> = std::sync::Mutex::new(Vec::new());
+/// The `WH_CBT` hook on CEF's UI thread (0: not installed yet).
+static CBT_HOOK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// Window property of a browser window the app wants hidden: the OS may not show it.
+const HELD: &str = "MeninxWindowedHeld\0";
+
+fn held_name() -> Vec<u16> {
+    HELD.encode_utf16().collect()
+}
+
+/// A windowed browser is about to be created as a child of `parent` (any thread, before
+/// `browser_host_create_browser` / `show_dev_tools`). CEF moves its window to (0, 0) of the
+/// parent and shows it itself while creating it, before the app can place it: the page flashed
+/// at the window's top-left corner for ~50 ms. So the window is held hidden from its creation
+/// on: a hook on CEF's UI thread ([`cbt_proc`]) marks the next child window CEF creates in
+/// `parent` and subclasses it ([`held_proc`]), and while it is marked, every attempt to show it
+/// is turned into nothing. [`place`] (shown) and [`show`] release it, [`show`]`(false)` holds
+/// it again. The hook is installed (once) by a task posted to CEF's UI thread first, so it runs
+/// before CEF's own creation task.
+pub(crate) fn expect_browser_window(parent: isize) {
+    {
+        let mut e = EXPECTED.lock().unwrap();
+        match e.iter_mut().find(|(p, _)| *p == parent) {
+            Some((_, n)) => *n += 1,
+            None => e.push((parent, 1)),
+        }
+    }
+    if CBT_HOOK.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        crate::devtools::on_ui(install_cbt_hook);
+    }
+}
+
+/// CEF's UI thread: installs [`cbt_proc`] for this thread's windows (once).
+fn install_cbt_hook() {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowsHookExW, WH_CBT};
+    if CBT_HOOK.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+        return;
+    }
+    // SAFETY: a thread-local hook (windows of CEF's UI thread only) with a procedure of this
+    // module; a hook of a thread of this process needs no module handle. Kept for the process.
+    let h = unsafe { SetWindowsHookExW(WH_CBT, Some(cbt_proc), std::ptr::null_mut(), GetCurrentThreadId()) };
+    if h.is_null() {
+        tracing::warn!("windowed: no creation hook, new browser windows may flash at (0, 0)");
+        return;
+    }
+    CBT_HOOK.store(h as isize, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// `WH_CBT` on CEF's UI thread: a child window created in a parent that expects a browser
+/// window ([`expect_browser_window`]) is that browser's: held hidden and subclassed. Sends
+/// nothing (properties and the subclass are set on the new window of this thread).
+unsafe extern "system" fn cbt_proc(code: i32, wp: WPARAM, lp: LPARAM) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CBT_CREATEWNDW, CallNextHookEx, HCBT_CREATEWND, SetPropW, WS_CHILD};
+    // SAFETY: for HCBT_CREATEWND, `wp` is the new window and `lp` a valid CBT_CREATEWNDW whose
+    // `lpcs` points at its CREATESTRUCTW for the duration of the call. SetPropW / SetWindowSubclass
+    // act on that window of this thread. The hook is passed on with CallNextHookEx.
+    unsafe {
+        if code == HCBT_CREATEWND as i32 {
+            let cs = &*(*(lp as *const CBT_CREATEWNDW)).lpcs;
+            let parent = cs.hwndParent as isize;
+            if parent != 0 && (cs.style as u32 & WS_CHILD) != 0 && take_expected(parent) {
+                let h = wp as HWND;
+                SetPropW(h, held_name().as_ptr(), 1 as _);
+                SetWindowSubclass(h, Some(held_proc), 1, 0);
+                tracing::debug!(hwnd = h as isize, parent, "windowed browser window held hidden until placed");
+            }
+        }
+        CallNextHookEx(std::ptr::null_mut(), code, wp, lp)
+    }
+}
+
+/// One browser window less expected in `parent`; `true` when one was.
+fn take_expected(parent: isize) -> bool {
+    let mut e = EXPECTED.lock().unwrap();
+    let Some(i) = e.iter().position(|(p, n)| *p == parent && *n > 0) else { return false };
+    e[i].1 -= 1;
+    if e[i].1 == 0 {
+        e.swap_remove(i);
+    }
+    true
+}
+
+/// The subclass of a browser window: while it is held ([`HELD`]), a move / size that would show
+/// it does not (`SWP_SHOWWINDOW` removed: `ShowWindow` and `SetWindowPos` both show a window
+/// through it). CEF's UI thread (the window's own).
+unsafe extern "system" fn held_proc(
+    h: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    id: usize,
+    _data: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetPropW, RemovePropW, SWP_SHOWWINDOW, WINDOWPOS, WM_NCDESTROY, WM_WINDOWPOSCHANGING,
+    };
+    // SAFETY: for WM_WINDOWPOSCHANGING `lp` is the WINDOWPOS the window procedure may change
+    // (that is its purpose); GetPropW / RemovePropW / RemoveWindowSubclass act on this window
+    // of this thread; DefSubclassProc passes every message on.
+    unsafe {
+        if msg == WM_WINDOWPOSCHANGING && !GetPropW(h, held_name().as_ptr()).is_null() {
+            let pos = &mut *(lp as *mut WINDOWPOS);
+            if pos.flags & SWP_SHOWWINDOW != 0 {
+                pos.flags &= !SWP_SHOWWINDOW;
+                HELD_SHOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        if msg == WM_NCDESTROY {
+            RemovePropW(h, held_name().as_ptr());
+            RemoveWindowSubclass(h, Some(held_proc), id);
+        }
+        DefSubclassProc(h, msg, wp, lp)
+    }
+}
+
+/// Diagnostics: shows of held windows turned into nothing.
+pub(crate) static HELD_SHOWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Holds the browser window hidden (`true`: nothing but [`hold`]`(h, false)` shows it again) or
+/// releases it. CEF's UI thread (the window's own: its properties).
+fn hold(h: isize, held: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{RemovePropW, SetPropW};
+    // SAFETY: a live window of this process (callers check); the property is a plain marker.
+    unsafe {
+        if held {
+            SetPropW(hwnd(h), held_name().as_ptr(), 1 as _);
+        } else {
+            RemovePropW(hwnd(h), held_name().as_ptr());
+        }
+    }
 }
