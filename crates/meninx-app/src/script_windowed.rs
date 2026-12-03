@@ -104,6 +104,13 @@ pub(super) enum WStep {
     DevToolsIn(DtWin, Option<bool>, u64),
     /// Close the first tab's DevTools window as its close button does.
     CloseDevToolsWindow,
+    /// Start (`true`) or stop recording every state change of the browser windows
+    /// (`meninx_web::testing::record_windowed_states`).
+    Record(bool),
+    /// Since `Record(true)`: no browser window was ever shown where the app had not placed it
+    /// (a new page, DevTools, a page moved to another window, before its first placement:
+    /// CEF shows a new browser window itself, at its creation rectangle).
+    ExpectNoFlash(&'static str),
     /// Quit like the app's own quit (`Message::ExitApp`): the detail window's pages move back
     /// to the app window first, then the app exits (the script ends with it).
     QuitApp,
@@ -192,6 +199,7 @@ fn shutdown() -> Vec<Step> {
 pub(super) fn steps_only() -> Vec<Step> {
     let mut s = startup();
     s.extend(steps());
+    s.extend(flash_steps());
     // Focus, activation, mouse buttons, drag and drop (`script_windowed_input.rs`).
     s.extend(super::input_steps::steps());
     s.extend(detail_steps());
@@ -199,6 +207,108 @@ pub(super) fn steps_only() -> Vec<Step> {
     // Every overlay over the windowed page is cut out of it (`script_overlays.rs`).
     s.extend(super::overlay_steps::steps());
     s.extend(quit_with_devtools_window());
+    s
+}
+
+/// `MENINX_APP_SCRIPT_ONLY=windowed-create`: startup, the fixture tab, the creation flash
+/// checks ([`flash_steps`]), server stop.
+pub(super) fn steps_create_only() -> Vec<Step> {
+    use BStep::{Call, Expect, SaveTab};
+    use Step::{FillNew, MarkP2, Submit, WaitCreated, WaitText};
+    use WStep::*;
+    let t = 20_000;
+    let mut s = startup();
+    s.extend([
+        FillNew { repo: Repo::Test, provider: "shell", title: "windowed create" },
+        Submit,
+        WaitCreated(90_000),
+        MarkP2,
+        WaitText(P2, ">", 15_000),
+        w(WriteFixture(false)),
+        b(Call(1, "meninx_browser_open", r#"{"url":"$URL"}"#)),
+        b(Expect(1, true, "\"tab\":\"tab-", t)),
+        b(SaveTab(1)),
+        w(WaitWindowed(t)),
+        w(WaitPainted(3.0, 3.0, GREEN, t)),
+    ]);
+    s.extend(flash_steps());
+    s.extend(shutdown());
+    s
+}
+
+/// Creation flash (`docs/windowed-browser.md`, "CEF shows windows itself"): every state of
+/// every browser window is recorded from the OS (a hook on CEF's UI thread) while new tabs
+/// open (shown, under a dialog), DevTools open docked and in their own window, and a new tab
+/// and DevTools open in the detail window; no browser window may ever be on screen where the
+/// app had not placed it (the first frame of a new tab at the window's top-left corner). Starts
+/// and ends with the first tab shown in the app window, no DevTools.
+fn flash_steps() -> Vec<Step> {
+    use super::browser_steps::DtAct;
+    use super::detail_window_steps::PStep;
+    use crate::detail_window::WinMsg;
+    use crate::ui_state::DevToolsDock::{Bottom, Window};
+    use BStep::{Call, DevTools, Expect, WaitDevTools};
+    use DtWin::{App as InApp, Detail, Own};
+    use Step::{App as A, Log, Wait};
+    use WStep::*;
+    let t = 20_000;
+    let pop = Step::Pop;
+    let open = |n: u64| [b(Call(n, "meninx_browser_open", r#"{"url":"$URL"}"#)), b(Expect(n, true, "\"tab\":\"tab-", t))];
+    let mut s = vec![
+        Log("--- creation flash: new tabs, DevTools, the detail window (window states from the OS)"),
+        w(ShowFirstTab),
+        b(DevTools(DtAct::Close)),
+        b(WaitDevTools(None, t)),
+        w(Record(true)),
+        w(WriteFixture(true)),
+    ];
+    for n in [70, 71] {
+        s.extend(open(n));
+        s.extend([Wait(1_500), w(ShowFirstTab), Wait(500)]);
+    }
+    // Opened under a dialog: hidden until the dialog closes.
+    s.push(w(QuickOpen));
+    s.push(Wait(300));
+    s.extend(open(72));
+    s.extend([
+        Wait(1_500),
+        w(CloseModal),
+        Wait(800),
+        w(ShowFirstTab),
+        Wait(500),
+        b(DevTools(DtAct::Dock(Bottom))),
+        b(WaitDevTools(Some(Bottom), t)),
+        w(DevToolsIn(InApp, Some(true), t)),
+        Wait(800),
+        b(DevTools(DtAct::Close)),
+        b(WaitDevTools(None, t)),
+        b(DevTools(DtAct::Dock(Window))),
+        w(DevToolsIn(Own, Some(true), t)),
+        Wait(800),
+        b(DevTools(DtAct::Close)),
+        b(WaitDevTools(None, t)),
+        A(Message::DetailWindow(WinMsg::Popout)),
+        pop(PStep::WaitWindow(true, 10_000)),
+        w(WaitParent(true, Some(true), t)),
+        Wait(800),
+    ]);
+    s.extend(open(73));
+    s.extend([
+        Wait(1_500),
+        w(ShowFirstTab),
+        Wait(500),
+        b(DevTools(DtAct::Dock(Bottom))),
+        w(DevToolsIn(Detail, Some(true), t)),
+        Wait(800),
+        b(DevTools(DtAct::Close)),
+        b(WaitDevTools(None, t)),
+        A(Message::DetailWindow(WinMsg::Merge)),
+        pop(PStep::WaitWindow(false, 5_000)),
+        w(WaitParent(false, Some(true), t)),
+        Wait(800),
+        w(ExpectNoFlash("creation")),
+        w(Record(false)),
+    ]);
     s
 }
 
@@ -1134,6 +1244,30 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
                 targets: Vec::new(),
             }));
             log("definition picker opened (a dialog of the detail window)");
+            true
+        }
+        WStep::Record(on) => {
+            meninx_web::testing::record_windowed_states(on);
+            log(&format!("recording browser window states: {on}"));
+            true
+        }
+        WStep::ExpectNoFlash(name) => {
+            let r = meninx_web::testing::windowed_flash_report();
+            for line in &r.misplaced {
+                log(&format!("  flash: {line}"));
+            }
+            if let Some(h) = meninx_web::testing::flashed_windows(&r).first() {
+                for line in meninx_web::testing::windowed_state_log(*h).iter().take(40) {
+                    log(&format!("  states of {h:#x}: {line}"));
+                }
+            }
+            log(&format!(
+                "{name}: {} window states of {} browser windows, {} placements; shows of hidden windows kept hidden so far: {}",
+                r.records, r.windows, r.placements, meninx_web::testing::windowed_counters().held_shows
+            ));
+            sc.check(r.windows > 0 && r.placements > 0, &format!("{name}: window states recorded ({} windows)", r.windows));
+            sc.check(r.at_origin.is_empty(), &format!("{name}: shown at (0, 0) before placed: {} time(s)", r.at_origin.len()));
+            sc.check(r.misplaced.is_empty(), &format!("{name}: shown where not placed: {} time(s)", r.misplaced.len()));
             true
         }
         WStep::LogPage(what) => {

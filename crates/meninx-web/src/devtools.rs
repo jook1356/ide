@@ -72,6 +72,13 @@ impl CdpState {
     }
 }
 
+/// Tests: CDP events whose method starts with the prefix, with their params (JSON), kept while
+/// set (`testing::collect_cdp_events`).
+pub(crate) static EVENTS: Mutex<Option<EventSink>> = Mutex::new(None);
+
+/// A method prefix and the `(method, params JSON)` events kept for it.
+pub(crate) type EventSink = (String, Vec<(String, String)>);
+
 wrap_dev_tools_message_observer! {
     struct Observer {
         pending: Weak<Mutex<HashMap<i32, oneshot::Sender<Answer>>>>,
@@ -89,6 +96,23 @@ wrap_dev_tools_message_observer! {
             let tx = pending.lock().unwrap().remove(&message_id);
             if let Some(tx) = tx {
                 let _ = tx.send(cdp::answer(success == 1, result.unwrap_or_default()));
+            }
+        }
+
+        fn on_dev_tools_event(
+            &self,
+            _browser: Option<&mut Browser>,
+            method: Option<&CefString>,
+            params: Option<&[u8]>,
+        ) {
+            // Tests only (`testing::collect_cdp_events`): nothing is kept unless asked.
+            if let Ok(mut sink) = EVENTS.lock()
+                && let Some((prefix, events)) = sink.as_mut()
+            {
+                let method = method.map(|m| m.to_string()).unwrap_or_default();
+                if method.starts_with(prefix.as_str()) {
+                    events.push((method, String::from_utf8_lossy(params.unwrap_or_default()).into_owned()));
+                }
             }
         }
     }

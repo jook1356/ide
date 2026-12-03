@@ -380,6 +380,7 @@ impl Windowed {
         *self.pending.lock().unwrap() = Some(t);
         drop(asked);
         if !self.posted.swap(true, SeqCst) {
+            POSTED.fetch_add(1, Relaxed);
             let view = self.view.clone();
             crate::devtools::on_ui(move || {
                 if let Some(sh) = view.upgrade()
@@ -698,7 +699,16 @@ fn with_current(f: impl FnOnce(&mut HostFrame)) {
     }
 }
 
+/// Diagnostics (`testing::windowed_counters`): draw passes of any host, placement tasks posted.
+pub(crate) static HOST_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(crate) static POSTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Diagnostics: draws of web view widgets (windowed or not).
+pub(crate) static WIDGET_DRAWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Tests (`testing::force_redraws`): windowed widgets redraw at every wake.
+pub(crate) static FORCE_REDRAWS: AtomicBool = AtomicBool::new(false);
+
 fn begin_frame(parent: isize) {
+    HOST_FRAMES.fetch_add(1, Relaxed);
     CURRENT.store(parent, SeqCst);
     #[cfg(windows)]
     CLOSING.lock().unwrap().retain(|&h| crate::windowed_win::alive(h));

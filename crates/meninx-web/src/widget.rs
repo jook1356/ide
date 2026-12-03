@@ -648,7 +648,8 @@ where
             // A windowed page takes its input from the OS itself (`windowed.rs`).
             if let Event::Waken = event
                 && (self.view.frame_seq.load(Acquire) != self.view.drawn_seq.load(Acquire)
-                    || self.view.windowed.as_ref().is_some_and(|w| w.wants_frame()))
+                    || self.view.windowed.as_ref().is_some_and(|w| w.wants_frame())
+                    || crate::windowed::FORCE_REDRAWS.load(Relaxed))
             {
                 shell.request_redraw();
             }
@@ -721,6 +722,7 @@ where
         // `Shader::draw` reads `tree.state` as `Program::State` (= our `State`) and calls
         // `renderer.draw_primitive(bounds, program.draw(..))`.
         *self.view.last_bounds.lock().unwrap() = Some(layout.bounds());
+        crate::windowed::WIDGET_DRAWS.fetch_add(1, Relaxed);
         sync_frozen(&self.view, self.dimmed);
         if self.view.windowed.is_some() {
             crate::windowed::mark_drawn(&self.view);

@@ -72,6 +72,9 @@ mod rbrowser_steps;
 /// Windowed browsers (spike, `script_windowed.rs`).
 #[path = "script_windowed.rs"]
 mod windowed_steps;
+/// Scroll smoothness of a browser tab (`script_scroll.rs`).
+#[path = "script_scroll.rs"]
+mod scroll_steps;
 /// Input to windowed pages: focus, activation, mouse buttons, drag and drop (`script_windowed_input.rs`).
 #[path = "script_windowed_input.rs"]
 mod input_steps;
@@ -434,6 +437,7 @@ enum Step {
     RBrowser(rbrowser_steps::RStep),
     Windowed(windowed_steps::WStep),
     Input(input_steps::IStep),
+    Scroll(scroll_steps::SStep),
     Overlays(overlay_steps::OStep),
     NewRepos(new_repos_steps::NStep),
     BrowserMode(browser_mode_steps::MStep),
@@ -590,6 +594,12 @@ impl Script {
         // `windowed-detail`: startup, a windowed tab in the detail window and quitting with it
         // (`script_windowed.rs`).
         let only_windowed_detail = only == "windowed-detail";
+        // `windowed-create`: startup, the creation flash checks (new tabs, DevTools, the detail
+        // window; `script_windowed.rs` `flash_steps`), server stop.
+        let only_windowed_create = only == "windowed-create";
+        // `scroll`: startup, a long page scrolled without OS input, frame measurements
+        // (`script_scroll.rs`; windowed or off-screen by `MENINX_BROWSER_WINDOWED`), server stop.
+        let only_scroll = only == "scroll";
         // `windowed-manual`: the manual check page, waiting for a person (`script_windowed.rs`).
         let only_windowed_manual = only == "windowed-manual";
         // `windowed-devtools`: startup, windowed DevTools (docked, own window, detail window) and
@@ -623,6 +633,10 @@ impl Script {
                     overlay_steps::steps_only()
                 } else if only_windowed_devtools {
                     windowed_steps::steps_devtools_only()
+                } else if only_scroll {
+                    scroll_steps::steps_only()
+                } else if only_windowed_create {
+                    windowed_steps::steps_create_only()
                 } else if only_windowed_detail {
                     windowed_steps::steps_detail_only()
                 } else if only_windowed {
@@ -652,7 +666,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots {
+                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -4677,6 +4691,11 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             }
             Step::Windowed(x) => {
                 let (n, t) = windowed_steps::run(pc, sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
+            Step::Scroll(x) => {
+                let (n, t) = scroll_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }

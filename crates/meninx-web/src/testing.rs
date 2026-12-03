@@ -464,6 +464,217 @@ pub fn cover_window_for_test(parent: isize, rect: PxRect, rgb: [u8; 3]) -> Optio
     }
 }
 
+// ------------------------------------------------------------------ diagnostics
+
+/// Counters of the windowed browsers' work since start (`windowed.rs`, `windowed_win.rs`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WindowedCounters {
+    /// Draw passes of a window host (`WindowedHost`, one per window per iced draw).
+    pub host_frames: u64,
+    /// Placement tasks posted to CEF's UI thread.
+    pub posted: u64,
+    /// `SetWindowPos`, `SetWindowRgn`, `ShowWindow` on browser windows.
+    pub place: u64,
+    pub region: u64,
+    pub show: u64,
+    /// Draws of web view widgets (windowed or not): iced draw passes with a page in them.
+    pub widget_draws: u64,
+    /// Shows of browser windows the app wanted hidden, turned into nothing
+    /// (`windowed_win::expect_browser_window`).
+    pub held_shows: u64,
+}
+
+pub fn windowed_counters() -> WindowedCounters {
+    use std::sync::atomic::Ordering::Relaxed;
+    #[cfg(windows)]
+    let [place, region, show] = [0, 1, 2].map(|i| crate::windowed_win::CALLS[i].load(Relaxed));
+    #[cfg(not(windows))]
+    let [place, region, show] = [0u64; 3];
+    #[cfg(windows)]
+    let held_shows = crate::windowed_win::HELD_SHOWS.load(Relaxed);
+    #[cfg(not(windows))]
+    let held_shows = 0;
+    WindowedCounters {
+        host_frames: crate::windowed::HOST_FRAMES.load(Relaxed),
+        posted: crate::windowed::POSTED.load(Relaxed),
+        place,
+        region,
+        show,
+        held_shows,
+        widget_draws: crate::windowed::WIDGET_DRAWS.load(Relaxed),
+    }
+}
+
+/// Tests: while `on`, iced redraws the window of `view` about every 16 ms (a wake from a helper
+/// thread; a windowed widget asks for a redraw at every wake while this is set; an off-screen
+/// one at every new frame anyway): the app drawing every frame beside a page.
+pub fn force_redraws(view: &crate::WebView, on: bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    crate::windowed::FORCE_REDRAWS.store(on, SeqCst);
+    if on {
+        let sh = view.shared().clone();
+        std::thread::spawn(move || {
+            while crate::windowed::FORCE_REDRAWS.load(SeqCst) {
+                sh.wake();
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+        });
+    }
+}
+
+/// Tests: keep the CDP events of every page whose method starts with `prefix` (e.g.
+/// `"Tracing."`) from now on; `None` stops and drops them. Read with [`take_cdp_events`].
+pub fn collect_cdp_events(prefix: Option<&str>) {
+    *crate::devtools::EVENTS.lock().unwrap() = prefix.map(|p| (p.to_string(), Vec::new()));
+}
+
+/// The CDP events kept so far (`(method, params JSON)`), emptied.
+pub fn take_cdp_events() -> Vec<(String, String)> {
+    crate::devtools::EVENTS.lock().unwrap().as_mut().map(|(_, e)| std::mem::take(e)).unwrap_or_default()
+}
+
+// ------------------------------------------------------------------ creation flashes
+
+/// Windowed browsers (Windows): starts (`true`) or stops recording every state change of the
+/// browser windows (shown, position, region; read by a hook on CEF's UI thread right after each
+/// message that changes them, and at each placement the app asks for). The windows that exist
+/// when it starts count as placed where they are. No input; posted to CEF's UI thread.
+pub fn record_windowed_states(on: bool) {
+    #[cfg(windows)]
+    crate::devtools::on_ui(move || {
+        crate::testing_win::record_states(on);
+        if on {
+            for v in crate::view::windowed_views_any() {
+                let Some(w) = &v.windowed else { continue };
+                let h = w.hwnd.load(std::sync::atomic::Ordering::SeqCst);
+                let parent = crate::windowed_win::parent_of(h);
+                if let Some(st) = crate::testing_win::child_state(parent, h)
+                    && st.visible
+                {
+                    crate::testing_win::record_placed(h, st.rect);
+                }
+            }
+        }
+    });
+    #[cfg(not(windows))]
+    let _ = on;
+}
+
+/// What [`windowed_flash_report`] found in the recorded states.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FlashReport {
+    /// States recorded, browser windows seen.
+    pub records: usize,
+    pub windows: usize,
+    /// Placements the app asked for.
+    pub placements: usize,
+    /// Shown on screen (visible, a non-empty region, inside the parent's client area) at
+    /// (0, 0) where the app had not placed it: the creation flash.
+    pub at_origin: Vec<String>,
+    /// Shown on screen anywhere the app had not placed it (includes `at_origin`).
+    pub misplaced: Vec<String>,
+}
+
+/// Windowed browsers: checks the states recorded since [`record_windowed_states`]`(true)`: a
+/// browser window may be seen on screen only where the app placed it last (in its current
+/// parent). Empty off Windows.
+pub fn windowed_flash_report() -> FlashReport {
+    #[cfg(windows)]
+    return flash_report(
+        &crate::testing_win::recorded_states()
+            .into_iter()
+            .map(|r| FlashRec { at_ms: r.at.as_secs_f64() * 1000.0, hwnd: r.hwnd, parent: r.parent, message: r.message, placed: r.placed, visible: r.visible, rect: r.rect, client: r.client, region: r.region })
+            .collect::<Vec<_>>(),
+    );
+    #[cfg(not(windows))]
+    FlashReport::default()
+}
+
+/// Every recorded state of window `hwnd` (diagnostics), one line each.
+pub fn windowed_state_log(hwnd: isize) -> Vec<String> {
+    #[cfg(windows)]
+    return crate::testing_win::recorded_states()
+        .into_iter()
+        .filter(|r| r.hwnd == hwnd)
+        .map(|r| format!("{:.1} ms msg {:#x} placed {:?} visible {} rect {:?} region {:?}", r.at.as_secs_f64() * 1000.0, r.message, r.placed, r.visible, r.rect, r.region))
+        .collect();
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        Vec::new()
+    }
+}
+
+/// The windows [`windowed_flash_report`] found misplaced, first one first.
+pub fn flashed_windows(r: &FlashReport) -> Vec<isize> {
+    let mut out: Vec<isize> = Vec::new();
+    for l in &r.misplaced {
+        if let Some(h) = l.split("window 0x").nth(1).and_then(|t| t.split(' ').next()).and_then(|t| isize::from_str_radix(t, 16).ok())
+            && !out.contains(&h)
+        {
+            out.push(h);
+        }
+    }
+    out
+}
+
+/// One recorded state (`testing_win::WinRec`, without the OS types).
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq)]
+struct FlashRec {
+    at_ms: f64,
+    hwnd: isize,
+    parent: isize,
+    message: u32,
+    placed: Option<PxRect>,
+    visible: bool,
+    rect: PxRect,
+    client: (u32, u32),
+    region: Option<PxRect>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn flash_report(recs: &[FlashRec]) -> FlashReport {
+    use std::collections::HashMap;
+    let mut out = FlashReport { records: recs.len(), ..Default::default() };
+    // Per window: (its parent, the rectangle the app placed it at in that parent).
+    let mut placed: HashMap<isize, (isize, PxRect)> = HashMap::new();
+    for r in recs {
+        if let Some(p) = r.placed {
+            out.placements += 1;
+            placed.insert(r.hwnd, (r.parent, p));
+            continue;
+        }
+        placed.entry(r.hwnd).or_insert((0, (i32::MIN, i32::MIN, 0, 0)));
+        // What of the window the OS shows: its region's box (or the whole window), inside the
+        // parent's client area.
+        let (x, y, w, h) = r.rect;
+        let (bx, by, bw, bh) = r.region.map(|(rx, ry, rw, rh)| (x + rx, y + ry, rw, rh)).unwrap_or((x, y, w, h));
+        let on_client = bw > 0
+            && bh > 0
+            && bx < r.client.0 as i32
+            && by < r.client.1 as i32
+            && bx + bw as i32 > 0
+            && by + bh as i32 > 0;
+        if !r.visible || !on_client {
+            continue;
+        }
+        if placed.get(&r.hwnd) == Some(&(r.parent, r.rect)) {
+            continue;
+        }
+        let line = format!(
+            "{:.1} ms: window {:#x} (parent {:#x}) shown at {:?} region {:?} after message {:#x}, placed {:?}",
+            r.at_ms, r.hwnd, r.parent, r.rect, r.region, r.message, placed.get(&r.hwnd).filter(|p| p.0 != 0).map(|p| p.1)
+        );
+        if x == 0 && y == 0 {
+            out.at_origin.push(line.clone());
+        }
+        out.misplaced.push(line);
+    }
+    out.windows = placed.len();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,5 +696,37 @@ mod tests {
         assert_eq!(dst[(4) * 4], 7);
         assert_eq!(dst[(2 * 4) * 4], 7);
         assert_eq!(dst[0], 0);
+    }
+
+    fn rec(hwnd: isize, placed: Option<PxRect>, visible: bool, rect: PxRect, region: Option<PxRect>) -> FlashRec {
+        FlashRec { at_ms: 0.0, hwnd, parent: 1, message: 0x47, placed, visible, rect, client: (1000, 800), region }
+    }
+
+    #[test]
+    fn flash_report_finds_windows_shown_before_placement() {
+        let page = (200, 100, 600, 500);
+        // Created hidden at (0, 0), shown there by CEF, hidden, then placed: one flash.
+        let flash = [
+            rec(5, None, false, (0, 0, 600, 500), None),
+            rec(5, None, true, (0, 0, 600, 500), None),
+            rec(5, None, false, (0, 0, 600, 500), None),
+            rec(5, Some(page), false, (0, 0, 600, 500), None),
+            rec(5, None, true, page, None),
+        ];
+        let r = flash_report(&flash);
+        assert_eq!((r.at_origin.len(), r.misplaced.len(), r.placements, r.windows), (1, 1, 1, 1));
+        // Shown outside the client area, or with an empty region, or only where placed: none.
+        let fine = [
+            rec(6, None, true, (-600, -500, 600, 500), None),
+            rec(6, None, true, (0, 0, 600, 500), Some((0, 0, 0, 0))),
+            rec(6, Some(page), true, (-600, -500, 600, 500), None),
+            rec(6, None, true, page, None),
+            rec(6, None, true, page, Some((10, 10, 100, 100))),
+        ];
+        let r = flash_report(&fine);
+        assert!(r.misplaced.is_empty(), "{:?}", r.misplaced);
+        // Somewhere else on the client area: misplaced, not at the origin.
+        let r = flash_report(&[rec(7, None, true, (30, 40, 600, 500), None)]);
+        assert_eq!((r.at_origin.len(), r.misplaced.len()), (0, 1));
     }
 }
