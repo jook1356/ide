@@ -75,17 +75,53 @@ messages, so the tooltip stays narrow). A server from before `repos` sends none:
 the tooltip then shows the aggregate's single line. A failed check is still one 조회 실패 with the
 error.
 
+## When it is checked
+
+Only what changed, as soon as it changed (`service/branch_badges/schedule.rs`; Desk's
+`sessionBranchSync.ts` asks once per `branch@HEAD` and on signals, with no timer per listed
+session). Each repo has three parts, each checked again only when what it depends on moved:
+
+| Part | Cost | Checked again when |
+|---|---|---|
+| Edits (`git::dirty`: one `git status`) | 1 git | the worktree's watcher reports a path that is not ignored (`.gitignore` / `info/exclude` / global excludes: build output, `node_modules` do not count), or a git event (index, HEAD) |
+| Commits (`local_part`: `git.sync_status`, [`landing`]) | a few git | a ref tip it depends on moved: HEAD, `origin/<branch>`, the parents' branches, the local and remote base |
+| PR (`pr.status`, then `pr::poll`) | GitHub | `origin/<branch>` moved (a push, by the app or not: read now, after 45 s and 3 min, since the PR often follows), another branch checked out, the app's push / commit action / PR create / merge / close / update, an open PR every 2 min, a client's window focus (`branch.focus`, at most once a minute; also when a client connects), the list's refresh button (`branch.refresh`), an unanswered lookup after 5 min |
+
+- **Signals.** The server watches every listed session's worktrees itself (the shared `fs.watch`
+  watchers of `watch.rs`, one reference held by the badges: a worktree also watched by a client
+  counts as shown) and each repository's common `refs/` and `packed-refs` (a commit in one
+  worktree, a merge in the original checkout, a fetch: the repos of that repository compare their
+  tips). Changes the server makes itself (`Notify::FsChanged` / `GitChanged` through `notify`)
+  mark the session too. The app's own `pr.status` answers are kept instead of asking again.
+- **Ref tips without git.** `refs.rs` reads loose ref files, then `packed-refs` (a `reftable`
+  repository: one `git for-each-ref`). Tips are compared for every repo every 30 s
+  (`REFS_EVERY`): a missed event, a base moved by a fetch, a `git gc` are caught there.
+- **Safety net.** Edits and commits of every repo every 5 min (`SAFETY_EVERY`); the PR part never
+  runs on a timer except for open PRs.
+- **GitHub cost.** A known open PR is read with one conditional GET (`If-None-Match`, its
+  `ETag`): GitHub answers `304` without counting it against the rate limit when nothing changed
+  (the `gh` fallback exits 1 on a 304 but prints its status line, which is read). Reviews are not
+  read for the badge.
+- **Load.** Edits of one worktree are checked at most every 1 s when a client shows it, else every
+  2 s; a burst of events makes one check. Checks run on at most 3 threads for git and 3 for
+  GitHub, and their processes start at a lower priority (`meninx_core::background`, Windows
+  `BELOW_NORMAL_PRIORITY_CLASS`; `docs/platforms.md`), so they do not compete with builds and
+  tests. `git status` runs with `GIT_OPTIONAL_LOCKS=0` (no `index.lock` fights with an agent's
+  commit). Nothing runs while no client is connected; the watchers keep collecting what changed.
+- **A check that ran while things changed** is run again: a signal during a check sets its want
+  again, and the next round picks it up.
+
 ## Mechanics
 
 | Piece | Where |
 |---|---|
-| Per repo check (`git.status`, `git.sync_status`, `pr.status`, targets and [`landing`]) | `meninx-server` `service/branch_badges.rs::branch_repo` (through `handle_blocking`, the same requests the app's footer uses) |
+| Per repo parts (`git::dirty`; `git.sync_status`, targets and [`landing`]; `pr.status` / `pr::poll`) | `meninx-server` `service/branch_badges.rs` (`Parts`, `local_part`, `repo_state`), scheduled by `branch_badges/schedule.rs` |
 | Repos aggregated | `branch_badges.rs::aggregate` -> `meninx_proto::BranchState`; `with_repos` adds each repo's state (`repos`) |
-| Last result per session, kept across restarts | `<data>/branch-badges.json` (`BranchBadge::Known` / `Failed`); badges of deleted sessions are dropped on the next full check |
+| Last result per session, kept across restarts | `<data>/branch-badges.json` (`BranchBadge::Known` / `Failed`); badges of deleted sessions are dropped when the list is next matched (every 2 s) |
 | Sent to clients | `SessionInfo::branch` (`None` = not checked yet) and `Notify::Branch { session, badge }` when a check changes it |
-| When | Only while a client is connected: a full check right after a client connects and every 30 s (`FULL_EVERY`); a session whose files or git state changed (`FsChanged` / `GitChanged`) sooner (at most every 5 s), **with its children** (their work may have landed in it); new sessions as soon as they have repos. Sessions still creating worktrees are skipped. |
+| When | See "When it is checked" |
 | Remote base | Never fetched by the badges: a background fetch raced the user's own fetches (기준 브랜치 최신화 failed on the `origin/<base>` ref lock). `origin/<base>` is as fresh as the last fetch (최신화, pull, the branch picker); a PR merged on GitHub shows as PR 머지됨 until then. |
 | Off switch | `ServerConfig::branch_badges` / `MENINX_BRANCH_BADGES=0` (tests that script every GitHub answer in order, e.g. `pr_e2e`) |
-| Tests | `branch_badges.rs` tests: aggregation, own work from the reflog (also since a merged PR's head), and `landing` on a real repo (a merge with a resolved conflict, a fast-forward, a squash, a child that only synced) |
+| Tests | `branch_badges.rs` tests: aggregation, a repo's state from its parts, own work from the reflog (also since a merged PR's head), and `landing` on a real repo (a merge with a resolved conflict, a fast-forward, a squash, a child that only synced); `schedule.rs` (ignored paths, ref tips); `refs.rs`; `pr/tests.rs` (`poll`: ETag, 304); `tests/badges_e2e.rs` (an edit, a commit, a merge into the base from the original checkout and a parent's merge of a child each reach the client within seconds) |
 
 [`landing`]: ../crates/meninx-server/src/service/branch_badges.rs

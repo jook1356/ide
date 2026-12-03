@@ -414,6 +414,19 @@ impl ServerApp {
             // The whole list (bots, sessions, login terminals): the page's name.
             text(tr::nav_work()).size(13).font(style::bold()),
             space().width(Fill),
+            // Every session's branch badge checked again now (Desk's 새로고침).
+            tip(
+                button(icons::icon(
+                    Icon::Refresh,
+                    16.0,
+                    if self.connected() { style::DIM } else { style::FAINT },
+                ))
+                .padding(3)
+                .style(style::icon)
+                .on_press_maybe(self.when_connected(Message::BranchRefresh))
+                .boxed(),
+                tr::branch_refresh_tooltip(),
+            ),
             self.sort_control(pc),
             self.edit_toggle(),
             // Sized like the sort and edit buttons beside it.

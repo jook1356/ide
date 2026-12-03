@@ -1092,6 +1092,17 @@ impl Client {
     }
 
     /// `session.rename`.
+    /// `branch.refresh`: check every part of the branch badges of `sessions` (all when empty)
+    /// now; the badges follow as `Notify::Branch`.
+    pub async fn branch_refresh(&self, sessions: Vec<String>) -> Result<(), ProtoError> {
+        expect_unit(self.call(Request::BranchRefresh { sessions }).await)
+    }
+
+    /// `branch.focus`: this client's window got the focus (the server reads open PRs again).
+    pub async fn branch_focus(&self) -> Result<(), ProtoError> {
+        expect_unit(self.call(Request::BranchFocus).await)
+    }
+
     pub async fn rename_session(&self, id: &str, title: &str) -> Result<SessionInfo, ProtoError> {
         expect_session(
             self.call(Request::SessionRename {
