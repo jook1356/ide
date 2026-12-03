@@ -224,7 +224,7 @@ pub fn capture_window_on_screen(parent: isize) -> Option<(u32, u32, Vec<u8>)> {
     }
 }
 
-/// Composited UI (plan ②, `MENINX_BROWSER_COMPOSITE=1`): window `parent`'s client area as DWM
+/// Composited UI (plan ②, the default with windowed browsers): window `parent`'s client area as DWM
 /// composes it (Windows.Graphics.Capture of that window: its browser windows and the
 /// DirectComposition visual over them, also while other windows cover it, nothing of theirs).
 /// `(width, height, RGBA)`. Blocks up to 3 s: call it off the UI thread. No input.
@@ -240,12 +240,14 @@ pub fn capture_composed(parent: isize) -> Result<(u32, u32, Vec<u8>), String> {
 
 /// Where the OS sends a click at (`x`, `y`) (client pixels of window `parent`) among its shown
 /// windowed browsers: `true` when one takes it (the point is in its window and in its window
-/// region), `false` when the app window gets it. Reads the windows' state, sends nothing.
+/// region, and the window is enabled: the OS's hit test skips a disabled child window, plan ②'s
+/// dialogs), `false` when the app window gets it. Reads the windows' state, sends nothing.
 pub fn page_takes_click(parent: isize, x: i32, y: i32) -> bool {
     #[cfg(windows)]
     return crate::view::windowed_views(parent)
         .iter()
         .filter_map(|v| v.windowed.as_ref().map(|w| w.hwnd.load(std::sync::atomic::Ordering::SeqCst)))
+        .filter(|&h| crate::windowed_win::enabled(h))
         .filter_map(|h| crate::testing_win::child_state(parent, h))
         .filter(|s| s.visible)
         .any(|s| {
@@ -400,9 +402,14 @@ pub struct ComposedPage {
 /// physical pixels, iced's `window::screenshot` has no child windows) look like the window does
 /// on screen without reading the screen: every shown browser window of `parent` is captured from
 /// itself (`PrintWindow`) and copied in where the OS shows it (its real position and window
-/// region; the region's holes, the app's UI drawn over the page, keep iced's pixels). Other
-/// windows over the app and its position on screen do not change the result. Off Windows (no
-/// windowed browsers) the image is left as it is.
+/// region; the region's holes, the app's UI drawn over the page, keep iced's pixels). With the
+/// composited UI (plan ②, `composite.rs`) iced's pixels are blended over the page instead, as
+/// DWM does with iced's visual on top. The page's picture (`PrintWindow`) already is DWM's
+/// composition, iced's visual over it included, so where the region shows the page it is taken
+/// as it is; under a hole iced's pixels are blended over the window's own surface, taken as
+/// black (what a translucent pixel there would show). Other windows over the app and its
+/// position on screen do not change the result. Off Windows (no windowed browsers) the image is
+/// left as it is.
 pub fn composite_windowed_pages(parent: isize, width: u32, height: u32, rgba: &mut [u8]) -> Vec<ComposedPage> {
     #[cfg(windows)]
     {
@@ -420,8 +427,12 @@ pub fn composite_windowed_pages(parent: isize, width: u32, height: u32, rgba: &m
                     Ok((pw, ph, pic)) => {
                         let whole = [(0, 0, pw, ph)];
                         let parts: &[PxRect] = st.shown.as_deref().unwrap_or(&whole);
-                        for &(rx, ry, rw, rh) in parts {
-                            page.page_px += blit(rgba, width, height, &pic, pw, ph, st.rect.0, st.rect.1, (rx, ry, rw, rh));
+                        if crate::composite::composite() {
+                            page.page_px += blend_under(rgba, width, height, &pic, pw, ph, st.rect.0, st.rect.1, parts);
+                        } else {
+                            for &(rx, ry, rw, rh) in parts {
+                                page.page_px += blit(rgba, width, height, &pic, pw, ph, st.rect.0, st.rect.1, (rx, ry, rw, rh));
+                            }
                         }
                     }
                     Err(e) => page.error = Some(e),
@@ -436,6 +447,73 @@ pub fn composite_windowed_pages(parent: isize, width: u32, height: u32, rgba: &m
         let _ = (parent, width, height, rgba);
         Vec::new()
     }
+}
+
+/// sRGB byte -> linear.
+fn srgb_to_linear(v: u8) -> f32 {
+    let c = v as f32 / 255.0;
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+/// Linear -> sRGB byte.
+fn linear_to_srgb(c: f32) -> u8 {
+    let c = c.clamp(0.0, 1.0);
+    let v = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    (v * 255.0).round() as u8
+}
+
+/// One pixel of iced's screenshot `ui` (RGBA) of a composited window over the pixel `under`
+/// (RGB) of what lies beneath iced's visual, as DWM blends them. iced's screenshot pass blends
+/// its premultiplied frame once more by alpha (`iced_wgpu::color::convert`: colour × alpha, in
+/// linear light), so the premultiplied colour is the screenshot's over its alpha; DWM adds the
+/// stored (sRGB) premultiplied colour to what is under it times `1 - alpha`.
+pub(crate) fn blend_px(ui: [u8; 4], under: [u8; 3]) -> [u8; 4] {
+    let a = ui[3] as f32 / 255.0;
+    if ui[3] == 255 {
+        return [ui[0], ui[1], ui[2], 255];
+    }
+    let mut out = [0u8; 4];
+    for k in 0..3 {
+        let premul = if a > 0.0 { linear_to_srgb(srgb_to_linear(ui[k]) / a) as f32 } else { 0.0 };
+        out[k] = (premul + under[k] as f32 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+    }
+    out[3] = 255;
+    out
+}
+
+/// [`composite_windowed_pages`] with the composited UI: the window's picture `pic` (`pw` x `ph`
+/// RGBA) at (`ox`, `oy`) in `dst` where its region (`parts`, window-relative) shows it (already composed with
+/// iced's visual), iced's pixels over black elsewhere. Returns the page pixels under translucent UI.
+#[allow(clippy::too_many_arguments)]
+fn blend_under(dst: &mut [u8], dw: u32, dh: u32, pic: &[u8], pw: u32, ph: u32, ox: i32, oy: i32, parts: &[PxRect]) -> u64 {
+    let mut n = 0;
+    for y in 0..ph as i32 {
+        let dy = y + oy;
+        if dy < 0 || dy >= dh as i32 {
+            continue;
+        }
+        for x in 0..pw as i32 {
+            let dx = x + ox;
+            if dx < 0 || dx >= dw as i32 {
+                continue;
+            }
+            let shown = parts.iter().any(|&(rx, ry, rw, rh)| x >= rx && y >= ry && x < rx + rw as i32 && y < ry + rh as i32);
+            let s = (y as usize * pw as usize + x as usize) * 4;
+            let d = (dy as usize * dw as usize + dx as usize) * 4;
+            let ui = [dst[d], dst[d + 1], dst[d + 2], dst[d + 3]];
+            if shown {
+                // `PrintWindow(PW_RENDERFULLCONTENT)` gives the window as DWM composes it, iced's
+                // topmost visual over it included: the picture already is the result.
+                if ui[3] < 255 {
+                    n += 1;
+                }
+                dst[d..d + 4].copy_from_slice(&[pic[s], pic[s + 1], pic[s + 2], 255]);
+            } else {
+                dst[d..d + 4].copy_from_slice(&blend_px(ui, [0, 0, 0]));
+            }
+        }
+    }
+    n
 }
 
 /// Copies `part` (window-relative) of the picture `pic` (`pw` x `ph` RGBA) of a window at
@@ -732,6 +810,23 @@ pub fn ime_probe(steps: Vec<String>, done: impl FnOnce(Result<String, String>) +
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composited_pixels_blend_like_dwm() {
+        // Transparent: the page; opaque: iced.
+        assert_eq!(blend_px([0, 0, 0, 0], [200, 100, 50]), [200, 100, 50, 255]);
+        assert_eq!(blend_px([30, 40, 50, 255], [200, 100, 50]), [30, 40, 50, 255]);
+        // A half-transparent black shadow halves the page.
+        assert_eq!(blend_px([0, 0, 0, 128], [200, 100, 50]), [100, 50, 25, 255]);
+        // A dimmed page (alpha 1 - 0.45 of black) keeps 45 %.
+        let d = blend_px([0, 0, 0, 140], [200, 200, 200]);
+        assert!((88..=92).contains(&d[0]), "{d:?}");
+        // A translucent white (premultiplied, then × alpha by iced's screenshot) over black.
+        let a = 0.5f32;
+        let shot = linear_to_srgb(srgb_to_linear(linear_to_srgb(a)) * a);
+        let w = blend_px([shot, shot, shot, 128], [0, 0, 0]);
+        assert!(w[0].abs_diff(linear_to_srgb(a)) <= 2, "{w:?}");
+    }
 
     #[test]
     fn blit_clips_to_picture_and_destination() {
