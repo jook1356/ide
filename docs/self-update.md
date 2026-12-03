@@ -22,7 +22,10 @@ builds are removed when no process uses them.
 ## Availability
 
 Windows, Linux and macOS; the binary runs from `<target>/release`; the repository it was built from
-(`CARGO_MANIFEST_DIR/../..`) has `.git`, `Cargo.toml` and this OS's script in `scripts/`. A macOS app
+(`CARGO_MANIFEST_DIR/../..`) has `.git`, `Cargo.toml` and this OS's script in `scripts/`. When that
+checkout is gone (a worktree: the update's own `<target>-src`, a session's; seen 2026-12-03 as
+"os error 3" on 빌드 후 재시작), the original repository recorded at build time
+(`MENINX_REPO_ORIGIN`, the common git dir's parent, `crates/meninx-app/build.rs`) is used. A macOS app
 bundle does not qualify yet (`docs/platforms.md`, macOS "Self-update").
 
 ## What is built
