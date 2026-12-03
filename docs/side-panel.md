@@ -131,7 +131,7 @@ modal, stash section, drop dialog, commit menu and dialog, branch picker, new br
 ## Changes / History footer (Desk `AiActionBar`)
 
 Shown under the Changes and History tabs (not Explore): 커밋 맡기기, the sync button and the
-`…` menu, with the PR strips / job notice above it. State in `footer.rs` (per session and repo),
+`…` menu, with the PR strips above it (the PR job notice is in the notification centre). State in `footer.rs` (per session and repo),
 view in `footer_view.rs`, script steps in `script_footer.rs`. Desk mapping, calls, deviations
 and tests: `docs/changes-actions.md` ("Footer UI").
 

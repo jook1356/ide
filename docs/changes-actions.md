@@ -321,7 +321,7 @@ and the `pr-leftover-strip` strips, using the calls in the tables above.
 | `SyncButton` (primary op with ↑/↓ counts, publish / push / pull / fetch; menu: 가져오기 (fetch), 풀 (병합), 풀 (리베이스), 브랜치 게시 / 푸시, 주의가 필요한 작업: 강제 푸시, 원격 상태로 덮어쓰기 with confirms; 원격 없음 when `no_remote`; periodic fetch `FETCH_EVERY_MS`, `FRESH_ON_OPEN_MS`) | `sync_button` / `sync_menu`; `git_sync_status` (fetch on open when older than 60 s and every 5 min while shown), `git_push` / `git_pull`; force push and reset go through `SyncConfirmForm`; merged-PR hints from `pr_status` |
 | `…` round icon menu with item descriptions: PR 올리기, 머지하기 · #N, PR 보기, PR 닫기 · #N, PR 확인 필요, 새 브랜치로 이어가기 | `ServerApp::footer_more(sid) -> Vec<MoreEntry>` (kind, enabled, hint; the script checks it per state); 머지하기 disabled with Desk's hint while changes / unpushed commits exist |
 | PR 보기 / opening a created PR | `footer_open_url` -> `show_url`: a browser tab of the session's folder, the one already showing the address if there is one (Meninx's in-app browser; Desk uses the OS browser via `openExternal`) |
-| `PullRequestModal` (PR 올리기 전에 확인 step, 머지 대상 브랜치, 커밋 기록으로 작성 + body preview, PR 제목, leftover file, 초안, PR을 올린 뒤 바로 머지, 기존 PR 확인) | `Modal::Footer(FooterModal::Pr)`; PR job notice card above the footer (AI mode: waits for the PR file by polling `pr_leftover` every 2 s, or 'Create PR' / 'Ask again' / 'Cancel') |
+| `PullRequestModal` (PR 올리기 전에 확인 step, 머지 대상 브랜치, 커밋 기록으로 작성 + body preview, PR 제목, leftover file, 초안, PR을 올린 뒤 바로 머지, 기존 PR 확인) | `Modal::Footer(FooterModal::Pr)`; PR job notice in the notification centre (AI mode: waits for the PR file by polling `pr_leftover` every 2 s, or 'Create PR' / 'Ask again' / 'Cancel') |
 | `MergePrModal` (method, 머지 후 원격 브랜치 삭제), close confirm | `FooterModal::Merge` / `FooterModal::ClosePr` |
 | `BranchRefreshModal` (새 브랜치 이름, 가져갈 커밋 picks, 변경 옮기기, 열린 PR #N 닫기, pre-check, result lines) | `FooterModal::Continue`: `git_branch_refresh_info` / `_check` / `_run`, then `pr_close` when the box is on |
 | `pr-leftover-strip`, PR 확인 필요 strip, `PrRecheckModal` | strips above the footer; `FooterModal::Recheck` built from `drift_change` |
@@ -335,8 +335,8 @@ Deviations / omissions:
   'Create PR' on the notice.
 - **PR pages open in an in-app browser tab**, not the OS browser.
 - **Job notice texts** are formatted when the event happens (they do not re-translate on a
-  language switch). The job notice is also mirrored into the notification centre
-  (`docs/notifications.md`).
+  language switch). The job notice is shown only in the notification centre
+  (`docs/notifications.md`); the footer has no card for it.
 - **브랜치 업데이트** (`pr_update_branch`) is a "…" menu entry while the open PR is behind its
   base (Desk: a button on the Merge page). The 커밋 보유 / branch state badge is on the session
   list, checked by the server (`docs/branch-badge.md`: `git.status`, `git.sync_status`,

@@ -569,7 +569,6 @@ pub enum FooterMsg {
     PrOpenExisting,
     // PR job
     JobAction(String, JobAction),
-    JobDismiss(String),
     /// A job call answered: (repo, generation, what).
     Job(String, u64, JobEvent),
     // recheck dialog
@@ -1301,14 +1300,6 @@ impl ServerApp {
             FooterMsg::OpenLeftover => self.footer_open_pr(sid, &repo_now, false),
             FooterMsg::OpenContinue => self.footer_open_continue(sid, &repo_now),
             FooterMsg::JobAction(repo, a) => self.footer_job_action(pc, sid, &repo, a),
-            FooterMsg::JobDismiss(repo) => {
-                if let Some(f) = self.footer_mut(sid, &repo)
-                    && f.job.as_ref().is_some_and(|j| !j.running())
-                {
-                    f.job = None;
-                }
-                Task::none()
-            }
             FooterMsg::Job(repo, jgen, ev) => self.footer_job_event(pc, sid, &repo, jgen, ev),
             m @ (FooterMsg::RecheckCommits(_)
             | FooterMsg::RecheckFiles(_)
