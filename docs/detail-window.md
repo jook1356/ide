@@ -26,7 +26,10 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
   leaves them as they are; the app pane shows the selected session's tabs that are in no window.
   Showing another server closes this server's windows and opens that server's.
 - **The app pane folds away** while it has nothing to show (every tab of the session is in a
-  window); the terminal takes the room.
+  window); the terminal takes the room. When its last tab is closed (no window holds the
+  session's tabs) it hides itself (`auto_hide_main`); opening a tab or the 상세 영역 toggle shows
+  it again. The 열린 항목 badge counts every tab its list shows (terminals, 공용 and 공통 ones
+  too: `main_entries`), and the ⠿ grip / 새 창으로 분리 move them all.
 - **Where new tabs open**: the window used last (`ServerApp::ui_host`, set by the window's
   activation and by every message of its view, `Message::In`) if that is a visible detached
   window, else the app pane. Opening a tab that is already in a window shows it there and focuses
@@ -92,9 +95,15 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
 | Window size 960 x 640, min 420 x 240 | Same defaults; each window's place is kept with it (`detail_windows` `geom`) and reused; a window made by a drop opens at the drop point. Windows: the restored rectangle in physical px with the monitor's DPI and the maximised flag (`meninx_web::window_placement`, read when the window loses focus, hides, closes for a reopen or the app quits; no `Moved` subscription, so a drag does not rebuild the views at every step). The window opens hidden, is placed by `meninx_web::place_window` (clamped into the nearest monitor's work area, size scaled if that monitor's DPI changed; moved first, then sized, so a DPI change on the way does not leave winit's rescaled size), then shown and maximised if it was. A logical place saved by an older version is ignored. Elsewhere: logical px from `Moved` / resize events, not while maximised. |
 
 The side panel (Changes / History / Explore with its footer) stays in the app window: in Desk the
-Changes panel is not part of the detail region (it has its own toggle, `mod+b`). In Meninx the side
-panel's visibility is still tied to the detail toggle (as before), so hiding the detached window
-also hides the side panel; files opened from it show in the detail window.
+Changes panel is not part of the detail region (it has its own toggle, `mod+b`). In Meninx it is
+shown whenever a session is selected: hiding the detail pane or the windows (the toggle, the
+pane hiding itself) leaves it. Files opened from it show where new tabs open.
+
+Monitors of different DPI: the app window and the detached windows place themselves where
+Windows suggests on `WM_DPICHANGED` (`meninx_web::enable_snap_layout`'s subclass, after winit has
+taken the new scale). winit keeps the logical size and only the pointer's horizontal place, so a
+window dragged across monitors stacked one above the other grew back onto the old monitor and
+flipped between the two DPIs for a second or two.
 
 ## Windowed browsers in the detail window (`MENINX_BROWSER_WINDOWED=1`, `docs/windowed-browser.md`)
 

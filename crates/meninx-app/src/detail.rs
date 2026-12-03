@@ -937,12 +937,10 @@ impl ServerApp {
             .map(|l| &mut l.detail)
     }
 
-    /// The session whose detail area is on screen.
-    pub fn shown_detail(&self, pc: &Pc) -> Option<String> {
-        (!pc.prefs.detail_collapsed)
-            .then(|| self.selected.clone())
-            .flatten()
-            .map(|id| self.workspace_owner(&id))
+    /// The session whose detail area is on screen: its side panel (changes, history) shows
+    /// whether or not the detail pane is hidden.
+    pub fn shown_detail(&self, _pc: &Pc) -> Option<String> {
+        self.selected.clone().map(|id| self.workspace_owner(&id))
     }
 
     /// Remember the session's open items in `ui.json`.

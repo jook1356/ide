@@ -5,7 +5,13 @@
 //! windows (the whole window is client area), so the window is subclassed: over the maximise
 //! button's rectangle (fixed from the right edge, like `meninx-app`'s title bar) it answers
 //! `HTMAXBUTTON`, and a click there maximises / restores the window itself (Windows would
-//! otherwise track and paint a classic button). Everything else goes to winit unchanged.
+//! otherwise track and paint a classic button).
+//!
+//! The same subclass places the window where Windows suggests on a DPI change
+//! (`WM_DPICHANGED`): winit keeps the logical size and only the pointer's horizontal place, so a
+//! window dragged across monitors of different DPI stacked one above the other grew onto the
+//! old monitor again, flipped back, and so on for a second or two. Everything else goes to winit
+//! unchanged.
 
 /// Subclass window `hwnd`: the maximise button is the `button_w` wide slot left of the close
 /// button (also `button_w` wide) at the right end of a `bar_h` tall title bar (logical px).
@@ -24,8 +30,8 @@ mod imp {
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, HTMAXBUTTON, IsZoomed, SW_MAXIMIZE, SW_RESTORE, ShowWindow,
-        WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+        GetClientRect, HTMAXBUTTON, IsZoomed, SW_MAXIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER,
+        SetWindowPos, ShowWindow, WM_DPICHANGED, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
     };
 
     /// Subclass id (any constant unique to this module).
@@ -86,6 +92,31 @@ mod imp {
                 if over_max(hwnd, pt.x, pt.y, data) {
                     return HTMAXBUTTON as LRESULT;
                 }
+            }
+            WM_DPICHANGED => {
+                // SAFETY: for WM_DPICHANGED `lparam` points at the suggested window RECT for the
+                // duration of the message; it is copied before winit runs.
+                let s: RECT = unsafe { *(lparam as *const RECT) };
+                // winit first: it records the new scale factor and tells iced.
+                // SAFETY: forwards the message unchanged to the next window procedure (winit's).
+                let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+                // Then Windows' rectangle, which keeps the window on the monitor whose DPI it
+                // now has (a maximised window keeps its place).
+                // SAFETY: move / size of the live window this message is for, on its thread.
+                unsafe {
+                    if IsZoomed(hwnd) == 0 {
+                        SetWindowPos(
+                            hwnd,
+                            std::ptr::null_mut(),
+                            s.left,
+                            s.top,
+                            s.right - s.left,
+                            s.bottom - s.top,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+                return r;
             }
             WM_NCLBUTTONDOWN if wparam == HTMAXBUTTON as WPARAM => return 0,
             WM_NCLBUTTONUP if wparam == HTMAXBUTTON as WPARAM => {

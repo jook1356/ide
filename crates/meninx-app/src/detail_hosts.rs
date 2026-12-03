@@ -388,8 +388,53 @@ impl ServerApp {
         self.move_entries(pc, entries, Host::Win(n), None)
     }
 
-    /// Every item of the app window's pane of the shown session (the ⠿ grip / 새 창으로 분리).
+    /// The app window's pane hides itself when its last tab is closed while the same session
+    /// stays shown and the server is connected (a reconnect empties the terminal list for a
+    /// moment). Tabs moved into detached windows fold it already (`main_pane_empty`), without
+    /// hiding it. Opening a tab shows it again.
+    pub(crate) fn auto_hide_main(&mut self, pc: &mut Pc) {
+        let Some(sid) = self.shown_live().map(|l| l.id().to_owned()) else {
+            self.main_seen = None;
+            return;
+        };
+        let now = self.main_entries().len();
+        let before = self.main_seen.replace((sid.clone(), now));
+        if let Some((was, n)) = before
+            && was == sid
+            && n > 0
+            && now == 0
+            && self.connected()
+            && !self.owner_has_windowed(&sid)
+            && !pc.prefs.detail_collapsed
+        {
+            crate::script::log("detail: the app pane's last tab went: hidden");
+            pc.prefs.detail_collapsed = true;
+        }
+    }
+
+    /// Every tab 열린 항목 lists in the app window's pane: the shown session's own, then the
+    /// 공용 and 공통 ones there (the badge, the ⠿ grip, 새 창으로 분리).
     pub(crate) fn main_entries(&self) -> Vec<Entry> {
+        let mut out = self.main_own_entries();
+        let global = self
+            .global_browsers
+            .iter()
+            .map(|b| ItemKey::Browser(b.id))
+            .chain(self.global_uterms.iter().map(|t| ItemKey::Terminal(t.info.id.clone())))
+            .filter(|k| self.host_of("", k) == Host::Main)
+            .map(|k| (String::new(), k));
+        out.extend(global);
+        for (s, k) in &self.common {
+            let alive = self.live(s).is_some_and(|l| self.common_alive(l, k));
+            if alive && self.host_of(s, k) == Host::Main {
+                out.push((self.entry_owner(s, k), k.clone()));
+            }
+        }
+        out
+    }
+
+    /// The shown session's own tabs in the app window's pane (not 공용 / 공통).
+    fn main_own_entries(&self) -> Vec<Entry> {
         let Some(live) = self.shown_live() else {
             return Vec::new();
         };

@@ -248,11 +248,10 @@ impl ServerApp {
 
     /// The side panel right of the detail pane (fixed width, outside the split).
     pub fn side_area<'p>(&'p self, pc: &'p Pc) -> El<'p> {
+        // Always shown with a session: hiding the detail pane leaves it.
         match self.shown_live() {
-            Some(live) if !pc.prefs.detail_collapsed => {
-                row![self.side_handle(pc), self.side_panel(pc, live)].boxed()
-            }
-            _ => space().width(0).boxed(),
+            Some(live) => row![self.side_handle(pc), self.side_panel(pc, live)].boxed(),
+            None => space().width(0).boxed(),
         }
     }
 
@@ -463,8 +462,8 @@ impl ServerApp {
         let d = &live.detail;
         let owner = live.info.id.clone();
         let here = move |app: &ServerApp, k: &ItemKey| app.host_of(&owner, k) == Host::Main;
-        let total = d.items.iter().filter(|(k, _)| here(self, k)).count()
-            + live.browsers.iter().filter(|b| here(self, &ItemKey::Browser(b.id))).count();
+        // Everything the list shows: terminals, 공용 and 공통 tabs too.
+        let total = self.main_entries().len();
         let trigger = button(
             row![
                 crate::icons::icon(Icon::ChevronDown, 12.0, style::DIM),
