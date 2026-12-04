@@ -19,11 +19,16 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
   (`dwins`, numbered 1, 2, …), each an ordered list of `(owner session, ItemKey)` (`""` for 공용
   items), its active tab, hidden and pinned flags and its place. A tab in no window is in the app
   window's pane (`Host::Main`). The items themselves (loaded files, diffs, browser views) stay
-  in their session's detail area: a window only says where they show, so a window can hold tabs
-  of several sessions (its list groups them by session). Saved in `servers/<id>/ui.json`
+  in their session's detail area: a window only says where they show. A window may keep tabs of
+  several sessions, but it shows only those of the selected session (see below). Saved in
+  `servers/<id>/ui.json`
   `detail_windows`; tabs that no longer exist leave their window, an empty window closes.
-- **Windows are tied to their tabs**, not to the selected session: selecting another session
-  leaves them as they are; the app pane shows the selected session's tabs that are in no window.
+- **A 이 세션 tab shows only with its session** (`in_scope`): a window shows the selected
+  session's tabs (its folder's area) plus 공용 and 공통 tabs. A window with none of them closes
+  while another session is selected and opens again, at its place, when its session is (its
+  other tabs wait in it). The 상세 영역 toggle, its ▾ menu, 분리 창 모두 앱으로 합치기, a
+  window dragged elsewhere and the tab menu's window list act on the selected session's windows
+  and tabs only. The app pane shows the selected session's tabs that are in no window.
   Showing another server closes this server's windows and opens that server's.
 - **The app pane folds away** while it has nothing to show (every tab of the session is in a
   window); the terminal takes the room. When its last tab is closed (no window holds the

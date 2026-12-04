@@ -149,7 +149,8 @@ impl ServerApp {
     }
 
     /// Open or close the detail windows so they match the state: open while a window has items
-    /// and is not hidden, closed otherwise; another server's are closed.
+    /// of the selected session (or 공용 / 공통 ones) and is not hidden, closed otherwise;
+    /// another server's are closed.
     pub(crate) fn sync_detail_window(&mut self, pc: &mut Pc) -> Task<Message> {
         // The windows are the PC's: only the shown server opens or closes them (`shell.rs`).
         if !self.shown {
@@ -159,7 +160,7 @@ impl ServerApp {
         let want: Vec<WinNo> = if pc.win.id.is_some() {
             self.dwins
                 .iter()
-                .filter(|(_, w)| !w.hidden && !w.items.is_empty())
+                .filter(|(n, w)| !w.hidden && self.win_in_scope(**n))
                 .map(|(n, _)| *n)
                 .collect()
         } else {

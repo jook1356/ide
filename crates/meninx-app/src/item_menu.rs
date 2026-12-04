@@ -463,7 +463,7 @@ impl ServerApp {
         if here != Host::Main {
             items.push(entry(tr::item_move_to_app(), Some(Message::ItemAct(ItemAct::MoveTo(Some(Host::Main))))));
         }
-        for n in self.dwins.keys().copied().filter(|n| Host::Win(*n) != here) {
+        for n in self.scoped_wins().into_iter().filter(|n| Host::Win(*n) != here) {
             items.push(entry(
                 tr::item_move_to_window(&n.to_string()),
                 Some(Message::ItemAct(ItemAct::MoveTo(Some(Host::Win(n))))),
