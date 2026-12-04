@@ -293,7 +293,8 @@ impl ServerApp {
                 },
                 ..Default::default()
             });
-        let browse = button(text(tr::work_path_browse()).size(12))
+        // The label is centred in the field-high button (a button puts its content at the top).
+        let browse = button(container(text(tr::work_path_browse()).size(12)).center_y(Fill))
             .padding([0, 12])
             .height(PATH_FIELD_H)
             .style(style::secondary)
