@@ -474,7 +474,9 @@ impl ServerApp {
                 signal(g.needs_input, tr::bot_signal_needs_input(), |s, v| s.needs_input = v),
                 signal(g.exited, tr::bot_signal_exited(), |s, v| s.exited = v),
                 signal(g.pr, tr::bot_signal_pr(), |s, v| s.pr = v),
+                signal(g.git, tr::bot_signal_git(), |s, v| s.git = v),
                 signal(g.lifecycle, tr::bot_signal_lifecycle(), |s, v| s.lifecycle = v),
+                signal(g.terminals, tr::bot_signal_terminals(), |s, v| s.terminals = v),
                 label(tr::bot_stuck_label()),
                 pick_list(stuck_sel, stuck, |c: &Choice| c.label.clone())
                     .on_select(move |c: Choice| {

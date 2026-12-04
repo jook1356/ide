@@ -1318,6 +1318,36 @@ async fn signals_wake_a_bot() {
     run(1000).await;
     assert_eq!(told(&format!("\"Newcomer\" ({}) was deleted", n.id)), 1);
 
+    // A terminal of a session that ends by itself.
+    let c = app.configurations().await.unwrap().into_iter().find(|c| c.slug == profile.slug).unwrap();
+    let b = c.bot.clone().unwrap();
+    let terminals = BotSignalsInfo { terminals: true, all_sessions: true, ..Default::default() };
+    app.update_configuration(ConfigurationInfo {
+        bot: Some(meninx_proto::BotInfo { signals: terminals, ..b }),
+        ..c
+    })
+    .await
+    .unwrap();
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    let term = app
+        .uterm_open(meninx_client::UTermOpen {
+            session: w.id.clone(),
+            title: Some("dev".into()),
+            shell: cfg!(windows).then(|| "cmd".to_owned()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    run(1500).await;
+    app.write(&term.id, b"exit 3\r".to_vec()).await.unwrap();
+    run(2500).await;
+    assert_eq!(
+        told("had its terminal \"dev\" end by itself (exit code 3)"),
+        1,
+        "{:?}",
+        ctx.term_host(&bot.id).unwrap().screen_text()
+    );
+
     app.delete_configuration(&profile.slug).await.unwrap();
     app.delete_session(&w.id, true).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);

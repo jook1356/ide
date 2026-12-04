@@ -24,6 +24,10 @@ pub enum SignalKind {
     Lifecycle,
     /// A session has been in one turn for long.
     Stuck,
+    /// A session's commits were pushed or landed on a target, or a merge left conflicts.
+    Git,
+    /// A terminal the user (or the agent) opened in a session ended by itself.
+    Terminal,
 }
 
 /// The signals part of a bot profile (`profile.json` `bot.signals`). Nothing is on by default:
@@ -40,6 +44,10 @@ pub struct BotSignals {
     pub pr: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lifecycle: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub git: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub terminals: bool,
     /// A session in one turn for this long (minutes; 0: never told).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub stuck_minutes: u32,
@@ -71,6 +79,8 @@ impl BotSignals {
             SignalKind::Pr => self.pr,
             SignalKind::Lifecycle => self.lifecycle,
             SignalKind::Stuck => self.stuck_minutes > 0,
+            SignalKind::Git => self.git,
+            SignalKind::Terminal => self.terminals,
         }
     }
 
@@ -81,6 +91,8 @@ impl BotSignals {
             || self.exited
             || self.pr
             || self.lifecycle
+            || self.git
+            || self.terminals
             || self.stuck_minutes > 0
     }
 
@@ -218,6 +230,45 @@ pub enum Event {
     Prepared,
     /// In one turn for this many minutes.
     Stuck(u32),
+    /// Its commits were pushed.
+    Pushed,
+    /// All its work is now on this target.
+    Landed(Target),
+    /// A merge in its worktree stopped at conflicts (the detail: where and which files).
+    MergeConflicts,
+    /// One of its terminals (the subject names it) ended by itself.
+    TerminalExited(Option<u32>),
+}
+
+/// Where a session's work can land, nearest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Target {
+    /// Its parent session's branch.
+    Parent,
+    /// The base branch, locally only so far.
+    LocalBase,
+    /// The base branch on the remote.
+    Base,
+}
+
+/// A watched session's commits, from its branch badge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GitSeen {
+    /// Commits to push.
+    pub ahead: u32,
+    /// The farthest target that has all its work.
+    pub landed: Option<Target>,
+}
+
+/// The events between two looks at a session's commits.
+pub fn git_events(old: &GitSeen, new: &GitSeen) -> Vec<Event> {
+    let mut out = Vec::new();
+    if let Some(t) = new.landed.filter(|t| old.landed.is_none_or(|o| *t > o)) {
+        out.push(Event::Landed(t));
+    } else if old.ahead > 0 && new.ahead == 0 && old.landed == new.landed {
+        out.push(Event::Pushed);
+    }
+    out
 }
 
 impl Event {
@@ -237,6 +288,8 @@ impl Event {
             | Event::ChecksFailed => SignalKind::Pr,
             Event::Created | Event::Deleted | Event::Prepared => SignalKind::Lifecycle,
             Event::Stuck(_) => SignalKind::Stuck,
+            Event::Pushed | Event::Landed(_) | Event::MergeConflicts => SignalKind::Git,
+            Event::TerminalExited(_) => SignalKind::Terminal,
         }
     }
 
@@ -433,6 +486,16 @@ fn line(s: &Signal) -> String {
         Event::Prepared if detail.is_empty() => "has its worktrees ready".to_owned(),
         Event::Prepared => format!("has its worktrees done, but {detail}"),
         Event::Stuck(m) => format!("has been in one turn for {}", interval(m)),
+        Event::Pushed => "pushed its commits".to_owned(),
+        Event::Landed(Target::Parent) => "has all its work merged into its parent session's branch".to_owned(),
+        Event::Landed(Target::LocalBase) => "has all its work on the local base branch (not pushed yet)".to_owned(),
+        Event::Landed(Target::Base) => "has all its work on the remote's base branch".to_owned(),
+        Event::MergeConflicts => format!("has a merge stopped at conflicts to resolve: {detail}"),
+        Event::TerminalExited(code) => format!(
+            "had its terminal \"{}\" end by itself{}",
+            one_line(&s.subject),
+            code.map(|c| format!(" (exit code {c})")).unwrap_or_default()
+        ),
     };
     format!("- session \"{}\" ({}) {what}", one_line(&s.title), s.session)
 }
@@ -721,6 +784,38 @@ mod tests {
         assert!(wake_prompt(&[], &[Timer::Every(60)]).unwrap().contains("every 1 hour)"));
         assert!(wake_prompt(&[], &[Timer::Every(120)]).unwrap().contains("every 2 hours)"));
         assert!(wake_prompt(&[], &[Timer::Every(1)]).unwrap().contains("every 1 minute)"));
+    }
+
+    #[test]
+    fn commits() {
+        let g = |ahead, landed| GitSeen { ahead, landed };
+        assert_eq!(git_events(&g(2, None), &g(0, None)), [Event::Pushed]);
+        assert_eq!(git_events(&g(2, None), &g(0, Some(Target::Parent))), [Event::Landed(Target::Parent)]);
+        assert_eq!(git_events(&g(0, Some(Target::Parent)), &g(0, Some(Target::Base))), [Event::Landed(Target::Base)]);
+        assert_eq!(git_events(&g(1, Some(Target::LocalBase)), &g(0, Some(Target::Base))), [Event::Landed(Target::Base)]);
+        // New commits, nothing to push before, work that left a target again: nothing.
+        assert!(git_events(&g(0, None), &g(3, None)).is_empty());
+        assert!(git_events(&g(0, None), &g(0, None)).is_empty());
+        assert!(git_events(&g(0, Some(Target::Base)), &g(1, None)).is_empty());
+        assert!(git_events(&g(2, Some(Target::Base)), &g(0, Some(Target::Parent))).is_empty());
+        let p = wake_prompt(
+            &[
+                sig("3a", Event::Pushed),
+                sig("3b", Event::Landed(Target::Base)),
+                Signal { detail: "api: src/a.rs".into(), ..sig("3c", Event::MergeConflicts) },
+                Signal { subject: "dev server".into(), ..sig("3d", Event::TerminalExited(Some(1))) },
+            ],
+            &[],
+        )
+        .unwrap();
+        for line in [
+            "(3a) pushed its commits",
+            "(3b) has all its work on the remote's base branch",
+            "(3c) has a merge stopped at conflicts to resolve: api: src/a.rs",
+            "(3d) had its terminal \"dev server\" end by itself (exit code 1)",
+        ] {
+            assert!(p.contains(line), "{line}: {p}");
+        }
     }
 
     #[test]

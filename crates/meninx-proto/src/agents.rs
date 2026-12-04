@@ -299,6 +299,13 @@ pub struct BotSignalsInfo {
     /// A watched session was created or deleted, or its worktrees are ready.
     #[serde(default)]
     pub lifecycle: bool,
+    /// A watched session's commits were pushed or landed on a target, or a merge in it stopped
+    /// at conflicts.
+    #[serde(default)]
+    pub git: bool,
+    /// A terminal of a watched session ended by itself.
+    #[serde(default)]
+    pub terminals: bool,
     /// A watched session has been in one turn for this long (minutes; 0: never told).
     #[serde(default)]
     pub stuck_minutes: u32,

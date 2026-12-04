@@ -2342,7 +2342,14 @@ impl UserCtx {
                 let result = match meninx_core::family::merge_branch(&dir, &branch, squash, message) {
                     MergeOutcome::Merged => MergeResult::Merged,
                     MergeOutcome::UpToDate => MergeResult::UpToDate,
-                    MergeOutcome::Conflicts(files) => MergeResult::Conflicts { files },
+                    MergeOutcome::Conflicts(files) => {
+                        self.signal_push(
+                            notify_session,
+                            meninx_core::signal::Event::MergeConflicts,
+                            format!("{} ({message}): {}", dir.display(), files.join(", ")),
+                        );
+                        MergeResult::Conflicts { files }
+                    }
                     MergeOutcome::Failed(error) => MergeResult::Failed { error },
                 };
                 self.notify(Notify::GitChanged {
@@ -5306,6 +5313,8 @@ fn bot_info(b: &meninx_core::BotSettings) -> meninx_proto::BotInfo {
             exited: b.signals.exited,
             pr: b.signals.pr,
             lifecycle: b.signals.lifecycle,
+            git: b.signals.git,
+            terminals: b.signals.terminals,
             stuck_minutes: b.signals.stuck_minutes,
             all_sessions: b.signals.all_sessions,
             every_minutes: b.signals.every_minutes,
@@ -5334,6 +5343,8 @@ fn bot_from_info(b: meninx_proto::BotInfo) -> meninx_core::BotSettings {
             exited: b.signals.exited,
             pr: b.signals.pr,
             lifecycle: b.signals.lifecycle,
+            git: b.signals.git,
+            terminals: b.signals.terminals,
             stuck_minutes: b.signals.stuck_minutes.min(meninx_core::signal::MAX_EVERY_MINUTES),
             all_sessions: b.signals.all_sessions,
             every_minutes: b.signals.every_minutes.min(meninx_core::signal::MAX_EVERY_MINUTES),

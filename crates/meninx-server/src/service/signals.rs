@@ -18,9 +18,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use meninx_core::signal::{self, BotSignals, Event, Inbox, Phase, PrFacts, PrKnown, PrSeen, Signal, Timer};
+use meninx_core::signal::{
+    self, BotSignals, Event, GitSeen, Inbox, Phase, PrFacts, PrKnown, PrSeen, Signal, Target, Timer,
+};
 use meninx_core::{Session, SessionKind};
-use meninx_proto::{AgentActivity, PrCheckState, PrState, PrStatus, ProtoError, SessionState};
+use meninx_proto::{
+    AgentActivity, BranchBadge, Landed, PrCheckState, PrState, PrStatus, ProtoError, SessionState,
+};
 
 use super::UserCtx;
 use super::wait::{Settle, WaitState};
@@ -60,6 +64,10 @@ pub(super) struct Watch {
     busy: HashMap<String, Instant>,
     /// The pull request of each (session, repo) ([`pr_key`]).
     prs: HashMap<String, PrTrack>,
+    /// Each session's commits as its branch badge last had them.
+    git: HashMap<String, GitSeen>,
+    /// Whether each user terminal ran at the last look.
+    terms: HashMap<String, bool>,
 }
 
 /// An event reported by the code that did it.
@@ -187,7 +195,7 @@ impl UserCtx {
                 *watch = Watch::default();
                 return;
             }
-            let Watch { active, seen, settle, bots: boxes, pushed, asking, known, busy, prs } = &mut *watch;
+            let Watch { active, seen, settle, bots: boxes, pushed, asking, known, busy, prs, git, terms } = &mut *watch;
             *active = true;
             let now = Instant::now();
             boxes.retain(|id, _| bots.iter().any(|(b, _)| b.id.as_str() == id));
@@ -283,6 +291,54 @@ impl UserCtx {
                 }
             } else {
                 prs.clear();
+            }
+
+            // Commits, as the branch badges have them.
+            if bots.iter().any(|(_, g)| g.git) {
+                git.retain(|id, _| all.iter().any(|s| s.id.as_str() == id));
+                for s in all.iter().filter(watched) {
+                    let Some(BranchBadge::Known(b)) = self.branch_badges.get(s.id.as_str()) else {
+                        continue;
+                    };
+                    let new = GitSeen {
+                        ahead: b.ahead,
+                        landed: b.landed.map(|l| match l {
+                            Landed::Parent => Target::Parent,
+                            Landed::LocalBase => Target::LocalBase,
+                            Landed::Base => Target::Base,
+                        }),
+                    };
+                    if let Some(old) = git.insert(s.id.to_string(), new) {
+                        for event in signal::git_events(&old, &new) {
+                            route(s, event, "", "");
+                        }
+                    }
+                }
+            } else {
+                git.clear();
+            }
+
+            // The sessions' terminals: one that ran and ended by itself.
+            if bots.iter().any(|(_, g)| g.terminals) {
+                let list: Vec<(String, String, String, SessionState)> = self
+                    .uterms
+                    .lock()
+                    .unwrap()
+                    .list
+                    .iter()
+                    .map(|t| (t.id.clone(), t.session.clone(), t.title.clone(), t.host.state()))
+                    .collect();
+                terms.retain(|id, _| list.iter().any(|(t, ..)| t == id));
+                for (id, session, title, state) in list {
+                    let ran = terms.insert(id, state == SessionState::Running);
+                    if let (Some(true), SessionState::Exited(code)) = (ran, state)
+                        && let Some(s) = all.iter().filter(watched).find(|s| s.id.as_str() == session)
+                    {
+                        route(s, Event::TerminalExited(code), &title, "");
+                    }
+                }
+            } else {
+                terms.clear();
             }
 
             // Created and deleted sessions: against the last tick's.

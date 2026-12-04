@@ -107,6 +107,8 @@ test: `bridge_e2e.rs` `signals_wake_a_bot`.
   | `needs_input` | a watched session waits for the user: its CLI's permission prompt or question (which of the two when its hook said, `BridgeState::needs`), or a question of Meninx itself about what its agent wants to do (`docs/approvals.md`: the capability and its target) |
   | `exited` | a watched session's process ended by itself (not a stop by the user or Meninx) |
   | `pr` | a pull request of a watched session (per repo, named `#12 in <repo>`) was opened (with its URL), merged, closed without a merge, started to conflict with its base, was approved, got a change request or new comments, or the checks of its head commit are all done: passed, or failed with the failed checks' names |
+  | `git` | a watched session's commits were pushed (nothing left to push), all its work landed on a target (its parent session's branch, the local base branch, the remote's base branch: the branch badge's `landed`), or a merge in its worktree (`meninx_merge_child`, `meninx_sync_from_parent`, the app's merge) stopped at conflicts (the folder and the files) |
+  | `terminals` | a terminal of a watched session (`docs/terminals.md`) that ran ended by itself, with its exit code: a dev server that died, a long command that is done (not one the user closed) |
   | `lifecycle` | a watched session was created or deleted, or its worktrees made in the background are done (with the repositories that failed) |
   | `stuck_minutes` | a watched session has been in one turn for this long (0: never; told once per turn) |
   | `all_sessions` | (scope) watch every agent session; off: only the bot's workers and the sessions below them |
@@ -133,7 +135,9 @@ test: `bridge_e2e.rs` `signals_wake_a_bot`.
   session seen for the first time (a server start, the first signal turned on) says nothing.
   What the tick cannot see is reported by the code that does it (`UserCtx::signal_push`, told
   on the next tick): `approve_action` when it asks the user, `prepare_worktrees` when a
-  session's worktrees are done. Created and deleted sessions are the difference to the last
+  session's worktrees are done, `merges` when a merge stops at conflicts. Pushed and landed
+  commits are the branch badge's `ahead` and `landed` against the last look (`Watch::git`),
+  ended terminals the user terminals' process state (`Watch::terms`). Created and deleted sessions are the difference to the last
   tick's list (`Watch::known`); how long a turn lasts is counted from when the tick first saw
   it (`Watch::busy`; a prompt that waits to be typed and a handoff count as the turn).
 - Delivery: one message typed into the bot like any queued message (`BridgeState::enqueue`
@@ -176,7 +180,7 @@ test: `bridge_e2e.rs` `signals_wake_a_bot`.
   and **▶ 봇 시작** (then **대화 열기 →**, which opens the bot's session); before the first start a
   banner says what to do. Sections 봇 (face, name), 하는 일 (the
   profile's instructions), 실행 (agent, account, autostart), 권한 (읽기만 / 매번 물어보기 / 묻지 않고
-  허용), 자동화 (the signals: five checkboxes, 세션이 한 턴에 오래 머물 때 with 끔, 10 and 30 minutes, 1 and 2 hours, 내 워커만 / 모든 세션, 주기적으로 깨우기 with 끔, 15
+  허용), 자동화 (the signals: seven checkboxes, 세션이 한 턴에 오래 머물 때 with 끔, 10 and 30 minutes, 1 and 2 hours, 내 워커만 / 모든 세션, 주기적으로 깨우기 with 끔, 15
   and 30 minutes, 1, 3, 6, 12 and 24 hours, 매일 이 시각에 깨우기 with 끔 and each hour of the day; "Signals" above), then the ordinary 스킬 / MCP / 비밀값 / 변경 이력 (no 기본 / 기본 레포).
   Edits wait for 저장 like the rest of the profile.
 - The face: the icon in its colour on a tint of it (`bot_profile_ui::face`). "변경" opens a popup
