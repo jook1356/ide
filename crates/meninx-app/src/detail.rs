@@ -1479,9 +1479,11 @@ impl ServerApp {
                 .collect(),
             None => return Task::none(),
         };
-        self.open_items = false;
         self.rail_menu = false;
         if !dirty.is_empty() {
+            // The dialog asks first: 열린 항목's pop-over goes. Otherwise it stays open, so
+            // several tabs can be closed in a row.
+            self.open_items = false;
             self.modal = Some(Modal::CloseDirty(crate::app::CloseDirtyForm {
                 session: sid.to_owned(),
                 dirty,

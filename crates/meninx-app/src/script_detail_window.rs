@@ -72,6 +72,8 @@ pub(super) enum PStep {
     GlobalBrowser(usize),
     /// Close the newest browser tab (of session 0).
     CloseNewest,
+    /// 열린 항목's pop-over is open (`true`) or not.
+    ExpectOpenItems(bool),
     /// The area shows browser tab `next_browser - back`.
     ExpectShownBrowser(Host, u32),
 }
@@ -361,9 +363,16 @@ fn steps() -> Vec<Step> {
         p(ExpectNewTab(Host::Main)),
         Log("--- the shown tab closed: the tab just above it shows (not nothing)"),
         p(ExpectShownBrowser(Host::Main, 0)),
+        A(Message::ToggleOpenItems),
+        Wait(200),
+        p(ExpectOpenItems(true)),
         p(CloseNewest),
         Wait(300),
         p(ExpectShownBrowser(Host::Main, 1)),
+        Log("--- closing a tab keeps 열린 항목's pop-over open"),
+        p(ExpectOpenItems(true)),
+        Step::Shot("pop_10_open_items_after_close"),
+        A(Message::CloseOpenItems),
         Log("--- a 공용 tab alone in the app pane keeps it (the session's own tabs are all in a window)"),
         Select(P2),
         Wait(300),
@@ -500,6 +509,10 @@ pub(super) fn run(pc: &mut Pc,
             let req = crate::browser_agent::SCRIPT_REQUESTS + n;
             let args = r#"{"url":"about:blank"}"#.to_owned();
             task = app.on_agent_request(pc, req, sid, "meninx_browser_open".into(), args);
+            true
+        }
+        PStep::ExpectOpenItems(on) => {
+            sc.check(app.open_items == on, &format!("열린 항목 pop-over open: {} (want {on})", app.open_items));
             true
         }
         PStep::CloseNewest => {
