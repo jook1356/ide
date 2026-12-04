@@ -5,40 +5,52 @@
 //! running, not in a turn, nothing else queued. Until then they wait in the bot's inbox, where
 //! a session's newer event replaces its older one. A bot's schedule wakes it the same way.
 //!
-//! Two sources: what the tick sees changed since its last look ([`Watch::seen`]), and what the
-//! code that did something reports itself ([`UserCtx::signal_push`]: a question of Meninx to
-//! the user, ...), told on the next tick.
+//! Three sources: what the tick sees changed since its last look (a session's turn, the
+//! session list, each repo's pull request as the branch badges know it), what the code that
+//! did something reports itself ([`UserCtx::signal_push`]: a question of Meninx to the user,
+//! worktrees made in the background), and what GitHub says of a pull request that changed
+//! (its review and its checks, read in the background: [`UserCtx::signal_pr_read`]).
 //!
 //! Nothing is watched while no bot profile has a signal on, and nothing is kept for a bot that
 //! is not running: a bot started later starts from what it finds.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use meninx_core::signal::{self, BotSignals, Event, Inbox, Phase, PrState, Seen, Signal};
+use meninx_core::signal::{self, BotSignals, Event, Inbox, Phase, PrFacts, PrKnown, PrSeen, Signal};
 use meninx_core::{Session, SessionKind};
-use meninx_proto::{AgentActivity, BranchBadge, Landed, SessionState};
+use meninx_proto::{AgentActivity, PrCheckState, PrState, PrStatus, ProtoError, SessionState};
 
 use super::UserCtx;
 use super::wait::{Settle, WaitState};
 
 /// The most reported events kept between two ticks.
 const PUSHED_MAX: usize = 200;
+/// How long after a pull request changed its review and checks are read (GitHub needs a
+/// moment to start the checks of a push).
+const PR_READ_DELAY: Duration = Duration::from_secs(10);
+/// How often they are read again while checks run.
+const CHECKS_EVERY: Duration = Duration::from_secs(60);
+/// How long after a pull request's last change its running checks are followed.
+const CHECKS_FOR: Duration = Duration::from_secs(2 * 60 * 60);
+/// When a failed read is tried again.
+const PR_READ_RETRY: Duration = Duration::from_secs(5 * 60);
 
 /// What the signal watch knows (`UserCtx::signals`).
 #[derive(Default)]
 pub(super) struct Watch {
     /// Some bot profile has a signal on (as of the last tick): reported events are kept.
     active: bool,
-    /// Each watched session as it was last seen.
-    seen: HashMap<String, Seen>,
+    /// Each watched session's turn as it was last seen.
+    seen: HashMap<String, Phase>,
     /// How long each session's turn has been over ([`super::wait::SETTLE`], as for
     /// `meninx_wait_session`: a turn can look idle for a moment between steps).
     settle: Settle,
     /// By bot session id.
     bots: HashMap<String, BotBox>,
-    /// Reported since the last tick ([`UserCtx::signal_push`]): the session, what, the detail.
-    pushed: Vec<(Session, Event, String)>,
+    /// Reported since the last tick ([`UserCtx::signal_push`]).
+    pushed: Vec<Pushed>,
     /// Questions of Meninx to the user that are open, by asking session.
     asking: HashMap<String, usize>,
     /// The agent sessions there were at the last tick (`None`: no bot asks for created and
@@ -46,6 +58,16 @@ pub(super) struct Watch {
     known: Option<HashMap<String, Session>>,
     /// Since when each session has been in its turn.
     busy: HashMap<String, Instant>,
+    /// The pull request of each (session, repo) ([`pr_key`]).
+    prs: HashMap<String, PrTrack>,
+}
+
+/// An event reported by the code that did it.
+struct Pushed {
+    session: Session,
+    event: Event,
+    subject: String,
+    detail: String,
 }
 
 /// One bot's signals not told yet, and its schedule.
@@ -63,6 +85,50 @@ impl BotBox {
     }
 }
 
+/// What the watch knows of one repo's pull request.
+struct PrTrack {
+    /// As the branch badges last had it (`None`: no pull request).
+    seen: Option<PrSeen>,
+    /// What was told of its review and checks.
+    known: PrKnown,
+    /// It was there at the first look: what it shows then is not news.
+    quiet: bool,
+    /// When its review and checks are read next.
+    read_at: Option<Instant>,
+    reading: bool,
+    /// Its running checks are followed until then.
+    follow_until: Instant,
+}
+
+/// A read of a pull request's review and checks to start.
+struct PrRead {
+    key: String,
+    root: PathBuf,
+    number: u64,
+}
+
+fn pr_key(session: &str, repo: &str) -> String {
+    format!("{session} {repo}")
+}
+
+fn pr_seen(p: &PrStatus) -> PrSeen {
+    PrSeen {
+        number: p.number,
+        open: p.state == PrState::Open,
+        merged: p.state == PrState::Merged,
+        conflict: p.mergeable == Some(false) || p.mergeable_state == "dirty",
+        head: p.head_sha.clone(),
+        updated: p.updated_at.clone(),
+        comments: p.comments,
+    }
+}
+
+/// A pull request as a signal names it: `#12 in api`.
+fn pr_subject(s: &Session, repo: &str, number: u64) -> String {
+    let name = s.worktrees.iter().find(|w| w.repo.as_str() == repo).map_or(repo, |w| w.name.as_str());
+    format!("#{number} in {name}")
+}
+
 impl UserCtx {
     /// Something happened in session `id` that the tick cannot see by itself (`detail`: more
     /// about it, for the bot). Told to the bots that ask for it on the next tick.
@@ -71,12 +137,12 @@ impl UserCtx {
             return;
         }
         // Resolved without the watch's lock (the tick takes the session store's inside it).
-        let Ok(s) = self.resolve_session(id) else {
+        let Ok(session) = self.resolve_session(id) else {
             return;
         };
         let mut watch = self.signals.lock().unwrap();
         if watch.pushed.len() < PUSHED_MAX {
-            watch.pushed.push((s, event, detail));
+            watch.pushed.push(Pushed { session, event, subject: String::new(), detail });
         }
     }
 
@@ -102,74 +168,126 @@ impl UserCtx {
             .filter_map(|s| Some((s, self.bot_settings(s)?.signals)))
             .filter(|(_, g)| g.active())
             .collect();
+        let watched = |s: &&Session| !s.is_bot() && s.kind == SessionKind::Agent;
         let mut wakes: Vec<(String, String, usize)> = Vec::new();
+        let mut reads: Vec<PrRead> = Vec::new();
         {
             let mut watch = self.signals.lock().unwrap();
             if bots.is_empty() {
                 *watch = Watch::default();
                 return;
             }
-            let Watch { active, seen, settle, bots: boxes, pushed, asking, known, busy } = &mut *watch;
+            let Watch { active, seen, settle, bots: boxes, pushed, asking, known, busy, prs } = &mut *watch;
             *active = true;
             let now = Instant::now();
             boxes.retain(|id, _| bots.iter().any(|(b, _)| b.id.as_str() == id));
             // An event of `s`, to the bots that ask for it.
-            let mut route = |s: &Session, event: Event, detail: &str| {
+            let mut route = |s: &Session, event: Event, subject: &str, detail: &str| {
                 for (bot, g) in &bots {
                     if g.wants(event.kind()) && signal::in_scope(&all, bot, s, g) {
                         let mut sig = Signal::new(event, s.id.as_str(), &s.title);
+                        sig.subject = subject.to_owned();
                         sig.detail = detail.to_owned();
                         boxes.entry(bot.id.to_string()).or_insert_with(|| BotBox::new(now)).inbox.push(sig);
                     }
                 }
             };
 
+            // Turns.
             if bots.iter().any(|(_, g)| g.watches()) {
                 seen.retain(|id, _| all.iter().any(|s| s.id.as_str() == id));
                 settle.retain(|id| all.iter().any(|s| s.id.as_str() == id));
-                for s in all.iter().filter(|s| !s.is_bot() && s.kind == SessionKind::Agent) {
+                for s in all.iter().filter(watched) {
                     let id = s.id.as_str();
                     let old = seen.get(id).copied();
-                    // A turn end that has not held yet, a badge not known: as last seen.
-                    let Some(phase) = self.signal_phase(id, settle, now).or(old.map(|o| o.phase)) else {
+                    // A turn end that has not held yet: as last seen.
+                    let Some(phase) = self.signal_phase(id, settle, now).or(old) else {
                         continue;
                     };
-                    let pr = self.signal_pr(id).or(old.map(|o| o.pr)).unwrap_or_default();
-                    let new = Seen { phase, pr };
-                    seen.insert(id.to_owned(), new);
+                    seen.insert(id.to_owned(), phase);
                     if phase == Phase::Busy {
                         busy.entry(id.to_owned()).or_insert(now);
                     } else {
                         busy.remove(id);
                     }
                     // Seen for the first time: nothing happened yet.
-                    let Some(old) = old else {
-                        continue;
-                    };
-                    for event in signal::events(&old, &new) {
-                        route(s, event, "");
+                    if let Some(event) = old.and_then(|old| signal::turn_event(old, phase)) {
+                        route(s, event, "", "");
                     }
                 }
             } else {
                 seen.clear();
             }
             busy.retain(|id, _| seen.contains_key(id));
+
+            // Pull requests, as the branch badges have them.
+            if bots.iter().any(|(_, g)| g.pr) {
+                let listed = self.branch_badges.prs();
+                prs.retain(|k, _| listed.iter().any(|(s, r, ..)| &pr_key(s, r) == k));
+                for (sid, repo, root, pr) in listed {
+                    let Some(s) = all.iter().filter(watched).find(|s| s.id.as_str() == sid) else {
+                        continue;
+                    };
+                    let new = pr.as_ref().map(pr_seen);
+                    let open = new.as_ref().filter(|p| p.open);
+                    let key = pr_key(&sid, &repo);
+                    let first = !prs.contains_key(&key);
+                    // The first look: nothing happened yet; what an open one shows now is read
+                    // once so that later changes can be told.
+                    let t = prs.entry(key.clone()).or_insert_with(|| PrTrack {
+                        read_at: open.map(|_| now),
+                        seen: new.clone(),
+                        known: PrKnown::default(),
+                        quiet: true,
+                        reading: false,
+                        follow_until: now + CHECKS_FOR,
+                    });
+                    if !first {
+                        let subject = new.as_ref().map(|p| pr_subject(s, &repo, p.number)).unwrap_or_default();
+                        for event in signal::pr_events(t.seen.as_ref(), new.as_ref()) {
+                            let url = pr.as_ref().filter(|_| event == Event::PrOpened).map_or("", |p| p.url.as_str());
+                            route(s, event, &subject, url);
+                        }
+                        if let Some(p) = open
+                            && signal::pr_changed(t.seen.as_ref(), p)
+                        {
+                            // Another pull request: nothing is known of it.
+                            if t.seen.as_ref().is_none_or(|o| o.number != p.number) {
+                                t.known = PrKnown::default();
+                                t.quiet = false;
+                            }
+                            t.read_at = Some(now + PR_READ_DELAY);
+                            t.follow_until = now + CHECKS_FOR;
+                        }
+                        t.seen = new;
+                    }
+                    match t.seen.as_ref().filter(|p| p.open) {
+                        Some(p) if !t.reading && t.read_at.is_some_and(|at| at <= now) => {
+                            t.reading = true;
+                            t.read_at = None;
+                            reads.push(PrRead { key, root, number: p.number });
+                        }
+                        Some(_) => {}
+                        None => t.read_at = None,
+                    }
+                }
+            } else {
+                prs.clear();
+            }
+
             // Created and deleted sessions: against the last tick's.
             if bots.iter().any(|(_, g)| g.lifecycle) {
-                let now_known: HashMap<String, Session> = all
-                    .iter()
-                    .filter(|s| !s.is_bot() && s.kind == SessionKind::Agent)
-                    .map(|s| (s.id.to_string(), s.clone()))
-                    .collect();
+                let now_known: HashMap<String, Session> =
+                    all.iter().filter(watched).map(|s| (s.id.to_string(), s.clone())).collect();
                 if let Some(before) = known.as_ref() {
                     for (id, s) in &now_known {
                         if !before.contains_key(id) {
-                            route(s, Event::Created, "");
+                            route(s, Event::Created, "", "");
                         }
                     }
                     for (id, s) in before {
                         if !now_known.contains_key(id) {
-                            route(s, Event::Deleted, "");
+                            route(s, Event::Deleted, "", "");
                         }
                     }
                 }
@@ -177,8 +295,8 @@ impl UserCtx {
             } else {
                 *known = None;
             }
-            for (s, event, detail) in pushed.drain(..) {
-                route(&s, event, &detail);
+            for p in pushed.drain(..) {
+                route(&p.session, p.event, &p.subject, &p.detail);
             }
             // Long in one turn: once per turn and bot, by the bot's own limit.
             for (bot, g) in &bots {
@@ -202,6 +320,7 @@ impl UserCtx {
                 }
             }
 
+            // What each bot can be told now.
             for (bot, g) in &bots {
                 let id = bot.id.as_str();
                 let bx = boxes.entry(id.to_owned()).or_insert_with(|| BotBox::new(now));
@@ -227,7 +346,7 @@ impl UserCtx {
                     // Answered meanwhile (or timed out): nobody is needed.
                     Event::ApprovalAsked => asking.contains_key(&s.session),
                     // A session not looked at yet (just created) is there all the same.
-                    e => e.holds(seen.get(&s.session).map(|x| x.phase).or_else(|| {
+                    e => e.holds(seen.get(&s.session).copied().or_else(|| {
                         all.iter().any(|x| x.id.as_str() == s.session).then_some(Phase::Off)
                     })),
                 });
@@ -247,6 +366,9 @@ impl UserCtx {
                     wakes.push((id.to_owned(), text, signals.len()));
                 }
             }
+        }
+        for r in reads {
+            self.signal_pr_read(r);
         }
         for (bot, text, n) in wakes {
             self.bridge.enqueue(&bot, None, text);
@@ -273,15 +395,87 @@ impl UserCtx {
         })
     }
 
-    /// The pull request of session `id` from its branch badge (`None`: not known now).
-    fn signal_pr(&self, id: &str) -> Option<PrState> {
-        match self.branch_badges.get(id)? {
-            BranchBadge::Known(b) => Some(PrState {
-                open: Some(b.open_pr?),
-                merged: b.pr_merged || b.landed == Some(Landed::Base),
-                conflict: b.pr_conflict,
-            }),
-            BranchBadge::Failed(_) => None,
+    /// Read a pull request's review and checks from GitHub in the background; the result goes
+    /// to [`Self::signal_pr_facts`]. Without a runtime (or this context's own handle) nothing
+    /// is read and the pull request counts as read without news.
+    fn signal_pr_read(&self, r: PrRead) {
+        let (Some(me), Ok(rt)) = (self.this.get().cloned(), tokio::runtime::Handle::try_current()) else {
+            if let Some(t) = self.signals.lock().unwrap().prs.get_mut(&r.key) {
+                t.reading = false;
+            }
+            return;
+        };
+        rt.spawn_blocking(move || {
+            let Some(c) = me.upgrade() else {
+                return;
+            };
+            let gh = c.github();
+            let facts = pr_facts(&r, Ok(&gh));
+            c.signal_pr_facts(&r, facts);
+        });
+    }
+
+    /// What GitHub said of a pull request's review and checks: told to the bots when it is
+    /// news, and read again later while checks run.
+    fn signal_pr_facts(&self, r: &PrRead, facts: Result<PrFacts, ProtoError>) {
+        let Some((session, repo)) = r.key.split_once(' ') else {
+            return;
+        };
+        let session = self.resolve_session(session).ok();
+        let mut watch = self.signals.lock().unwrap();
+        let Watch { prs, pushed, .. } = &mut *watch;
+        let Some(t) = prs.get_mut(&r.key) else {
+            return;
+        };
+        t.reading = false;
+        let now = Instant::now();
+        // Another pull request by now: this answer is not about it.
+        if t.seen.as_ref().is_none_or(|p| p.number != r.number || !p.open) {
+            return;
+        }
+        let facts = match facts {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::debug!("signals: pull request {} not read: {e:?}", r.key);
+                if t.read_at.is_none() && now < t.follow_until {
+                    t.read_at = Some(now + PR_READ_RETRY);
+                }
+                return;
+            }
+        };
+        let events = signal::fact_events(&mut t.known, &facts, t.quiet);
+        t.quiet = false;
+        if facts.checks_pending && t.read_at.is_none() && now < t.follow_until {
+            t.read_at = Some(now + CHECKS_EVERY);
+        }
+        let Some(session) = session else {
+            return;
+        };
+        let subject = pr_subject(&session, repo, r.number);
+        for (event, detail) in events {
+            if pushed.len() < PUSHED_MAX {
+                pushed.push(Pushed { session: session.clone(), event, subject: subject.clone(), detail });
+            }
         }
     }
+}
+
+/// The review and the checks of an open pull request (blocking: two or three GitHub calls).
+fn pr_facts(r: &PrRead, gh: crate::pr::Gh<'_>) -> Result<PrFacts, ProtoError> {
+    let gate = crate::pr::gate(&r.root, gh.clone(), r.number)?;
+    // The review as the app shows it (latest review per reviewer), of this pull request.
+    let status = crate::pr::status(&r.root, gh)?.filter(|p| p.number == r.number);
+    let checks: Vec<_> = gate.checks.iter().filter(|c| c.state != PrCheckState::Skipped).collect();
+    Ok(PrFacts {
+        head: gate.head_sha,
+        approved: status.as_ref().is_some_and(|p| p.approved),
+        changes_requested: status.as_ref().is_some_and(|p| p.changes_requested),
+        checks_pending: checks.iter().any(|c| c.state == PrCheckState::Pending),
+        checks_failed: checks
+            .iter()
+            .filter(|c| c.state == PrCheckState::Failed)
+            .map(|c| c.name.clone())
+            .collect(),
+        checks_total: checks.len(),
+    })
 }

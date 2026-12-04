@@ -17,7 +17,8 @@ pub enum SignalKind {
     NeedsInput,
     /// A session's process ended by itself.
     Exited,
-    /// A session's pull request was opened, merged or closed, or conflicts with its base.
+    /// A session's pull request was opened, merged or closed, conflicts with its base, was
+    /// reviewed or commented on, or its checks are done.
     Pr,
     /// A session was created or deleted, or its worktrees are ready.
     Lifecycle,
@@ -122,22 +123,46 @@ pub enum Phase {
     Off,
 }
 
-/// A watched session's pull request, from its branch badge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct PrState {
-    /// An open pull request (`None`: not known).
-    pub open: Option<bool>,
-    /// Its work is on the base branch, or its pull request was merged.
+/// The pull request of one repo of a watched session, as GitHub last reported it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PrSeen {
+    pub number: u64,
+    pub open: bool,
+    /// Closed by a merge.
     pub merged: bool,
-    /// The open pull request conflicts with its base.
+    /// It conflicts with its base.
     pub conflict: bool,
+    /// Its head commit.
+    pub head: String,
+    /// GitHub's time of its last change (a review, a comment, a push, ...).
+    pub updated: String,
+    /// Comments on it (conversation and review comments).
+    pub comments: u32,
 }
 
-/// What the server last saw of a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Seen {
-    pub phase: Phase,
-    pub pr: PrState,
+/// What GitHub says of an open pull request beyond [`PrSeen`], read when it changed.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PrFacts {
+    /// The head commit the checks are of.
+    pub head: String,
+    /// At least one approval and no change request.
+    pub approved: bool,
+    pub changes_requested: bool,
+    /// Checks still run (or are expected).
+    pub checks_pending: bool,
+    /// The checks that failed.
+    pub checks_failed: Vec<String>,
+    /// Checks that ran (skipped ones left out).
+    pub checks_total: usize,
+}
+
+/// What was already told (or found at the first look) of a pull request's [`PrFacts`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PrKnown {
+    /// (approved, changes requested); `None`: not read yet.
+    review: Option<(bool, bool)>,
+    /// The head commit whose check result is known.
+    checks_head: String,
 }
 
 /// Something that happened in a session.
@@ -153,6 +178,14 @@ pub enum Event {
     PrMerged,
     PrClosed,
     PrConflict,
+    PrApproved,
+    PrChangesRequested,
+    /// New comments on its pull request.
+    PrComments,
+    /// Every check of the pull request's head commit is done and passed.
+    ChecksPassed,
+    /// The checks are done and some failed (the detail names them).
+    ChecksFailed,
     Created,
     Deleted,
     /// Its worktrees, created in the background, are done; the detail names what failed.
@@ -167,14 +200,22 @@ impl Event {
             Event::AnswerDone => SignalKind::AnswerDone,
             Event::NeedsInput | Event::ApprovalAsked => SignalKind::NeedsInput,
             Event::Exited(_) => SignalKind::Exited,
-            Event::PrOpened | Event::PrMerged | Event::PrClosed | Event::PrConflict => SignalKind::Pr,
+            Event::PrOpened
+            | Event::PrMerged
+            | Event::PrClosed
+            | Event::PrConflict
+            | Event::PrApproved
+            | Event::PrChangesRequested
+            | Event::PrComments
+            | Event::ChecksPassed
+            | Event::ChecksFailed => SignalKind::Pr,
             Event::Created | Event::Deleted | Event::Prepared => SignalKind::Lifecycle,
             Event::Stuck(_) => SignalKind::Stuck,
         }
     }
 
     /// About the session's turn: the newest of these replaces the others. Any other event
-    /// replaces only the same one.
+    /// replaces only the same one about the same thing ([`Signal::subject`]).
     fn of_turn(self) -> bool {
         matches!(self, Event::AnswerDone | Event::NeedsInput | Event::Exited(_) | Event::Stuck(_))
     }
@@ -194,26 +235,73 @@ impl Event {
     }
 }
 
-/// The events between two looks at a session. A session seen for the first time has none: the
-/// caller starts from what it finds.
-pub fn events(old: &Seen, new: &Seen) -> Vec<Event> {
+/// The event between two looks at a session's turn. A session seen for the first time has
+/// none: the caller starts from what it finds.
+pub fn turn_event(old: Phase, new: Phase) -> Option<Event> {
+    if old == new {
+        return None;
+    }
+    match new {
+        // A turn ended: one that ran, or one that waited for the user and was dropped.
+        Phase::Idle if matches!(old, Phase::Busy | Phase::NeedsInput) => Some(Event::AnswerDone),
+        Phase::NeedsInput => Some(Event::NeedsInput),
+        Phase::Exited(code) => Some(Event::Exited(code)),
+        _ => None,
+    }
+}
+
+/// The events between two looks at a repo's pull request (`None`: it has none). A repo seen
+/// for the first time has none: the caller starts from what it finds.
+pub fn pr_events(old: Option<&PrSeen>, new: Option<&PrSeen>) -> Vec<Event> {
     let mut out = Vec::new();
-    if old.phase != new.phase {
-        match new.phase {
-            // A turn ended: one that ran, or one that waited for the user and was dropped.
-            Phase::Idle if matches!(old.phase, Phase::Busy | Phase::NeedsInput) => out.push(Event::AnswerDone),
-            Phase::NeedsInput => out.push(Event::NeedsInput),
-            Phase::Exited(code) => out.push(Event::Exited(code)),
-            _ => {}
-        }
+    let Some(new) = new else {
+        return out;
+    };
+    // The same pull request as before (not a new one of the branch).
+    let before = old.filter(|o| o.number == new.number);
+    if new.open && !before.is_some_and(|o| o.open) {
+        out.push(Event::PrOpened);
     }
-    match (old.pr.open, new.pr.open) {
-        (Some(false), Some(true)) => out.push(Event::PrOpened),
-        (Some(true), Some(false)) => out.push(if new.pr.merged { Event::PrMerged } else { Event::PrClosed }),
-        _ => {}
+    if !new.open && before.is_some_and(|o| o.open) {
+        out.push(if new.merged { Event::PrMerged } else { Event::PrClosed });
     }
-    if new.pr.open == Some(true) && new.pr.conflict && !old.pr.conflict {
+    if new.open && new.conflict && !before.is_some_and(|o| o.conflict) {
         out.push(Event::PrConflict);
+    }
+    if before.is_some_and(|o| new.comments > o.comments) {
+        out.push(Event::PrComments);
+    }
+    out
+}
+
+/// Whether an open pull request changed since the last look, so that its [`PrFacts`] are
+/// worth reading again: a new one, a push, anything GitHub counts as an update.
+pub fn pr_changed(old: Option<&PrSeen>, new: &PrSeen) -> bool {
+    new.open
+        && !old.is_some_and(|o| o.number == new.number && o.open && o.head == new.head && o.updated == new.updated)
+}
+
+/// The events of newly read `facts` against what is `known` (updated), each with its detail.
+/// `quiet`: the first look at a pull request that was there before: nothing happened yet.
+pub fn fact_events(known: &mut PrKnown, facts: &PrFacts, quiet: bool) -> Vec<(Event, String)> {
+    let mut out = Vec::new();
+    let now = (facts.approved, facts.changes_requested);
+    let was = known.review.unwrap_or(if quiet { now } else { (false, false) });
+    if now.1 && !was.1 {
+        out.push((Event::PrChangesRequested, String::new()));
+    } else if now.0 && !was.0 {
+        out.push((Event::PrApproved, String::new()));
+    }
+    known.review = Some(now);
+    if !facts.checks_pending && known.checks_head != facts.head {
+        known.checks_head = facts.head.clone();
+        if !quiet && facts.checks_total > 0 {
+            out.push(if facts.checks_failed.is_empty() {
+                (Event::ChecksPassed, String::new())
+            } else {
+                (Event::ChecksFailed, facts.checks_failed.join(", "))
+            });
+        }
     }
     out
 }
@@ -225,13 +313,22 @@ pub struct Signal {
     /// The session's id and title.
     pub session: String,
     pub title: String,
+    /// What of the session it is about, when not the session itself: its pull request
+    /// (`#12 in api`).
+    pub subject: String,
     /// More about it, in words for the bot (empty: nothing).
     pub detail: String,
 }
 
 impl Signal {
     pub fn new(event: Event, session: &str, title: &str) -> Self {
-        Signal { event, session: session.to_owned(), title: title.to_owned(), detail: String::new() }
+        Signal {
+            event,
+            session: session.to_owned(),
+            title: title.to_owned(),
+            subject: String::new(),
+            detail: String::new(),
+        }
     }
 }
 
@@ -253,7 +350,9 @@ impl Inbox {
                     // Nothing else about a session that is gone.
                     Event::Deleted => false,
                     e if e.of_turn() => !x.event.of_turn(),
-                    e => x.event != e,
+                    e => {
+                        std::mem::discriminant(&x.event) != std::mem::discriminant(&e) || x.subject != s.subject
+                    }
                 }
         });
         self.items.push(s);
@@ -280,6 +379,10 @@ impl Inbox {
 
 fn line(s: &Signal) -> String {
     let detail = one_line(&s.detail);
+    let pr = match one_line(&s.subject) {
+        p if p.is_empty() => "its pull request".to_owned(),
+        p => format!("pull request {p}"),
+    };
     let what = match s.event {
         Event::AnswerDone => "finished its turn".to_owned(),
         Event::NeedsInput if detail.is_empty() => {
@@ -289,10 +392,16 @@ fn line(s: &Signal) -> String {
         Event::ApprovalAsked => format!("waits for the user to allow in Meninx: {detail}"),
         Event::Exited(Some(code)) => format!("ended by itself (exit code {code})"),
         Event::Exited(None) => "ended by itself".to_owned(),
-        Event::PrOpened => "has a pull request now".to_owned(),
-        Event::PrMerged => "had its pull request merged".to_owned(),
-        Event::PrClosed => "had its pull request closed without a merge".to_owned(),
-        Event::PrConflict => "has a pull request that conflicts with its base".to_owned(),
+        Event::PrOpened if detail.is_empty() => format!("opened {pr}"),
+        Event::PrOpened => format!("opened {pr}: {detail}"),
+        Event::PrMerged => format!("had {pr} merged"),
+        Event::PrClosed => format!("had {pr} closed without a merge"),
+        Event::PrConflict => format!("has conflicts with the base in {pr}"),
+        Event::PrApproved => format!("had {pr} approved"),
+        Event::PrChangesRequested => format!("was asked for changes in a review of {pr}"),
+        Event::PrComments => format!("has new comments on {pr}"),
+        Event::ChecksPassed => format!("has all checks passed on {pr}"),
+        Event::ChecksFailed => format!("has failed checks on {pr}: {detail}"),
         Event::Created => "was created".to_owned(),
         Event::Deleted => "was deleted".to_owned(),
         Event::Prepared if detail.is_empty() => "has its worktrees ready".to_owned(),
@@ -344,12 +453,10 @@ mod tests {
     use super::*;
     use crate::session::{SessionId, SessionMode, SessionTarget};
 
-    fn seen(phase: Phase) -> Seen {
-        Seen { phase, pr: PrState::default() }
-    }
-
-    fn with_pr(open: Option<bool>, merged: bool, conflict: bool) -> Seen {
-        Seen { phase: Phase::Idle, pr: PrState { open, merged, conflict } }
+    fn pr(f: impl FnOnce(&mut PrSeen)) -> PrSeen {
+        let mut p = PrSeen { number: 12, open: true, head: "h1".into(), updated: "t1".into(), ..Default::default() };
+        f(&mut p);
+        p
     }
 
     fn sig(session: &str, event: Event) -> Signal {
@@ -363,36 +470,89 @@ mod tests {
 
     #[test]
     fn turn_events() {
-        let ev = |a, b| events(&seen(a), &seen(b));
-        assert_eq!(ev(Phase::Busy, Phase::Idle), [Event::AnswerDone]);
-        assert_eq!(ev(Phase::NeedsInput, Phase::Idle), [Event::AnswerDone]);
-        assert_eq!(ev(Phase::Busy, Phase::NeedsInput), [Event::NeedsInput]);
-        assert_eq!(ev(Phase::Idle, Phase::NeedsInput), [Event::NeedsInput]);
-        assert_eq!(ev(Phase::Busy, Phase::Exited(Some(1))), [Event::Exited(Some(1))]);
+        let ev = turn_event;
+        assert_eq!(ev(Phase::Busy, Phase::Idle), Some(Event::AnswerDone));
+        assert_eq!(ev(Phase::NeedsInput, Phase::Idle), Some(Event::AnswerDone));
+        assert_eq!(ev(Phase::Busy, Phase::NeedsInput), Some(Event::NeedsInput));
+        assert_eq!(ev(Phase::Idle, Phase::NeedsInput), Some(Event::NeedsInput));
+        assert_eq!(ev(Phase::Busy, Phase::Exited(Some(1))), Some(Event::Exited(Some(1))));
         // A start, a stop by the user and an unchanged turn say nothing.
-        assert!(ev(Phase::Off, Phase::Idle).is_empty());
-        assert!(ev(Phase::Exited(None), Phase::Idle).is_empty());
-        assert!(ev(Phase::Busy, Phase::Off).is_empty());
-        assert!(ev(Phase::Idle, Phase::Busy).is_empty());
-        assert!(ev(Phase::Idle, Phase::Idle).is_empty());
+        assert_eq!(ev(Phase::Off, Phase::Idle), None);
+        assert_eq!(ev(Phase::Exited(None), Phase::Idle), None);
+        assert_eq!(ev(Phase::Busy, Phase::Off), None);
+        assert_eq!(ev(Phase::Idle, Phase::Busy), None);
+        assert_eq!(ev(Phase::Idle, Phase::Idle), None);
     }
 
     #[test]
-    fn pr_events() {
-        let ev = |a: Seen, b: Seen| events(&a, &b);
-        assert_eq!(ev(with_pr(Some(false), false, false), with_pr(Some(true), false, false)), [Event::PrOpened]);
-        assert_eq!(ev(with_pr(Some(true), false, false), with_pr(Some(false), true, false)), [Event::PrMerged]);
-        assert_eq!(ev(with_pr(Some(true), false, false), with_pr(Some(false), false, false)), [Event::PrClosed]);
-        assert_eq!(ev(with_pr(Some(true), false, false), with_pr(Some(true), false, true)), [Event::PrConflict]);
-        // Opened with a conflict: both. Not known yet, or still conflicting: nothing.
+    fn pull_request_events() {
+        let ev = |a: Option<PrSeen>, b: Option<PrSeen>| pr_events(a.as_ref(), b.as_ref());
+        let open = pr(|_| {});
+        assert_eq!(ev(None, Some(open.clone())), [Event::PrOpened]);
+        assert_eq!(ev(Some(open.clone()), Some(pr(|p| (p.open, p.merged) = (false, true)))), [Event::PrMerged]);
+        assert_eq!(ev(Some(open.clone()), Some(pr(|p| p.open = false))), [Event::PrClosed]);
+        assert_eq!(ev(Some(open.clone()), Some(pr(|p| p.conflict = true))), [Event::PrConflict]);
+        assert_eq!(ev(Some(open.clone()), Some(pr(|p| p.comments = 2))), [Event::PrComments]);
+        // Opened with a conflict: both. Another pull request of the branch, or one opened
+        // again: opened.
+        assert_eq!(ev(None, Some(pr(|p| p.conflict = true))), [Event::PrOpened, Event::PrConflict]);
+        assert_eq!(ev(Some(pr(|p| p.comments = 5)), Some(pr(|p| p.number = 13))), [Event::PrOpened]);
+        assert_eq!(ev(Some(pr(|p| p.open = false)), Some(open.clone())), [Event::PrOpened]);
+        // Unchanged, still conflicting, gone, closed before it was seen: nothing.
+        assert!(ev(Some(open.clone()), Some(open.clone())).is_empty());
+        assert!(ev(Some(pr(|p| p.conflict = true)), Some(pr(|p| p.conflict = true))).is_empty());
+        assert!(ev(Some(open.clone()), None).is_empty());
+        assert!(ev(None, Some(pr(|p| (p.open, p.merged) = (false, true)))).is_empty());
+
+        assert!(pr_changed(None, &open));
+        assert!(!pr_changed(Some(&open), &open));
+        assert!(pr_changed(Some(&open), &pr(|p| p.updated = "t2".into())));
+        assert!(pr_changed(Some(&open), &pr(|p| p.head = "h2".into())));
+        assert!(pr_changed(Some(&open), &pr(|p| p.number = 13)));
+        assert!(!pr_changed(Some(&open), &pr(|p| (p.open, p.updated) = (false, "t2".into()))));
+    }
+
+    #[test]
+    fn review_and_check_events() {
+        let facts = |f: fn(&mut PrFacts)| {
+            let mut x = PrFacts { head: "h1".into(), ..Default::default() };
+            f(&mut x);
+            x
+        };
+        let names = |v: Vec<(Event, String)>| v.into_iter().map(|(e, _)| e).collect::<Vec<_>>();
+        // A new pull request: its checks run, then pass; a review approves it once.
+        let mut k = PrKnown::default();
+        assert!(fact_events(&mut k, &facts(|f| f.checks_pending = true), false).is_empty());
+        let passed = facts(|f| (f.checks_total, f.approved) = (3, true));
+        assert_eq!(names(fact_events(&mut k, &passed, false)), [Event::PrApproved, Event::ChecksPassed]);
+        assert!(fact_events(&mut k, &passed, false).is_empty(), "told once");
+        // A push: the new head's checks fail by name; the change request is told once, and an
+        // approval after it again.
+        let failed = facts(|f| {
+            f.head = "h2".into();
+            f.checks_total = 3;
+            f.checks_failed = vec!["test".into(), "lint".into()];
+            f.changes_requested = true;
+        });
         assert_eq!(
-            ev(with_pr(Some(false), false, false), with_pr(Some(true), false, true)),
-            [Event::PrOpened, Event::PrConflict]
+            fact_events(&mut k, &failed, false),
+            [(Event::PrChangesRequested, String::new()), (Event::ChecksFailed, "test, lint".into())]
         );
-        assert!(ev(with_pr(None, false, false), with_pr(Some(true), false, false)).is_empty());
-        assert!(ev(with_pr(Some(true), false, false), with_pr(None, false, false)).is_empty());
-        assert!(ev(with_pr(Some(true), false, true), with_pr(Some(true), false, true)).is_empty());
-        assert!(ev(with_pr(Some(false), false, false), with_pr(Some(false), true, true)).is_empty());
+        assert!(fact_events(&mut k, &failed, false).is_empty());
+        let fixed = facts(|f| (f.head, f.checks_total, f.approved) = ("h3".into(), 3, true));
+        assert_eq!(names(fact_events(&mut k, &fixed, false)), [Event::PrApproved, Event::ChecksPassed]);
+        // No checks at all: nothing to tell.
+        let mut k = PrKnown::default();
+        assert!(fact_events(&mut k, &facts(|_| {}), false).is_empty());
+        // A pull request that was there before: what it shows at the first look is not news,
+        // what changes afterwards is. Checks still running then are told when they end.
+        let mut k = PrKnown::default();
+        assert!(fact_events(&mut k, &passed, true).is_empty());
+        assert!(fact_events(&mut k, &passed, false).is_empty());
+        assert_eq!(names(fact_events(&mut k, &failed, false)), [Event::PrChangesRequested, Event::ChecksFailed]);
+        let mut k = PrKnown::default();
+        assert!(fact_events(&mut k, &facts(|f| f.checks_pending = true), true).is_empty());
+        assert_eq!(names(fact_events(&mut k, &facts(|f| f.checks_total = 1), false)), [Event::ChecksPassed]);
     }
 
     #[test]
@@ -407,6 +567,12 @@ mod tests {
         let got = take(&mut b, |_| Some(Phase::Idle));
         assert_eq!(got, [sig("b", Event::AnswerDone), sig("a", Event::AnswerDone), sig("a", Event::PrOpened)]);
         assert!(b.is_empty());
+        // Two repos' pull requests are apart; the same one's event replaces itself.
+        let of = |subject: &str| Signal { subject: subject.into(), ..sig("a", Event::PrComments) };
+        b.push(of("#1 in api"));
+        b.push(of("#7 in web"));
+        b.push(of("#1 in api"));
+        assert_eq!(take(&mut b, |_| Some(Phase::Idle)), [of("#7 in web"), of("#1 in api")]);
         // A question of Meninx is apart from the turn; a newer one replaces it.
         b.push(sig("a", Event::ApprovalAsked));
         b.push(sig("a", Event::NeedsInput));
@@ -497,6 +663,29 @@ mod tests {
             "(1c) has its worktrees ready\n",
             "(1d) has its worktrees done, but 1 repository failed (api)\n",
             "(1e) has been in one turn for 90 minutes\n",
+        ] {
+            assert!(p.contains(line), "{line}: {p}");
+        }
+        let of = |e, detail: &str| Signal { subject: "#12 in api".into(), detail: detail.into(), ..sig("2a", e) };
+        let p = wake_prompt(
+            &[
+                of(Event::PrOpened, "https://example.com/pull/12"),
+                of(Event::PrMerged, ""),
+                of(Event::PrChangesRequested, ""),
+                of(Event::PrComments, ""),
+                of(Event::ChecksFailed, "test, lint"),
+                sig("2b", Event::ChecksPassed),
+            ],
+            None,
+        )
+        .unwrap();
+        for line in [
+            "(2a) opened pull request #12 in api: https://example.com/pull/12\n",
+            "(2a) had pull request #12 in api merged\n",
+            "(2a) was asked for changes in a review of pull request #12 in api\n",
+            "(2a) has new comments on pull request #12 in api\n",
+            "(2a) has failed checks on pull request #12 in api: test, lint\n",
+            "(2b) has all checks passed on its pull request\n",
         ] {
             assert!(p.contains(line), "{line}: {p}");
         }

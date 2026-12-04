@@ -2287,6 +2287,8 @@ mod tests {
             mergeable_state: "unknown".into(),
             approved: true,
             changes_requested: false,
+            updated_at: "2026-12-04T10:00:00Z".into(),
+            comments: 3,
         };
         let msgs = vec![
             RpcMessage::Request {

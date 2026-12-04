@@ -106,7 +106,7 @@ test: `bridge_e2e.rs` `signals_wake_a_bot`.
   | `answer_done` | a watched session's turn ended (working, or waiting for the user, to idle) |
   | `needs_input` | a watched session waits for the user: its CLI's permission prompt or question (which of the two when its hook said, `BridgeState::needs`), or a question of Meninx itself about what its agent wants to do (`docs/approvals.md`: the capability and its target) |
   | `exited` | a watched session's process ended by itself (not a stop by the user or Meninx) |
-  | `pr` | a watched session's pull request was opened, merged, closed without a merge, or started to conflict with its base |
+  | `pr` | a pull request of a watched session (per repo, named `#12 in <repo>`) was opened (with its URL), merged, closed without a merge, started to conflict with its base, was approved, got a change request or new comments, or the checks of its head commit are all done: passed, or failed with the failed checks' names |
   | `lifecycle` | a watched session was created or deleted, or its worktrees made in the background are done (with the repositories that failed) |
   | `stuck_minutes` | a watched session has been in one turn for this long (0: never; told once per turn) |
   | `all_sessions` | (scope) watch every agent session; off: only the bot's workers and the sessions below them |
@@ -115,9 +115,20 @@ test: `bridge_e2e.rs` `signals_wake_a_bot`.
 - Where the events come from: nothing new is measured. A session's turn is its
   `meninx_wait_session` state (`wait.rs` `classify`, with the same 2 s `SETTLE` before an end
   counts; a starting CLI's first input is no answer), its process state is the terminal host's
-  (`Exited`), its pull request is its branch badge (`docs/branch-badge.md`: `open_pr`,
-  `pr_merged` or landed on the base, `pr_conflict`; several repos: the badge's aggregate). The
-  watch keeps each session as last seen (`Seen`) and `signal::events` names what changed. A
+  (`Exited`), its pull requests are what the branch badges read from GitHub for each repo
+  (`docs/branch-badge.md`; `BranchBadges::prs`: the `PrStatus` of each listed repo, which now
+  also carries GitHub's `updated_at` and the comment counts). The watch keeps each session's
+  turn (`Watch::seen`) and each repo's pull request (`Watch::prs`) as last seen;
+  `signal::turn_event` and `signal::pr_events` name what changed.
+- Reviews and checks: the badge's read does not have them (a conditional `GET` of the pull
+  request, no reviews). When an open pull request changed (a new one, a push, GitHub's
+  `updated_at`), the watch reads them once in the background 10 s later
+  (`signal_pr_read`: `pr::gate` for the checks, `pr::status` for the latest review per
+  reviewer), and again every minute while checks run, for at most two hours after the last
+  change (a check that ends does not change the pull request itself, so nothing else would
+  say so). `signal::fact_events` tells an approval or a change request once and a head
+  commit's check result once. A pull request that was already open at the first look is read
+  once without telling anything, so only what changes afterwards is news. A
   session seen for the first time (a server start, the first signal turned on) says nothing.
   What the tick cannot see is reported by the code that does it (`UserCtx::signal_push`, told
   on the next tick): `approve_action` when it asks the user, `prepare_worktrees` when a
@@ -146,14 +157,15 @@ test: `bridge_e2e.rs` `signals_wake_a_bot`.
 - Limits: `needs_input` says permission or question only when the CLI's hook did (a screen
   alone shows a dialog, not its kind; Claude Code's hook comes a few seconds after it); the
   branch badges are refreshed only while an app is
-  connected, so pull request signals wait for one; a session whose CLI Meninx cannot read
+  connected, so pull request signals wait for one, and an open pull request is asked about
+  every two minutes, so they come up to that much later; comments are counted, not read
+  (the bot reads them with `gh`), and the session's own comments count too; a session whose CLI Meninx cannot read
   (no hooks, no screen rules) signals only `exited`.
 - Not built on purpose: a bot answering Meninx's questions for the user. The approval system
   exists because an agent can be made to claim anything (`docs/approvals.md`, "Why Meninx
   asks"); a bot is an agent too, so its "yes" would be a way around the user. A bot tells the
   user (`meninx_show_message`) or the asking session what to do instead.
-- Later (not built): CI results and review
-  comments;
+- Later (not built):
   schedules at a time of day; signals from outside (the "Not ported" list below).
 
 ## App
