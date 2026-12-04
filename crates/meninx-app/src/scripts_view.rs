@@ -336,6 +336,7 @@ impl ServerApp {
                     _ => name,
                 };
                 let sid = tsid;
+                self.uterms_opening += 1;
                 Task::perform(
                     {
                         let sid = sid.clone();
@@ -351,7 +352,7 @@ impl ServerApp {
                             .await
                         }
                     },
-                    move |r| Message::UTerm(UTermMsg::Opened(sid.clone(), r)),
+                    move |r| Message::UTerm(UTermMsg::Opened(sid.clone(), r, true)),
                 )
             }
         }

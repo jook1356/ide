@@ -31,6 +31,9 @@ pub enum Opener {
     Agent,
     /// Another tab (a page's new window, a widget's `openBrowser`).
     Tab(Entry),
+    /// The person, from outside the tab areas (the side panel's 변경 사항, 히스토리, 스크립트):
+    /// the kind's rule, shown and focused like the person's own tab.
+    Panel,
 }
 
 /// Where the rules put a tab.
@@ -84,8 +87,11 @@ impl ServerApp {
 
     /// The placement kind of tab `k` (`None`: not a browser tab).
     pub(crate) fn place_kind(&self, k: &ItemKey) -> Option<PlaceKind> {
-        let ItemKey::Browser(id) = k else {
-            return None;
+        let id = match k {
+            ItemKey::Browser(id) => id,
+            ItemKey::Terminal(_) => return Some(PlaceKind::Terminal),
+            ItemKey::Diff { .. } | ItemKey::Commit { .. } => return Some(PlaceKind::Changes),
+            _ => return None,
         };
         let b = self.browser_by_id(*id)?;
         Some(if b.widget.is_some() {
@@ -175,7 +181,7 @@ impl ServerApp {
         crate::script::log(&format!("new tab {e:?} ({kind:?}, {opener:?}): {target:?}"));
         match target {
             Target::Host(Host::Main) => {
-                if prefs.reveal_hidden {
+                if prefs.reveal_hidden || *opener == Opener::Panel {
                     pc.prefs.detail_collapsed = false;
                 }
             }
@@ -185,10 +191,11 @@ impl ServerApp {
                 w.active = Some(e);
                 // An asleep window wakes; a hidden one shows when the setting says so.
                 let hidden = self.frames.get(&n).is_some_and(|f| f.hidden);
+                let reveal = prefs.reveal_hidden || *opener == Opener::Panel;
                 self.edit_frames(pc, |f| {
                     if let Some(f) = f.get_mut(&n) {
                         f.dormant = false;
-                        f.hidden = hidden && !prefs.reveal_hidden;
+                        f.hidden = hidden && !reveal;
                     }
                 });
                 self.persist_wins();
@@ -210,8 +217,19 @@ impl ServerApp {
 
     /// Show new tab `k` of `sid`'s area where it was put: as the person's (the window comes
     /// forward and takes the keyboard), else quietly unless `no_raise` is off.
+    /// Open `key` of `sid` from the side panel (a diff of 변경 사항, a commit of 히스토리): a new
+    /// tab goes where its kind's rule says, one already open shows where it is.
+    pub(crate) fn open_from_panel(&mut self, pc: &mut Pc, sid: &str, key: ItemKey) -> Task<Message> {
+        let new = self.detail(sid).is_some_and(|d| d.item(&key).is_none());
+        if new && let Some(kind) = self.place_kind(&key) {
+            let owner = self.entry_owner(sid, &key);
+            self.place_opened(pc, &Opener::Panel, (owner, key.clone()), kind, None);
+        }
+        self.activate_placed(pc, sid, key)
+    }
+
     pub(crate) fn show_opened(&mut self, pc: &mut Pc, opener: &Opener, sid: &str, k: ItemKey) -> Task<Message> {
-        if *opener == Opener::Person || !pc.prefs.tab_place.no_raise {
+        if matches!(opener, Opener::Person | Opener::Panel) || !pc.prefs.tab_place.no_raise {
             return self.activate(pc, sid, k);
         }
         let owner = self.entry_owner(sid, &k);

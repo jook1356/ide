@@ -354,6 +354,9 @@ pub enum PlaceKind {
     Browser,
     Preview,
     Widget,
+    Terminal,
+    /// Diffs of 변경 사항 and commits of 히스토리.
+    Changes,
 }
 
 impl PlaceKind {
@@ -363,6 +366,8 @@ impl PlaceKind {
             Self::Browser => "browser",
             Self::Preview => "preview",
             Self::Widget => "widget",
+            Self::Terminal => "terminal",
+            Self::Changes => "changes",
         }
     }
 }
@@ -376,6 +381,8 @@ pub struct TabPlacePrefs {
     pub browser: PlaceRule,
     pub preview: PlaceRule,
     pub widget: PlaceRule,
+    pub terminal: PlaceRule,
+    pub changes: PlaceRule,
     /// Such a tab does not bring its window to the front nor take the keyboard.
     pub no_raise: bool,
     /// Such a tab shows its area again when that is hidden (the folded pane, a hidden window).
@@ -389,6 +396,8 @@ impl Default for TabPlacePrefs {
             browser: PlaceRule::KindFocused,
             preview: PlaceRule::KindFocused,
             widget: PlaceRule::Remember,
+            terminal: PlaceRule::KindFocused,
+            changes: PlaceRule::KindFocused,
             no_raise: true,
             reveal_hidden: false,
         }
@@ -401,6 +410,8 @@ impl TabPlacePrefs {
             PlaceKind::Browser => self.browser,
             PlaceKind::Preview => self.preview,
             PlaceKind::Widget => self.widget,
+            PlaceKind::Terminal => self.terminal,
+            PlaceKind::Changes => self.changes,
         }
     }
 
@@ -424,6 +435,8 @@ impl TabPlacePrefs {
             PlaceKind::Browser => self.browser = r,
             PlaceKind::Preview => self.preview = r,
             PlaceKind::Widget => self.widget = r,
+            PlaceKind::Terminal => self.terminal = r,
+            PlaceKind::Changes => self.changes = r,
         }
     }
 }
