@@ -421,8 +421,14 @@ impl ServerApp {
                     .size(12)
                     .color(style::FAINT)
                     .boxed(),
-            )
-            .push(
+            );
+        // Only 지정 경로 sessions selected: no worktree or branch, no choice to offer.
+        let any_repos = f.ids.iter().any(|id| {
+            self.live(id)
+                .is_none_or(|l| l.info.mode != meninx_client::SessionMode::Path)
+        });
+        if any_repos {
+            c = c.push(
                 checkbox(f.remove_worktree)
                     .label(tr::delete_remove_worktree())
                     .on_toggle(|v| em(EditMsg::DeleteWorktrees(v)))
@@ -430,7 +436,8 @@ impl ServerApp {
                     .text_size(13)
                     .boxed(),
             );
-        if f.remove_worktree {
+        }
+        if any_repos && f.remove_worktree {
             c = c.push(
                 text(tr::session_edit_delete_warning())
                     .size(12)

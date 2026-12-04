@@ -543,6 +543,9 @@ pub fn remove_session_files(
 ) -> Result<()> {
     // A bot's root is the parent of every workspace: it is never removed (`docs/bots.md`).
     let own_folder = s.is_workspace() || s.is_original_in_folder() || s.is_path();
+    // A 지정 경로 session has no worktrees or branches to keep: its folder (guidance, outputs)
+    // always goes; its work folder is outside it and never touched. The app shows no choice.
+    let remove_worktrees = remove_worktrees || s.is_path();
     if remove_worktrees && own_folder && !s.is_bot() && !s.shared {
         if s.is_workspace() {
             for wt in &s.worktrees {
@@ -1013,9 +1016,10 @@ mod tests {
         let g = session_guidance(&s, &repos).unwrap();
         assert!(g.contains(&format!("under `{}`", slash(&work))), "{g}");
         assert_eq!(Repo::open(&a).unwrap().list_worktrees().unwrap().len(), 1);
-        // Deleting removes only the session folder.
+        // Deleting removes only the session folder, also without "remove worktrees" (the app
+        // shows no such choice for these sessions).
         std::fs::write(work.join("note.txt"), "x").unwrap();
-        remove_session_files(&paths, &s, &repos, true).unwrap();
+        remove_session_files(&paths, &s, &repos, false).unwrap();
         assert!(!s.root.exists() && work.join("note.txt").is_file());
 
         // This PC: every drive (`/` elsewhere than Windows).
