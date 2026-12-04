@@ -63,6 +63,9 @@ pub(crate) fn fit_up_to_room() -> Length {
 /// shows the branch and the folder.
 const HEADER_PAD_X: f32 = 10.0;
 const HEADER_MIN_ROOT: f32 = 40.0;
+/// The session header's side panel toggle: its icon and the button's width.
+const SIDE_TOGGLE_ICON: f32 = 14.0;
+const SIDE_TOGGLE_W: f32 = SIDE_TOGGLE_ICON + 14.0;
 
 /// About how wide `s` is at `size` (Hangul and other wide characters a full em, the rest a bit
 /// over half): enough to tell whether a header line fits.
@@ -1239,8 +1242,9 @@ impl ServerApp {
             + label_width(&branch, 12.0)
             + if composer_shown { button_width(&tr::composer_toggle()) } else { 0.0 }
             + self.detail_toggle_width(live)
+            + SIDE_TOGGLE_W
             + HEADER_MIN_ROOT
-            + 10.0 * 5.0;
+            + 10.0 * 6.0;
         let header = responsive(move |size| {
             let wide = size.width >= full_w;
             let mut r = row![
@@ -1272,6 +1276,7 @@ impl ServerApp {
                 r = r.push(self.composer_toggle(pc));
             }
             r = r.push(self.detail_toggle(pc, live));
+            r = r.push(self.side_toggle(pc));
             container(r)
                 .padding([6.0, HEADER_PAD_X])
                 .width(Fill)
@@ -1412,6 +1417,16 @@ impl ServerApp {
         };
         let menu = if self.wins().is_empty() { 0.0 } else { 26.0 };
         button_width(&tr::detail_toggle()) + badge + menu
+    }
+
+    /// Right of the detail toggle: shows / hides the side panel (Changes / History / Explore).
+    fn side_toggle<'a>(&'a self, pc: &'a Pc) -> El<'a> {
+        let on = !pc.prefs.side_hidden;
+        let b = button(crate::icons::icon(crate::icons::Icon::LayoutSidebarRight, SIDE_TOGGLE_ICON, style::TEXT))
+            .padding([3, 7])
+            .style(style::choice(on))
+            .on_press(Message::SetSide(!on));
+        tip(b.boxed(), if on { tr::hide_side() } else { tr::show_side() })
     }
 
     fn detail_toggle<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {

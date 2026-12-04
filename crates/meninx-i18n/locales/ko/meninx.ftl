@@ -91,6 +91,8 @@ start-agent = { $agent } 시작
 
 show-detail = 상세 패널 보기
 hide-detail = 상세 패널 숨기기
+show-side = 변경 사항 패널 보기
+hide-side = 변경 사항 패널 숨기기
 detail-toggle = 상세 영역
 composer-toggle = 입력창
 composer-show = 터미널 아래 입력창 보기

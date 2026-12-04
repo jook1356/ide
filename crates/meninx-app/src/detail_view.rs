@@ -248,8 +248,9 @@ impl ServerApp {
 
     /// The side panel right of the detail pane (fixed width, outside the split).
     pub fn side_area<'p>(&'p self, pc: &'p Pc) -> El<'p> {
-        // Always shown with a session: hiding the detail pane leaves it.
+        // Shown with a session unless hidden by its toggle: hiding the detail pane leaves it.
         match self.shown_live() {
+            Some(_) if pc.prefs.side_hidden => space().width(0).boxed(),
             Some(live) => row![self.side_handle(pc), self.side_panel(pc, live)].boxed(),
             None => space().width(0).boxed(),
         }
@@ -752,6 +753,11 @@ impl ServerApp {
                 tab(SideTab::Explore, tr::side_explore(), None),
             ]
         };
+        // Hides the panel, like the detail pane's button; the session header's toggle shows it.
+        let tabs = tabs
+            .push(svg_button(Icon::ChevronsRight, style::DIM, Some(Message::SetSide(false)), tr::hide_side()))
+            .padding(iced::Padding { right: 4.0, ..iced::Padding::ZERO })
+            .align_y(Alignment::Center);
         // The panel's own ground, not HEADER: HEADER is the CLI terminal's background.
         let tabs = container(tabs).style(style::bg(style::SIDEBAR));
         let selector = || {

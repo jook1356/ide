@@ -337,6 +337,7 @@ impl ServerApp {
                 let Some(q) = path else {
                     return Task::none();
                 };
+                self.set_side(pc, true);
                 let side = self.on_detail(pc, m.session.clone(), DetailMsg::Side(SideTab::Explore));
                 Task::batch([side, self.tree_reveal(pc, sid, &q)])
             }

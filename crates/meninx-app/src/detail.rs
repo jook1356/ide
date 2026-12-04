@@ -2824,6 +2824,7 @@ impl ServerApp {
             self.sync_web(pc);
             tasks.push(self.sync_detail(pc));
         }
+        self.set_side(pc, true);
         tasks.push(self.on_detail(pc, sid, DetailMsg::Side(SideTab::Explore)));
         tasks.push(iced::widget::operation::focus(SEARCH_ID));
         Task::batch(tasks)

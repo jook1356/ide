@@ -4,6 +4,18 @@ The side panel right of the detail pane follows Hermes Desk's `ChangesPanel`
 (`powered_ide/src/renderer/src/components/ChangesPanel.tsx`), its History list and its Explore
 tab (`ExploreTree.tsx`).
 
+## Hiding the panel
+
+The panel can be hidden (`PcPrefs::side_hidden` in `app.json`, `Message::SetSide`,
+`ServerApp::set_side`): the terminal and the detail pane share its room (`split_avail`).
+
+- Toggle: the panel icon right of 상세 영역 in the session header (`view.rs::side_toggle`), always
+  there, lit while the panel is shown.
+- The » at the right end of the tab row (`detail_view.rs::side_panel`) hides it, like the detail
+  pane's.
+- Shown again by what needs it: Ctrl+Shift+F (`open_search`) and 탐색기에서 보기 of an item's menu
+  (`item_menu.rs`).
+
 ## Hermes Desk behaviour -> Meninx file
 
 | Hermes Desk | Meninx |

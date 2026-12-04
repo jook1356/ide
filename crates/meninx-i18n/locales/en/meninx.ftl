@@ -95,6 +95,8 @@ start-agent = Start { $agent }
 
 show-detail = Show detail
 hide-detail = Hide detail
+show-side = Show changes panel
+hide-side = Hide changes panel
 detail-toggle = Detail area
 composer-toggle = Input
 composer-show = Show the input box under the terminal

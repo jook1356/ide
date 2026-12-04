@@ -270,6 +270,8 @@ pub struct PcPrefs {
     /// Width of the side panel (Changes / History / Explore), set by dragging its left edge
     /// (Desk's `changes-panel-width`); clamped to the window when drawn.
     pub side_width: f32,
+    /// The side panel is hidden (the session header's toggle shows it again).
+    pub side_hidden: bool,
     /// Width of the session / profile list, set by dragging its right edge; clamped to the
     /// window when drawn.
     pub list_width: f32,
@@ -639,6 +641,7 @@ impl Default for PcPrefs {
             detail_window: None,
             detail_rail: RailPrefs::default(),
             side_width: crate::detail::SIDE_W,
+            side_hidden: false,
             list_width: crate::app::SIDEBAR_W,
             scripts_collapsed: false,
             scripts_height: crate::scripts_view::DEFAULT_H,
@@ -877,6 +880,7 @@ mod tests {
         let p = PcPrefs {
             split_ratio: 0.42,
             detail_collapsed: true,
+            side_hidden: true,
             language: LanguagePref::Fixed(meninx_i18n::Lang::Ko),
             on_close: CloseAction::Keep,
             page: Page::Repos,
