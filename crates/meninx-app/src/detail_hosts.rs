@@ -293,24 +293,14 @@ impl ServerApp {
 
     /// The app window's pane has nothing of its own to show while the session's items are all
     /// in windows: it folds away (the terminal takes its room).
+    /// Counted like its 열린 항목 list (`main_entries`): the session's own tabs and the 공용 /
+    /// 공통 ones there (a 공용 widget alone keeps it).
     pub(crate) fn main_pane_empty(&self) -> bool {
-        let Some(live) = self.shown_live() else {
-            return false;
-        };
-        let owner = live.id();
-        if !self.owner_has_windowed(owner) {
+        if self.shown_live().is_none() {
             return false;
         }
-        let d = &live.detail;
-        let main = |k: &ItemKey| self.host_of(owner, k) == Host::Main;
-        let items = d.items.iter().any(|(k, _)| main(k));
-        let tabs = live.browsers.iter().any(|b| main(&ItemKey::Browser(b.id)));
-        let terms = self
-            .term_live(live)
-            .uterms
-            .iter()
-            .any(|t| self.host_of(owner, &ItemKey::Terminal(t.info.id.clone())) == Host::Main);
-        !(items || tabs || terms)
+        let windowed = self.dwins.values().any(|w| w.items.iter().any(|e| self.in_scope(e)));
+        windowed && self.main_entries().is_empty()
     }
 
     /// Something waits hidden: the app window's pane (collapsed, with a session shown) or a
