@@ -1532,6 +1532,15 @@ pub enum Request {
         session: String,
         preview: String,
     },
+    /// A renderer preview page calls a Meninx tool (`meninx_*`) or a host method (`exec`,
+    /// `fs.*`, `term.*`, `sessions.*`) its renderer lists, once the user allowed this version of
+    /// the renderer (protocol 31, `docs/preview-renderers.md`) -> `AgentResult`.
+    PreviewCall {
+        session: String,
+        preview: String,
+        name: String,
+        args: String,
+    },
 }
 
 impl Request {
@@ -1689,6 +1698,7 @@ impl Request {
             Request::PreviewFile { .. } => "preview.file",
             Request::PreviewEvent { .. } => "preview.event",
             Request::PreviewContent { .. } => "preview.content",
+            Request::PreviewCall { .. } => "preview.call",
         }
     }
 }
@@ -1831,6 +1841,10 @@ pub enum Response {
         mime: String,
         #[serde(with = "crate::bin")]
         data: Vec<u8>,
+        /// A Content-Security-Policy the page must be served with (protocol 31: a renderer
+        /// preview that calls tools, `docs/preview-renderers.md`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        csp: Option<String>,
     },
     /// `Get`: the value as JSON text (`None`: not set); `Keys`: a JSON array; else `None`.
     WidgetData(Option<String>),

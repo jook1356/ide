@@ -94,12 +94,12 @@ agent sends (`meninx-core/src/renderer.rs`):
 ```text
 configurations/<slug>/renderers/<name>/
   renderer.json   {"name", "description", "entry" (.html, default index.html),
-                   "content": json | text | any, "events": prompt | queue | off, "tools": []}
+                   "content": json | text | any, "events": prompt | queue | off, "tools": [...]}
   index.html      its page; GUIDE.md (optional, for agents); any other files
 ```
 
 - Names: lowercase `a-z0-9-` (like skills), not a built-in kind (`html`, `markdown`, `md`,
-  `file`, `url`, `renderer`). Unknown manifest keys are refused; `tools` must be empty for now.
+  `file`, `url`, `renderer`). Unknown manifest keys are refused; `tools`: below ("Renderer tools").
 - Agents add them with `meninx_profile_edit` (`profile_files.rs`: `renderers/<name>/...`,
   the manifest is checked on every edit, `renderers/<name>` deletes the folder by its
   manifest's revision) and see them with `meninx_preview {action: renderers}` and
@@ -119,11 +119,39 @@ configurations/<slug>/renderers/<name>/
   `meninx.preview.onUpdate` callbacks, or reloads the page when it registered none (or the
   fetch failed). Another kind or renderer under that id navigates as before (`reloaded`).
 
+## Renderer tools (protocol 31)
+
+A renderer may list `tools` in `renderer.json`: `meninx_*` tool names and the host features
+`exec`, `fs`, `terminal`, `sessions` (`docs/widgets.md` "Host API"; never `*`). Its page then has
+`meninx.call(tool, args)` and `meninx.host(method, args)` with the widget helpers (`exec`,
+`fs.*`, `term.*`, `sessions.*`); both POST `/__meninx/call {name, args}` (own frame only) ->
+`preview.call`.
+
+- The daemon (`UserCtx::preview_call`): a renderer preview only; the name must be a tool the
+  bridge has or a host method, and its tool / feature listed; not blocked in the widget
+  policy under `renderer:<profile>/<renderer>`; `fs` paths inside the session folder
+  (`widget_host::inside_session`). Then it runs as the session's agent's call or as a widget's
+  host call; audit `preview.call <session> <id> <renderer> <name>` (not for reads).
+- Approval (`approve_renderer`, `docs/approvals.md`): capability `renderer.tools`, asked with the
+  session showing it as requester and `<profile>/<renderer>` as target; kept as
+  `(renderer.tools, profile:<profile>, <renderer>, <fingerprint>)` for whichever session shows
+  it. The fingerprint (`meninx_core::renderer::fingerprint`) is a SHA-256 of every file of the
+  renderer's folder: any change asks again, older grants go, `<data>/renderer-approvals.json`
+  keeps the files last allowed so the question lists what changed. The question also shows the
+  tools, the files and who changed the renderer last (profile history).
+- A page calls only while the renderer is what it was when the page was served (the daemon
+  keeps the fingerprint when it serves the entry page); otherwise "reload the preview".
+- Its files come with `WidgetFile.csp` = `TOOLS_CSP`, which the app sends as a
+  `Content-Security-Policy` header (`SchemeResponse::with_header`): its own scripts only (no
+  inline scripts or handlers, no CDN), no connections to other sites, inline styles allowed.
+  `meninx:update` still reaches the page (the app's `execute_js`).
+
 ## Protocol
 
 | Request | Payload |
 |---|---|
-| `preview.file` | `{session, preview, path}` -> `WidgetFile {mime, data}` (renderer previews: the renderer's files) |
+| `preview.file` | `{session, preview, path}` -> `WidgetFile {mime, data, csp?}` (renderer previews: the renderer's files; `csp` for renderers with tools) |
+| `preview.call` (31) | `{session, preview, name, args}` -> `AgentResult` (waits while the user is asked) |
 | `preview.content` (31) | `{session, preview}` -> `WidgetFile {mime, data}`: a renderer preview's content |
 | `preview.event` (31) | `{session, preview, kind, data}` (`kind`: the event type, `data`: JSON text) -> `AgentResult` (`{seq, delivery}`, or an error text the page gets) |
 

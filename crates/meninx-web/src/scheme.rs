@@ -87,6 +87,8 @@ pub struct SchemeResponse {
     /// Media type, e.g. `text/html; charset=utf-8`.
     pub mime: String,
     pub body: Vec<u8>,
+    /// More response headers (e.g. a `Content-Security-Policy`).
+    pub headers: Vec<(String, String)>,
 }
 
 impl SchemeResponse {
@@ -95,7 +97,14 @@ impl SchemeResponse {
             status,
             mime: mime.into(),
             body: body.into(),
+            headers: Vec::new(),
         }
+    }
+
+    /// With one more response header.
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
     }
 
     /// A plain-text answer.
@@ -296,6 +305,9 @@ wrap_resource_handler! {
                 }
                 // Widgets change while they are open: never cache.
                 resp.set_header_by_name(Some(&"Cache-Control".into()), Some(&"no-store".into()), 1);
+                for (name, value) in &r.headers {
+                    resp.set_header_by_name(Some(&name.as_str().into()), Some(&value.as_str().into()), 1);
+                }
             }
             if let Some(len) = response_length {
                 *len = r.body.len() as i64;

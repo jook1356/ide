@@ -236,6 +236,21 @@ impl Grants {
         self.forget(paths, |g| g.requester == session || inside(&g.target))
     }
 
+    /// The grants of `(capability, requester, target)` for other actions than `action` go (a
+    /// renderer's tools are allowed for one version of its files, `docs/preview-renderers.md`).
+    pub fn forget_other_actions(
+        &mut self,
+        paths: &Paths,
+        capability: &str,
+        requester: &str,
+        target: &str,
+        action: &str,
+    ) -> crate::Result<()> {
+        self.forget(paths, |g| {
+            g.capability == capability && g.requester == requester && g.target == target && g.action != action
+        })
+    }
+
     /// A target went or is new (a terminal id given again after a restart): its grants go.
     pub fn forget_target(&mut self, paths: &Paths, target: &str) -> crate::Result<()> {
         self.forget(paths, |g| g.target == target)

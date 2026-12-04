@@ -31,6 +31,14 @@ pub(super) enum PStep {
     WaitUpdated(u64),
     /// The Markdown page loaded and its inline script was blocked (rendered Markdown runs none).
     WaitMarkdown(u64),
+    /// The approval question for the renderer's tools is shown.
+    WaitAsked(u64),
+    /// The renderer with tools logged `RUN DONE`; then its lines are checked.
+    WaitTooled(u64),
+    /// The daemon stored new content for the renderer with tools.
+    NewToolContent,
+    /// The renderer with tools got it without a reload (its CSP lets Meninx's update through).
+    WaitToolUpdated(u64),
     /// Forget the pages' lines.
     ClearConsole,
 }
@@ -107,6 +115,34 @@ try {
   out('DONE');
 } catch (e) { out('FAIL ' + e.message); }
 </script></body></html>
+"#;
+
+/// A renderer that lists `tools` (`renderers/runner/`): the user is asked once, its inline
+/// script and other sites are blocked (`TOOLS_CSP`), its own script calls what it lists.
+const RUNNER_MANIFEST: &str = r#"{"name": "Runner", "content": "text", "tools": ["sessions"]}"#;
+const RUNNER: &str = r#"<!doctype html>
+<html><head><meta charset="utf-8"><title>runner</title></head>
+<body><h1>Runner</h1><ul id="out"></ul>
+<script>console.log('RUN inline');</script>
+<script src="lib/run.js"></script></body></html>
+"#;
+const RUNNER_JS: &str = r#"const out = (t) => {
+  const li = document.createElement('li');
+  li.textContent = t;
+  document.getElementById('out').append(li);
+  console.log('RUN ' + t);
+};
+(async () => {
+  try {
+    out('content ' + (await meninx.preview.content()));
+    const s = await meninx.sessions.get();
+    out('session ' + (s.id === meninx.preview.info().session ? 'mine' : 'other'));
+    out('exec ' + (await meninx.exec({ command: 'echo hi' }).then(() => 'ran', () => 'refused')));
+    out('net ' + (await fetch('https://example.com/').then(() => 'reached', () => 'blocked')));
+    meninx.preview.onUpdate((c) => out('update ' + c));
+    out('DONE');
+  } catch (e) { out('FAIL ' + e.message); }
+})();
 "#;
 
 const CSS: &str = "body { background: #1e1f22; color: #d4d6db; font: 14px sans-serif; }\n";
@@ -208,6 +244,26 @@ fn steps() -> Vec<Step> {
         p(PStep::WaitTabs(3, Some("drawn"), 5_000)),
         p(PStep::Agent("close", "drawn")),
         p(PStep::WaitTabs(2, None, 5_000)),
+        // A renderer that calls tools: the user allows this version of it once; it runs only
+        // its own scripts.
+        p(PStep::ClearConsole),
+        p(PStep::Agent("show", "tooled")),
+        p(PStep::WaitTabs(3, Some("tooled"), 10_000)),
+        p(PStep::WaitAsked(30_000)),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        Wait(300),
+        Shot("ko_preview_05_renderer_tools"),
+        Pause("ko_preview_05_renderer_tools"),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+        Wait(200),
+        Shot("preview_05_renderer_tools"),
+        Step::App(Message::Approval(crate::approvals_ui::ApprovalMsg::Answer("session"))),
+        p(PStep::WaitTooled(30_000)),
+        p(PStep::NewToolContent),
+        p(PStep::Agent("show", "tooled")),
+        p(PStep::WaitToolUpdated(15_000)),
+        p(PStep::Agent("close", "tooled")),
+        p(PStep::WaitTabs(2, None, 5_000)),
         p(PStep::Agent("close", "page")),
         p(PStep::WaitTabs(1, None, 5_000)),
         p(PStep::Agent("close", "notes")),
@@ -265,6 +321,16 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
                 std::fs::write(cards.join("index.html"), CARDS)?;
                 std::fs::write(cards.join("lib").join("cards.js"), "window.cardsLoaded = 'yes';")?;
                 std::fs::write(dir.join("drawn.content"), r#"{"items": ["alpha", "beta"]}"#)?;
+                let runner = cards.with_file_name("runner");
+                std::fs::create_dir_all(runner.join("lib"))?;
+                std::fs::write(runner.join("renderer.json"), RUNNER_MANIFEST)?;
+                std::fs::write(runner.join("index.html"), RUNNER)?;
+                std::fs::write(runner.join("lib").join("run.js"), RUNNER_JS)?;
+                std::fs::write(dir.join("tooled.content"), "hi")?;
+                std::fs::write(
+                    dir.join("tooled.json"),
+                    rec(serde_json::json!({"id": "tooled", "title": "Runner", "kind": "renderer", "renderer": "runner", "updated": 1})),
+                )?;
                 std::fs::write(
                     dir.join("drawn.json"),
                     rec(serde_json::json!({"id": "drawn", "title": "Cards", "kind": "renderer", "renderer": "cards", "events": "queue", "updated": 1})),
@@ -292,7 +358,13 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
                 "page" => ("Preview page", "html", "off"),
                 "form" => ("Order form", "html", "queue"),
                 "drawn" => ("Cards", "renderer", "queue"),
+                "tooled" => ("Runner", "renderer", "off"),
                 _ => ("Release notes", "file", "off"),
+            };
+            let renderer = match id {
+                "drawn" => Some("cards"),
+                "tooled" => Some("runner"),
+                _ => None,
             };
             let args = serde_json::json!({
                 "action": action,
@@ -301,7 +373,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
                 "kind": kind,
                 "url": crate::previews_ui::preview_url(&sid, id),
                 "events": events,
-                "renderer": (id == "drawn").then_some("cards"),
+                "renderer": renderer,
             });
             // As the server hands it over (the reply goes to an unknown request: ignored).
             task = app.on_agent_request(pc, u64::MAX, sid.clone(), "meninx_preview".into(), args.to_string());
@@ -397,6 +469,52 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             ) && {
                 sc.check(blocked && !ran, &format!("rendered Markdown runs no scripts: {lines:?}"));
                 true
+            }
+        }
+        PStep::WaitAsked(ms) => {
+            let shown = match &app.modal {
+                Some(crate::app::Modal::Approval(f)) => Some((f.capability.clone(), f.detail.clone())),
+                _ => None,
+            };
+            wait!(
+                shown.as_ref().is_some_and(|(c, d)| c == "renderer.tools" && d.contains("tools: sessions")),
+                ms,
+                format!("the user is asked about the renderer's tools: {shown:?}")
+            )
+        }
+        PStep::WaitTooled(ms) => {
+            let lines = console_lines();
+            let done = lines.iter().any(|l| l == "RUN DONE" || l.starts_with("RUN FAIL"));
+            if done {
+                let has = |t: &str| lines.iter().any(|l| l == t);
+                sc.check(has("RUN content hi"), "a renderer with tools gets its content");
+                sc.check(has("RUN session mine"), "once allowed, it calls a feature it lists");
+                sc.check(has("RUN exec refused"), "it cannot call what it does not list");
+                sc.check(has("RUN net blocked"), "its pages reach no other site (CSP)");
+                sc.check(
+                    !has("RUN inline") && lines.iter().any(|l| l.contains("violates the following Content Security Policy")),
+                    "its inline script is blocked (CSP)",
+                );
+                sc.check(has("RUN DONE"), &format!("the renderer with tools finished: {lines:?}"));
+                true
+            } else {
+                wait!(false, ms, format!("the renderer with tools never finished: {lines:?}"))
+            }
+        }
+        PStep::NewToolContent => {
+            let file = pc.data_dir.join("sessions").join(&sid).join("previews").join("tooled.content");
+            let r = std::fs::write(&file, "bye");
+            sc.check(r.is_ok(), &format!("new content written to {} ({r:?})", file.display()));
+            true
+        }
+        PStep::WaitToolUpdated(ms) => {
+            let lines = console_lines();
+            if lines.iter().any(|l| l == "RUN update bye") {
+                let loads = lines.iter().filter(|l| l.starts_with("RUN content")).count();
+                sc.check(loads == 1, &format!("the renderer with tools updated without a reload: {lines:?}"));
+                true
+            } else {
+                wait!(false, ms, format!("the renderer with tools never got the new content: {lines:?}"))
             }
         }
         PStep::ClearConsole => {

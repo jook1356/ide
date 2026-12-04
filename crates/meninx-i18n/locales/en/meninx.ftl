@@ -1906,6 +1906,8 @@ approval-cap-browser-act = use the site in the browser
 approval-cap-browser-read = read the site in the browser
 approval-group = The agent of “{ $who }” wants to put “{ $whom }” under a new parent session.
 approval-cap-group = group under a new parent
+approval-renderer-tools = A preview of “{ $who }” is drawn by the renderer { $whom }, which wants to call the Meninx tools it lists (below). Allow this version of its files? (A changed renderer asks again.)
+approval-cap-renderer-tools = renderer calls the tools it lists
 
 ## SSH questions (askpass: docs/ssh-askpass.md)
 askpass-title-secret = SSH sign-in

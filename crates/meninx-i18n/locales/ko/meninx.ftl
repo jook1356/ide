@@ -1631,6 +1631,8 @@ approval-cap-browser-act = 브라우저에서 사이트 조작
 approval-cap-browser-read = 브라우저에서 사이트 읽기
 approval-group = “{ $who }” 세션의 에이전트가 “{ $whom }” 세션을 새 부모 세션 아래로 묶으려고 해요.
 approval-cap-group = 새 부모 세션으로 묶기
+approval-renderer-tools = “{ $who }” 세션의 미리보기를 그리는 렌더러 { $whom }이(가) 선언한 Meninx 도구(아래)를 쓰려고 해요. 지금 버전의 파일을 허용할까요? (파일이 바뀌면 다시 물어요.)
+approval-cap-renderer-tools = 렌더러가 선언한 도구 쓰기
 
 ## SSH 질문 (askpass: docs/ssh-askpass.md)
 askpass-title-secret = SSH 로그인

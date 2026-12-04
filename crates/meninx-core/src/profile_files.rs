@@ -796,7 +796,7 @@ mod tests {
             apply(&dir, &[w("renderers/a2ui/index.html", "<div>")]),
             Err(EditError::Invalid { path, .. }) if path == "renderers/a2ui/renderer.json"
         ));
-        let e = apply(&dir, &[w("renderers/a2ui/renderer.json", r#"{"name": "A2UI", "tools": ["exec"]}"#)]).unwrap_err();
+        let e = apply(&dir, &[w("renderers/a2ui/renderer.json", r#"{"name": "A2UI", "tools": ["rm"]}"#)]).unwrap_err();
         assert!(e.to_string().contains("`tools`"), "{e}");
         apply(
             &dir,

@@ -361,6 +361,14 @@ where
                     conn.reply(id, r.map(Response::AgentResult));
                 });
             }
+            Request::PreviewCall { session, preview, name, args } => {
+                // Async: the user may be asked, `exec` may run for minutes.
+                let conn = conn.clone();
+                tokio::spawn(async move {
+                    let r = conn.ctx.preview_call(&session, &preview, &name, &args).await;
+                    conn.reply(id, Ok(Response::AgentResult(r)));
+                });
+            }
             Request::TermDetach { session } => {
                 if let Some(h) = conn.attachments.lock().unwrap().remove(&session) {
                     h.abort();

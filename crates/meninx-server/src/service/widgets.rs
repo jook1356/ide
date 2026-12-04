@@ -131,6 +131,7 @@ impl UserCtx {
         Ok(Response::WidgetFile {
             mime: mime.to_owned(),
             data,
+            csp: None,
         })
     }
 

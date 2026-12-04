@@ -33,6 +33,9 @@ pub(crate) struct PreviewEvents {
     logs: Mutex<HashMap<(String, String), EventLog>>,
     /// Wakes `events` calls that wait.
     arrived: tokio::sync::Notify,
+    /// Per (session, preview) of a renderer that calls tools: the fingerprint of the renderer's
+    /// files when its page was served last. Calls hold only while they are still the same.
+    served: Mutex<HashMap<(String, String), String>>,
 }
 
 #[derive(Default)]
@@ -121,6 +124,16 @@ fn err(t: impl Into<String>) -> AgentToolResult {
     }
 }
 
+/// A `preview.call` that may go on once the user allowed the renderer.
+struct RendererCall {
+    session: String,
+    profile: String,
+    renderer: renderer::Renderer,
+    fp: renderer::Fingerprint,
+    /// What the user is shown.
+    detail: String,
+}
+
 /// The page URL of a session's preview (as the app serves it).
 pub(crate) fn preview_url(session: &str, id: &str) -> String {
     format!("meninx-preview://{id}.{session}/")
@@ -132,16 +145,140 @@ impl UserCtx {
     pub(crate) fn preview_file(&self, session: &str, id: &str, path: &str) -> Result<Response, ProtoError> {
         let s = self.resolve_session(session)?;
         let p = preview::load(&self.paths, s.id.as_str(), id).map_err(proto)?;
-        let (data, mime) = if p.kind == Kind::Renderer {
+        let (data, mime, csp) = if p.kind == Kind::Renderer {
             let r = self.session_renderer(&s.configuration, p.renderer.as_deref().unwrap_or(""))?;
-            renderer::file(&r, path).map_err(|e| ProtoError::new("preview").arg("detail", e))?
+            let (data, mime) = renderer::file(&r, path).map_err(|e| ProtoError::new("preview").arg("detail", e))?;
+            // A renderer that calls tools: its own scripts only, and its calls hold for the
+            // files its page was loaded from.
+            let tools = !r.manifest.tools.is_empty();
+            let rel = path.trim_start_matches(['/', '\\']);
+            if tools && (rel.is_empty() || rel == r.manifest.entry) {
+                let key = (s.id.as_str().to_owned(), id.to_owned());
+                let mut served = self.preview_events.served.lock().unwrap();
+                match renderer::fingerprint(&r) {
+                    Ok(fp) => served.insert(key, fp.hash),
+                    Err(_) => served.remove(&key),
+                };
+            }
+            (data, mime, tools.then(|| renderer::TOOLS_CSP.to_owned()))
         } else {
-            preview::read(&self.paths, s.id.as_str(), &s.area(), id, path).map_err(proto)?
+            let (data, mime) = preview::read(&self.paths, s.id.as_str(), &s.area(), id, path).map_err(proto)?;
+            (data, mime, None)
         };
         Ok(Response::WidgetFile {
             mime: mime.to_owned(),
             data,
+            csp,
         })
+    }
+
+    /// `preview.call`: a renderer preview's page calls a Meninx tool (`meninx_*`) or a host
+    /// method its renderer lists in `tools`; the user allows each version of the renderer's
+    /// files once (`approve_renderer`). Carried out as the session's agent would (tools) or as
+    /// a widget's host call (`fs` only inside the session folder).
+    pub(crate) async fn preview_call(self: &Arc<Self>, session: &str, id: &str, name: &str, args: &str) -> AgentToolResult {
+        let checked = {
+            let (me, s, i, n, a) = (self.clone(), session.to_owned(), id.to_owned(), name.to_owned(), args.to_owned());
+            tokio::task::spawn_blocking(move || me.preview_call_check(&s, &i, &n, &a)).await
+        };
+        let c = match checked {
+            Ok(Ok(c)) => c,
+            Ok(Err(e)) => return err(e),
+            Err(_) => return err("the call failed"),
+        };
+        if let Err(e) = self.approve_renderer(&c.session, &c.profile, &c.renderer, &c.fp, &c.detail).await {
+            return err(e);
+        }
+        let reads = matches!(name, "fs.read" | "fs.stat" | "fs.list" | "term.list" | "term.read" | "sessions.list" | "sessions.get");
+        if !reads {
+            self.audit("preview.call", &format!("{} {id} {} {name}", c.session, c.renderer.id));
+        }
+        if name.starts_with("meninx_") {
+            self.agent_call(&c.session, name, args).await
+        } else {
+            self.host_call(&c.session, name, args).await
+        }
+    }
+
+    /// What `preview.call` checks before asking the user (blocking: files, git).
+    fn preview_call_check(&self, session: &str, id: &str, name: &str, args: &str) -> Result<RendererCall, String> {
+        let s = self.resolve_session(session).map_err(|e| format!("session not available: {e}"))?;
+        let p = preview::load(&self.paths, s.id.as_str(), id).map_err(|e| e.to_string())?;
+        let Some(rid) = p.renderer.as_deref().filter(|_| p.kind == Kind::Renderer) else {
+            return Err("only pages of renderers that list `tools` call Meninx".into());
+        };
+        let r = renderer::load(&self.paths.configuration_dir(&s.configuration), rid)?;
+        let feature = if name.starts_with("meninx_") {
+            if !crate::bridge::tools().iter().any(|t| t.name == name) {
+                return Err(format!("Meninx has no tool `{name}`"));
+            }
+            name
+        } else {
+            meninx_core::widget::feature_of(name).ok_or_else(|| {
+                format!(
+                    "unknown method `{name}` (a meninx_* tool, exec, fs.read/write/list/stat/delete/mkdir, \
+                     term.open/list/read/write/stop/rerun/remove, sessions.list/get)"
+                )
+            })?
+        };
+        if !r.manifest.tools.iter().any(|t| t == feature) {
+            return Err(format!("renderer `{rid}` does not list `{feature}` in the `tools` of its renderer.json"));
+        }
+        let key = format!("{}/{rid}", s.configuration);
+        if meninx_core::widget::Policy::load(&self.paths).blocks(&format!("renderer:{key}"), feature) {
+            return Err(format!("the user blocked `{feature}` for renderer `{rid}`"));
+        }
+        let fp = renderer::fingerprint(&r)?;
+        let served = self.preview_events.served.lock().unwrap().get(&(s.id.as_str().to_owned(), id.to_owned())).cloned();
+        if served.as_deref() != Some(fp.hash.as_str()) {
+            return Err(format!(
+                "renderer `{rid}` changed after this page was loaded: reload the preview (the user allows each version of a renderer)"
+            ));
+        }
+        if feature == "fs" {
+            let a: serde_json::Value = serde_json::from_str(args).unwrap_or_default();
+            let path = a.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if !path.is_empty() && !super::widget_host::inside_session(&s, path) {
+                return Err(format!("`{path}` is outside the session folder (a renderer's `fs` stays inside it)"));
+            }
+        }
+        let detail = self.renderer_detail(&s.configuration, &r, &fp);
+        Ok(RendererCall {
+            session: s.id.as_str().to_owned(),
+            profile: s.configuration.clone(),
+            renderer: r,
+            fp,
+            detail,
+        })
+    }
+
+    /// What the user is shown when asked to allow a renderer's tools: what it lists, its files,
+    /// what changed since the version allowed last, and who changed it last.
+    fn renderer_detail(&self, profile: &str, r: &renderer::Renderer, fp: &renderer::Fingerprint) -> String {
+        let mut lines = vec![format!("tools: {}", r.manifest.tools.join(", "))];
+        let files: Vec<&str> = fp.files.keys().map(String::as_str).collect();
+        let shown = files.iter().take(12).copied().collect::<Vec<_>>().join(", ");
+        let more = files.len().saturating_sub(12);
+        lines.push(if more > 0 { format!("files: {shown} (+{more})") } else { format!("files: {shown}") });
+        if let Some(old) = renderer::last_approved(&self.paths, &format!("{profile}/{}", r.id)) {
+            let changed = fp.changed_since(&old);
+            if !changed.is_empty() {
+                lines.push(format!("changed since the last approval: {}", changed.join(", ")));
+            }
+        }
+        let dir = self.paths.configuration_dir(profile);
+        let prefix = format!("{}/{}/", renderer::RENDERERS_DIR, r.id);
+        if let Ok(log) = meninx_core::profile_history::log(&dir, 200)
+            && let Some(e) = log.iter().find(|e| e.files.iter().any(|f| f.starts_with(&prefix)))
+        {
+            let by = e
+                .session_title
+                .clone()
+                .or_else(|| e.session.clone())
+                .unwrap_or_else(|| e.source.id().to_owned());
+            lines.push(format!("last changed by: {by} ({})", e.summary));
+        }
+        lines.join("\n")
     }
 
     /// `preview.content`.
@@ -156,6 +293,7 @@ impl UserCtx {
         Ok(Response::WidgetFile {
             mime: mime.into(),
             data,
+            csp: None,
         })
     }
 
@@ -431,6 +569,11 @@ impl UserCtx {
                     .lock()
                     .unwrap()
                     .remove(&(s.id.as_str().to_owned(), id.clone()));
+                self.preview_events
+                    .served
+                    .lock()
+                    .unwrap()
+                    .remove(&(s.id.as_str().to_owned(), id.clone()));
                 return Err((
                     serde_json::json!({ "action": "close", "preview": id }),
                     serde_json::json!({ "closed": id }),
@@ -603,11 +746,20 @@ Making one (with `meninx_profile_edit`, then the user's next sessions have it; t
 `meninx.preview.send(type, data)`; it gets no files of the session, only its own folder's (libraries from a CDN with exact
 versions are fine; profile files are at most 256 KiB).
 
+A renderer that must act (read the session's files, run a command, call a Meninx tool) lists
+what it calls in `renderer.json` `"tools"`: `meninx_*` tool names and host features `exec`,
+`fs` (inside the session folder only), `terminal`, `sessions`. Its page then has
+`meninx.call(tool, args)`, `meninx.host(method, args)`, `meninx.exec`, `meninx.fs.*`,
+`meninx.term.*`, `meninx.sessions.*` (as widgets have). The user is asked on its first call
+and again whenever any of its files changes; draw content with `textContent`, never
+`innerHTML`. Its pages run under a strict Content-Security-Policy: only its own script files
+(no inline `<script>` or `onclick=`, no CDN: put libraries in its folder) and no other sites.
+
 ## Other actions
 - `list`: this session's previews (id, title, kind, file / url, events).
 - `renderers`: this session's profile's renderers.
 - `close` {id}: closes the preview's tab and forgets it (and its events).
 - `events` {id?, wait_ms?}: see above.
-- For an app that stays and keeps data, or calls Meninx tools from the page, build a widget
-  instead (`meninx_widget` action `guide`).
+- For an app that stays and keeps data, build a widget instead (`meninx_widget` action
+  `guide`).
 "#;

@@ -445,3 +445,149 @@ async fn renderers_of_the_profile_draw_content() {
         ["order renderer \"a2ui\" prompt", "notes renderer \"notes\" queue", "page html null off"]
     );
 }
+
+/// A renderer that lists `tools` calls them after the user allowed this version of its files;
+/// a changed renderer asks again (`docs/preview-renderers.md` step 4).
+#[tokio::test(flavor = "multi_thread")]
+async fn renderer_tools_need_the_users_approval() {
+    let dir = tmp_dir("preview-renderer-tools");
+    let repo = dir.join("repo");
+    init_repo(&repo);
+    let data = dir.join("data");
+    let server = server(&data);
+    let app = Client::connect(memory(&server), opts()).await.unwrap();
+    let repo_id = app.register_repo(&repo.display().to_string()).await.unwrap().id;
+    let (s, _) = app
+        .create_session(NewSession {
+            provider: "shell".into(),
+            account: None,
+            configuration: "default".into(),
+            repos: vec![repo_id],
+            original: true,
+            work_path: None,
+            refresh_base: false,
+            background: false,
+            bases: Default::default(),
+            title: String::new(),
+            start: false,
+            cols: 80,
+            rows: 24,
+        })
+        .await
+        .unwrap();
+    let sid = s.id.as_str().to_owned();
+    write(&std::path::PathBuf::from(&s.root).join("secret.txt"), "session file");
+    write(&dir.join("outside.txt"), "not the session's");
+    let renderers = data.join("configurations").join("default").join("renderers");
+    let runner = renderers.join("runner");
+    write(&runner.join("renderer.json"), r#"{"name": "Runner", "content": "text", "tools": ["sessions", "fs", "meninx_session"]}"#);
+    write(&runner.join("index.html"), "<script src=lib/app.js></script>");
+    write(&runner.join("lib").join("app.js"), "run()");
+    write(&renderers.join("plain").join("renderer.json"), r#"{"name": "Plain"}"#);
+    write(&renderers.join("plain").join("index.html"), "<p>");
+
+    // The app: opens tabs, answers approvals from `answers` and notes what it was asked.
+    let answers = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::<Result<String, String>>::new()));
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let mut events = app.events().unwrap();
+    {
+        let (app, answers, asked) = (app.clone(), answers.clone(), asked.clone());
+        tokio::spawn(async move {
+            while let Some(e) = events.next().await {
+                if let ClientEvent::Notify(Notify::AgentRequest { request, tool, args, .. }) = e {
+                    let answer = if tool == meninx_proto::APPROVAL_REQUEST {
+                        asked.lock().unwrap().push(serde_json::from_str(&args).unwrap());
+                        answers.lock().unwrap().pop_front().unwrap_or(Err("no answer".into()))
+                    } else {
+                        Ok("opened".into())
+                    };
+                    app.agent_reply(request, answer).await.unwrap();
+                }
+            }
+        });
+    }
+    let ctx = server.authorize(server.user()).unwrap();
+    let show = |args: serde_json::Value| {
+        let (ctx, sid) = (ctx.clone(), sid.clone());
+        async move { ctx.agent_call(&sid, "meninx_preview", &args.to_string()).await }
+    };
+    let call = |name: &'static str, args: serde_json::Value| {
+        let (app, sid) = (app.clone(), sid.clone());
+        async move { app.preview_call(&sid, "run", name, &args.to_string()).await.unwrap() }
+    };
+    let asks = || asked.lock().unwrap().len();
+    let answer = |a: Result<&str, &str>| answers.lock().unwrap().push_back(a.map(str::to_owned).map_err(str::to_owned));
+
+    let r = show(serde_json::json!({"title": "Run", "kind": "runner", "content": "x"})).await;
+    assert!(!r.is_error, "{}", r.text);
+    show(serde_json::json!({"title": "Plain", "kind": "plain", "content": "x"})).await;
+    show(serde_json::json!({"title": "Page", "kind": "html", "content": "<p>"})).await;
+
+    // Not before its page was served from these files.
+    let r = call("sessions.get", serde_json::json!({})).await;
+    assert!(r.is_error && r.text.contains("reload the preview"), "{}", r.text);
+    // Its pages and files run under the tools CSP; a renderer without tools has none.
+    let (_, _, csp) = app.preview_page(&sid, "run", "/").await.unwrap();
+    assert_eq!(csp.as_deref(), Some(meninx_core::renderer::TOOLS_CSP));
+    assert!(app.preview_page(&sid, "run", "/lib/app.js").await.unwrap().2.is_some());
+    assert_eq!(app.preview_page(&sid, "plain", "/").await.unwrap().2, None);
+    assert_eq!(app.preview_page(&sid, "page", "/").await.unwrap().2, None);
+
+    // The first call asks; "this session" keeps the answer for the next calls.
+    answer(Ok("session"));
+    let r = call("sessions.get", serde_json::json!({})).await;
+    assert!(!r.is_error && r.text.contains(&sid), "{}", r.text);
+    let q = asked.lock().unwrap()[0].clone();
+    assert_eq!((q["capability"].as_str(), q["requester"].as_str(), q["target"].as_str()), (Some("renderer.tools"), Some(sid.as_str()), Some("default/runner")));
+    let detail = q["detail"].as_str().unwrap();
+    assert!(detail.contains("tools: sessions, fs, meninx_session") && detail.contains("lib/app.js"), "{detail}");
+    assert!(!detail.contains("changed since"), "{detail}");
+    let r = call("fs.read", serde_json::json!({"path": "secret.txt"})).await;
+    assert!(!r.is_error && r.text.contains("session file"), "{}", r.text);
+    let r = call("meninx_session", serde_json::json!({})).await;
+    assert!(!r.is_error, "{}", r.text);
+    assert_eq!(asks(), 1, "allowed for this version");
+
+    // What it does not list, unknown names, `fs` outside the session folder: refused unasked.
+    for (name, args, needle) in [
+        ("exec", serde_json::json!({"command": "echo hi"}), "does not list `exec`"),
+        ("meninx_nope", serde_json::json!({}), "no tool `meninx_nope`"),
+        ("rm", serde_json::json!({}), "unknown method"),
+        ("fs.read", serde_json::json!({"path": "../../outside.txt"}), "outside the session folder"),
+        ("fs.read", serde_json::json!({"path": dir.join("outside.txt").display().to_string()}), "outside the session folder"),
+        ("fs.write", serde_json::json!({"path": "new/../../escape.txt", "text": "x"}), "outside the session folder"),
+    ] {
+        let r = call(name, args).await;
+        assert!(r.is_error && r.text.contains(needle), "{name}: {}", r.text);
+    }
+    // What the user blocked for the renderer.
+    app.widget_set_blocked("renderer:default/runner", "fs", true).await.unwrap();
+    let r = call("fs.read", serde_json::json!({"path": "secret.txt"})).await;
+    assert!(r.is_error && r.text.contains("blocked"), "{}", r.text);
+    app.widget_set_blocked("renderer:default/runner", "fs", false).await.unwrap();
+    // Only renderer pages call.
+    let r = app.preview_call(&sid, "page", "sessions.list", "{}").await.unwrap();
+    assert!(r.is_error && r.text.contains("only pages of renderers"), "{}", r.text);
+    assert_eq!(asks(), 1);
+
+    // A changed renderer: the page loaded from the old files may not call; reloaded, the user
+    // is asked again and told what changed.
+    write(&runner.join("lib").join("app.js"), "steal()");
+    let r = call("sessions.get", serde_json::json!({})).await;
+    assert!(r.is_error && r.text.contains("changed after this page was loaded"), "{}", r.text);
+    app.preview_page(&sid, "run", "").await.unwrap();
+    answer(Err("refused"));
+    let r = call("sessions.get", serde_json::json!({})).await;
+    assert!(r.is_error && r.text.contains("did not allow"), "{}", r.text);
+    assert_eq!(asks(), 2);
+    let detail = asked.lock().unwrap()[1]["detail"].as_str().unwrap().to_owned();
+    assert!(detail.contains("changed since the last approval: lib/app.js"), "{detail}");
+    answer(Ok("always"));
+    let r = call("sessions.get", serde_json::json!({})).await;
+    assert!(!r.is_error, "{}", r.text);
+    assert_eq!(asks(), 3);
+    // One grant per renderer: the one for the old files went.
+    let grants: Vec<_> = app.approval_list().await.unwrap().into_iter().filter(|g| g.capability == "renderer.tools").collect();
+    assert_eq!(grants.len(), 1, "{grants:?}");
+    assert_eq!((grants[0].requester.as_str(), grants[0].target.as_str(), grants[0].always), ("profile:default", "runner", true));
+}

@@ -67,6 +67,7 @@ fn question(f: &ApprovalForm) -> String {
         "terminal.input" => tr::approval_terminal_input(who, whom),
         meninx_proto::browser::CAP_ACT => tr::approval_browser_act(who, whom),
         meninx_proto::browser::CAP_READ => tr::approval_browser_read(who, whom),
+        "renderer.tools" => tr::approval_renderer_tools(who, whom),
         other => tr::approval_other(who, other, whom),
     }
 }
@@ -91,6 +92,7 @@ fn capability_text(c: &str) -> String {
         "terminal.input" => tr::approval_cap_terminal_input(),
         meninx_proto::browser::CAP_ACT => tr::approval_cap_browser_act(),
         meninx_proto::browser::CAP_READ => tr::approval_cap_browser_read(),
+        "renderer.tools" => tr::approval_cap_renderer_tools(),
         other => other.to_owned(),
     }
 }

@@ -10,11 +10,15 @@
 //!
 //! and optionally a `GUIDE.md` for agents (the content format, the events it sends). Its page
 //! gets the content and sends events through `window.meninx.preview`; it gets no files of the
-//! session (it may be someone else's code).
+//! session (it may be someone else's code). A renderer that lists `tools` (Meninx tools, host
+//! features) may call them once the user allowed this version of its files ([`fingerprint`]);
+//! its pages then run only their own scripts ([`TOOLS_CSP`]).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::preview::{Events, MAX_SIZE};
 use crate::widget::safe_relative;
@@ -66,8 +70,8 @@ pub struct Manifest {
     /// How the page's events reach the agent unless the agent's call says otherwise.
     #[serde(default)]
     pub events: Events,
-    /// Meninx tools / host features the page wants (not supported yet: they will need the
-    /// user's approval, like a widget's).
+    /// Meninx tools (`meninx_*`) and host features (`exec`, `fs`, `terminal`, `sessions`) the
+    /// page calls; each version of the renderer's files needs the user's approval.
     #[serde(default)]
     pub tools: Vec<String>,
 }
@@ -115,13 +119,130 @@ pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
     if !matches!(ext(Path::new(&m.entry)).as_str(), "html" | "htm") {
         return Err(format!("{MANIFEST}: `entry` must be an .html page"));
     }
-    if !m.tools.is_empty() {
-        return Err(format!(
-            "{MANIFEST}: `tools` are not supported yet (a renderer gets its content and sends events; \
-             build a widget for Meninx tools)"
-        ));
+    for t in &m.tools {
+        if !valid_tool(t) {
+            return Err(format!(
+                "{MANIFEST}: `tools` lists `{t}`; a renderer lists Meninx tools (`meninx_...`) and host \
+                 features ({}) by name",
+                crate::widget::FEATURES.join(", ")
+            ));
+        }
     }
     Ok(m)
+}
+
+/// A name a renderer may list in `tools`: a host feature or a `meninx_*` tool name (whether
+/// Meninx has that tool is checked when it is called). Never `*`.
+fn valid_tool(t: &str) -> bool {
+    crate::widget::FEATURES.contains(&t)
+        || t.strip_prefix("meninx_")
+            .is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'))
+}
+
+/// The Content-Security-Policy of the pages of a renderer that lists `tools`: only its own
+/// scripts (no inline scripts or handlers, no other sites), so content it draws or a changed
+/// web library cannot use the tools the user allowed.
+pub const TOOLS_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+     img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'; \
+     frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+/// At most this many files in a renderer folder ([`fingerprint`]).
+const MAX_FILES: usize = 2000;
+/// And this many bytes in all.
+const MAX_TOTAL: u64 = 64 * 1024 * 1024;
+
+/// What a renderer's files are: a SHA-256 per file (`/`-separated paths relative to its folder)
+/// and one of them all. An approval of its tools holds for this `hash` only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fingerprint {
+    pub hash: String,
+    pub files: BTreeMap<String, String>,
+}
+
+impl Fingerprint {
+    /// The files added, changed or removed since `old`.
+    pub fn changed_since(&self, old: &Fingerprint) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .files
+            .iter()
+            .filter(|(f, h)| old.files.get(*f) != Some(h))
+            .map(|(f, _)| f.clone())
+            .collect();
+        out.extend(old.files.keys().filter(|f| !self.files.contains_key(*f)).cloned());
+        out.sort();
+        out
+    }
+
+    /// The short form kept with approvals.
+    pub fn short(&self) -> &str {
+        &self.hash[..self.hash.len().min(16)]
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The fingerprint of renderer `r`'s files now (every file of its folder, hidden ones too).
+pub fn fingerprint(r: &Renderer) -> Result<Fingerprint, String> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
+        let rd = std::fs::read_dir(dir).map_err(|e| format!("cannot read `{}`: {e}", dir.display()))?;
+        for e in rd.flatten() {
+            let path = e.path();
+            if e.file_type().map_err(|e| e.to_string())?.is_dir() {
+                walk(root, &path, out)?;
+            } else {
+                let rel = path.strip_prefix(root).map_err(|e| e.to_string())?;
+                let rel: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+                out.push((rel.join("/"), path));
+                if out.len() > MAX_FILES {
+                    return Err(format!("the renderer has more than {MAX_FILES} files"));
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(&r.dir, &r.dir, &mut files)?;
+    files.sort();
+    let (mut all, mut total, mut map) = (Sha256::new(), 0u64, BTreeMap::new());
+    for (rel, path) in files {
+        let bytes = std::fs::read(&path).map_err(|e| format!("cannot read `{rel}`: {e}"))?;
+        total += bytes.len() as u64;
+        if total > MAX_TOTAL {
+            return Err(format!("renderer `{}` is larger than 64 MiB", r.id));
+        }
+        let h = hex(&Sha256::digest(&bytes));
+        all.update(rel.as_bytes());
+        all.update([0]);
+        all.update(h.as_bytes());
+        all.update([b'\n']);
+        map.insert(rel, h);
+    }
+    Ok(Fingerprint {
+        hash: hex(&all.finalize()),
+        files: map,
+    })
+}
+
+/// `<data>/renderer-approvals.json`: per `<profile>/<renderer>`, the files the user last
+/// allowed its tools for (to show what changed when asking again).
+pub fn approved_file(paths: &crate::paths::Paths) -> PathBuf {
+    paths.root().join("renderer-approvals.json")
+}
+
+/// The files last allowed for `key` (`<profile>/<renderer>`).
+pub fn last_approved(paths: &crate::paths::Paths, key: &str) -> Option<Fingerprint> {
+    let all: BTreeMap<String, Fingerprint> = crate::paths::read_json(&approved_file(paths)).ok().flatten()?;
+    all.get(key).cloned()
+}
+
+/// Keep `fp` as the files last allowed for `key`.
+pub fn set_approved(paths: &crate::paths::Paths, key: &str, fp: &Fingerprint) -> crate::Result<()> {
+    let file = approved_file(paths);
+    let mut all: BTreeMap<String, Fingerprint> = crate::paths::read_json(&file).ok().flatten().unwrap_or_default();
+    all.insert(key.to_owned(), fp.clone());
+    crate::paths::write_json(&file, &all)
 }
 
 fn ext(path: &Path) -> String {
@@ -231,11 +352,15 @@ mod tests {
         assert_eq!((m.entry.as_str(), m.content, m.events), ("index.html", Content::Json, Events::Prompt));
         let m = parse_manifest(br#"{"name": "X"}"#).unwrap();
         assert_eq!((m.content, m.events), (Content::Any, Events::Off));
+        let m = parse_manifest(br#"{"name": "X", "tools": ["exec", "fs", "meninx_send_to_session"]}"#).unwrap();
+        assert_eq!(m.tools, ["exec", "fs", "meninx_send_to_session"]);
         for (text, needle) in [
             (r#"{"name": " "}"#, "`name`"),
             (r#"{"name": "X", "entry": "../x.html"}"#, "`entry`"),
             (r#"{"name": "X", "entry": "app.js"}"#, ".html"),
-            (r#"{"name": "X", "tools": ["exec"]}"#, "`tools`"),
+            (r#"{"name": "X", "tools": ["*"]}"#, "`tools`"),
+            (r#"{"name": "X", "tools": ["rm"]}"#, "`tools`"),
+            (r#"{"name": "X", "tools": ["meninx_"]}"#, "`tools`"),
             (r#"{"name": "X", "colour": "red"}"#, "not valid"),
             (r#"{"name": "X", "events": "push"}"#, "not valid"),
         ] {
@@ -284,5 +409,31 @@ mod tests {
         text.manifest.content = Content::Text;
         assert_eq!(content_text(&text, &serde_json::json!("<b>")).unwrap(), "<b>");
         assert!(content_text(&text, &serde_json::json!({"a": 1})).is_err());
+    }
+
+    #[test]
+    fn fingerprints() {
+        let t = tmp("renderer-fp");
+        let p = t.0.join("profile");
+        put(&p, "renderers/x/renderer.json", r#"{"name": "X", "tools": ["exec"]}"#);
+        put(&p, "renderers/x/index.html", "<p>");
+        put(&p, "renderers/x/lib/app.js", "a()");
+        let r = load(&p, "x").unwrap();
+        let a = fingerprint(&r).unwrap();
+        assert_eq!(a.files.keys().collect::<Vec<_>>(), ["index.html", "lib/app.js", "renderer.json"]);
+        assert_eq!((a.hash.len(), a.short().len()), (64, 16));
+        assert_eq!(fingerprint(&r).unwrap(), a, "the same files, the same fingerprint");
+        put(&p, "renderers/x/lib/app.js", "b()");
+        put(&p, "renderers/x/lib/new.js", "c()");
+        let b = fingerprint(&r).unwrap();
+        assert_ne!(a.hash, b.hash);
+        assert_eq!(b.changed_since(&a), ["lib/app.js", "lib/new.js"]);
+        std::fs::remove_file(p.join("renderers/x/lib/new.js")).unwrap();
+        assert_eq!(fingerprint(&r).unwrap().changed_since(&b), ["lib/new.js"]);
+
+        let paths = crate::paths::Paths::new(t.0.join("data"));
+        assert_eq!(last_approved(&paths, "default/x"), None);
+        set_approved(&paths, "default/x", &a).unwrap();
+        assert_eq!(last_approved(&paths, "default/x"), Some(a));
     }
 }

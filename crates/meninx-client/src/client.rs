@@ -1139,21 +1139,53 @@ impl Client {
             path: path.into(),
         };
         match self.call(req).await? {
-            Response::WidgetFile { mime, data } => Ok((mime, data)),
+            Response::WidgetFile { mime, data, .. } => Ok((mime, data)),
             _ => Err(ProtoError::new("bad-message").arg("detail", "expected a widget file")),
         }
     }
 
     /// `preview.file`: a file of a session's preview (`path` empty = its page): media type, bytes.
     pub async fn preview_file(&self, session: &str, preview: &str, path: &str) -> Result<(String, Vec<u8>), ProtoError> {
+        self.preview_page(session, preview, path).await.map(|(mime, data, _)| (mime, data))
+    }
+
+    /// [`Client::preview_file`] with the Content-Security-Policy the file must be served with
+    /// (renderers that call tools).
+    pub async fn preview_page(
+        &self,
+        session: &str,
+        preview: &str,
+        path: &str,
+    ) -> Result<(String, Vec<u8>, Option<String>), ProtoError> {
         let req = Request::PreviewFile {
             session: session.into(),
             preview: preview.into(),
             path: path.into(),
         };
         match self.call(req).await? {
-            Response::WidgetFile { mime, data } => Ok((mime, data)),
+            Response::WidgetFile { mime, data, csp } => Ok((mime, data, csp)),
             _ => Err(ProtoError::new("bad-message").arg("detail", "expected a preview file")),
+        }
+    }
+
+    /// `preview.call`: a renderer preview page calls a Meninx tool or host method its renderer
+    /// lists (`args`: JSON text). Waits while the user is asked.
+    pub async fn preview_call(
+        &self,
+        session: &str,
+        preview: &str,
+        name: &str,
+        args: &str,
+    ) -> Result<meninx_proto::AgentToolResult, ProtoError> {
+        let req = Request::PreviewCall {
+            session: session.into(),
+            preview: preview.into(),
+            name: name.into(),
+            args: args.into(),
+        };
+        match self.call(req).await? {
+            Response::AgentResult(r) => Ok(r),
+            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a tool result")),
         }
     }
 
@@ -1164,7 +1196,7 @@ impl Client {
             preview: preview.into(),
         };
         match self.call(req).await? {
-            Response::WidgetFile { mime, data } => Ok((mime, data)),
+            Response::WidgetFile { mime, data, .. } => Ok((mime, data)),
             _ => Err(ProtoError::new("bad-message").arg("detail", "expected a preview's content")),
         }
     }

@@ -60,16 +60,23 @@ const PREVIEW_JS: &str = r#"(() => {
   if (window.meninx) return;
   const dot = location.hostname.indexOf('.');
   const info = Object.freeze({ id: location.hostname.slice(0, dot), session: location.hostname.slice(dot + 1) });
-  async function send(type, data) {
-    const r = await fetch('/__meninx/event', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ type: String(type), data: data === undefined ? null : data }),
+  async function post(path, body) {
+    const r = await fetch('/__meninx/' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
     let j;
     try { j = await r.json(); } catch { throw new Error('Meninx: HTTP ' + r.status); }
     if (!j.ok) throw new Error(j.error || ('Meninx: HTTP ' + r.status));
+    return j;
+  }
+  async function send(type, data) {
+    const j = await post('event', { type: String(type), data: data === undefined ? null : data });
     return { seq: j.seq, delivery: j.delivery };
   }
+  // Tools and host features the renderer lists (the user allows each version of it).
+  const parse = (t) => { try { return JSON.parse(t); } catch { return t; } };
+  const call = async (name, args) => parse((await post('call', { name: String(name), args: args ?? {} })).text);
+  const host = call;
   async function content() {
     const r = await fetch('/__meninx/content');
     if (!r.ok) throw new Error('Meninx: ' + (await r.text()));
@@ -87,7 +94,34 @@ const PREVIEW_JS: &str = r#"(() => {
       try { await cb(c); } catch (e) { console.error(e); }
     }
   });
-  window.meninx = Object.freeze({ preview: Object.freeze({ info: () => info, content, onUpdate, send }) });
+  window.meninx = Object.freeze({
+    preview: Object.freeze({ info: () => info, content, onUpdate, send }),
+    call,
+    host,
+    exec: (opts) => host('exec', opts),
+    fs: Object.freeze({
+      read: (path, opts) => host('fs.read', { ...opts, path }),
+      readText: async (path) => (await host('fs.read', { path })).text,
+      write: (path, text, opts) => host('fs.write', { ...opts, path, text }),
+      list: (path) => host('fs.list', { path }),
+      stat: (path) => host('fs.stat', { path }),
+      delete: (path, opts) => host('fs.delete', { ...opts, path }),
+      mkdir: (path) => host('fs.mkdir', { path }),
+    }),
+    term: Object.freeze({
+      open: (opts) => host('term.open', opts),
+      list: (opts) => host('term.list', opts),
+      read: (id, lines) => host('term.read', { id, lines }),
+      write: (id, text, keys) => host('term.write', { id, text, keys }),
+      stop: (id) => host('term.stop', { id }),
+      rerun: (id) => host('term.rerun', { id }),
+      remove: (id) => host('term.remove', { id }),
+    }),
+    sessions: Object.freeze({
+      list: async () => (await host('sessions.list')).sessions,
+      get: (id) => host('sessions.get', { id }),
+    }),
+  });
 })();
 "#;
 
@@ -358,13 +392,21 @@ impl ServerApp {
         };
         Task::perform(
             async move {
-                resp.respond(match c.preview_file(&session, &id, &path).await {
-                    // A page that sends events or draws content gets `window.meninx.preview` first.
-                    Ok((mime, data)) if api && mime.starts_with("text/html") => {
-                        let html = String::from_utf8_lossy(&data);
-                        SchemeResponse::new(200, mime, crate::widgets_ui::inject_script(&html, "/__meninx/preview.js").into_bytes())
+                resp.respond(match c.preview_page(&session, &id, &path).await {
+                    Ok((mime, data, csp)) => {
+                        // A page that sends events or draws content gets `window.meninx.preview` first.
+                        let r = if api && mime.starts_with("text/html") {
+                            let html = String::from_utf8_lossy(&data);
+                            SchemeResponse::new(200, mime, crate::widgets_ui::inject_script(&html, "/__meninx/preview.js").into_bytes())
+                        } else {
+                            SchemeResponse::new(200, mime, data)
+                        };
+                        // A renderer that calls tools runs only its own scripts.
+                        match csp {
+                            Some(csp) => r.with_header("Content-Security-Policy", csp),
+                            None => r,
+                        }
                     }
-                    Ok((mime, data)) => SchemeResponse::new(200, mime, data),
                     Err(e) => SchemeResponse::text(404, e.get("detail").unwrap_or(&e.to_string()).to_owned()),
                 });
             },
@@ -386,7 +428,7 @@ impl ServerApp {
         // URL of a reloaded page's new frame yet (`SchemeRequest::requester_origin`).
         let method = match endpoint {
             "content" => "GET",
-            "event" => "POST",
+            "event" | "call" => "POST",
             _ => {
                 resp.respond(SchemeResponse::text(404, "unknown Meninx endpoint"));
                 return Task::none();
@@ -418,6 +460,23 @@ impl ServerApp {
             .discard();
         }
         let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        if endpoint == "call" {
+            // A tool or host method of a renderer that lists it (waits while the user is asked).
+            let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+            let args = body.get("args").cloned().unwrap_or(serde_json::json!({})).to_string();
+            crate::script::log(&format!("preview {id}: call {name}"));
+            return Task::perform(
+                async move {
+                    resp.respond(match c.preview_call(&session, &id, &name, &args).await {
+                        Ok(r) if !r.is_error => json(serde_json::json!({ "ok": true, "text": r.text })),
+                        Ok(r) => api_error(r.text),
+                        Err(e) => api_error(crate::i18n::proto_error(&e)),
+                    });
+                },
+                |_| (),
+            )
+            .discard();
+        }
         let kind = body.get("type").and_then(|v| v.as_str()).unwrap_or("").to_owned();
         let data = body.get("data").cloned().unwrap_or(serde_json::Value::Null).to_string();
         crate::script::log(&format!("preview {id}: event {kind}"));
