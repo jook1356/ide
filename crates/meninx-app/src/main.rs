@@ -78,6 +78,7 @@ mod style;
 mod ui_state;
 mod url_schemes;
 mod view;
+mod work_path_ui;
 
 use std::path::PathBuf;
 

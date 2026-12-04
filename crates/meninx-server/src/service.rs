@@ -1518,6 +1518,24 @@ impl UserCtx {
             ProtoError::new("repo-not-attached").arg("name", repo)
         };
         let rid = RepoId::parse(repo).map_err(|_| not_attached())?;
+        if s.is_path() {
+            // A 지정 경로 session's work folder, by its key ([`meninx_core::work_dir_key`]):
+            // reachable by the file requests; git requests find no repository there.
+            let dir = s
+                .work_dirs()
+                .into_iter()
+                .find(|d| meninx_core::work_dir_key(d) == repo)
+                .ok_or_else(not_attached)?;
+            let j = RootJail::new(&dir)?;
+            let wt = SessionWorktree {
+                repo: rid,
+                name: work_dir_name(&dir),
+                path: dir,
+                branch: String::new(),
+                base: String::new(),
+            };
+            return Ok((s, wt, j));
+        }
         let wt = s.worktree(&rid).cloned().ok_or_else(not_attached)?;
         let j = RootJail::new(&wt.path)?;
         Ok((s, wt, j))
@@ -1571,6 +1589,10 @@ impl UserCtx {
         repo: &str,
     ) -> Result<broadcast::Receiver<Notify>, ProtoError> {
         let (s, wt, j) = self.worktree_root(id, repo)?;
+        if s.is_path() {
+            // A work folder can be a whole drive: never watched (the app refreshes on demand).
+            return Err(ProtoError::new("not-supported").arg("what", "fs.watch"));
+        }
         self.watchers.acquire(
             s.id.as_str(),
             wt.repo.as_str(),
@@ -1664,12 +1686,22 @@ impl UserCtx {
                 SessionMode::Workspace => meninx_proto::SessionMode::Workspace,
                 SessionMode::OriginalRepo => meninx_proto::SessionMode::OriginalRepo,
                 SessionMode::Bot => meninx_proto::SessionMode::Bot,
+                SessionMode::Path => meninx_proto::SessionMode::Path,
             },
             root: s.root.display().to_string(),
+            // A 지정 경로 session's work folders are browsed like repositories (by their key).
             repos: s
-                .worktrees
-                .iter()
-                .map(|w| SessionRepo {
+                .work_dirs()
+                .into_iter()
+                .map(|d| SessionRepo {
+                    repo: meninx_core::work_dir_key(&d),
+                    name: work_dir_name(&d),
+                    folder: String::new(),
+                    path: d.display().to_string(),
+                    branch: String::new(),
+                    base: String::new(),
+                })
+                .chain(s.worktrees.iter().map(|w| SessionRepo {
                     repo: w.repo.to_string(),
                     name: repos
                         .get(&w.repo)
@@ -1678,7 +1710,7 @@ impl UserCtx {
                     path: w.path.display().to_string(),
                     branch: w.branch.clone(),
                     base: s.base_of(repos.get(&w.repo), w),
-                })
+                }))
                 .collect(),
             created_at: s.created_at,
             last_active: s.last_active,
@@ -3635,9 +3667,14 @@ impl UserCtx {
             target,
             title: req.title.clone(),
             provider_name: p.display_name().to_owned(),
-            repos: repo_ids,
-            original: req.original,
-            refresh_base: req.refresh_base && !req.original,
+            // A 지정 경로 session has no repository.
+            repos: if req.work_path.is_some() { Vec::new() } else { repo_ids },
+            original: req.original && req.work_path.is_none(),
+            work_path: req.work_path.as_ref().map(|w| match w {
+                meninx_proto::WorkPath::Pc => meninx_core::WorkPath::Pc,
+                meninx_proto::WorkPath::Dir(d) => meninx_core::WorkPath::Dir(PathBuf::from(d.trim())),
+            }),
+            refresh_base: req.refresh_base && !req.original && req.work_path.is_none(),
             bases: req
                 .bases
                 .iter()
@@ -3782,6 +3819,7 @@ impl UserCtx {
             configuration: target.configuration,
             repos: ids,
             original: false,
+            work_path: None,
             refresh_base: false,
             bases: Default::default(),
             background,
@@ -4418,6 +4456,19 @@ fn support(s: meninx_agents::Support) -> Support {
     }
 }
 
+/// The name a 지정 경로 session's work folder is shown with: its folder name, or the drive
+/// (`C:`, `/`) for the top of one.
+fn work_dir_name(d: &std::path::Path) -> String {
+    match d.file_name() {
+        Some(n) => n.to_string_lossy().into_owned(),
+        None => {
+            let s = d.display().to_string();
+            let t = s.trim_end_matches(['\\', '/']);
+            if t.is_empty() { s } else { t.to_owned() }
+        }
+    }
+}
+
 fn configuration_info(
     store: &meninx_core::ConfigurationStore,
     c: &meninx_core::Configuration,
@@ -4450,6 +4501,12 @@ fn configuration_info(
             .default_repos
             .as_ref()
             .map(|v| v.iter().map(|r| r.to_string()).collect()),
+        default_mode: match c.default_mode {
+            meninx_core::WorkMode::Worktrees => meninx_proto::WorkMode::Worktrees,
+            meninx_core::WorkMode::Original => meninx_proto::WorkMode::Original,
+            meninx_core::WorkMode::Path => meninx_proto::WorkMode::Path,
+        },
+        default_path: c.default_path.clone(),
         created_at: c.created_at,
         bot: c.bot.as_ref().map(bot_info),
     }
@@ -4480,6 +4537,12 @@ fn configuration_from_info(i: ConfigurationInfo) -> meninx_core::Configuration {
                 .filter_map(|r| meninx_core::RepoId::parse(r).ok())
                 .collect()
         }),
+        default_mode: match i.default_mode {
+            meninx_proto::WorkMode::Worktrees => meninx_core::WorkMode::Worktrees,
+            meninx_proto::WorkMode::Original => meninx_core::WorkMode::Original,
+            meninx_proto::WorkMode::Path => meninx_core::WorkMode::Path,
+        },
+        default_path: i.default_path.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()),
         created_at: i.created_at,
         bot: i.bot.map(bot_from_info),
     }

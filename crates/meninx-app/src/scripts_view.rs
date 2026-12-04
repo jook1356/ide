@@ -196,6 +196,13 @@ impl ServerApp {
         let Some(c) = self.online() else {
             return Task::none();
         };
+        // A 지정 경로 session has no repository: its folders are never searched for scripts.
+        if self
+            .live(sid)
+            .is_some_and(|l| l.info.mode == meninx_client::SessionMode::Path)
+        {
+            return Task::none();
+        }
         let Some(d) = self.detail_mut(sid) else {
             return Task::none();
         };

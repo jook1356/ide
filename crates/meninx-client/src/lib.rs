@@ -29,7 +29,7 @@ pub use meninx_proto::{
     AccountInfo, AccountState, BaseRuleInfo, BotInfo, BotWritePolicy, ChildAgent, HandoffMethod, HandoffPhase, HandoffResult, HandoffStatus, BaseRulePreview, ConfigurationChange, ConfigurationInfo, IntegrationAction,
     IntegrationInfo, IntegrationState, McpServerInfo, ModeCaps, ProviderCaps, SkillInfo,
     ProviderDetection, ProviderInfo, AutoAnswerInfo, RepoFailureInfo, RepoInfo, SessionKind, SessionMode,
-    SessionRepo, Support, TokenUsageInfo, UsageInfo, UsageProblemInfo, UsageWindowInfo,
+    SessionRepo, Support, TokenUsageInfo, UsageInfo, UsageProblemInfo, UsageWindowInfo, WorkMode, WorkPath,
 };
 pub use meninx_proto::{
     AheadBehind, Attached, BrowseEntry, BrowseListing, ByteRange, ChangeKind, CommitInfo,

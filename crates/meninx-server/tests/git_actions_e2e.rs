@@ -96,6 +96,7 @@ async fn git_actions_scenario(c: &Client, repo: &Path, other: &Path) {
             configuration: "default".into(),
             repos: vec![r.id.clone()],
             original: false,
+            work_path: None,
             refresh_base: false,
             background: false,
             bases: Default::default(),

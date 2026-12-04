@@ -2,7 +2,8 @@
 //! a session folder `<data>/workspaces/<id>/` holding one worktree per attached repository
 //! (`<folder>/<repo name>` on branch `meninx/<id>`), the session guidance (Desk's `HERMES.md`
 //! text), attach / detach, and deletion cleanup. Original-repo sessions (Desk's "워크트리 사용"
-//! off) run in the registered repository itself and own no files there.
+//! off) get a session folder too and work on the repositories in place; 지정 경로 sessions get a
+//! session folder and work under a chosen folder or the whole PC, with no repository.
 
 use std::path::Path;
 
@@ -11,7 +12,7 @@ use crate::paths::{Paths, ensure_dir};
 use crate::base::{BasePlan, plan_base, repo_default_base, short_branch};
 use crate::registry::{RegisteredRepo, RepoId, RepoStore, detect_base};
 use crate::repo::{Repo, normalize_path};
-use crate::session::{AutoTitle, Session, SessionId, SessionMode, SessionTarget, SessionWorktree};
+use crate::session::{AutoTitle, Session, SessionId, SessionMode, SessionTarget, SessionWorktree, WorkPath};
 use crate::worktree::BRANCH_PREFIX;
 
 /// Input of [`create_session`] (what the new-session dialog collects).
@@ -29,6 +30,9 @@ pub struct NewSession {
     /// Original-repo mode: the session folder is still the cwd, but `repos` are recorded with
     /// their own path and current branch instead of getting a worktree.
     pub original: bool,
+    /// 지정 경로 mode (`repos` empty, `original` off): the session folder is the cwd and the
+    /// agent works under this folder, or every drive ([`crate::session::pc_roots`]).
+    pub work_path: Option<WorkPath>,
     /// 기준 브랜치 최신화: fetch each base from its remote first (Desk default: on).
     pub refresh_base: bool,
     /// Base branch picked per repository (origin's branch name); others use the repo default.
@@ -116,7 +120,9 @@ pub fn create_session(
         t => t.to_owned(),
     };
     let root = paths.workspace_dir(id.as_str());
-    let mode = if req.original {
+    let mode = if req.work_path.is_some() {
+        SessionMode::Path
+    } else if req.original {
         SessionMode::OriginalRepo
     } else {
         SessionMode::Workspace
@@ -124,6 +130,25 @@ pub fn create_session(
     let mut s = Session::new(id, title, req.target.clone(), mode, root.clone());
     if req.title.trim().is_empty() {
         s.auto_title = AutoTitle::Pending;
+    }
+    if let Some(w) = &req.work_path {
+        if let WorkPath::Dir(d) = w {
+            // The folder must exist: the agent gets it as an outside dir.
+            if !d.is_absolute() || !d.is_dir() {
+                return Err(Error::io(
+                    IoAction::Reading,
+                    d,
+                    std::io::Error::new(std::io::ErrorKind::NotFound, "not a folder"),
+                ));
+            }
+        }
+        s.work_path = Some(w.clone());
+        precheck(&s)?;
+        if root.exists() {
+            return Err(Error::WorktreeExists(root));
+        }
+        ensure_dir(&root)?;
+        return Ok((s, Vec::new(), Vec::new()));
     }
     if req.original {
         for r in &picked {
@@ -517,7 +542,7 @@ pub fn remove_session_files(
     remove_worktrees: bool,
 ) -> Result<()> {
     // A bot's root is the parent of every workspace: it is never removed (`docs/bots.md`).
-    let own_folder = s.is_workspace() || s.is_original_in_folder();
+    let own_folder = s.is_workspace() || s.is_original_in_folder() || s.is_path();
     if remove_worktrees && own_folder && !s.is_bot() && !s.shared {
         if s.is_workspace() {
             for wt in &s.worktrees {
@@ -545,6 +570,9 @@ fn is_inside(path: &Path, dir: &Path) -> bool {
 pub fn session_guidance(s: &Session, repos: &RepoStore) -> Option<String> {
     if s.is_original_in_folder() {
         return Some(original_guidance(s, repos));
+    }
+    if s.is_path() {
+        return Some(path_guidance(s));
     }
     if !s.is_workspace() {
         return None;
@@ -697,6 +725,37 @@ fn original_guidance(s: &Session, repos: &RepoStore) -> String {
     )
 }
 
+/// The guidance of a 지정 경로 session ([`SessionMode::Path`]): the session folder is the cwd,
+/// the work folder (or every drive) is outside it, with no repository.
+fn path_guidance(s: &Session) -> String {
+    let slash = |p: &Path| p.display().to_string().replace('\\', "/");
+    let root = slash(&s.root);
+    let scope = match &s.work_path {
+        Some(WorkPath::Dir(d)) => format!("under `{}`", slash(d)),
+        _ => {
+            let drives: Vec<String> = s.work_dirs().iter().map(|d| format!("`{}`", slash(d))).collect();
+            format!("anywhere on this PC ({})", drives.join(", "))
+        }
+    };
+    format!(
+        "# Session workspace {id}\n\n\
+         This folder is this session's private workspace. The session has no repository: it \
+         works {scope}, like the agent CLI started on its own. Files there can be read and \
+         changed without asking Meninx.\n\n\
+         Rules:\n\
+         - Work on files by absolute path; `cd` to a folder to run commands there.\n\
+         - Session output that has no other place (analysis notes, reports, plans, scratch \
+         files, e.g. `analysis/`) goes in this folder, written by absolute path: \
+         `{root}/analysis/…`.\n\
+         - Before working in a repository or project folder, read its own AGENTS.md / CLAUDE.md \
+         / README if present: they are not loaded automatically, because this folder is the \
+         working folder.\n\
+         - Git repositories there are the user's own checkouts: do not switch branches, reset, \
+         stash, or discard changes you did not make, unless the user asks.\n",
+        id = s.id,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,6 +779,7 @@ mod tests {
             provider_name: "Shell".into(),
             repos,
             original: false,
+            work_path: None,
             refresh_base: false,
             background: false,
             bases: Default::default(),
@@ -885,6 +945,7 @@ mod tests {
             &repos,
             &NewSession {
                 original: true,
+                work_path: None,
                 ..req(vec![ra.id.clone(), rb.id.clone()])
             },
             |_| Ok(()),
@@ -917,6 +978,86 @@ mod tests {
             assert_eq!(Repo::open(d).unwrap().list_worktrees().unwrap().len(), 1);
             assert_eq!(Repo::open(d).unwrap().current_branch().unwrap().as_deref(), Some("main"));
         }
+    }
+
+    #[test]
+    fn path_sessions() {
+        let t = TempDir::new("ws-path");
+        let paths = Paths::new(t.0.join("data"));
+        let a = t.0.join("a");
+        test_repo::init(&a);
+        let mut repos = RepoStore::open(&paths).unwrap();
+        let ra = repos.register(&a, false).unwrap();
+        let work = t.0.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let slash = |p: &Path| p.display().to_string().replace('\\', "/");
+
+        // A folder: its own session folder as cwd, no repository (checked repos are ignored).
+        let (s, f, plans) = create_session(
+            &paths,
+            &repos,
+            &NewSession {
+                work_path: Some(WorkPath::Dir(work.clone())),
+                ..req(vec![ra.id.clone()])
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(f.is_empty() && plans.is_empty());
+        assert_eq!(s.mode, SessionMode::Path);
+        assert!(s.is_path() && !s.is_workspace() && !s.is_original_in_folder());
+        assert!(s.worktrees.is_empty() && s.root.is_dir());
+        assert!(same_path(&s.root, &paths.workspace_dir(s.id.as_str())));
+        assert_eq!(s.work_dirs(), vec![work.clone()]);
+        assert!(s.area().iter().any(|d| same_path(d, &work)));
+        let g = session_guidance(&s, &repos).unwrap();
+        assert!(g.contains(&format!("under `{}`", slash(&work))), "{g}");
+        assert_eq!(Repo::open(&a).unwrap().list_worktrees().unwrap().len(), 1);
+        // Deleting removes only the session folder.
+        std::fs::write(work.join("note.txt"), "x").unwrap();
+        remove_session_files(&paths, &s, &repos, true).unwrap();
+        assert!(!s.root.exists() && work.join("note.txt").is_file());
+
+        // This PC: every drive (`/` elsewhere than Windows).
+        let (p, _, _) = create_session(
+            &paths,
+            &repos,
+            &NewSession {
+                work_path: Some(WorkPath::Pc),
+                ..req(vec![])
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        let roots = crate::session::pc_roots();
+        assert!(!roots.is_empty());
+        assert_eq!(p.work_dirs(), roots);
+        let g = session_guidance(&p, &repos).unwrap();
+        assert!(g.contains("anywhere on this PC"), "{g}");
+        assert!(g.contains(&format!("`{}`", slash(&roots[0]))), "{g}");
+
+        // A folder that does not exist: refused, nothing created.
+        let before = std::fs::read_dir(paths.workspaces_dir()).unwrap().count();
+        assert!(create_session(
+            &paths,
+            &repos,
+            &NewSession {
+                work_path: Some(WorkPath::Dir(t.0.join("missing"))),
+                ..req(vec![])
+            },
+            |_| Ok(()),
+        )
+        .is_err());
+        assert_eq!(std::fs::read_dir(paths.workspaces_dir()).unwrap().count(), before);
+    }
+
+    #[test]
+    fn work_dir_keys() {
+        let k = crate::session::work_dir_key(Path::new("C:\\Users\\me"));
+        assert_eq!(k.len(), 8);
+        assert!(crate::registry::RepoId::parse(&k).is_ok());
+        assert_eq!(k, crate::session::work_dir_key(Path::new("c:/users/me/")));
+        assert_ne!(k, crate::session::work_dir_key(Path::new("C:\\Users\\you")));
     }
 
     #[test]

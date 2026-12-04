@@ -682,9 +682,12 @@ impl ServerApp {
     fn side_panel<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
         let d = &live.detail;
         let sid = live.info.id.clone();
+        // A 지정 경로 session has no repository: only 탐색기, over its work folders.
+        let path = live.info.mode == meninx_client::SessionMode::Path;
+        let side = if path { SideTab::Explore } else { d.side };
         // `badge`: the count badge's text and its tooltip.
         let tab = |t: SideTab, label: String, badge: Option<(String, Option<String>)>| -> El<'a> {
-            let active = d.side == t;
+            let active = side == t;
             let mut r = row![text(label).size(12)]
                 .spacing(5)
                 .align_y(Alignment::Center);
@@ -727,27 +730,38 @@ impl ServerApp {
         // Hermes Desk order: Changes | History | Explore. History's badge: commits not pushed
         // to a remote yet.
         let changed = d.changed_count();
-        let tabs = container(row![
-            tab(
-                SideTab::Changes,
-                tr::side_changes(),
-                (changed > 0).then(|| (changed.to_string(), None))
-            ),
-            tab(
-                SideTab::History,
-                tr::side_history(),
-                d.history.badge().map(|b| (
-                    b,
-                    Some(tr::history_unpushed_count(i18n::count(
-                        d.history.unpushed.len()
-                    )))
-                ))
-            ),
-            tab(SideTab::Explore, tr::side_explore(), None),
-        ])
+        let tabs = if path {
+            row![tab(SideTab::Explore, tr::side_explore(), None)]
+        } else {
+            row![
+                tab(
+                    SideTab::Changes,
+                    tr::side_changes(),
+                    (changed > 0).then(|| (changed.to_string(), None))
+                ),
+                tab(
+                    SideTab::History,
+                    tr::side_history(),
+                    d.history.badge().map(|b| (
+                        b,
+                        Some(tr::history_unpushed_count(i18n::count(
+                            d.history.unpushed.len()
+                        )))
+                    ))
+                ),
+                tab(SideTab::Explore, tr::side_explore(), None),
+            ]
+        };
         // The panel's own ground, not HEADER: HEADER is the CLI terminal's background.
-        .style(style::bg(style::SIDEBAR));
-        let content: El<'a> = match d.side {
+        let tabs = container(tabs).style(style::bg(style::SIDEBAR));
+        let selector = || {
+            if path {
+                self.work_dir_selector(live)
+            } else {
+                self.repo_selector(pc, live)
+            }
+        };
+        let content: El<'a> = match side {
             _ if live.info.repos.is_empty() => column![
                 self.repo_selector(pc, live),
                 message_body(tr::no_repos_in_session(), false),
@@ -757,7 +771,7 @@ impl ServerApp {
             SideTab::Changes => column![self.repo_selector(pc, live), self.changes_tab(live)].boxed(),
             SideTab::History => column![self.repo_selector(pc, live), self.history_list(live)].boxed(),
             SideTab::Explore => column![
-                self.repo_selector(pc, live),
+                selector(),
                 self.explore_search_input(pc, live),
                 match &d.tree_error {
                     _ if d.search.active() => self.explore_results(live),
@@ -775,20 +789,62 @@ impl ServerApp {
         };
         // Commit / sync / PR footer under Changes and History (`footer_view.rs`), then (Desk) the
         // 스크립트 section at the very bottom under every tab.
-        let scripts: El<'a> = if live.info.repos.is_empty() {
+        // Neither for a 지정 경로 session (no repository: no commit, no scripts to find).
+        let scripts: El<'a> = if live.info.repos.is_empty() || path {
             space().height(0).boxed()
         } else {
             self.scripts_section(pc, live)
+        };
+        let footer: El<'a> = if path {
+            space().height(0).boxed()
+        } else {
+            self.footer_section(live)
         };
         container(column![
             tabs,
             hline(),
             container(content).height(Fill),
-            self.footer_section(live),
+            footer,
             scripts,
         ])
             .width(self.side_w(pc))
             .height(Fill)
+            .style(style::bg(style::SIDEBAR))
+            .boxed()
+    }
+
+    /// A 지정 경로 session's 탐색기 header: its work folder, or one button per drive (이 PC).
+    fn work_dir_selector<'a>(&'a self, live: &'a Live) -> El<'a> {
+        let sid = live.info.id.clone();
+        let d = &live.detail;
+        let mut r = row![crate::icons::icon(crate::icons::Icon::FolderOpen, 14.0, style::DIM)]
+            .spacing(6)
+            .align_y(Alignment::Center);
+        if let [one] = live.info.repos.as_slice() {
+            r = r.push(
+                text(one.path.clone())
+                    .size(12)
+                    .font(style::mono())
+                    .wrapping(text::Wrapping::None)
+                    .ellipsis(text::Ellipsis::Start)
+                    .width(Fill)
+                    .boxed(),
+            );
+        } else {
+            for w in &live.info.repos {
+                let on = d.repo == w.repo;
+                r = r.push(
+                    button(text(w.name.clone()).size(12))
+                        .padding([2, 8])
+                        .style(style::choice(on))
+                        .on_press(Message::Detail(sid.clone(), DetailMsg::PickRepo(w.repo.clone())))
+                        .boxed(),
+                );
+            }
+        }
+        container(r)
+            .padding([7, 8])
+            .width(Fill)
             .style(style::bg(style::SIDEBAR))
             .boxed()
     }

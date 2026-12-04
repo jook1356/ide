@@ -186,6 +186,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
                 configuration: cfg.slug.clone(),
                 repos: vec![repo_id.clone()],
                 original: true,
+                work_path: None,
                 refresh_base: false,
                 background: false,
                 bases: Default::default(),
@@ -254,6 +255,70 @@ async fn claude_and_codex_specs_from_a_configuration() {
         assert!(!root.exists(), "the session folder removed with the session");
         assert_eq!(files(&repo), ["README.md"], "the repo is kept");
 
+        // 지정 경로: a session folder as cwd, no repository, the work folder passed with
+        // --add-dir and browsed like a repository by its key; it is never removed.
+        let work = dir.join("work");
+        std::fs::create_dir_all(work.join("notes")).unwrap();
+        std::fs::write(work.join("a.txt"), "a").unwrap();
+        let (s, _) = c
+            .create_session(NewSession {
+                provider: provider.into(),
+                account: Some(acct.slug.clone()),
+                configuration: cfg.slug.clone(),
+                // Ignored: a 지정 경로 session has no repository.
+                repos: vec![repo_id.clone()],
+                original: false,
+                work_path: Some(meninx_client::WorkPath::Dir(work.display().to_string())),
+                refresh_base: true,
+                background: false,
+                bases: Default::default(),
+                title: String::new(),
+                start: false,
+                cols: 80,
+                rows: 24,
+            })
+            .await
+            .unwrap();
+        assert_eq!(s.mode, SessionMode::Path);
+        let key = meninx_core::work_dir_key(&work);
+        assert_eq!(s.repos.len(), 1);
+        assert_eq!((s.repos[0].repo.as_str(), s.repos[0].branch.as_str()), (key.as_str(), ""));
+        assert!(meninx_core::same_path(Path::new(&s.repos[0].path), &work));
+        let ctx = server.authorize(server.user()).unwrap();
+        let session = ctx.resolve_session(&s.id).unwrap();
+        let spec = ctx.launch_spec(&session).unwrap();
+        let root = PathBuf::from(&s.root);
+        assert!(meninx_core::same_path(&spec.cwd, &root));
+        assert!(root.join(guide).is_file() && root.join(skills_dir).join("skills").join("review").is_dir());
+        let g = std::fs::read_to_string(root.join(guide)).unwrap();
+        let work_shown = work.display().to_string().replace('\\', "/");
+        assert!(g.contains(&format!("under `{work_shown}`")), "{g}");
+        let add: Vec<&String> = spec
+            .args
+            .windows(2)
+            .filter(|w| w[0] == "--add-dir")
+            .map(|w| &w[1])
+            .collect();
+        assert!(add.iter().any(|a| meninx_core::same_path(Path::new(a), &work)), "{:?}", spec.args);
+        assert!(!add.iter().any(|a| meninx_core::same_path(Path::new(a), &repo)), "{:?}", spec.args);
+        // The explorer lists the work folder; git requests find no repository; never watched.
+        let mut names: Vec<String> = c
+            .fs_list_plain(&s.id, &key, "", true)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a.txt", "notes"]);
+        assert!(c.fs_list_plain(&s.id, &repo_id, "", true).await.is_err());
+        assert!(c.fs_watch(&s.id, &key).await.is_err());
+        assert_eq!(files(&repo), ["README.md"]);
+        c.delete_session(&s.id, true).await.unwrap();
+        assert!(!root.exists(), "the session folder removed with the session");
+        assert!(work.join("a.txt").is_file() && work.join("notes").is_dir(), "the work folder is kept");
+        std::fs::remove_dir_all(&work).unwrap();
+
         // Workspace mode: skills + guidance materialized in the session folder (never in the
         // worktree); the repo's git dir is passed with --add-dir.
         let (s, _) = c
@@ -263,6 +328,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
                 configuration: cfg.slug.clone(),
                 repos: vec![repo_id.clone()],
                 original: false,
+                work_path: None,
                 refresh_base: false,
                 background: false,
                 bases: Default::default(),

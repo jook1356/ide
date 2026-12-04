@@ -292,6 +292,12 @@ pub struct ConfigurationInfo {
     pub instructions: String,
     /// Repo ids pre-checked for new sessions; `None` = every registered repo.
     pub default_repos: Option<Vec<String>>,
+    /// The work mode the new-session dialog starts with.
+    #[serde(default)]
+    pub default_mode: WorkMode,
+    /// The work folder a 지정 경로 session starts with; `None` = this PC (every drive).
+    #[serde(default)]
+    pub default_path: Option<String>,
     /// Unix seconds.
     pub created_at: u64,
     /// A bot profile's settings; `None` = an ordinary profile (fixed at creation).
@@ -361,6 +367,30 @@ pub enum SessionMode {
     /// A bot: no workspace of its own, its cwd is the folder of every session's workspace
     /// (`docs/bots.md`).
     Bot,
+    /// 지정 경로: a session folder as cwd and a work folder (or every drive) with no
+    /// repository; `SessionInfo::repos` lists the work folders (no branch, no base).
+    Path,
+}
+
+/// How a new session works (the new-session dialog's 작업 방식, a profile's default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum WorkMode {
+    /// 워크트리: one worktree per checked repository.
+    #[default]
+    Worktrees,
+    /// 원본 레포: the checked repositories in their own checkouts.
+    Original,
+    /// 지정 경로: no repository; the agent works under a folder (or this whole PC).
+    Path,
+}
+
+/// The folder of a 지정 경로 session.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WorkPath {
+    /// This PC: every drive (`C:\`, `D:\` ...) on Windows, `/` elsewhere.
+    Pc,
+    /// One folder (absolute, on the server).
+    Dir(String),
 }
 
 /// One repository attached to a session.

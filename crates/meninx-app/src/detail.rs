@@ -1008,9 +1008,11 @@ impl ServerApp {
         // refreshed (no tree, Changes or History: the side panel shows the selected session).
         for sid in windowed {
             let Some(live) = self.live(&sid) else { continue };
+            // A 지정 경로 session's work folders can be whole drives: never watched.
+            let watch = live.info.mode != meninx_client::SessionMode::Path;
             let repos: Vec<String> = live.info.repos.iter().map(|r| r.repo.clone()).collect();
             let d = self.detail_mut(&sid).expect("session");
-            for r in repos {
+            for r in repos.into_iter().filter(|_| watch) {
                 if d.watched.insert(r.clone()) {
                     let (c, s, rr) = (c.clone(), sid.clone(), r.clone());
                     tasks.push(Task::perform(async move { c.fs_watch(&s, &rr).await }, {
@@ -1035,6 +1037,9 @@ impl ServerApp {
         let Some(live) = self.live(&sid) else {
             return Task::batch(tasks);
         };
+        // A 지정 경로 session: its work folders (no git, never watched: they can be whole
+        // drives; the tree refreshes when a folder is opened again).
+        let git = live.info.mode != meninx_client::SessionMode::Path;
         let repos: Vec<String> = live.info.repos.iter().map(|r| r.repo.clone()).collect();
         let d = self.detail_mut(&sid).expect("session");
         d.cache.retain(&repos);
@@ -1043,7 +1048,7 @@ impl ServerApp {
             let first = repos.first().cloned().unwrap_or_default();
             d.set_repo(first);
         }
-        for r in repos {
+        for r in repos.into_iter().filter(|_| git) {
             if d.watched.insert(r.clone()) {
                 let (c, s, rr) = (c.clone(), sid.clone(), r.clone());
                 tasks.push(Task::perform(async move { c.fs_watch(&s, &rr).await }, {
@@ -1074,13 +1079,13 @@ impl ServerApp {
             tasks.push(self.list_dirs(&sid, dirs));
         }
         let d = self.detail_mut(&sid).expect("session");
-        if !d.repo.is_empty() && (!d.status_loaded || refresh.files) {
+        if git && !d.repo.is_empty() && (!d.status_loaded || refresh.files) {
             d.status_loaded = true;
             tasks.push(self.load_status(&sid));
         }
         let d = self.detail_mut(&sid).expect("session");
         // History (also for the tab's unpushed badge while another tab is shown, like Desk).
-        if !d.repo.is_empty() && (!d.history.requested || refresh.history) {
+        if git && !d.repo.is_empty() && (!d.history.requested || refresh.history) {
             tasks.push(self.load_history(&sid));
         }
         if stale {

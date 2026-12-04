@@ -373,27 +373,48 @@ impl ServerApp {
             mcp.boxed(),
         );
 
-        // Desk's "기본 레포": pre-checked in the new-session dialog.
-        let registered: Vec<String> = self.repos.iter().map(|r| r.id.clone()).collect();
-        let defaults = crate::app::default_repos_for(e.default_repos.as_ref(), &registered);
+        // 기본 작업 방식: the new-session dialog's first 작업 방식, then Desk's "기본 레포"
+        // (pre-checked there) or the 지정 경로 folder.
         let mut repos: Column<El<'_>> = Column::new().spacing(4);
-        for r in &self.repos {
-            let id = r.id.clone();
+        repos = repos.push(self.work_mode_picker(
+            e.default_mode,
+            crate::work_path_ui::WpTarget::Profile,
+            true,
+        ));
+        if e.default_mode == meninx_client::WorkMode::Path {
+            repos = repos.push(space().height(6).boxed());
+            repos = repos.push(text(tr::configuration_default_path()).size(12).color(style::DIM).boxed());
+            repos = repos.push(self.work_path_editor(
+                e.default_path.as_deref(),
+                crate::work_path_ui::WpTarget::Profile,
+                true,
+            ));
             repos = repos.push(
-                checkbox(defaults.contains(&r.id))
-                    .label(format!("{}  ·  {}", r.name, r.path))
-                    .on_toggle(move |v| Message::CfgDefaultRepo(id.clone(), v))
-                    .size(14)
-                    .text_size(12)
-                    .boxed(),
+                text(tr::configuration_default_path_note()).size(11).color(style::FAINT).boxed(),
             );
-        }
-        if self.repos.is_empty() {
-            repos = repos.push(text(tr::repos_none()).size(11).color(style::FAINT).boxed());
+        } else {
+            let registered: Vec<String> = self.repos.iter().map(|r| r.id.clone()).collect();
+            let defaults = crate::app::default_repos_for(e.default_repos.as_ref(), &registered);
+            repos = repos.push(space().height(6).boxed());
+            repos = repos.push(text(tr::configuration_default_repos()).size(12).color(style::DIM).boxed());
+            for r in &self.repos {
+                let id = r.id.clone();
+                repos = repos.push(
+                    checkbox(defaults.contains(&r.id))
+                        .label(format!("{}  ·  {}", r.name, r.path))
+                        .on_toggle(move |v| Message::CfgDefaultRepo(id.clone(), v))
+                        .size(14)
+                        .text_size(12)
+                        .boxed(),
+                );
+            }
+            if self.repos.is_empty() {
+                repos = repos.push(text(tr::repos_none()).size(11).color(style::FAINT).boxed());
+            }
         }
         let repos = section(
-            tr::configuration_default_repos(),
-            Some(tr::configuration_default_repos_note()),
+            tr::configuration_default_work(),
+            Some(tr::configuration_default_work_note()),
             None,
             repos.boxed(),
         );

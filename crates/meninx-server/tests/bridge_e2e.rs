@@ -75,6 +75,7 @@ fn new_session(provider: &str, original_repo: Option<String>, repos: Vec<String>
         account: None,
         configuration: "default".into(),
         original: original_repo.is_some(),
+        work_path: None,
         repos: original_repo.into_iter().chain(repos).collect(),
         refresh_base: false,
         background: false,

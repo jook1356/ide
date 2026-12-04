@@ -84,6 +84,8 @@ impl UserCtx {
             // No account: the CLI keeps its state in its default config home.
             free.extend(p.default_state_dirs());
         }
+        // A 지정 경로 session writes freely under its work folder (every drive for this PC).
+        free.extend(s.work_dirs());
         let mut scope_repos = Vec::new();
         for w in &s.worktrees {
             if !w.path.starts_with(&s.root) {

@@ -82,8 +82,12 @@ pub struct Need {
 /// Does the approved `folder` cover `path` (the folder itself or anything below it)?
 pub fn covers(folder: &Path, path: &Path) -> bool {
     let f = normalize_path(folder);
+    if f.is_empty() {
+        // `/` (a 지정 경로 session's whole PC elsewhere than Windows) covers every absolute path.
+        return folder.has_root() && folder.parent().is_none() && path.is_absolute();
+    }
     let p = normalize_path(path);
-    !f.is_empty() && (p == f || p.starts_with(&format!("{f}/")))
+    p == f || p.starts_with(&format!("{f}/"))
 }
 
 /// The writes of a shell command run in `cwd` (`home` for `~`).
@@ -851,6 +855,15 @@ mod tests {
         assert!(covers(&abs("/a/b"), &abs("/a/b/c.txt")));
         assert!(!covers(&abs("/a/b"), &abs("/a/bc")));
         assert!(!covers(Path::new(""), &abs("/a")));
+        // The top of a drive / the file system (a 지정 경로 session's whole PC).
+        let top = abs("/a");
+        let top = top.ancestors().last().unwrap();
+        assert!(covers(top, &abs("/a/b/c.txt")));
+        #[cfg(windows)]
+        {
+            assert!(covers(Path::new("C:\\"), Path::new("C:\\x\\y.txt")));
+            assert!(!covers(Path::new("C:\\"), Path::new("D:\\x.txt")));
+        }
     }
 
     #[test]

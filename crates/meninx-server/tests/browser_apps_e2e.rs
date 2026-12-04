@@ -167,6 +167,7 @@ async fn browser_calls_reach_the_window_with_the_tab() {
             configuration: "default".into(),
             repos: vec![id1],
             original: false,
+            work_path: None,
             refresh_base: false,
             background: false,
             bases: Default::default(),

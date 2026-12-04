@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 29;
+pub const PROTO_VERSION: u32 = 30;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -333,7 +333,9 @@ pub struct SessionInfo {
     /// The agent's cwd: the session folder (workspace), the repository (original repo) or a
     /// login session's empty dir.
     pub root: String,
-    /// Attached repositories (worktrees), in attach order.
+    /// Attached repositories (worktrees), in attach order. A 지정 경로 session
+    /// ([`SessionMode::Path`]): its work folders (an 8-hex key each, no branch), browsed like a
+    /// repository by the file requests.
     pub repos: Vec<SessionRepo>,
     /// Unix seconds.
     pub created_at: u64,
@@ -544,6 +546,10 @@ pub struct NewSession {
     /// (no worktree, no session branch).
     #[serde(default)]
     pub original: bool,
+    /// 지정 경로 mode (with no `repos`, `original` off): the session folder is the cwd and the
+    /// agent works under this folder, or every drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_path: Option<crate::WorkPath>,
     /// 기준 브랜치 최신화: fetch each base from its remote before creating the worktree (a
     /// failed fetch fails that repo).
     #[serde(default)]
@@ -2035,6 +2041,8 @@ mod tests {
                     }],
                     instructions: "Use pnpm.".into(),
                     default_repos: Some(vec!["0a1b2c3d".into()]),
+                    default_mode: crate::WorkMode::Path,
+                    default_path: Some("D:/work".into()),
                     created_at: 1,
                     bot: Some(crate::BotInfo {
                         avatar: "eye".into(),

@@ -98,6 +98,7 @@ async fn browser_tools_ask_per_site() {
             configuration: "default".into(),
             repos: vec![id1],
             original: false,
+            work_path: None,
             refresh_base: false,
             background: false,
             bases: Default::default(),
