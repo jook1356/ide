@@ -105,6 +105,23 @@ impl BrowserContext {
         {
             anyhow::bail!("bad browser context name {name:?}");
         }
+        Self::create(runtime, name, proxy)
+    }
+
+    /// This PC's context: the profile of CEF's `cache_path` (`<data>/cef/default`) with no
+    /// proxy. Local tabs use it instead of CEF's global context, whose profile Chrome's runtime
+    /// picks itself: the one `Local State` names last used, which becomes a remote server's
+    /// `server-<id>` once one of its tabs was active. After a restart, tabs without a context
+    /// then opened in the server's profile with its SOCKS proxy (this PC's `localhost` went to
+    /// the server, `ERR_SOCKS_CONNECTION_FAILED`; `examples/profile_spike.rs`).
+    pub fn local(runtime: &crate::WebRuntime) -> anyhow::Result<Self> {
+        if let Some(reason) = runtime.unavailable_reason() {
+            anyhow::bail!("web views are off: {reason}");
+        }
+        Self::create(runtime, crate::runtime::DEFAULT_PROFILE, Proxy::Direct)
+    }
+
+    fn create(_runtime: &crate::WebRuntime, name: &str, proxy: Proxy) -> anyhow::Result<Self> {
         let root = crate::runtime::cache_root()
             .ok_or_else(|| anyhow::anyhow!("CEF is not initialised"))?;
         // CEF checks "child of root_cache_path" on the strings: keep the root's spelling as is.

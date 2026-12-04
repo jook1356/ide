@@ -27,8 +27,8 @@ type El<'a> = Element<'a, Message>;
 /// The browser network of this `ServerApp`'s server.
 #[derive(Default)]
 pub enum RemoteNet {
-    /// Local, an older server without `net-connect`, or not connected yet: views use the
-    /// global context (this PC's network).
+    /// Local, an older server without `net-connect`, or not connected yet: views use this
+    /// PC's context (`Pc::local_web`, this PC's network).
     #[default]
     Off,
     /// The proxy is starting: views wait (they would open on this PC's network otherwise).
@@ -37,7 +37,7 @@ pub enum RemoteNet {
         proxy: Arc<BrowserProxy>,
         context: BrowserContext,
     },
-    /// The proxy or the context could not be made (logged): views use the global context.
+    /// The proxy or the context could not be made (logged): views use this PC's context.
     Failed,
 }
 
@@ -88,13 +88,14 @@ impl ServerApp {
         Task::none()
     }
 
-    /// The context new web views use: `Ok(None)` = the global one; `Err(())` while the
-    /// proxy is starting (create the view later).
-    pub(crate) fn web_context(&self) -> Result<Option<BrowserContext>, ()> {
+    /// The context new web views use: the server's (its proxy), else this PC's
+    /// (`Pc::local_web`; `Ok(None)` = CEF's global one when that could not be made);
+    /// `Err(())` while the proxy is starting (create the view later).
+    pub(crate) fn web_context(&self, pc: &mut Pc) -> Result<Option<BrowserContext>, ()> {
         match &self.remote_net {
             RemoteNet::Starting => Err(()),
             RemoteNet::Ready { context, .. } => Ok(Some(context.clone())),
-            RemoteNet::Off | RemoteNet::Failed => Ok(None),
+            RemoteNet::Off | RemoteNet::Failed => Ok(pc.local_web()),
         }
     }
 
