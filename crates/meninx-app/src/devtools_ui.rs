@@ -197,13 +197,7 @@ impl ServerApp {
             WebEvent::Created => view.set_hidden(hidden),
             // A link in DevTools (docs, a source's address): a new tab beside the page.
             WebEvent::NewWindowRequested(url) => {
-                let global = self.global_browsers.iter().any(|b| b.id == id);
-                let sid = self
-                    .sessions
-                    .iter()
-                    .find(|l| l.browsers.iter().any(|b| b.id == id))
-                    .map(|l| l.info.id.clone());
-                let _ = self.open_browser(pc, sid, global, url.clone());
+                let _ = self.open_beside_tab(pc, id, url.clone());
             }
             _ => {}
         }

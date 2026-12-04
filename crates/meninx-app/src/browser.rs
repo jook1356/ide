@@ -12,7 +12,8 @@ use crate::app::{ServerApp, Live, Message, URL_ID};
 use crate::detail::ItemKey;
 use crate::i18n::tr;
 use crate::style;
-use crate::ui_state::Bookmark;
+use crate::tab_place::Opener;
+use crate::ui_state::{Bookmark, PlaceKind};
 use crate::icons::Icon;
 use crate::view::svg_button;
 
@@ -304,7 +305,19 @@ impl ServerApp {
 
     /// Open a new browser tab and show it in the selected session's pane.
     pub(crate) fn open_browser(&mut self, pc: &mut Pc, sid: Option<String>, global: bool, url: String) -> Task<Message> {
-        self.open_browser_tab(pc, sid, global, url, None)
+        self.open_browser_by(pc, sid, global, url, Opener::Person)
+    }
+
+    /// Open a new browser tab asked for by `opener` (`tab_place.rs` puts it).
+    pub(crate) fn open_browser_by(
+        &mut self,
+        pc: &mut Pc,
+        sid: Option<String>,
+        global: bool,
+        url: String,
+        opener: Opener,
+    ) -> Task<Message> {
+        self.open_browser_tab(pc, sid, global, url, None, opener)
     }
 
     /// Open a new browser tab (a widget's when `widget` is set).
@@ -315,10 +328,12 @@ impl ServerApp {
         global: bool,
         url: String,
         widget: Option<crate::widgets_ui::WidgetTab>,
+        opener: Opener,
     ) -> Task<Message> {
         self.next_browser += 1;
         let id = self.next_browser;
         let mut b = Browser::new(id, url);
+        let widget_id = widget.as_ref().map(|w| w.id.clone());
         b.widget = widget;
         let Some(sid) = sid.or_else(|| self.selected.clone()) else {
             return Task::none();
@@ -334,12 +349,25 @@ impl ServerApp {
         }
         self.new_menu = false;
         self.rail_open = false;
-        pc.prefs.detail_collapsed = false;
-        // In the detached window used last, if that is where it was asked for.
+        // The person's: in the detached window used last, if that is where it was asked for.
         let owner = if global { String::new() } else { sid.clone() };
-        self.place_new(&owner, &ItemKey::Browser(id));
-        let show = self.activate(pc, &sid, ItemKey::Browser(id));
+        let kind = if widget_id.is_some() { PlaceKind::Widget } else { PlaceKind::Browser };
+        self.place_opened(pc, &opener, (owner, ItemKey::Browser(id)), kind, widget_id.as_deref());
+        let show = self.show_opened(pc, &opener, &sid, ItemKey::Browser(id));
         Task::batch([show, self.sync_detail(pc)])
+    }
+
+    /// A new tab opened from browser tab `from` (a page's new window, a link in its
+    /// DevTools): in its area (공용 stays 공용).
+    pub(crate) fn open_beside_tab(&mut self, pc: &mut Pc, from: u32, url: String) -> Task<Message> {
+        let global = self.global_browsers.iter().any(|b| b.id == from);
+        let sid = self
+            .sessions
+            .iter()
+            .find(|l| l.browsers.iter().any(|b| b.id == from))
+            .map(|l| l.info.id.clone());
+        let owner = if global { String::new() } else { sid.clone().unwrap_or_default() };
+        self.open_browser_by(pc, sid, global, url, Opener::Tab((owner, ItemKey::Browser(from))))
     }
 
     /// Show `url` in a browser tab of `sid`'s folder: the tab that already shows it, else a new
@@ -490,13 +518,7 @@ impl ServerApp {
         }
         if let Some((from, url)) = new_tab {
             // Desk: a page's new window is a new tab beside it (공용 stays 공용).
-            let global = self.global_browsers.iter().any(|b| b.id == from);
-            let sid = self
-                .sessions
-                .iter()
-                .find(|l| l.browsers.iter().any(|b| b.id == from))
-                .map(|l| l.info.id.clone());
-            let _ = self.open_browser(pc, sid, global, url);
+            let _ = self.open_beside_tab(pc, from, url);
         }
     }
 

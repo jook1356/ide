@@ -21,10 +21,12 @@ open / close, delete).
   with `-`: it is a URL host label). `widget.json`: `name`, `description`, `entry` (default
   `index.html`), `tools` (`meninx_*` names the bridge has, the host features `exec` / `fs` /
   `terminal` / `sessions`, or `*` for everything), `scope` (`session` default / `family` /
-  `global`). Unknown keys are refused (typos show up in the agent's `list`).
+  `global`), `placement` (`{"area": "right" | "left" | "bottom" | "window", "size": px}`, where
+  its tab opens by default: Settings -> 이 PC -> 새 탭 위치 decides whether it is used,
+  `docs/detail-window.md`). Unknown keys are refused (typos show up in the agent's `list`).
 - `meninx_widget register` copies the draft (files and folders, no links; 8 MiB per file, 64 MiB in
   all) to `<data>/widgets/sources/<id>/` and records it in `<data>/widgets/registry.json`
-  (name, description, entry, tools, scope, version, registering sessions, times).
+  (name, description, entry, tools, scope, placement, version, registering sessions, times).
 - Registering asks the user first (dialog 위젯 등록, Desk's "모드 등록 (모든 세션에서 사용)") when the
   widget is new, was registered by another session, or its tool list changed; the agent's call
   waits for the answer (5 min). 허용 sends `widget.register` with the tools shown (refused with
@@ -126,7 +128,7 @@ The base instructions mention widgets in one sentence; the guide is fetched on d
 
 | Request | Payload |
 |---|---|
-| `widget.list` | -> `Widgets([WidgetInfo {id, name, description, tools, scope, version, created_by, created_by_title, updated, open}])` |
+| `widget.list` | -> `Widgets([WidgetInfo {id, name, description, tools, scope, version, created_by, created_by_title, updated, open, blocked, placement_area, placement_size}])` |
 | `widget.file` | `{session, widget, path}` -> `WidgetFile {mime, data}` |
 | `widget.register` | `{session, widget, tools}` -> `Unit` (`widget-changed` when the draft lists others) |
 | `widget.delete` | `{widget}` -> `Unit` |

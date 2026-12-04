@@ -117,6 +117,8 @@ impl UserCtx {
                     .map(|t| t.session.clone())
                     .collect(),
                 blocked: policy.blocked(id),
+                placement_area: c.placement.area.clone(),
+                placement_size: c.placement.size,
             })
             .collect()
     }
@@ -503,6 +505,10 @@ the navigation rail and in the 위젯 button of the status bar).
     - `family`: a parent session and all its children share the data.
     - `global`: one data set for every session; the widget is one 공용 tab shown in every
       session.
+  - `placement` (optional): where the tab opens by default, `{{"area": "right"}}`: `right` /
+    `left` / `bottom` (beside or below the session in the Meninx window), or `window` (a window
+    of its own); `size`: its width or height in px. The user's settings decide whether it is
+    used (by default a widget opens where it was last; the first time, here).
 - Everything else in the folder is served as is: `./app.js`, `./style.css`, images. Paths
   outside the folder are not reachable. Files up to 8 MiB, 64 MiB in all.
 

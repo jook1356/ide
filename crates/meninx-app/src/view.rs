@@ -1410,7 +1410,7 @@ impl ServerApp {
         } else {
             0.0
         };
-        let menu = if self.dwins.is_empty() { 0.0 } else { 26.0 };
+        let menu = if self.scoped_wins().is_empty() { 0.0 } else { 26.0 };
         button_width(&tr::detail_toggle()) + badge + menu
     }
 
@@ -1441,13 +1441,14 @@ impl ServerApp {
             );
         }
         let b = button(content).padding([2, 8]).on_press(Message::ToggleDetail);
-        let b = if self.dwins.is_empty() {
+        let no_windows = self.scoped_wins().is_empty();
+        let b = if no_windows {
             b.style(style::choice(on))
         } else {
             b.style(style::split_start(style::choice(on)))
         };
         let b = tip(b.boxed(), label);
-        if self.dwins.is_empty() {
+        if no_windows {
             return b;
         }
         // With detached windows: a menu to show / hide each of them and the app window's pane.
@@ -1494,7 +1495,7 @@ impl ServerApp {
             Some(Message::SetMainDetail(!main_shown)),
         ));
         let _ = live;
-        for (n, w) in &self.dwins {
+        for (n, w) in self.dwins.iter().filter(|(n, _)| self.win_in_scope(**n)) {
             let count = self.win_entries(*n).len();
             let note = if w.hidden {
                 tr::detail_menu_hidden_count(count as i64)

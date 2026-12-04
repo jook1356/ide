@@ -5,6 +5,7 @@
 //! pages they get no Meninx API. URL previews are ordinary web pages in such a tab (same id =
 //! the same tab). No approval: a preview only shows something in the user's own window.
 
+use crate::tab_place::Opener;
 use crate::pc::Pc;
 use std::sync::{Arc, Mutex};
 
@@ -221,11 +222,13 @@ impl ServerApp {
                 }
             }
             self.new_menu = false;
-            pc.prefs.detail_collapsed = false;
+            if pc.prefs.tab_place.reveal_hidden {
+                pc.prefs.detail_collapsed = false;
+            }
             if pc.prefs.page != crate::ui_state::Page::Work {
                 pc.prefs.page = crate::ui_state::Page::Work;
             }
-            let show = self.activate(pc, &owner, ItemKey::Browser(id));
+            let show = self.show_opened(pc, &Opener::Agent, &owner, ItemKey::Browser(id));
             return (Task::batch([show, self.sync_detail(pc)]), "reloaded");
         } else {
             "opened"
@@ -241,8 +244,9 @@ impl ServerApp {
         pc.prefs.page = crate::ui_state::Page::Work;
         self.new_menu = false;
         self.rail_open = false;
-        pc.prefs.detail_collapsed = false;
-        let show = self.activate(pc, &owner, ItemKey::Browser(id));
+        let e = (owner.clone(), ItemKey::Browser(id));
+        self.place_opened(pc, &Opener::Agent, e, crate::ui_state::PlaceKind::Preview, None);
+        let show = self.show_opened(pc, &Opener::Agent, &owner, ItemKey::Browser(id));
         (Task::batch([show, self.sync_detail(pc)]), how)
     }
 

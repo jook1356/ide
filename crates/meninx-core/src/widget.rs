@@ -84,7 +84,25 @@ pub struct Manifest {
     pub tools: Vec<String>,
     #[serde(default)]
     pub scope: Scope,
+    /// Where its tab opens by default (the app's 위젯 설정값을 따름).
+    #[serde(default)]
+    pub placement: Placement,
 }
+
+/// `widget.json` `placement`: where the widget's tab opens by default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Placement {
+    /// One of [`PLACEMENT_AREAS`]; empty: no preference.
+    #[serde(default)]
+    pub area: String,
+    /// Its width (`left` / `right`) or height (`bottom`) in px.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+}
+
+/// `placement.area`: the app window's areas beside / below the session, or a window of its own.
+pub const PLACEMENT_AREAS: [&str; 4] = ["right", "left", "bottom", "window"];
 
 fn default_entry() -> String {
     "index.html".into()
@@ -144,6 +162,13 @@ fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     }
     if !dir.join(safe_relative(&m.entry).unwrap()).is_file() {
         return Err(format!("{MANIFEST}: the entry file `{}` does not exist", m.entry));
+    }
+    if !m.placement.area.is_empty() && !PLACEMENT_AREAS.contains(&m.placement.area.as_str()) {
+        return Err(format!(
+            "{MANIFEST}: `placement.area` is `{}`: use one of {}",
+            m.placement.area,
+            PLACEMENT_AREAS.join(", ")
+        ));
     }
     for t in &m.tools {
         if !t.starts_with("meninx_") && t != ALL && !FEATURES.contains(&t.as_str()) {
@@ -345,6 +370,9 @@ pub struct Class {
     pub tools: Vec<String>,
     #[serde(default)]
     pub scope: Scope,
+    /// Where its tab opens by default (`widget.json` `placement`).
+    #[serde(default)]
+    pub placement: Placement,
     /// 1 at the first registration, +1 at each update.
     pub version: u32,
     /// The session that registered it first.
@@ -446,6 +474,7 @@ impl Registry {
             entry: m.entry,
             tools: sorted(&m.tools),
             scope: m.scope,
+            placement: m.placement,
             version: old.map_or(1, |c| c.version + 1),
             created_by: old.map_or_else(|| session.to_owned(), |c| c.created_by.clone()),
             updated_by: session.to_owned(),

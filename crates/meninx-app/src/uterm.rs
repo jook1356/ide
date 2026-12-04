@@ -453,11 +453,14 @@ impl ServerApp {
                 .boxed(),
             );
         }
+        // The dot already says it runs; an ended terminal's word adds its exit code.
+        if !running {
+            head = head.push(text(status.clone()).size(11).color(style::DIM).boxed());
+        }
         row![
-            dot(t.info.state),
+            tip(dot(t.info.state), status),
             column![
-                head.push(text(status).size(11).color(style::DIM).boxed())
-                    .spacing(8)
+                head.spacing(8)
                     .align_y(Alignment::Center),
                 text(t.info.cwd.clone())
                     .size(11)

@@ -180,6 +180,10 @@ impl Shell {
                 crate::script::log(&format!("language {pref:?} -> {}", lang.code()));
             }
             Message::SetOnClose(a) => pc.prefs.on_close = a,
+            Message::SetTabPlace(s) => {
+                pc.prefs.tab_place.apply(s);
+                crate::script::log(&format!("new tab placement: {:?}", pc.prefs.tab_place));
+            }
             Message::SetFont(slot, name) => {
                 pc.prefs.fonts.set(slot, &name);
                 let name = pc.prefs.fonts.get(slot).to_owned();

@@ -905,6 +905,8 @@ pub enum Message {
     ServerRemove(String),
     ServerAutoConnect(String, bool),
     SetOnClose(CloseAction),
+    /// Settings page: 새 탭 위치 changed (`tab_place.rs`).
+    SetTabPlace(crate::ui_state::TabPlaceSet),
     /// Settings page: a font picked (blank = the default).
     SetFont(FontSlot, String),
     /// Settings page: 브라우저 방식 picked (applies after a restart).
@@ -1368,6 +1370,10 @@ pub struct ServerApp {
     /// The shown session and how many tabs the app window's pane had after the last update: the
     /// pane hides itself when its last tab goes (`auto_hide_main`).
     pub main_seen: Option<(String, usize)>,
+    /// Focus stamps of tabs (`tab_place.rs`): when each was last the focused tab.
+    pub focus_stamps: std::collections::HashMap<crate::detail_hosts::Entry, u64>,
+    pub focus_clock: u64,
+    pub focus_last: Option<crate::detail_hosts::Entry>,
     /// The detail area used last (the window a message came from): its menus show there and
     /// new items open there.
     pub ui_host: crate::detail_hosts::Host,
@@ -1502,6 +1508,9 @@ impl ServerApp {
             drag_zone: None,
             uterms_listed: Default::default(),
             main_seen: None,
+            focus_stamps: Default::default(),
+            focus_clock: 0,
+            focus_last: None,
             ui_host: crate::detail_hosts::Host::Main,
             detail_menu: false,
             new_menu: false,
@@ -2453,6 +2462,8 @@ impl ServerApp {
         // do the DevTools windows.
         self.tidy_hosts();
         self.auto_hide_main(pc);
+        self.note_focus();
+        self.track_widget_places();
         Task::batch([task, usage, self.sync_detail_window(pc), self.sync_devtools_windows(pc)])
     }
 
@@ -4402,6 +4413,7 @@ impl ServerApp {
             | Message::CloseStop
             | Message::SetLanguage(_)
             | Message::SetOnClose(_)
+            | Message::SetTabPlace(_)
             | Message::SetFont(..)
             | Message::SetBrowserMode(_) => Task::done(message),
 

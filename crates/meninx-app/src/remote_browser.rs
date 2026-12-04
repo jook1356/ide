@@ -136,13 +136,13 @@ impl ServerApp {
         crate::script::log(&format!("open url from a terminal of {session:?}: {url}"));
         let task = if session.is_empty() || self.live(session).is_none() {
             if self.selected.is_some() {
-                self.open_browser(pc, None, true, url)
+                self.open_browser_by(pc, None, true, url, crate::tab_place::Opener::Agent)
             } else {
                 self.add_browser_tab_quietly("", true, url, None);
                 Task::none()
             }
         } else {
-            self.open_browser(pc, Some(session.to_owned()), false, url)
+            self.open_browser_by(pc, Some(session.to_owned()), false, url, crate::tab_place::Opener::Agent)
         };
         (Ok("opened in Meninx".into()), task)
     }

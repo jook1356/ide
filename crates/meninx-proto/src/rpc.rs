@@ -112,6 +112,12 @@ pub struct WidgetInfo {
     /// Tools / features the user blocked for it (protocol 22; `*` = everything).
     #[serde(default)]
     pub blocked: Vec<String>,
+    /// `widget.json` `placement.area`: where its tab opens by default (`right`, `left`,
+    /// `bottom`, `window`; empty: no preference), and its size there.
+    #[serde(default)]
+    pub placement_area: String,
+    #[serde(default)]
+    pub placement_size: Option<u32>,
 }
 
 /// `widget.data`: a widget's key-value store (values are JSON text).
