@@ -465,7 +465,7 @@ impl ServerApp {
         let here = move |app: &ServerApp, k: &ItemKey| app.host_of(&owner, k) == Host::Main;
         // Everything the list shows: terminals, 공용 and 공통 tabs too.
         let total = self.main_entries().len();
-        let trigger = button(
+        let trigger = button(container(
             row![
                 crate::icons::icon(Icon::ChevronDown, 12.0, style::DIM),
                 text(tr::open_items()).size(12),
@@ -483,9 +483,10 @@ impl ServerApp {
             ]
             .spacing(5)
             .align_y(Alignment::Center),
-        )
-        .padding([4, 8])
-        .style(style::split_start(style::choice(self.open_items)))
+        ).center_y(Fill))
+        .padding([0, 8])
+        .height(style::BAR_BUTTON_H)
+        .style(style::split_start(style::bar_choice(self.open_items)))
         // While open, a press on the button closes the list through `end_popover`'s `on_close`.
         .on_press_maybe((!self.open_items).then_some(Message::ToggleOpenItems));
         let popup = self.open_items.then(|| {

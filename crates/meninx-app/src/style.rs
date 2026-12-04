@@ -348,6 +348,29 @@ pub fn choice(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style 
     }
 }
 
+/// Height of the [`bar_choice`] buttons: the two parts of a split button are as tall.
+pub const BAR_BUTTON_H: f32 = 24.0;
+
+/// [`choice`] on a header bar: off, it has a ground and a border of its own (`choice`'s off
+/// ground is HEADER, the bar's colour, where the button would not show), like Desk's default
+/// buttons.
+pub fn bar_choice(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme, status| {
+        let mut s = choice(active)(theme, status);
+        if !active {
+            let hot = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            s.background = Some(if hot { color!(0x3a3d44) } else { HOVER }.into());
+            s.text_color = TEXT;
+            s.border = Border {
+                color: BORDER,
+                width: 1.0,
+                radius: 4.0.into(),
+            };
+        }
+        s
+    }
+}
+
 /// Like [`choice`], but without a background until hovered or active ("+ 새로 열기").
 pub fn ghost_choice(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {

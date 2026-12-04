@@ -221,8 +221,6 @@ pub struct PcPrefs {
     pub split_ratio: f32,
     /// Detail area collapsed to a thin strip.
     pub detail_collapsed: bool,
-    /// The input box under agent terminals (`composer.rs`).
-    pub composer_open: bool,
     /// UI language (`"system"` or a language code); missing in older files = system.
     pub language: LanguagePref,
     /// Closing the window: ask / keep sessions running / stop them and the server.
@@ -623,7 +621,6 @@ impl Default for PcPrefs {
         Self {
             split_ratio: DEFAULT_SPLIT,
             detail_collapsed: false,
-            composer_open: true,
             language: LanguagePref::System,
             on_close: CloseAction::Ask,
             server: ServerPref::Local,

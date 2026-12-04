@@ -82,7 +82,7 @@ impl ServerApp {
                 self.explore_move(sid, repo, paths, &to_dir)
             }
             TreeEvent::Attach(paths) => {
-                let dest = self.attach_dest(pc, sid);
+                let dest = self.attach_dest(sid);
                 let list = abs(self, &paths);
                 Task::batch(
                     list.into_iter()

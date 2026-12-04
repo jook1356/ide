@@ -558,9 +558,10 @@ impl ServerApp {
         let trigger = if header {
             // `end_popover`: while open, a press on the button closes the menu through its
             // `on_close`, so the button itself only opens it.
-            button(text("+").size(14).boxed())
-                .padding([3, 8])
-                .style(style::split_end(style::choice(self.new_menu)))
+            button(container(text("+").size(14)).center_y(Fill).boxed())
+                .padding([0, 8])
+                .height(style::BAR_BUTTON_H)
+                .style(style::split_end(style::bar_choice(self.new_menu)))
                 .on_press_maybe((!self.new_menu).then_some(Message::UTerm(UTermMsg::NewMenu(true))))
         } else {
             button(label)

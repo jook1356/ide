@@ -16,8 +16,7 @@
 //!   every agent understands a path, and Claude Code turns image paths into `[Image #n]`.
 //! - The box grows with its text to about 10 lines, then scrolls (`meninx_views::CodeEditor`'s
 //!   plain look); Desk's round ↑ sits inside it, bottom right.
-//! - Shown under agent sessions while `ui.composer_open` (the header's 입력창 toggle); typing in
-//!   the terminal itself still works.
+//! - Always shown under agent sessions; typing in the terminal itself still works.
 
 use crate::pc::Pc;
 use std::sync::Arc;
@@ -186,8 +185,6 @@ pub enum ComposerMsg {
     ChipSkip(String, bool),
     /// A chip's × pressed (its index among the chips in the text).
     ChipClose(String, usize),
-    /// The header's 입력창 toggle.
-    Toggle,
     /// Ctrl/Cmd+V in the box: files copied in the file manager, else an image (screenshot),
     /// else text.
     PasteKey(String),
@@ -527,15 +524,6 @@ impl ServerApp {
                     .map(move |()| Message::TermInput(sid.clone(), b"\r".to_vec()));
                 Task::batch([paste, enter])
             }
-            ComposerMsg::Toggle => {
-                pc.prefs.composer_open = !pc.prefs.composer_open;
-                self.save_ui();
-                if pc.prefs.composer_open {
-                    operation::focus(COMPOSER_ID)
-                } else {
-                    Task::none()
-                }
-            }
             ComposerMsg::PasteKey(sid) => paste_from_clipboard(sid, Dest::Composer),
             ComposerMsg::PasteFiles(sid, dest, files) => {
                 Task::batch(files.into_iter().map(|p| self.attach_path(pc, &sid, p, dest)))
@@ -658,7 +646,7 @@ impl ServerApp {
     /// labelled `label` in the box, or `text` typed into the agent's own input.
     pub(crate) fn deliver_ref(&mut self, pc: &mut Pc, sid: &str, label: &str, text: &str) -> Task<Message> {
         crate::script::log(&format!("reference for {sid}: {text}"));
-        match self.attach_dest(pc, sid) {
+        match self.attach_dest(sid) {
             Dest::Composer => {
                 if let Some(l) = self.live_mut(sid) {
                     l.composer.insert_ref(label, text);
@@ -687,7 +675,7 @@ impl ServerApp {
             return Task::none();
         };
         crate::script::log(&format!("file dropped: {}", path.display()));
-        let dest = self.attach_dest(pc, &sid);
+        let dest = self.attach_dest(&sid);
         self.attach_path(pc, &sid, path, dest)
     }
 
@@ -714,7 +702,7 @@ impl ServerApp {
         };
         let dest = match target {
             Dest::Composer => Dest::Composer,
-            Dest::Terminal => self.attach_dest(pc, &sid),
+            Dest::Terminal => self.attach_dest(&sid),
         };
         crate::script::log(&format!("drop {paths:?} on {target:?} -> {dest:?}"));
         Task::batch(
@@ -762,10 +750,10 @@ impl ServerApp {
     }
 
     /// Where an attachment for session `sid` goes now.
-    pub(crate) fn attach_dest(&self, pc: &Pc, sid: &str) -> Dest {
+    pub(crate) fn attach_dest(&self, sid: &str) -> Dest {
         let shown = self
             .live(sid)
-            .is_some_and(|l| self.composer_shown(pc, l) && l.state.is_alive());
+            .is_some_and(|l| self.composer_shown(l) && l.state.is_alive());
         if shown { Dest::Composer } else { Dest::Terminal }
     }
 
@@ -775,14 +763,9 @@ impl ServerApp {
         paste_from_clipboard(sid.to_owned(), Dest::Terminal)
     }
 
-    /// Whether session `live` can have the input box (agent sessions; login terminals not).
-    pub(crate) fn composer_shown_kind(&self, live: &crate::app::Live) -> bool {
+    /// Whether session `live` shows the input box (agent sessions; login terminals not).
+    pub(crate) fn composer_shown(&self, live: &crate::app::Live) -> bool {
         live.info.kind == meninx_client::SessionKind::Agent
-    }
-
-    /// Whether session `live` shows the input box (agent sessions, while the toggle is on).
-    pub(crate) fn composer_shown(&self, pc: &Pc, live: &crate::app::Live) -> bool {
-        pc.prefs.composer_open && self.composer_shown_kind(live)
     }
 
     /// The input box of session `live`, under its terminal.
@@ -928,23 +911,6 @@ impl ServerApp {
             .center_x(Fill)
             .style(style::bg(style::HEADER))
             .boxed()
-    }
-
-    /// The header's 입력창 toggle.
-    pub(crate) fn composer_toggle<'p>(&'p self, pc: &'p Pc) -> El<'p> {
-        let on = pc.prefs.composer_open;
-        let b = button(text(tr::composer_toggle()).size(12).wrapping(text::Wrapping::None))
-            .padding([2, 8])
-            .style(style::choice(on))
-            .on_press(Message::Composer(ComposerMsg::Toggle));
-        tip(
-            b.boxed(),
-            if on {
-                tr::composer_hide()
-            } else {
-                tr::composer_show()
-            },
-        )
     }
 }
 
