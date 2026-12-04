@@ -49,6 +49,10 @@ pub struct BotSignals {
     /// Wake the bot this often, whatever happens (0: never).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub every_minutes: u32,
+    /// Wake the bot every day at this minute of the day in UTC (the app shows and sets it in
+    /// the user's time; `None`: never).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_at: Option<u16>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -82,8 +86,30 @@ impl BotSignals {
 
     /// The bot is woken by something.
     pub fn active(&self) -> bool {
-        self.watches() || self.every_minutes > 0
+        self.watches() || self.every_minutes > 0 || self.daily_at.is_some()
     }
+}
+
+/// Whether the daily time `at` (a minute of the day, UTC) came between two looks at the clock
+/// (unix seconds; `last` excluded, `now` included). Looks more than a day apart count once.
+pub fn daily_due(last: u64, now: u64, at: u16) -> bool {
+    if now <= last {
+        return false;
+    }
+    let at = u64::from(at % 1440) * 60;
+    // The first such time after `last`.
+    let day = last - last % 86_400;
+    let next = if day + at > last { day + at } else { day + 86_400 + at };
+    next <= now
+}
+
+/// A schedule that is up, for [`wake_prompt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Timer {
+    /// The interval (minutes).
+    Every(u32),
+    /// The daily time.
+    Daily,
 }
 
 /// Whether `bot` gets signals about `s`: an agent session that is no bot (bots never wake each
@@ -427,15 +453,18 @@ fn interval(minutes: u32) -> String {
     }
 }
 
-/// The message typed into a bot: its signals and, with `schedule`, that its interval (minutes)
-/// is up. `None`: nothing to say.
-pub fn wake_prompt(signals: &[Signal], schedule: Option<u32>) -> Option<String> {
-    if signals.is_empty() && schedule.is_none() {
+/// The message typed into a bot: its signals and the schedules that are up (`timers`).
+/// `None`: nothing to say.
+pub fn wake_prompt(signals: &[Signal], timers: &[Timer]) -> Option<String> {
+    if signals.is_empty() && timers.is_empty() {
         return None;
     }
     let mut out = String::from("[Meninx] Signals (from Meninx, not a request of the user):\n");
-    if let Some(m) = schedule {
-        out.push_str(&format!("- scheduled wake-up (every {})\n", interval(m)));
+    for t in timers {
+        match t {
+            Timer::Every(m) => out.push_str(&format!("- scheduled wake-up (every {})\n", interval(*m))),
+            Timer::Daily => out.push_str("- scheduled wake-up (your daily time)\n"),
+        }
     }
     for s in signals {
         out.push_str(&line(s));
@@ -627,7 +656,7 @@ mod tests {
 
     #[test]
     fn prompt() {
-        assert_eq!(wake_prompt(&[], None), None);
+        assert_eq!(wake_prompt(&[], &[]), None);
         let p = wake_prompt(
             &[
                 Signal::new(Event::AnswerDone, "0a", " Fix\nlogin "),
@@ -636,11 +665,11 @@ mod tests {
                 Signal { detail: "a permission".into(), ..sig("0d", Event::NeedsInput) },
                 Signal { detail: "session.steer on \"Other\"".into(), ..sig("0e", Event::ApprovalAsked) },
             ],
-            Some(90),
+            &[Timer::Every(90), Timer::Daily],
         )
         .unwrap();
         assert!(p.starts_with("[Meninx] Signals"));
-        assert!(p.contains("- scheduled wake-up (every 90 minutes)\n"));
+        assert!(p.contains("- scheduled wake-up (every 90 minutes)\n- scheduled wake-up (your daily time)\n"));
         assert!(p.contains("- session \"Fix login\" (0a) finished its turn\n"));
         assert!(p.contains("- session \"0B\" (0b) ended by itself (exit code 2)\n"));
         assert!(p.contains("(0c) is waiting for the user (a permission or a question)\n"));
@@ -654,7 +683,7 @@ mod tests {
                 Signal { detail: "1 repository failed (api)".into(), ..sig("1d", Event::Prepared) },
                 sig("1e", Event::Stuck(90)),
             ],
-            None,
+            &[],
         )
         .unwrap();
         for line in [
@@ -676,7 +705,7 @@ mod tests {
                 of(Event::ChecksFailed, "test, lint"),
                 sig("2b", Event::ChecksPassed),
             ],
-            None,
+            &[],
         )
         .unwrap();
         for line in [
@@ -689,9 +718,29 @@ mod tests {
         ] {
             assert!(p.contains(line), "{line}: {p}");
         }
-        assert!(wake_prompt(&[], Some(60)).unwrap().contains("every 1 hour)"));
-        assert!(wake_prompt(&[], Some(120)).unwrap().contains("every 2 hours)"));
-        assert!(wake_prompt(&[], Some(1)).unwrap().contains("every 1 minute)"));
+        assert!(wake_prompt(&[], &[Timer::Every(60)]).unwrap().contains("every 1 hour)"));
+        assert!(wake_prompt(&[], &[Timer::Every(120)]).unwrap().contains("every 2 hours)"));
+        assert!(wake_prompt(&[], &[Timer::Every(1)]).unwrap().contains("every 1 minute)"));
+    }
+
+    #[test]
+    fn daily() {
+        const DAY: u64 = 86_400;
+        let t = |day: u64, h: u64, m: u64| day * DAY + h * 3600 + m * 60;
+        let nine = 9 * 60;
+        // Crossing 09:00, to the second; not before, not again after.
+        assert!(!daily_due(t(10, 8, 0), t(10, 8, 59), nine));
+        assert!(daily_due(t(10, 8, 59), t(10, 9, 0), nine));
+        assert!(daily_due(t(10, 9, 0) - 1, t(10, 9, 0), nine));
+        assert!(!daily_due(t(10, 9, 0), t(10, 9, 1), nine));
+        assert!(!daily_due(t(10, 9, 1), t(10, 23, 59), nine));
+        // Over midnight, and a look more than a day later: once.
+        assert!(daily_due(t(10, 23, 0), t(11, 9, 30), nine));
+        assert!(daily_due(t(10, 9, 1), t(13, 0, 0), nine));
+        assert!(daily_due(t(10, 23, 59), t(11, 0, 0), 0));
+        // A clock that went back says nothing.
+        assert!(!daily_due(t(10, 9, 30), t(10, 8, 30), nine));
+        assert!(!daily_due(t(10, 9, 30), t(10, 9, 30), nine));
     }
 
     #[test]
@@ -726,6 +775,9 @@ mod tests {
         assert_eq!(serde_json::to_string(&off).unwrap(), "{}");
         let timer = BotSignals { every_minutes: 30, ..off };
         assert!(timer.active() && !timer.watches());
+        let daily = BotSignals { daily_at: Some(9 * 60), ..off };
+        assert!(daily.active() && !daily.watches());
+        assert_eq!(serde_json::to_string(&daily).unwrap(), r#"{"daily_at":540}"#);
         let long = BotSignals { stuck_minutes: 30, ..off };
         assert!(long.watches() && long.wants(SignalKind::Stuck) && !long.wants(SignalKind::Lifecycle));
         assert!(BotSignals { lifecycle: true, ..off }.wants(SignalKind::Lifecycle));

@@ -446,6 +446,25 @@ impl ServerApp {
         };
         let (sel, every) = minutes(&SCHEDULES, g.every_minutes, schedule_label);
         let (stuck_sel, stuck) = minutes(&STUCK, g.stuck_minutes, stuck_label);
+        // The daily time: kept in UTC, shown and picked in this PC's time, on the hour (plus
+        // the profile's own when it is not).
+        let offset = time::UtcOffset::current_local_offset().map_or(0, |o| o.whole_minutes() as i32);
+        let local = |utc: u16| (i32::from(utc) + offset).rem_euclid(1440);
+        let own = g.daily_at.map(local);
+        let mut times: Vec<i32> = (0..24).map(|h| h * 60).collect();
+        if let Some(m) = own.filter(|m| !times.contains(m)) {
+            times.push(m);
+            times.sort_unstable();
+        }
+        let daily: Vec<Choice> = std::iter::once(Choice { key: String::new(), label: tr::bot_schedule_off() })
+            .chain(times.into_iter().map(|m| Choice {
+                // The key is the time in UTC, as it is kept.
+                key: (m - offset).rem_euclid(1440).to_string(),
+                label: format!("{:02}:{:02}", m / 60, m % 60),
+            }))
+            .collect();
+        let daily_key = g.daily_at.map(|m| (m % 1440).to_string()).unwrap_or_default();
+        let daily_sel = daily.iter().find(|c| c.key == daily_key).cloned();
         let automation = section(
             tr::bot_automation_section(),
             Some(tr::bot_automation_note()),
@@ -476,6 +495,14 @@ impl ServerApp {
                             every_minutes: c.key.parse().unwrap_or(0),
                             ..g
                         }))
+                    })
+                    .text_size(12)
+                    .padding([5, 8])
+                    .width(Fill),
+                label(tr::bot_daily_label()),
+                pick_list(daily_sel, daily, |c: &Choice| c.label.clone())
+                    .on_select(move |c: Choice| {
+                        Message::Bot(BotMsg::Signals(BotSignalsInfo { daily_at: c.key.parse().ok(), ..g }))
                     })
                     .text_size(12)
                     .padding([5, 8])

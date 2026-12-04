@@ -78,6 +78,7 @@ bot-signal-scope-label = Sessions
 bot-signal-scope-workers = Its workers only
 bot-signal-scope-all = Every session
 bot-schedule-label = Wake regularly
+bot-daily-label = Wake every day at
 bot-schedule-off = Off
 bot-schedule-minutes = Every { NUMBER($count) } min
 bot-schedule-hours = Every { NUMBER($count) } h

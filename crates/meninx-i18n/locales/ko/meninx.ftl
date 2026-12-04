@@ -74,6 +74,7 @@ bot-signal-scope-label = 대상 세션
 bot-signal-scope-workers = 내 워커만
 bot-signal-scope-all = 모든 세션
 bot-schedule-label = 주기적으로 깨우기
+bot-daily-label = 매일 이 시각에 깨우기
 bot-schedule-off = 끔
 bot-schedule-minutes = { NUMBER($count) }분마다
 bot-schedule-hours = { NUMBER($count) }시간마다

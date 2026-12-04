@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use meninx_core::signal::{self, BotSignals, Event, Inbox, Phase, PrFacts, PrKnown, PrSeen, Signal};
+use meninx_core::signal::{self, BotSignals, Event, Inbox, Phase, PrFacts, PrKnown, PrSeen, Signal, Timer};
 use meninx_core::{Session, SessionKind};
 use meninx_proto::{AgentActivity, PrCheckState, PrState, PrStatus, ProtoError, SessionState};
 
@@ -77,11 +77,21 @@ struct BotBox {
     scheduled: Instant,
     /// The sessions it was told are long in their turn (until that turn ends).
     stuck: HashSet<String>,
+    /// The clock (unix seconds) at the last look, for the daily time; and that time came
+    /// while the bot could not be told.
+    daily_seen: u64,
+    daily_due: bool,
 }
 
 impl BotBox {
     fn new(now: Instant) -> Self {
-        BotBox { inbox: Inbox::default(), scheduled: now, stuck: HashSet::new() }
+        BotBox {
+            inbox: Inbox::default(),
+            scheduled: now,
+            stuck: HashSet::new(),
+            daily_seen: meninx_core::now_unix(),
+            daily_due: false,
+        }
     }
 }
 
@@ -321,6 +331,7 @@ impl UserCtx {
             }
 
             // What each bot can be told now.
+            let unix = meninx_core::now_unix();
             for (bot, g) in &bots {
                 let id = bot.id.as_str();
                 let bx = boxes.entry(id.to_owned()).or_insert_with(|| BotBox::new(now));
@@ -328,11 +339,18 @@ impl UserCtx {
                     bx.inbox.clear();
                     bx.stuck.clear();
                     bx.scheduled = now;
+                    bx.daily_seen = unix;
+                    bx.daily_due = false;
                     continue;
                 }
+                bx.daily_due = match g.daily_at {
+                    Some(at) => bx.daily_due || signal::daily_due(bx.daily_seen, unix, at),
+                    None => false,
+                };
+                bx.daily_seen = unix;
                 let every = Duration::from_secs(u64::from(g.every_minutes) * 60);
                 let due = g.every_minutes > 0 && now.duration_since(bx.scheduled) >= every;
-                if bx.inbox.is_empty() && !due {
+                if bx.inbox.is_empty() && !due && !bx.daily_due {
                     continue;
                 }
                 // In a turn, or a message waits already: later, in one message.
@@ -359,10 +377,15 @@ impl UserCtx {
                         };
                     }
                 }
+                let mut timers = Vec::new();
                 if due {
                     bx.scheduled = now;
+                    timers.push(Timer::Every(g.every_minutes));
                 }
-                if let Some(text) = signal::wake_prompt(&signals, due.then_some(g.every_minutes)) {
+                if std::mem::take(&mut bx.daily_due) {
+                    timers.push(Timer::Daily);
+                }
+                if let Some(text) = signal::wake_prompt(&signals, &timers) {
                     wakes.push((id.to_owned(), text, signals.len()));
                 }
             }

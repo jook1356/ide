@@ -111,6 +111,7 @@ test: `bridge_e2e.rs` `signals_wake_a_bot`.
   | `stuck_minutes` | a watched session has been in one turn for this long (0: never; told once per turn) |
   | `all_sessions` | (scope) watch every agent session; off: only the bot's workers and the sessions below them |
   | `every_minutes` | (schedule) this much time passed since the last scheduled wake-up (0: never; at most a week) |
+  | `daily_at` | (schedule) this minute of the day came, every day. Kept in UTC (the server may run on another computer with another clock zone); the app shows and picks it in the PC's time, on the hour. A zone that changes its offset (summer time) moves the shown hour with it. A time that comes while the bot is in a turn is told after it; one that comes while the bot does not run is skipped |
 
 - Where the events come from: nothing new is measured. A session's turn is its
   `meninx_wait_session` state (`wait.rs` `classify`, with the same 2 s `SETTLE` before an end
@@ -165,8 +166,7 @@ test: `bridge_e2e.rs` `signals_wake_a_bot`.
   exists because an agent can be made to claim anything (`docs/approvals.md`, "Why Meninx
   asks"); a bot is an agent too, so its "yes" would be a way around the user. A bot tells the
   user (`meninx_show_message`) or the asking session what to do instead.
-- Later (not built):
-  schedules at a time of day; signals from outside (the "Not ported" list below).
+- Later (not built): signals from outside (the "Not ported" list below).
 
 ## App
 
@@ -177,7 +177,7 @@ test: `bridge_e2e.rs` `signals_wake_a_bot`.
   banner says what to do. Sections 봇 (face, name), 하는 일 (the
   profile's instructions), 실행 (agent, account, autostart), 권한 (읽기만 / 매번 물어보기 / 묻지 않고
   허용), 자동화 (the signals: five checkboxes, 세션이 한 턴에 오래 머물 때 with 끔, 10 and 30 minutes, 1 and 2 hours, 내 워커만 / 모든 세션, 주기적으로 깨우기 with 끔, 15
-  and 30 minutes, 1, 3, 6, 12 and 24 hours; "Signals" above), then the ordinary 스킬 / MCP / 비밀값 / 변경 이력 (no 기본 / 기본 레포).
+  and 30 minutes, 1, 3, 6, 12 and 24 hours, 매일 이 시각에 깨우기 with 끔 and each hour of the day; "Signals" above), then the ordinary 스킬 / MCP / 비밀값 / 변경 이력 (no 기본 / 기본 레포).
   Edits wait for 저장 like the rest of the profile.
 - The face: the icon in its colour on a tint of it (`bot_profile_ui::face`). "변경" opens a popup
   under it with a search box (Tabler names and Korean words, `icons::AVATARS`), the 32 icons and

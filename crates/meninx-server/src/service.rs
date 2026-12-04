@@ -5309,6 +5309,7 @@ fn bot_info(b: &meninx_core::BotSettings) -> meninx_proto::BotInfo {
             stuck_minutes: b.signals.stuck_minutes,
             all_sessions: b.signals.all_sessions,
             every_minutes: b.signals.every_minutes,
+            daily_at: b.signals.daily_at,
         },
     }
 }
@@ -5336,6 +5337,7 @@ fn bot_from_info(b: meninx_proto::BotInfo) -> meninx_core::BotSettings {
             stuck_minutes: b.signals.stuck_minutes.min(meninx_core::signal::MAX_EVERY_MINUTES),
             all_sessions: b.signals.all_sessions,
             every_minutes: b.signals.every_minutes.min(meninx_core::signal::MAX_EVERY_MINUTES),
+            daily_at: b.signals.daily_at.map(|m| m % 1440),
         },
     }
 }

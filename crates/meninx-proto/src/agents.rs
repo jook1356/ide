@@ -308,6 +308,9 @@ pub struct BotSignalsInfo {
     /// Wake it this often (minutes; 0: never).
     #[serde(default)]
     pub every_minutes: u32,
+    /// Wake it every day at this minute of the day in UTC (`None`: never).
+    #[serde(default)]
+    pub daily_at: Option<u16>,
 }
 
 /// A configuration: skills, MCP servers, instructions.
