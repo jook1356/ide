@@ -70,6 +70,10 @@ pub(super) enum PStep {
     ExpectNewTab(Host),
     /// The person opens a 공용 browser tab from session `n` (`Step` session index).
     GlobalBrowser(usize),
+    /// Close the newest browser tab (of session 0).
+    CloseNewest,
+    /// The area shows browser tab `next_browser - back`.
+    ExpectShownBrowser(Host, u32),
 }
 
 fn p(x: PStep) -> Step {
@@ -355,6 +359,11 @@ fn steps() -> Vec<Step> {
         p(AgentBrowser(2)),
         Wait(300),
         p(ExpectNewTab(Host::Main)),
+        Log("--- the shown tab closed: the tab just above it shows (not nothing)"),
+        p(ExpectShownBrowser(Host::Main, 0)),
+        p(CloseNewest),
+        Wait(300),
+        p(ExpectShownBrowser(Host::Main, 1)),
         Log("--- a 공용 tab alone in the app pane keeps it (the session's own tabs are all in a window)"),
         Select(P2),
         Wait(300),
@@ -491,6 +500,21 @@ pub(super) fn run(pc: &mut Pc,
             let req = crate::browser_agent::SCRIPT_REQUESTS + n;
             let args = r#"{"url":"about:blank"}"#.to_owned();
             task = app.on_agent_request(pc, req, sid, "meninx_browser_open".into(), args);
+            true
+        }
+        PStep::CloseNewest => {
+            let sid = sc.id(0).unwrap_or_default();
+            let k = ItemKey::Browser(app.next_browser);
+            task = app.update(pc, Message::Detail(sid, DetailMsg::Close(k)));
+            true
+        }
+        PStep::ExpectShownBrowser(host, back) => {
+            let want = ItemKey::Browser(app.next_browser - back);
+            let got = match host {
+                Host::Main => app.shown_live().map(|l| l.detail.active.clone()),
+                Host::Win(n) => app.win_active(n).map(|(_, k)| k),
+            };
+            sc.check(got.as_ref() == Some(&want), &format!("{host:?} shows {got:?} (want {want:?})"));
             true
         }
         PStep::GlobalBrowser(n) => {

@@ -38,6 +38,10 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
   session and server, goes back to the app window; a toast counts those of other sessions
   (`detail-window-closed-others`). A window dragged onto another window takes every tab with
   it (`Pc::frame_merges`, `fold_frame` in every server) and closes.
+- **The shown tab leaves** (closed, dragged elsewhere, moved to a window): its area shows the
+  tab that was just above it in 열린 항목 (else the one below), not nothing
+  (`follow_removed_active`, after every update; `area_order` is the list's order). A tab
+  opened in the same step stays shown.
 - **The app pane folds away** while it has nothing to show (every tab of the session is in a
   window); the terminal takes the room. When its last tab is closed (no window holds the
   session's tabs) it hides itself (`auto_hide_main`); opening a tab or the 상세 영역 toggle shows

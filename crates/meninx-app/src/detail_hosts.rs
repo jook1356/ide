@@ -559,6 +559,111 @@ impl ServerApp {
         out
     }
 
+    /// The tabs area `host` lists, top to bottom as 열린 항목 draws them: 공용, the 공통 tabs
+    /// (other sessions' in a window), then the selected session's own by kind (browser,
+    /// changes, history, explore, terminal).
+    pub(crate) fn area_order(&self, host: Host) -> Vec<Entry> {
+        let shown = self.shown_live().map(|l| l.id().to_owned()).unwrap_or_default();
+        let kind = |k: &ItemKey| match k {
+            ItemKey::Browser(_) => 0,
+            ItemKey::Diff { .. } | ItemKey::Compare(_) => 1,
+            ItemKey::Commit { .. } => 2,
+            ItemKey::File(_) => 3,
+            ItemKey::Terminal(_) => 4,
+            ItemKey::Nothing => 5,
+        };
+        let (mut shared, mut own): (Vec<Entry>, Vec<Entry>) = match host {
+            Host::Main => {
+                let own = self.main_own_entries();
+                let shared = self.main_entries().into_iter().filter(|e| !own.contains(e)).collect();
+                (shared, own)
+            }
+            Host::Win(n) => self.win_entries(n).into_iter().partition(|(o, _)| *o != shown || o.is_empty()),
+        };
+        shared.sort_by_key(|(o, _)| !o.is_empty());
+        own.sort_by_key(|(_, k)| kind(k));
+        shared.extend(own);
+        shared
+    }
+
+    /// The tab area `host` shows (the app window's: the selected session's shown item).
+    fn area_active(&self, host: Host) -> Option<Entry> {
+        match host {
+            Host::Main => {
+                let live = self.shown_live()?;
+                let k = live.detail.active.clone();
+                (k != ItemKey::Nothing).then(|| (self.entry_owner(live.id(), &k), k))
+            }
+            Host::Win(n) => self.dwins.get(&n)?.active.clone(),
+        }
+    }
+
+    /// The shown tab of an area was closed or moved elsewhere (dragged out, moved to a window):
+    /// the area shows the tab that was just above it (else the one below), not nothing or its
+    /// first. A tab opened meanwhile (not listed before) stays shown. Run after every update,
+    /// before `tidy_hosts`; `note_areas` keeps the lists for the next one.
+    pub(crate) fn follow_removed_active(&mut self, pc: &mut Pc) -> Task<Message> {
+        let Some((was, prev)) = self.area_seen.take() else {
+            return Task::none();
+        };
+        let shown = self.shown_live().map(|l| l.id().to_owned());
+        if shown.as_deref() != Some(was.as_str()) {
+            return Task::none();
+        }
+        let mut tasks = Vec::new();
+        for (host, list, active) in prev {
+            let Some(a) = active else { continue };
+            // In the app window another session's 공통 tab is shown from that session.
+            let usable = |e: &Entry| host != Host::Main || e.0.is_empty() || e.0 == was;
+            let now: Vec<Entry> = self.area_order(host).into_iter().filter(|e| usable(e)).collect();
+            if now.is_empty() || now.contains(&a) {
+                continue;
+            }
+            let cur = self.area_active(host);
+            if cur.as_ref().is_some_and(|c| !list.contains(c)) {
+                continue;
+            }
+            let at = list.iter().position(|e| *e == a).unwrap_or(0);
+            let pick = list[..at]
+                .iter()
+                .rev()
+                .find(|e| now.contains(e))
+                .or_else(|| list[at..].iter().find(|e| now.contains(e)))
+                .or(now.first())
+                .cloned();
+            let Some(e) = pick.filter(|e| cur.as_ref() != Some(e)) else {
+                continue;
+            };
+            crate::script::log(&format!("detail: {host:?} shows {e:?} (its shown tab left)"));
+            match host {
+                Host::Main => tasks.push(self.activate(pc, &was, e.1)),
+                Host::Win(n) => {
+                    if let Some(w) = self.dwins.get_mut(&n) {
+                        w.active = Some(e.clone());
+                    }
+                    self.persist_wins();
+                    self.sync_web(pc);
+                    tasks.push(self.ensure_loaded(&e.0, &e.1));
+                }
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    /// Keep every area's tab list and shown tab for `follow_removed_active`.
+    pub(crate) fn note_areas(&mut self) {
+        let Some(shown) = self.shown_live().map(|l| l.id().to_owned()) else {
+            self.area_seen = None;
+            return;
+        };
+        let hosts: Vec<Host> = std::iter::once(Host::Main).chain(self.dwins.keys().map(|n| Host::Win(*n))).collect();
+        let areas = hosts
+            .into_iter()
+            .map(|h| (h, self.area_order(h), self.area_active(h)))
+            .collect();
+        self.area_seen = Some((shown, areas));
+    }
+
     /// The shown session's own tabs in the app window's pane (not 공용 / 공통).
     fn main_own_entries(&self) -> Vec<Entry> {
         let Some(live) = self.shown_live() else {
