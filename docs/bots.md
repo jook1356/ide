@@ -170,7 +170,13 @@ test: `bridge_e2e.rs` `signals_wake_a_bot`.
   exists because an agent can be made to claim anything (`docs/approvals.md`, "Why Meninx
   asks"); a bot is an agent too, so its "yes" would be a way around the user. A bot tells the
   user (`meninx_show_message`) or the asking session what to do instead.
-- Later (not built): signals from outside (the "Not ported" list below).
+- Limits of `git` and `terminals`: pushed and landed commits come from the branch badge, so
+  they too wait for a connected app and its refresh; a terminal that ends between two looks
+  after it was reopened is not told.
+- Later (not built): signals from outside (the "Not ported" list below); a CLI's usage limit,
+  expired login or context compaction (Meninx has no reliable reading of these: the hooks do
+  not report them and a screen text match would guess); a command's end inside a shell that
+  keeps running (only the terminal's own process is known).
 
 ## App
 
