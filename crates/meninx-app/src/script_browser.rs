@@ -17,6 +17,10 @@ use crate::ui_state::DevToolsDock;
 pub(super) enum BStep {
     /// Write the fixture page into the data dir.
     WriteFixture,
+    /// Serve a page on this PC's `127.0.0.1:<port>` (`$HTTP`): a Local tab must reach it
+    /// directly, also when `web/cef/Local State` names a remote server's profile last used
+    /// (`docs/remote-browser.md`, "Start-up profile").
+    ServeLoopback,
     /// Call a tool as the server would (`$URL`: the fixture's address, `$TAB`: the opened tab).
     Call(u64, &'static str, &'static str),
     /// The answer of call `n`: ok or not, containing this text.
@@ -57,6 +61,8 @@ static BROWSERS_SEEN: Mutex<Option<(usize, Duration)>> = Mutex::new(None);
 
 /// The fixture's address and the opened tab.
 static STATE: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
+/// `$HTTP`: the loopback page's origin (`ServeLoopback`).
+static HTTP: Mutex<String> = Mutex::new(String::new());
 
 /// Sets `$URL` (the windowed steps' own fixture, `script_windowed.rs`).
 pub(super) fn set_url(url: String) {
@@ -144,6 +150,13 @@ fn steps() -> Vec<Step> {
         WaitCreated(90_000),
         MarkP2,
         WaitText(P2, ">", 15_000),
+        // This PC's loopback in a Local tab (not through a server's browser proxy).
+        b(ServeLoopback),
+        b(Call(40, "meninx_browser_open", r#"{"url":"$HTTP/"}"#)),
+        b(Expect(40, true, "\"tab\":\"tab-", t)),
+        b(SaveTab(40)),
+        b(Call(41, "meninx_browser_read", r#"{"tab":"$TAB","what":"text","max_chars":200,"origin":"$HTTP"}"#)),
+        b(Expect(41, true, "loopback page of this PC", t)),
         b(WriteFixture),
         b(Call(1, "meninx_browser_open", r#"{"url":"$URL"}"#)),
         b(Expect(1, true, "\"tab\":\"tab-", t)),
@@ -234,9 +247,37 @@ fn steps() -> Vec<Step> {
     ]
 }
 
+/// Answers every request with a small page (the script's `ServeLoopback`).
+fn serve_loopback(l: std::net::TcpListener) {
+    use std::io::{BufRead, Write};
+    for s in l.incoming().flatten() {
+        std::thread::spawn(move || {
+            let mut r = std::io::BufReader::new(&s);
+            let mut first = String::new();
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                    break;
+                }
+                if first.is_empty() {
+                    first = h.trim().to_owned();
+                }
+            }
+            crate::script::log(&format!("loopback page server: {first:?}"));
+            let body = "<!doctype html><title>loopback</title><p>loopback page of this PC</p>";
+            let _ = write!(
+                &s,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        });
+    }
+}
+
 fn fill(args: &str) -> String {
     let (url, tab) = STATE.lock().unwrap().clone();
-    args.replace("$URL", &url).replace("$TAB", &tab)
+    let http = HTTP.lock().unwrap().clone();
+    args.replace("$URL", &url).replace("$TAB", &tab).replace("$HTTP", &http)
 }
 
 pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: BStep, el: Duration) -> (bool, Task<Message>) {
@@ -250,6 +291,16 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: BStep, 
             let url = format!("file:///{}", path.display().to_string().replace('\\', "/").trim_start_matches('/'));
             sc.check(r.is_ok(), &format!("fixture page written to {url} ({r:?})"));
             STATE.lock().unwrap().0 = url;
+            true
+        }
+        BStep::ServeLoopback => {
+            let r = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0));
+            sc.check(r.is_ok(), &format!("loopback page server ({:?})", r.as_ref().map(|l| l.local_addr())));
+            if let Ok(l) = r {
+                let origin = format!("http://127.0.0.1:{}", l.local_addr().map(|a| a.port()).unwrap_or(0));
+                *HTTP.lock().unwrap() = origin;
+                std::thread::spawn(move || serve_loopback(l));
+            }
             true
         }
         BStep::Call(n, tool, args) => {

@@ -93,7 +93,8 @@ CONNECT proxy with a random `Proxy-Authorization` token answered by CEF's
 ### 3. A CEF request context per remote server (`meninx-web`, `meninx-app`)
 
 Done in phase 1: `meninx_web::BrowserContext` (`meninx-web/src/context.rs`),
-`ViewOptions::context`. Views without one use the global context as before. A remote server's
+`ViewOptions::context`. Views without one use the global context (Local tabs no longer do:
+"Start-up profile" below). A remote server's
 `ServerApp` creates its tabs with its own context:
 
 - `BrowserContext::new(runtime, "server-<id>", Proxy::Socks5(addr))`: cache `<data>/cef/server-<id>`
@@ -118,6 +119,19 @@ custom scheme served; `set_proxy` to a new port takes effect; global context unc
 shutdown. Pitfalls found (cef-rs 156.7): `set_preference` with `CefString::default()` as the
 error argument (a null pointer) fails without a message, so pass an allocated string; and
 `close_all_connections(None)` crashes, so pass a callback.
+
+**Start-up profile** (found 2026-12-04): Local tabs used CEF's *global* context, whose
+profile Chrome's runtime picks itself: the one `<data>/web/cef/Local State` names
+`profile.last_used`, not `cache_path`'s. A server's tab that was active (windowed browsers)
+makes that `server-<id>`, so after the next start every Local tab ran in the server's profile
+with its proxy preference: this PC's `localhost` went to the server
+(`ERR_SOCKS_CONNECTION_FAILED`) while Chrome reached it. Local tabs, and those of servers without
+a browser proxy, now use `BrowserContext::local` (`Pc::local_web`): the `default` profile with
+`Proxy::Direct` set explicitly, whatever Chrome picks. Checked by
+`cargo run -p meninx-web --example profile_spike -- prepare force` then `-- check` (a view
+without a context fails, `BrowserContext::local` loads this PC's page) and by the `browser` app
+script's loopback page (calls 40-41) with a data dir whose `web/cef/Local State` names a
+`server-x` profile with a dead proxy: it passes, and fails with the global context.
 
 **Which `localhost`**: tabs of different servers may show the same address (`localhost:3000`
 on this PC and on a server, at the same time: nothing on this PC binds 3000, each proxy has a
