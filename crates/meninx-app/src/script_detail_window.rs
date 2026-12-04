@@ -74,6 +74,8 @@ pub(super) enum PStep {
     CloseNewest,
     /// 열린 항목's pop-over is open (`true`) or not.
     ExpectOpenItems(bool),
+    /// Window `n` is asleep (`Frame::dormant`) or not.
+    ExpectDormant(WinNo, bool),
     /// The area shows browser tab `next_browser - back`.
     ExpectShownBrowser(Host, u32),
 }
@@ -286,6 +288,14 @@ fn steps() -> Vec<Step> {
         p(ExpectSaved(false, &[(1, 1, false, false)])),
         win(WinMsg::TogglePin(1)),
         p(WaitOwner(1, true, 5000)),
+        Log("--- session 0's web tab in window 2: the browser kind's last focused area"),
+        Select(0),
+        Wait(300),
+        p(DragWeb(DropTarget::NewWindow(None))),
+        p(WaitWindows(2, 10_000)),
+        Wait(300),
+        Select(P2),
+        Wait(300),
         Log("--- restart: the window, its file tab, pin and size come back (browser tabs are not kept)"),
         p(Place(1, 160.0, 120.0, 820.0, 600.0)),
         p(WaitPlace(1, 160.0, 120.0, 820.0, 600.0, 5000)),
@@ -298,6 +308,18 @@ fn steps() -> Vec<Step> {
         p(WaitPlace(1, 160.0, 120.0, 820.0, 600.0, 5000)),
         p(WaitOwner(1, true, 5000)),
         p(ExpectWin(1, 1)),
+        Log("--- window 2 had only a browser tab (not kept): asleep, not shown"),
+        p(ExpectSaved(false, &[(1, 1, false, true), (2, 0, false, true)])),
+        p(ExpectDormant(2, true)),
+        Log("--- an agent's browser tab, no browser tab left: where one was focused last (window 2 wakes)"),
+        p(AgentBrowser(3)),
+        Wait(300),
+        p(WaitWindows(2, 10_000)),
+        p(ExpectNewTab(Host::Win(2))),
+        p(ExpectDormant(2, false)),
+        // Its only tab closed: the window closes (it had a tab in this run).
+        p(CloseNewest),
+        p(WaitWindows(1, 5000)),
         p(ExpectSaved(false, &[(1, 1, false, true)])),
         Log("--- Korean pass"),
         SetLang(LanguagePref::Fixed(Lang::Ko)),
@@ -511,6 +533,11 @@ pub(super) fn run(pc: &mut Pc,
             task = app.on_agent_request(pc, req, sid, "meninx_browser_open".into(), args);
             true
         }
+        PStep::ExpectDormant(n, want) => {
+            let got = pc.prefs.frames.get(&n).map(|f| f.dormant);
+            sc.check(got == Some(want), &format!("window {n} asleep: {got:?} (want {want})"));
+            true
+        }
         PStep::ExpectOpenItems(on) => {
             sc.check(app.open_items == on, &format!("열린 항목 pop-over open: {} (want {on})", app.open_items));
             true
@@ -660,11 +687,15 @@ pub(super) fn run(pc: &mut Pc,
         }
         PStep::CloseApp => {
             log("close the app (drop client + state; the detail windows close with it)");
+            // The run ends here: the windows are as they were, for the next one.
+            pc.frames_live.clear();
             task = app.close_for_reopen(pc);
             true
         }
         PStep::ReopenApp => {
             log("reopen the app (new client, state from ui.json + server)");
+            // Like a new run: no window had a tab yet.
+            pc.frames_live.clear();
             app.connect();
             true
         }

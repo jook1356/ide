@@ -372,7 +372,8 @@ impl Shell {
     /// Every server follows the PC's detached windows (`detail_hosts.rs`): tabs of a window
     /// dropped onto another move there, tabs of a closed window go back to the app window (a
     /// toast counts those the person did not see go), and a window left with no tab of any
-    /// session of any server closes.
+    /// session of any server closes; one empty since the start (its tabs were not brought
+    /// back) falls asleep instead (`Frame::dormant`).
     fn tidy_frames(&mut self) -> Task<ShellMsg> {
         let merges = std::mem::take(&mut self.pc.frame_merges);
         for (from, into) in &merges {
@@ -388,19 +389,42 @@ impl Shell {
                 .notices
                 .push(Notice::info(Text::tr(move || tr::detail_window_closed_others(n))).toast());
         }
-        let empty: Vec<crate::detail_hosts::WinNo> = self
-            .pc
-            .prefs
-            .frames
-            .keys()
-            .filter(|n| !self.slots.iter().any(|s| s.app.has_tabs_in(**n)))
-            .copied()
-            .collect();
-        if empty.is_empty() {
+        let mut empty = Vec::new();
+        let mut asleep = Vec::new();
+        let mut woke = Vec::new();
+        for (n, f) in &self.pc.prefs.frames {
+            if self.slots.iter().any(|s| s.app.has_tabs_in(*n)) {
+                self.pc.frames_live.insert(*n);
+                if f.dormant {
+                    woke.push(*n);
+                }
+            } else if self.pc.frames_live.contains(n) {
+                empty.push(*n);
+            } else if !f.dormant {
+                asleep.push(*n);
+            }
+        }
+        if empty.is_empty() && asleep.is_empty() && woke.is_empty() {
             return Task::none();
         }
-        crate::script::log(&format!("detail: window(s) {empty:?} have no tab left: closed"));
+        for n in &woke {
+            if let Some(f) = self.pc.prefs.frames.get_mut(n) {
+                f.dormant = false;
+            }
+        }
+        if !empty.is_empty() {
+            crate::script::log(&format!("detail: window(s) {empty:?} have no tab left: closed"));
+        }
+        if !asleep.is_empty() {
+            crate::script::log(&format!("detail: window(s) {asleep:?} have no tab since the start: asleep"));
+        }
         self.pc.prefs.frames.retain(|n, _| !empty.contains(n));
+        for n in &asleep {
+            if let Some(f) = self.pc.prefs.frames.get_mut(n) {
+                f.dormant = true;
+            }
+        }
+        self.pc.frames_live.retain(|n| !empty.contains(n));
         let s = &mut self.slots[self.cur];
         let serial = s.serial;
         s.app.prune_frames(&self.pc);

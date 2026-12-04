@@ -39,6 +39,14 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
   session and server, goes back to the app window; a toast counts those of other sessions
   (`detail-window-closed-others`). A window dragged onto another window takes every tab with
   it (`Pc::frame_merges`, `fold_frame` in every server) and closes.
+- **A window asleep** (`Frame::dormant`): a window that has had no tab since the start (its
+  tabs were browser, preview or widget tabs, which a restart does not bring back) is not closed
+  but kept asleep: not shown, not listed, its number, place and pin kept. A tab that remembers
+  it wakes it at its place: a restored widget tab in its widget's last window
+  (`restore_widget_tabs`), a widget's 마지막 위치 기억, a kind's last focused area (below).
+  Several tabs remembering the same window go into it, others wake their own, so an A / B
+  layout comes back. One still asleep at the next start is forgotten (`Pc::load`); a window
+  the person closed is forgotten at once (its tabs then go to their default).
 - **The shown tab leaves** (closed, dragged elsewhere, moved to a window): its area shows the
   tab that was just above it in 열린 항목 (else the one below), not nothing
   (`follow_removed_active`, after every update; `area_order` is the list's order). A tab
@@ -65,7 +73,10 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
     위젯 설정값을 따름 (`widget.json` `placement.area`: `window` = a new window, `right` /
     `left` / `bottom` = the app pane for now, none = the first rule). No answer: the app pane.
   - Focus: whenever the active tab of the window used last changes it is stamped
-    (`note_focus`, after every update); the rules take the newest stamp of a live tab.
+    (`note_focus`, after every update); the rules take the newest stamp of a live tab. The
+    area is also kept per kind (`app.json` `kind_places`): with no live tab of the kind
+    (after a restart) 같은 종류의 탭이 최근에 포커스된 영역 uses it (an asleep window wakes).
+  - Tabs the person opens go into the area used last; they have no setting.
   - 창을 앞으로 가져오지 않기 (on): such a tab shows in its area without focusing its window.
     숨긴 영역이면 다시 보이기 (off): a folded pane or hidden window stays so; the tab waits there.
   - Terminals and files are opened by the person only, so they have no setting.

@@ -44,8 +44,9 @@ enum Target {
 const STAMPS: usize = 256;
 
 impl ServerApp {
-    /// Stamp the focused tab (the active tab of the window used last) when it changed.
-    pub(crate) fn note_focus(&mut self) {
+    /// Stamp the focused tab (the active tab of the window used last) when it changed, and
+    /// remember its area for its kind (`PcPrefs::kind_places`).
+    pub(crate) fn note_focus(&mut self, pc: &mut Pc) {
         let e = match self.ui_host {
             Host::Main => self
                 .shown_live()
@@ -60,6 +61,15 @@ impl ServerApp {
         }
         self.focus_clock += 1;
         self.focus_stamps.insert(e.clone(), self.focus_clock);
+        if let Some(kind) = self.place_kind(&e.1) {
+            let n = match self.host_of(&e.0, &e.1) {
+                Host::Main => 0,
+                Host::Win(n) => n,
+            };
+            if pc.prefs.kind_places.get(kind.key()) != Some(&n) {
+                pc.prefs.kind_places.insert(kind.key().to_owned(), n);
+            }
+        }
         self.focus_last = Some(e);
         if self.focus_stamps.len() > STAMPS {
             let alive: Vec<Entry> = self
@@ -101,6 +111,11 @@ impl ServerApp {
     /// Where the rule of `kind` puts a new tab of `owner`'s session (`widget`: the widget's id).
     fn rule_target(&self, pc: &Pc, owner: &str, kind: PlaceKind, widget: Option<&str>) -> Target {
         let focused = |kind| self.focused_host(owner, kind).map_or(Target::Host(Host::Main), Target::Host);
+        // No tab of the kind left (after a restart): where one was focused last.
+        let remembered = || match pc.prefs.kind_places.get(kind.key()) {
+            Some(n) if *n != 0 && self.frames.contains_key(n) => Target::Host(Host::Win(*n)),
+            _ => Target::Host(Host::Main),
+        };
         let by_widget = || {
             let area = widget
                 .and_then(|w| self.widgets.get(w))
@@ -114,7 +129,10 @@ impl ServerApp {
             }
         };
         match pc.prefs.tab_place.rule(kind) {
-            PlaceRule::KindFocused => focused(Some(kind)),
+            PlaceRule::KindFocused => match self.focused_host(owner, Some(kind)) {
+                Some(h) => Target::Host(h),
+                None => remembered(),
+            },
             PlaceRule::Focused => focused(None),
             PlaceRule::Remember => match widget.and_then(|w| self.ui.widget_places.get(w)) {
                 Some(0) => Target::Host(Host::Main),
@@ -165,13 +183,14 @@ impl ServerApp {
                 let w = self.dwins.entry(n).or_default();
                 w.items.push(e.clone());
                 w.active = Some(e);
-                if prefs.reveal_hidden {
-                    self.edit_frames(pc, |f| {
-                        if let Some(f) = f.get_mut(&n) {
-                            f.hidden = false;
-                        }
-                    });
-                }
+                // An asleep window wakes; a hidden one shows when the setting says so.
+                let hidden = self.frames.get(&n).is_some_and(|f| f.hidden);
+                self.edit_frames(pc, |f| {
+                    if let Some(f) = f.get_mut(&n) {
+                        f.dormant = false;
+                        f.hidden = hidden && !prefs.reveal_hidden;
+                    }
+                });
                 self.persist_wins();
             }
             Target::Host(Host::Win(_)) => {}

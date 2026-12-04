@@ -67,6 +67,9 @@ pub struct Pc {
     /// Windows dropped onto another (from, into): every server's tabs of the first move into
     /// the second (`Shell::tidy_frames`).
     pub frame_merges: Vec<(crate::detail_hosts::WinNo, crate::detail_hosts::WinNo)>,
+    /// Windows that had a tab during this run: one left empty closes; one empty since the
+    /// start falls asleep instead (`Frame::dormant`, `Shell::tidy_frames`).
+    pub frames_live: std::collections::BTreeSet<crate::detail_hosts::WinNo>,
     /// Detail windows being closed (their pages move back to the app window first): they draw
     /// nothing until they are gone.
     pub detail_closing: Vec<(window::Id, crate::detail_hosts::WinNo)>,
@@ -92,6 +95,8 @@ impl Pc {
         let font_pickers = [fonts.clone(), fonts, mono_fonts].map(iced::widget::combo_box::State::new);
         let boot_ui_font = prefs.fonts.ui.clone();
         let update = crate::self_update::SelfUpdate::load(&data_dir);
+        // Windows still asleep since the last run are forgotten.
+        prefs.frames.retain(|_, f| !f.dormant);
         let mut pc = Self {
             data_dir,
             runtime,
@@ -118,6 +123,7 @@ impl Pc {
             detail_wins: Vec::new(),
             spawn_at: Default::default(),
             frame_merges: Vec::new(),
+            frames_live: Default::default(),
             detail_closing: Vec::new(),
             ghost: None,
             drag: Drags::default(),
