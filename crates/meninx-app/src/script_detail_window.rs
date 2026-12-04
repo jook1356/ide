@@ -68,6 +68,8 @@ pub(super) enum PStep {
     AgentBrowser(u64),
     /// The newest browser tab is in this area (`tab_place.rs`).
     ExpectNewTab(Host),
+    /// The person opens a 공용 browser tab from session `n` (`Step` session index).
+    GlobalBrowser(usize),
 }
 
 fn p(x: PStep) -> Step {
@@ -353,6 +355,17 @@ fn steps() -> Vec<Step> {
         p(AgentBrowser(2)),
         Wait(300),
         p(ExpectNewTab(Host::Main)),
+        Log("--- a 공용 tab alone in the app pane keeps it (the session's own tabs are all in a window)"),
+        Select(P2),
+        Wait(300),
+        p(GlobalBrowser(P2)),
+        Wait(300),
+        p(DragFile(main, Host::Main, DropTarget::NewWindow(None))),
+        p(WaitWindows(1, 10_000)),
+        Wait(300),
+        p(ExpectInApp(true)),
+        win(WinMsg::Merge(None)),
+        p(WaitWindows(0, 5000)),
         AskDelete(P2),
         ConfirmDelete,
         WaitDeleted(P2, 20_000),
@@ -478,6 +491,11 @@ pub(super) fn run(pc: &mut Pc,
             let req = crate::browser_agent::SCRIPT_REQUESTS + n;
             let args = r#"{"url":"about:blank"}"#.to_owned();
             task = app.on_agent_request(pc, req, sid, "meninx_browser_open".into(), args);
+            true
+        }
+        PStep::GlobalBrowser(n) => {
+            let sid = sc.id(n).unwrap_or_default();
+            task = app.open_browser(pc, Some(sid), true, "about:blank".into());
             true
         }
         PStep::ExpectNewTab(want) => {
