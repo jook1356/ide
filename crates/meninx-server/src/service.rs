@@ -340,6 +340,8 @@ pub struct UserCtx {
     at_input: Mutex<HashMap<String, std::time::Instant>>,
     /// Session handoffs in progress, by session id (`docs/session-handoff.md`).
     handoffs: Mutex<HashMap<String, handoff::Handoff>>,
+    /// Events preview pages sent to their session's agent (`docs/preview-renderers.md`).
+    preview_events: previews::PreviewEvents,
     /// This context itself (set once by [`Server::authorize`]), for tasks that outlive a call.
     this: std::sync::OnceLock<std::sync::Weak<UserCtx>>,
     /// Sessions whose pending worktrees a background job is creating
@@ -424,6 +426,7 @@ impl UserCtx {
             answered: Mutex::new(HashMap::new()),
             at_input: Mutex::new(HashMap::new()),
             handoffs: Mutex::new(HashMap::new()),
+            preview_events: Default::default(),
             this:std::sync::OnceLock::new(),
             preparing: Mutex::new(HashSet::new()),
             branch_badges,
@@ -3111,6 +3114,9 @@ impl UserCtx {
             Request::WidgetSetBlocked { widget, name, blocked } => self.widget_set_blocked(&widget, &name, blocked),
             Request::ProviderSetAutoAnswer { provider, answer, enabled } => self.set_auto_answer(&provider, &answer, enabled),
             Request::PreviewFile { session, preview, path } => self.preview_file(&session, &preview, &path),
+            Request::PreviewEvent { session, preview, kind, data } => {
+                Ok(Response::AgentResult(self.preview_event(&session, &preview, &kind, &data)))
+            }
             Request::ApprovalList => Ok(self.approval_list()),
             Request::ApprovalRevoke { id } => self.approval_revoke(&id),
             Request::ApprovalWait => Ok(Response::ApprovalWait(self.grants.lock().unwrap().wait())),

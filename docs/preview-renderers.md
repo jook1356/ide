@@ -1,6 +1,15 @@
 # 미리보기 렌더러와 응답 통로 (설계)
 
-상태: 설계. 아직 구현 안 됨. 먼저 `docs/previews.md`, `docs/widgets.md`, `docs/profile-editing.md`를 읽으세요.
+상태: 1단계(응답 통로) 구현됨(protocol 31, `docs/previews.md` "Events"). 2단계부터는 설계. 먼저 `docs/previews.md`,
+`docs/widgets.md`, `docs/profile-editing.md`를 읽으세요.
+
+1단계에서 설계와 달라진 점:
+- `html` / `file` 페이지는 `interactive: true` 대신 `events: "prompt" | "queue"`로 통로를 연다(기본 `off`).
+- `type`은 `[A-Za-z0-9._:-]` 1-64자다(A2UI 이름 같은 camelCase, `a2ui:action` 같은 구분자를 받으려고).
+- `send`의 답은 `{seq, delivery}`다. `info()`는 `{id, session}`만 준다(title, kind, renderer는 2단계에서).
+- 속도 제한은 "초당 1개 prompt" 대신 "10초에 20개"이고, 대기 중인 prompt 메시지는 미리보기마다 하나로 합친다.
+- `events` 동작의 결과에서 prompt로 배달된 이벤트는 `delivered`가 아니라 `prompted: true`로 표시한다.
+- 탭 머리줄의 끄기 토글과 `preview.set_events`는 아직 없다(나중에).
 
 ## 목표
 

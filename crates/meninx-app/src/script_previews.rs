@@ -3,7 +3,8 @@
 //! tabs when the agent's `meninx_preview` arrives as the server hands it over; the HTML page (real
 //! CEF, served through `meninx-preview://`) has no `window.meninx`, loads files of the session folder,
 //! is refused files outside it, other origins and writes; the same id reloads the tab; a
-//! Markdown file is rendered; `close` closes the tab. Screenshots `preview_*` (Korean
+//! Markdown file is rendered; a page shown with `events` gets `meninx.preview.send` and its
+//! events reach the server (`docs/preview-renderers.md`); `close` closes the tab. Screenshots `preview_*` (Korean
 //! `ko_preview_*`). A child module of `script.rs`: it uses the script's helpers.
 
 use crate::pc::Pc;
@@ -20,6 +21,8 @@ pub(super) enum PStep {
     WaitTabs(usize, Option<&'static str>, u64),
     /// The HTML page logged `PREVIEW DONE`; then its lines are checked.
     WaitPage(u64),
+    /// The page with events logged `FORM DONE`; then its lines are checked.
+    WaitForm(u64),
     /// The Markdown page's script logged its heading.
     WaitMarkdown(u64),
     /// Forget the pages' lines.
@@ -52,7 +55,30 @@ try {
 </script></body></html>
 "#;
 
-const CSS: &str = "body { background: #1e1f22; color: #d4d6db; font: 14px sans-serif; }\n";
+/// A page shown with `events: queue`: `window.meninx.preview` is there before its scripts.
+const FORM: &str = r#"<!doctype html>
+<html><head><meta charset="utf-8"><title>form</title></head>
+<body><h1>Order form</h1><ul id="out"></ul>
+<script type="module">
+const out = (t) => {
+  const li = document.createElement('li');
+  li.textContent = t;
+  document.getElementById('out').append(li);
+  console.log('FORM ' + t);
+};
+try {
+  out('send ' + typeof window.meninx?.preview?.send);
+  out('id ' + meninx.preview.info().id);
+  const r = await meninx.preview.send('submit', { size: 'L' });
+  out('sent ' + r.delivery);
+  out('get ' + (await fetch('/__meninx/event').then((r) => r.status)));
+  out('bad ' + (await meninx.preview.send('Bad type!', 1).then(() => 'sent', () => 'refused')));
+  out('DONE');
+} catch (e) { out('FAIL ' + e.message); }
+</script></body></html>
+"#;
+
+const CSS: &str ="body { background: #1e1f22; color: #d4d6db; font: 14px sans-serif; }\n";
 
 const MARKDOWN: &str = "# Release notes\n\n| Item | State |\n|---|---|\n| Previews | done |\n\n- [x] html\n- [x] markdown\n- [ ] more\n\n```rust\nfn main() {}\n```\n\n<script>console.log('PREVIEW MD ' + document.querySelector('h1').textContent)</script>\n";
 
@@ -128,6 +154,15 @@ fn steps() -> Vec<Step> {
         Shot("ko_preview_02_markdown"),
         Pause("ko_preview_02_markdown"),
         SetLang(LanguagePref::Fixed(Lang::En)),
+        // A page that sends events to the agent.
+        p(PStep::ClearConsole),
+        p(PStep::Agent("show", "form")),
+        p(PStep::WaitTabs(3, Some("form"), 10_000)),
+        p(PStep::WaitForm(30_000)),
+        Wait(500),
+        Shot("preview_03_events"),
+        p(PStep::Agent("close", "form")),
+        p(PStep::WaitTabs(2, None, 5_000)),
         p(PStep::Agent("close", "page")),
         p(PStep::WaitTabs(1, None, 5_000)),
         p(PStep::Agent("close", "notes")),
@@ -176,7 +211,12 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
                 std::fs::write(&notes, MARKDOWN)?;
                 // What the daemon writes for `meninx_preview` (`meninx_core::preview`).
                 std::fs::write(dir.join("page.html"), PAGE)?;
+                std::fs::write(dir.join("form.html"), FORM)?;
                 let rec = |v: serde_json::Value| serde_json::to_vec_pretty(&v).expect("json");
+                std::fs::write(
+                    dir.join("form.json"),
+                    rec(serde_json::json!({"id": "form", "title": "Order form", "kind": "html", "events": "queue", "updated": 1})),
+                )?;
                 std::fs::write(
                     dir.join("page.json"),
                     rec(serde_json::json!({"id": "page", "title": "Preview page", "kind": "html", "updated": 1})),
@@ -192,14 +232,18 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             true
         }
         PStep::Agent(action, id) => {
-            let title = if id == "page" { "Preview page" } else { "Release notes" };
-            let kind = if id == "page" { "html" } else { "file" };
+            let (title, kind, events) = match id {
+                "page" => ("Preview page", "html", "off"),
+                "form" => ("Order form", "html", "queue"),
+                _ => ("Release notes", "file", "off"),
+            };
             let args = serde_json::json!({
                 "action": action,
                 "preview": id,
                 "title": title,
                 "kind": kind,
                 "url": crate::previews_ui::preview_url(&sid, id),
+                "events": events,
             });
             // As the server hands it over (the reply goes to an unknown request: ignored).
             task = app.on_agent_request(pc, u64::MAX, sid.clone(), "meninx_preview".into(), args.to_string());
@@ -231,6 +275,22 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
                 true
             } else {
                 wait!(false, ms, format!("the preview page never finished: {lines:?}"))
+            }
+        }
+        PStep::WaitForm(ms) => {
+            let lines = console_lines();
+            let done = lines.iter().any(|l| l == "FORM DONE" || l.starts_with("FORM FAIL"));
+            if done {
+                let has = |t: &str| lines.iter().any(|l| l == t);
+                sc.check(has("FORM send function"), "a page shown with events gets meninx.preview.send");
+                sc.check(has("FORM id form"), "meninx.preview.info() names the preview");
+                sc.check(has("FORM sent queue"), "its event reached the server (queue delivery: the session runs a shell, not an agent)");
+                sc.check(has("FORM get 403"), "the event endpoint takes POST only");
+                sc.check(has("FORM bad refused"), "a bad event type is refused");
+                sc.check(has("FORM DONE"), &format!("the page finished: {lines:?}"));
+                true
+            } else {
+                wait!(false, ms, format!("the page with events never finished: {lines:?}"))
             }
         }
         PStep::WaitMarkdown(ms) => {

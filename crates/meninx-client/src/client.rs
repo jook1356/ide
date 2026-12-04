@@ -1157,6 +1157,27 @@ impl Client {
         }
     }
 
+    /// `preview.event`: a preview page sends an event (`kind`, `data` as JSON text) to its
+    /// session's agent.
+    pub async fn preview_event(
+        &self,
+        session: &str,
+        preview: &str,
+        kind: &str,
+        data: &str,
+    ) -> Result<meninx_proto::AgentToolResult, ProtoError> {
+        let req = Request::PreviewEvent {
+            session: session.into(),
+            preview: preview.into(),
+            kind: kind.into(),
+            data: data.into(),
+        };
+        match self.call(req).await? {
+            Response::AgentResult(r) => Ok(r),
+            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a preview event result")),
+        }
+    }
+
     /// `widget.register`: the user allowed registering the session's draft with `tools` (as shown).
     pub async fn widget_register(&self, session: &str, widget: &str, tools: Vec<String>) -> Result<(), ProtoError> {
         expect_unit(

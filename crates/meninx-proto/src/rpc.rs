@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 30;
+pub const PROTO_VERSION: u32 = 31;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -1517,6 +1517,15 @@ pub enum Request {
         preview: String,
         path: String,
     },
+    /// A preview page sends an event to its session's agent (`meninx.preview.send`,
+    /// `docs/preview-renderers.md`): `kind` its type, `data` JSON text -> `AgentResult`
+    /// (`{seq, delivery}` as JSON text, or an error the page sees).
+    PreviewEvent {
+        session: String,
+        preview: String,
+        kind: String,
+        data: String,
+    },
 }
 
 impl Request {
@@ -1672,6 +1681,7 @@ impl Request {
             Request::WidgetHost { .. } => "widget.host",
             Request::WidgetSetBlocked { .. } => "widget.set_blocked",
             Request::PreviewFile { .. } => "preview.file",
+            Request::PreviewEvent { .. } => "preview.event",
         }
     }
 }

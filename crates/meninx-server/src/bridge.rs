@@ -681,6 +681,19 @@ impl BridgeState {
         id
     }
 
+    /// Replace the text of queued message `id` of `session`; `false` when it is no longer
+    /// queued (typed in already, or dropped).
+    pub fn amend(&self, session: &str, id: u64, text: String) -> bool {
+        let mut q = self.queue.lock().unwrap();
+        match q.get_mut(session).and_then(|q| q.iter_mut().find(|m| m.id == id)) {
+            Some(m) => {
+                m.text = text;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The next queued message of `session`.
     pub fn dequeue(&self, session: &str) -> Option<Queued> {
         self.queue.lock().unwrap().get_mut(session)?.pop_front()
@@ -1202,10 +1215,12 @@ fn core_tools() -> Vec<AgentTool> {
                           Markdown rendered), `file` with `path` (an HTML page, Markdown file or \
                           image inside this session's folder), `url` with `url` (a web page, \
                           e.g. your dev server). The same `id` (default: from the title) \
-                          replaces the preview and reloads its tab. `guide`: details; `list`; \
-                          `close` {id}."
+                          replaces the preview and reloads its tab. With `events` (prompt / \
+                          queue) an HTML page can send you what the user does in it \
+                          (`meninx.preview.send`); `events` {id?, wait_ms?} reads queued ones. \
+                          `guide`: details; `list`; `close` {id}."
                 .into(),
-            input_schema: r#"{"type":"object","properties":{"action":{"type":"string","enum":["show","guide","list","close"],"description":"Default show."},"title":{"type":"string","description":"The tab's title (show)."},"kind":{"type":"string","enum":["html","markdown","file","url"]},"content":{"type":"string","description":"HTML or Markdown text (kind html / markdown)."},"path":{"type":"string","description":"A file inside the session folder (relative to it or absolute), or by absolute path inside one of the session's repositories (kind file)."},"url":{"type":"string","description":"An http(s) address (kind url)."},"id":{"type":"string","description":"1-40 of a-z, 0-9 and -; the same id replaces the preview."}},"additionalProperties":false}"#
+            input_schema: r#"{"type":"object","properties":{"action":{"type":"string","enum":["show","guide","list","close","events"],"description":"Default show."},"events":{"type":"string","enum":["off","prompt","queue"],"description":"show, HTML pages: how events the page sends reach you (default off: the page has no Meninx API)."},"wait_ms":{"type":"integer","description":"events: wait up to this long for one (at most 600000)."},"title":{"type":"string","description":"The tab's title (show)."},"kind":{"type":"string","enum":["html","markdown","file","url"]},"content":{"type":"string","description":"HTML or Markdown text (kind html / markdown)."},"path":{"type":"string","description":"A file inside the session folder (relative to it or absolute), or by absolute path inside one of the session's repositories (kind file)."},"url":{"type":"string","description":"An http(s) address (kind url)."},"id":{"type":"string","description":"1-40 of a-z, 0-9 and -; the same id replaces the preview."}},"additionalProperties":false}"#
                 .into(),
         },
         AgentTool {

@@ -80,7 +80,74 @@ pub struct Preview {
     /// `Url`: the web address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Whether the page may send events to the session's agent, and how they reach it
+    /// (`docs/preview-renderers.md`); only HTML pages ([`Preview::takes_events`]).
+    #[serde(default, skip_serializing_if = "Events::is_off")]
+    pub events: Events,
     pub updated: u64,
+}
+
+/// How events a preview page sends (`meninx.preview.send`) reach the session's agent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Events {
+    /// The page gets no Meninx API (the default).
+    #[default]
+    Off,
+    /// Typed into the agent's input as a message when it is free (several waiting events
+    /// become one message).
+    Prompt,
+    /// Kept until the agent reads them (`meninx_preview {action: events}`).
+    Queue,
+}
+
+impl Events {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "off" | "" => Self::Off,
+            "prompt" => Self::Prompt,
+            "queue" => Self::Queue,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Prompt => "prompt",
+            Self::Queue => "queue",
+        }
+    }
+
+    pub fn is_off(&self) -> bool {
+        *self == Self::Off
+    }
+}
+
+impl Preview {
+    /// The page can send events: an HTML page (text or an `.html` / `.htm` file). Rendered
+    /// Markdown runs no scripts ([`MARKDOWN_CSP`]), images and web addresses have no Meninx page.
+    pub fn takes_events(&self) -> bool {
+        match self.kind {
+            Kind::Html => true,
+            Kind::File => self.file.as_deref().is_some_and(|f| matches!(ext(f).as_str(), "html" | "htm")),
+            Kind::Markdown | Kind::Url => false,
+        }
+    }
+}
+
+/// Set how a shown preview's events reach the agent (refused for pages that cannot send any).
+pub fn set_events(paths: &Paths, session: &str, p: &mut Preview, events: Events) -> Result<(), PreviewError> {
+    if !events.is_off() && !p.takes_events() {
+        return Err(PreviewError::Invalid(
+            "`events` needs an HTML page (kind html, or a file preview of an .html / .htm file)".into(),
+        ));
+    }
+    if p.events != events {
+        p.events = events;
+        save(paths, session, p)?;
+    }
+    Ok(())
 }
 
 /// A preview id: 1-40 of `[a-z0-9-]`, not starting or ending with `-`.
@@ -165,6 +232,7 @@ pub fn put_content(
         kind,
         file: None,
         url: None,
+        events: Events::Off,
         updated: now_unix(),
     };
     save(paths, session, &p)?;
@@ -239,6 +307,7 @@ pub fn put_file(
         kind: Kind::File,
         file: Some(real),
         url: None,
+        events: Events::Off,
         updated: now_unix(),
     };
     save(paths, session, &p)?;
@@ -262,6 +331,7 @@ pub fn put_url(paths: &Paths, session: &str, id: &str, title: &str, url: &str) -
         kind: Kind::Url,
         file: None,
         url: Some(url.to_owned()),
+        events: Events::Off,
         updated: now_unix(),
     };
     save(paths, session, &p)?;
@@ -522,5 +592,36 @@ mod tests {
         assert!(put_url(&paths, "s1", "x", "X", "file:///c:/x").is_err());
         assert!(put_url(&paths, "s1", "x", "X", "https://").is_err());
         assert!(read(&paths, "s1", std::slice::from_ref(&t.0), "docs", "").is_err());
+    }
+
+    #[test]
+    fn events_only_for_html_pages() {
+        let t = tmp("preview-events");
+        let paths = Paths::new(t.0.join("data"));
+        let root = t.0.join("ws");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("form.html"), "<form>").unwrap();
+        std::fs::write(root.join("notes.md"), "# x").unwrap();
+        assert_eq!(Events::parse("queue"), Some(Events::Queue));
+        assert_eq!(Events::parse(""), Some(Events::Off));
+        assert_eq!(Events::parse("push"), None);
+
+        let mut p = put_content(&paths, "s1", "page", "Page", Kind::Html, "<p>").unwrap();
+        assert_eq!(p.events, Events::Off);
+        set_events(&paths, "s1", &mut p, Events::Prompt).unwrap();
+        assert_eq!(load(&paths, "s1", "page").unwrap().events, Events::Prompt);
+        // Showing it again starts without events (the agent says again what it wants).
+        assert_eq!(put_content(&paths, "s1", "page", "Page", Kind::Html, "<p>").unwrap().events, Events::Off);
+
+        let mut f = put_file(&paths, "s1", std::slice::from_ref(&root), "form", "Form", "form.html").unwrap();
+        set_events(&paths, "s1", &mut f, Events::Queue).unwrap();
+        for mut p in [
+            put_content(&paths, "s1", "md", "Md", Kind::Markdown, "# x").unwrap(),
+            put_file(&paths, "s1", std::slice::from_ref(&root), "notes", "Notes", "notes.md").unwrap(),
+            put_url(&paths, "s1", "web", "Web", "https://example.com").unwrap(),
+        ] {
+            assert!(matches!(set_events(&paths, "s1", &mut p, Events::Prompt), Err(PreviewError::Invalid(_))), "{}", p.id);
+            set_events(&paths, "s1", &mut p, Events::Off).unwrap();
+        }
     }
 }

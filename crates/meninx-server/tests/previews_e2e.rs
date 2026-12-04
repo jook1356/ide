@@ -178,3 +178,148 @@ async fn previews_end_to_end() {
     // The tool is listed for agents.
     assert!(meninx_server::bridge::tools().iter().any(|t| t.name == "meninx_preview"));
 }
+
+/// Events (`docs/preview-renderers.md`): an HTML page shown with `events` sends what the user
+/// did to the session's agent, typed in as one message (`prompt`) or kept for
+/// `meninx_preview {action: events}` (`queue`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preview_events_reach_the_agent() {
+    let dir = tmp_dir("preview-events");
+    let repo = dir.join("repo");
+    init_repo(&repo);
+    let data = dir.join("data");
+    let server = server(&data);
+    let app = Client::connect(memory(&server), opts()).await.unwrap();
+    let repo_id = app.register_repo(&repo.display().to_string()).await.unwrap().id;
+    let (s, _) = app
+        .create_session(NewSession {
+            provider: "shell".into(),
+            account: None,
+            configuration: "default".into(),
+            repos: vec![repo_id],
+            original: true,
+            work_path: None,
+            refresh_base: false,
+            background: false,
+            bases: Default::default(),
+            title: String::new(),
+            start: false,
+            cols: 80,
+            rows: 24,
+        })
+        .await
+        .unwrap();
+    let sid = s.id.as_str().to_owned();
+    write(&std::path::PathBuf::from(&s.root).join("form.html"), "<form></form>");
+    let ctx = server.authorize(server.user()).unwrap();
+    let call = {
+        let (ctx, sid) = (ctx.clone(), sid.clone());
+        move |args: serde_json::Value| {
+        let ctx = ctx.clone();
+        let sid = sid.clone();
+        async move { ctx.agent_call(&sid, "meninx_preview", &args.to_string()).await }
+        }
+    };
+    let json = |t: &str| serde_json::from_str::<serde_json::Value>(t).unwrap();
+
+    // The app opens every tab; the show request tells it whether the page sends events.
+    let mut events = app.events().unwrap();
+    let app2 = app.clone();
+    let answering = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Some(e) = events.next().await {
+            if let ClientEvent::Notify(Notify::AgentRequest { request, args, .. }) = e {
+                let v: serde_json::Value = serde_json::from_str(&args).unwrap();
+                seen.push(format!("{} {}", v["preview"].as_str().unwrap(), v["events"].as_str().unwrap_or("")));
+                app2.agent_reply(request, Ok("opened".into())).await.unwrap();
+                if seen.len() == 4 {
+                    return seen;
+                }
+            }
+        }
+        seen
+    });
+
+    // Refused: an unknown mode, and pages that run no scripts of theirs.
+    for args in [
+        serde_json::json!({"title": "x", "kind": "html", "content": "", "events": "push"}),
+        serde_json::json!({"title": "x", "kind": "markdown", "content": "", "events": "prompt"}),
+        serde_json::json!({"title": "x", "kind": "url", "url": "https://example.com", "events": "queue"}),
+    ] {
+        let r = call(args.clone()).await;
+        assert!(r.is_error && r.text.contains("`events`"), "{args}: {}", r.text);
+    }
+
+    // Without `events` a page sends nothing.
+    let r = call(serde_json::json!({"title": "Plain", "kind": "html", "content": "<p>"})).await;
+    assert!(!r.is_error && json(&r.text).get("events").is_none(), "{}", r.text);
+    let r = app.preview_event(&sid, "plain", "click", "{}").await.unwrap();
+    assert!(r.is_error && r.text.contains("does not send events"), "{}", r.text);
+
+    // `prompt`: typed into the agent; events that wait become one message.
+    let r = call(serde_json::json!({"title": "Order", "kind": "html", "content": "<button>", "events": "prompt"})).await;
+    assert_eq!(json(&r.text)["events"], "prompt", "{}", r.text);
+    let r = app.preview_event(&sid, "order", "submit", r#"{"size":"L"}"#).await.unwrap();
+    assert_eq!(json(&r.text), serde_json::json!({"seq": 1, "delivery": "prompt"}), "{}", r.text);
+    // (A shell session's agent is not running: the message waits in its queue.)
+    assert_eq!(ctx.queued(&sid), 1);
+    app.preview_event(&sid, "order", "cancel", "").await.unwrap();
+    assert_eq!(ctx.queued(&sid), 1, "one message for both events");
+    for (kind, data, needle) in [
+        ("Bad type!", "{}", "event type"),
+        ("x", "{not json", "not JSON"),
+        ("x", &format!("\"{}\"", "a".repeat(70 * 1024)), "64 KiB"),
+    ] {
+        let r = app.preview_event(&sid, "order", kind, data).await.unwrap();
+        assert!(r.is_error && r.text.contains(needle), "{kind}: {}", r.text);
+    }
+
+    // `queue` (a file page): kept until the agent reads them, also by waiting.
+    let r = call(serde_json::json!({"title": "Form", "kind": "file", "path": "form.html", "events": "queue"})).await;
+    assert!(!r.is_error, "{}", r.text);
+    app.preview_event(&sid, "form", "answer", r#"{"ok":true}"#).await.unwrap();
+    assert_eq!(ctx.queued(&sid), 1, "queued events are not typed in");
+    let r = call(serde_json::json!({"action": "events", "id": "form"})).await;
+    let v = json(&r.text);
+    assert_eq!(v["events"].as_array().unwrap().len(), 1, "{}", r.text);
+    assert_eq!((&v["events"][0]["type"], &v["events"][0]["data"]), (&serde_json::json!("answer"), &serde_json::json!({"ok": true})));
+    let r = call(serde_json::json!({"action": "events", "id": "form"})).await;
+    assert_eq!(json(&r.text)["events"], serde_json::json!([]), "read once: {}", r.text);
+    let got = |r: &meninx_proto::AgentToolResult| -> Vec<(String, String, bool)> {
+        json(&r.text)["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["preview"].as_str().unwrap().into(), e["type"].as_str().unwrap().into(), e["prompted"].as_bool().unwrap()))
+            .collect()
+    };
+    // Without an id: every preview's new events (the prompt ones too, marked).
+    let r = call(serde_json::json!({"action": "events"})).await;
+    assert_eq!(got(&r), [("order".into(), "submit".into(), true), ("order".into(), "cancel".into(), true)], "{}", r.text);
+    // Waiting: answered when the next one comes.
+    let waiter = tokio::spawn({
+        let call = call.clone();
+        async move { call(serde_json::json!({"action": "events", "wait_ms": 20000})).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!waiter.is_finished());
+    app.preview_event(&sid, "form", "answer", "2").await.unwrap();
+    let r = waiter.await.unwrap();
+    assert_eq!(got(&r), [("form".into(), "answer".into(), false)], "{}", r.text);
+    let r = call(serde_json::json!({"action": "events", "wait_ms": 50})).await;
+    assert_eq!(json(&r.text)["events"], serde_json::json!([]), "{}", r.text);
+
+    // At most 20 events in 10 seconds per preview.
+    let mut refused = 0;
+    for i in 0..21 {
+        let r = app.preview_event(&sid, "form", "tick", &i.to_string()).await.unwrap();
+        refused += usize::from(r.is_error && r.text.contains("too many"));
+    }
+    assert_eq!(refused, 3, "18 more fit beside the 2 answers");
+
+    // Shown again without `events`: the page sends nothing any more; closing forgets them.
+    call(serde_json::json!({"title": "Form", "kind": "file", "path": "form.html"})).await;
+    assert!(app.preview_event(&sid, "form", "answer", "3").await.unwrap().is_error);
+    let seen = answering.await.unwrap();
+    assert_eq!(seen, ["plain off", "order prompt", "form queue", "form off"]);
+}
