@@ -1,7 +1,11 @@
 # 미리보기 렌더러와 응답 통로 (설계)
 
-상태: 1단계(응답 통로)와 2단계(렌더러 패키지) 구현됨(protocol 31, `docs/previews.md` "Events", "Renderers").
-3단계부터는 설계. 먼저 `docs/previews.md`, `docs/widgets.md`, `docs/profile-editing.md`를 읽으세요.
+상태: 1단계(응답 통로), 2단계(렌더러 패키지), 3단계(새로고침 없는 갱신) 구현됨(protocol 31, `docs/previews.md`
+"Events", "Renderers"). 4단계부터는 설계. 먼저 `docs/previews.md`, `docs/widgets.md`, `docs/profile-editing.md`를 읽으세요.
+
+3단계에서 설계와 달라진 점:
+- 갱신은 렌더러 미리보기에만 한다(같은 id, 같은 렌더러). `html` 미리보기는 내용이 곧 페이지라 지금처럼 새로고침한다.
+- 갱신했을 때 에이전트가 받는 `tab`은 `reloaded`가 아니라 `updated`다.
 
 2단계에서 설계와 달라진 점:
 - `renderer.json`의 `tools`는 비어 있어야 한다. 무엇이든 적으면 거절한다(4단계의 승인이 생길 때까지).

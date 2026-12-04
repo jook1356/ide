@@ -113,6 +113,11 @@ configurations/<slug>/renderers/<name>/
   profile, read on each request (`preview.file`); nothing of the session folder. The page gets
   `/__meninx/preview.js` like event pages, with `meninx.preview.content()` (`GET
   /__meninx/content` -> `preview.content`: `application/json` for JSON renderers, else text).
+- Updates: showing the same id with the same renderer again does not navigate the tab. The app
+  runs `window.dispatchEvent(new Event('meninx:update'))` in the page (`WebView::execute_js`)
+  and answers `tab: updated`; `preview.js` fetches the content again and calls the page's
+  `meninx.preview.onUpdate` callbacks, or reloads the page when it registered none (or the
+  fetch failed). Another kind or renderer under that id navigates as before (`reloaded`).
 
 ## Protocol
 

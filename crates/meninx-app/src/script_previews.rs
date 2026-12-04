@@ -25,6 +25,10 @@ pub(super) enum PStep {
     WaitForm(u64),
     /// The renderer page logged `DRAW DONE`; then its lines are checked.
     WaitDrawn(u64),
+    /// The daemon stored new content for the renderer preview (as `meninx_preview` does).
+    NewContent,
+    /// The renderer page got the new content without a reload.
+    WaitUpdated(u64),
     /// The Markdown page loaded and its inline script was blocked (rendered Markdown runs none).
     WaitMarkdown(u64),
     /// Forget the pages' lines.
@@ -99,6 +103,7 @@ try {
   out('own ' + window.cardsLoaded);
   out('session ' + (await fetch('/preview-assets/a.css').then((r) => r.status)));
   out('sent ' + (await meninx.preview.send('pick', c.items[0])).delivery);
+  meninx.preview.onUpdate((n) => out('update ' + n.items.join(',')));
   out('DONE');
 } catch (e) { out('FAIL ' + e.message); }
 </script></body></html>
@@ -196,6 +201,11 @@ fn steps() -> Vec<Step> {
         p(PStep::WaitDrawn(30_000)),
         Wait(500),
         Shot("preview_04_renderer"),
+        // Shown again: new content, no reload.
+        p(PStep::NewContent),
+        p(PStep::Agent("show", "drawn")),
+        p(PStep::WaitUpdated(15_000)),
+        p(PStep::WaitTabs(3, Some("drawn"), 5_000)),
         p(PStep::Agent("close", "drawn")),
         p(PStep::WaitTabs(2, None, 5_000)),
         p(PStep::Agent("close", "page")),
@@ -354,6 +364,24 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
                 true
             } else {
                 wait!(false, ms, format!("the renderer page never finished: {lines:?}"))
+            }
+        }
+        PStep::NewContent => {
+            let file = pc.data_dir.join("sessions").join(&sid).join("previews").join("drawn.content");
+            let r = std::fs::write(&file, r#"{"items": ["gamma"]}"#);
+            sc.check(r.is_ok(), &format!("new content written to {} ({r:?})", file.display()));
+            true
+        }
+        PStep::WaitUpdated(ms) => {
+            let lines = console_lines();
+            let updated = lines.iter().any(|l| l == "DRAW update gamma");
+            if updated {
+                let loads = lines.iter().filter(|l| l.starts_with("DRAW content")).count();
+                sc.check(loads == 1, &format!("the renderer page was not reloaded: {lines:?}"));
+                sc.check(true, "a renderer page gets new content with meninx.preview.onUpdate");
+                true
+            } else {
+                wait!(false, ms, format!("the renderer page never got the new content: {lines:?}"))
             }
         }
         PStep::WaitMarkdown(ms) => {

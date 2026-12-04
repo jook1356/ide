@@ -49,6 +49,9 @@ impl PreviewTab {
     }
 }
 
+/// Tells a renderer page that its content changed (handled by `preview.js`).
+const UPDATE_JS: &str = "window.dispatchEvent(new Event('meninx:update'));";
+
 /// Where a preview page's Meninx API is (only pages that send events have one).
 const API: &str = "/__meninx/";
 
@@ -72,7 +75,19 @@ const PREVIEW_JS: &str = r#"(() => {
     if (!r.ok) throw new Error('Meninx: ' + (await r.text()));
     return (r.headers.get('Content-Type') || '').startsWith('application/json') ? r.json() : r.text();
   }
-  window.meninx = Object.freeze({ preview: Object.freeze({ info: () => info, content, send }) });
+  // The agent showed the same renderer preview again: new content without a reload, for
+  // pages that listen; the others reload.
+  const listeners = [];
+  const onUpdate = (cb) => { listeners.push(cb); };
+  window.addEventListener('meninx:update', async () => {
+    if (!listeners.length) { location.reload(); return; }
+    let c;
+    try { c = await content(); } catch { location.reload(); return; }
+    for (const cb of listeners) {
+      try { await cb(c); } catch (e) { console.error(e); }
+    }
+  });
+  window.meninx = Object.freeze({ preview: Object.freeze({ info: () => info, content, onUpdate, send }) });
 })();
 "#;
 
@@ -255,12 +270,24 @@ impl ServerApp {
     fn show_preview(&mut self, pc: &mut Pc, tab: PreviewTab, url: String) -> (Task<Message>, &'static str) {
         let owner = self.workspace_owner(&tab.session);
         let how = if let Some(id) = self.preview_tab_id(&tab.session, &tab.id) {
+            let mut how = "reloaded";
             if let Some(b) = self.browser_mut(id) {
+                // The same renderer again: its page gets the new content without a reload
+                // (`meninx.preview.onUpdate`; pages that do not listen reload themselves).
+                let update = b
+                    .preview
+                    .as_ref()
+                    .is_some_and(|old| old.renderer.is_some() && old.renderer == tab.renderer);
                 b.preview = Some(tab);
                 b.url_input = url.clone();
                 b.error = None;
                 if let Some(v) = &b.view {
-                    v.navigate(&url);
+                    if update {
+                        v.execute_js(UPDATE_JS);
+                        how = "updated";
+                    } else {
+                        v.navigate(&url);
+                    }
                 }
             }
             self.new_menu = false;
@@ -271,7 +298,7 @@ impl ServerApp {
                 pc.prefs.page = crate::ui_state::Page::Work;
             }
             let show = self.show_opened(pc, &Opener::Agent, &owner, ItemKey::Browser(id));
-            return (Task::batch([show, self.sync_detail(pc)]), "reloaded");
+            return (Task::batch([show, self.sync_detail(pc)]), how);
         } else {
             "opened"
         };

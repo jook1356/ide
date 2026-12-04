@@ -591,13 +591,16 @@ A profile can keep renderers (`renderers/<name>/` in it: `renderer.json`, an `.h
 session's; `{"action": "guide", "renderer": "<name>"}` says what content it takes and which
 events it sends. Show one with `{"kind": "<name>", "title": "...", "content": ...}`: `content`
 is a string, or any JSON value for renderers that take JSON. Its `events` default to the
-renderer's (`renderer.json`); pass `events` to change them. The same id replaces the content.
+renderer's (`renderer.json`); pass `events` to change them. The same id with the same renderer
+replaces the content without reloading the page (the answer's `tab` is `updated`): send the
+new state, the page keeps what the user typed or scrolled.
 
 Making one (with `meninx_profile_edit`, then the user's next sessions have it; this one too):
 `renderer.json` `{"name": "...", "description": "...", "entry": "index.html", "content": "json" |
 "text" | "any", "events": "prompt" | "queue" | "off"}`. Its page gets
-`await meninx.preview.content()` (parsed for JSON renderers) and `meninx.preview.send(type,
-data)`; it gets no files of the session, only its own folder's (libraries from a CDN with exact
+`await meninx.preview.content()` (parsed for JSON renderers), `meninx.preview.onUpdate(cb)`
+(`cb(content)` when you send new content; without it the page reloads) and
+`meninx.preview.send(type, data)`; it gets no files of the session, only its own folder's (libraries from a CDN with exact
 versions are fine; profile files are at most 256 KiB).
 
 ## Other actions
