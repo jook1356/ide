@@ -2836,25 +2836,35 @@ impl ServerApp {
             Modal::Delete(f) => {
                 let s = self.live(&f.id).map(|l| &l.info);
                 let title = s.map(|s| s.title.as_str()).unwrap_or("?");
+                // A 지정 경로 session has no worktree or branch: no choice to offer (its
+                // session folder always goes, its work folder stays).
+                let path = s.is_some_and(|s| s.mode == meninx_client::SessionMode::Path);
                 let mut c = column![
                     text(tr::delete_session_title(title))
                         .size(18)
                         .font(style::bold()),
                     text(tr::delete_session_body()).size(13).color(style::DIM),
-                    checkbox(f.remove_worktree)
-                        .label(tr::delete_remove_worktree())
-                        .on_toggle(Message::DeleteWorktree)
-                        .size(16)
-                        .text_size(13),
                 ]
                 .spacing(10);
+                if !path {
+                    c = c.push(
+                        checkbox(f.remove_worktree)
+                            .label(tr::delete_remove_worktree())
+                            .on_toggle(Message::DeleteWorktree)
+                            .size(16)
+                            .text_size(13)
+                            .boxed(),
+                    );
+                }
                 if let Some(s) = s {
                     let mut lines = vec![s.root.clone()];
-                    lines.extend(
-                        s.repos
-                            .iter()
-                            .map(|r| format!("  {}  ({})", r.path, r.branch)),
-                    );
+                    if !path {
+                        lines.extend(
+                            s.repos
+                                .iter()
+                                .map(|r| format!("  {}  ({})", r.path, r.branch)),
+                        );
+                    }
                     c = c.push(
                         text(lines.join("\n"))
                             .size(11)
