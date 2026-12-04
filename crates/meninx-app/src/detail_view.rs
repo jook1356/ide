@@ -50,23 +50,6 @@ fn hline<'a>() -> El<'a> {
 }
 
 
-/// Desk's "새 창으로 분리" (`IconWindowMaximize` at the right end of the detail header): a
-/// click puts the pane's items into a new window; dragged, they go where it is dropped
-/// (`detail_drag.rs`).
-fn popout_button<'a>(entries: Vec<crate::detail_hosts::Entry>) -> El<'a> {
-    let b = button(
-        container(crate::icons::icon(Icon::WindowMaximize, 16.0, style::DIM)).center(28),
-    )
-    .width(28)
-    .height(28)
-    .padding(0)
-    .style(style::icon)
-    .on_press_maybe((!entries.is_empty()).then_some(Message::DetailWindow(
-        crate::detail_window::WinMsg::Popout,
-    )));
-    tip(crate::detail_drag::grip(b.boxed(), entries), tr::detail_popout())
-}
-
 /// The app window pane's drag handle at the header's left edge: a narrow, tall grip of dots.
 fn pane_grip<'a>(entries: Vec<crate::detail_hosts::Entry>) -> El<'a> {
     let dot = || {
@@ -282,7 +265,7 @@ impl ServerApp {
     // ------------------------------------------------------------------ pane
 
     /// The detail pane of `host`: the app window's (the session's items there, 열린 항목 as a
-    /// pop-over, with the hide and "새 창으로 분리" buttons) or a detached window's (its own
+    /// pop-over; hidden by the session header's toggle) or a detached window's (its own
     /// items as a tab list; `live` is the session of the item it shows).
     pub(crate) fn pane<'a>(&'a self, pc: &'a Pc, live: &'a Live, host: Host) -> El<'a> {
         let d = &live.detail;
@@ -365,16 +348,6 @@ impl ServerApp {
                     .align_y(Alignment::Center)
                     .boxed(),
                 );
-        }
-        if !in_window {
-            header_row = header_row
-                .push(svg_button(
-                    Icon::ChevronsRight,
-                    style::DIM,
-                    Some(Message::SetMainDetail(false)),
-                    tr::hide_detail(),
-                ))
-                .push(popout_button(self.main_entries()));
         }
         let header = container(header_row)
         .height(HEADER_H)
