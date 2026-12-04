@@ -216,7 +216,7 @@ pub fn fingerprint(r: &Renderer) -> Result<Fingerprint, String> {
         all.update(rel.as_bytes());
         all.update([0]);
         all.update(h.as_bytes());
-        all.update([b'\n']);
+        all.update(b"\n");
         map.insert(rel, h);
     }
     Ok(Fingerprint {
