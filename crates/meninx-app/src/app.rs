@@ -1360,6 +1360,9 @@ pub struct ServerApp {
     pub item_drag: Option<crate::item_menu::ItemDrag>,
     /// This server's tabs in the PC's detached windows (`detail_hosts.rs`).
     pub dwins: std::collections::BTreeMap<crate::detail_hosts::WinNo, crate::detail_hosts::DetachedWin>,
+    /// Every area's tab list and shown tab after the last update, with the session shown then
+    /// (`detail_hosts.rs` `follow_removed_active`).
+    pub area_seen: Option<(String, Vec<(crate::detail_hosts::Host, Vec<crate::detail_hosts::Entry>, Option<crate::detail_hosts::Entry>)>)>,
     /// The PC's detached windows (`PcPrefs::frames`) as last seen: followed at every update
     /// and changed through `edit_frames`.
     pub frames: std::collections::BTreeMap<crate::detail_hosts::WinNo, crate::ui_state::Frame>,
@@ -1508,6 +1511,7 @@ impl ServerApp {
             item_drag: None,
             dwins,
             frames: pc.prefs.frames.clone(),
+            area_seen: None,
             xdrag: None,
             drag_zone: None,
             uterms_listed: Default::default(),
@@ -2465,13 +2469,16 @@ impl ServerApp {
         self.sync_state_notices(pc);
         // The status bar's usage follows the selected session's account.
         let usage = self.usage_follow();
-        // Items closed or gone leave the windows; the detail windows follow the state, and so
-        // do the DevTools windows.
+        // A shown tab that was closed or moved away leaves the one above it shown; items closed
+        // or gone leave the windows; the detail windows follow the state, and so do the
+        // DevTools windows.
+        let follow = self.follow_removed_active(pc);
         self.tidy_hosts();
         self.auto_hide_main(pc);
         self.note_focus();
         self.track_widget_places();
-        Task::batch([task, usage, self.sync_detail_window(pc), self.sync_devtools_windows(pc)])
+        self.note_areas();
+        Task::batch([task, usage, follow, self.sync_detail_window(pc), self.sync_devtools_windows(pc)])
     }
 
     fn update_inner(&mut self, pc: &mut Pc, message: Message) -> Task<Message> {
