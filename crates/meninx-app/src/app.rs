@@ -2461,7 +2461,7 @@ impl ServerApp {
             && self.on_work_page(pc)
         {
             // The input box, when the session shows one, takes the keys; else the terminal.
-            let target = if self.composer_shown(pc, live) && live.state.is_alive() {
+            let target = if self.composer_shown(live) && live.state.is_alive() {
                 crate::composer::COMPOSER_ID
             } else {
                 TERM_ID

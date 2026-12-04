@@ -55,7 +55,7 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
   window); the terminal takes the room. When its last tab is closed (no window holds the
   session's tabs) it hides itself (`auto_hide_main`); opening a tab or the 상세 영역 toggle shows
   it again. The 열린 항목 badge counts every tab its list shows (terminals, 공용 and 공통 ones
-  too: `main_entries`), and the ⠿ grip / 새 창으로 분리 move them all.
+  too: `main_entries`), and the ⠿ grip moves them all.
 - **Where new tabs open**: a tab the person opens goes into the window used last
   (`ServerApp::ui_host`, set by the window's activation and by every message of its view,
   `Message::In`) if that is a visible detached window, else the app pane. Opening a tab that is
@@ -102,9 +102,10 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
 
 ## Moving tabs
 
-- **새 창으로 분리** (the header's window button, or dragging it): the app pane's tabs of the
-  selected session go into a new window. Dragging the button, or the dotted grip at the left end
-  of the app pane's header, drops them where it is let go.
+- **새 창으로 분리**: dragging the dotted grip at the left end of the app pane's header takes
+  the app pane's tabs of the selected session along and drops them where it is let go (a new
+  window outside the app). The header's window button is gone (`WinMsg::Popout` is still what
+  the app script sends).
 - **Drag a tab** (a row of 열린 항목 or of a window's list) or a **group heading** (the group's
   tabs; in a window also a session heading): onto another window's area -> it joins that window;
   onto the app window's pane, its 열린 항목 button (it springs the pop-over open after 450 ms), or
@@ -136,7 +137,7 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
 
 | Hermes Desk (powered_ide) | Meninx |
 | --- | --- |
-| `DetailHeader` "새 창으로 분리" (`IconWindowMaximize`, right end of the header; absent inside the window) | `detail_view.rs::popout_button` at the right end of the app pane's header (after the hide `»`); also a drag grip (Model above). Not in a window's header. |
+| `DetailHeader` "새 창으로 분리" (`IconWindowMaximize`, right end of the header; absent inside the window) | No button (removed, with the pane's hide `»`: the session header's 상세 영역 toggle hides it); the drag grip moves the pane's tabs to a new window (Model above). |
 | `openRegion('detail', '상세 · <label>')` | `WinMsg::Popout`: the pane's tabs go into a new window (`new_window`); `sync_detail_window` opens every window that has tabs and is not hidden. |
 | Region window = `window.open` drawn by the app renderer, always the selected session's region | One iced window per detached window (`iced::daemon`, `window::open`; `Pc::detail_wins`, each with its number of `PcPrefs::frames`); the shell (`chrome.rs`) draws in it the shown server's `ServerApp::detail_window_view`: `pane(live, Host::Win(n))`, the window's active tab with its tab list. |
 | Window title `상세 · <session> — Hermes Desk` (`상세 보기` when idle) | `상세 · <session of its active tab> — Meninx` / `상세 보기 — Meninx` (`ServerApp::title(id)`, i18n `detail-window-title*`). |

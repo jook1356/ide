@@ -3607,7 +3607,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                     log(&format!("compose into #{i}: {s:?}"));
                     let shown = app
                         .live(&sid)
-                        .is_some_and(|l| app.composer_shown(pc, l) && l.state.is_alive());
+                        .is_some_and(|l| app.composer_shown(l) && l.state.is_alive());
                     sc.check(shown, &format!("session #{i} shows the input box"));
                     if let Some(l) = app.live_mut(&sid) {
                         l.composer.set_text(s);

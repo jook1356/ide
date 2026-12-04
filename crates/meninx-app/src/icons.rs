@@ -38,7 +38,6 @@ pub enum Icon {
     Folder,
     Refresh,
     // Detail window (detail_window.rs).
-    WindowMaximize,
     Pin,
     /// Tabler's filled pin (no stroke).
     PinFilled,
@@ -101,7 +100,7 @@ pub enum Icon {
     CornerLeftUp,
 }
 
-const SOURCES: [&str; 65] = [
+const SOURCES: [&str; 64] = [
     include_str!("../assets/icons/messages.svg"),
     include_str!("../assets/icons/key.svg"),
     include_str!("../assets/icons/stack-2.svg"),
@@ -128,7 +127,6 @@ const SOURCES: [&str; 65] = [
     include_str!("../assets/icons/plus.svg"),
     include_str!("../assets/icons/folder.svg"),
     include_str!("../assets/icons/refresh.svg"),
-    include_str!("../assets/icons/window-maximize.svg"),
     include_str!("../assets/icons/pin.svg"),
     include_str!("../assets/icons/pin-filled.svg"),
     include_str!("../assets/icons/arrow-bar-to-left.svg"),

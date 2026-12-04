@@ -1232,7 +1232,6 @@ impl ServerApp {
 
         let (glyph, gcolor) = provider_glyph(self, &s.provider);
         let branch = s.repos.first().map(|r| r.branch.clone()).unwrap_or_default();
-        let composer_shown = self.composer_shown_kind(live);
         // Everything on one line: when the header is too narrow for the title, the branch and
         // the buttons, the branch and the folder are left out and then the title is cut (…);
         // the buttons' labels never wrap.
@@ -1240,11 +1239,10 @@ impl ServerApp {
             + 13.0
             + label_width(&s.title, 13.0)
             + label_width(&branch, 12.0)
-            + if composer_shown { button_width(&tr::composer_toggle()) } else { 0.0 }
             + self.detail_toggle_width(live)
             + SIDE_TOGGLE_W
             + HEADER_MIN_ROOT
-            + 10.0 * 6.0;
+            + 10.0 * 5.0;
         let header = responsive(move |size| {
             let wide = size.width >= full_w;
             let mut r = row![
@@ -1272,9 +1270,6 @@ impl ServerApp {
             } else {
                 r = r.push(space().width(Fill).boxed());
             }
-            if composer_shown {
-                r = r.push(self.composer_toggle(pc));
-            }
             r = r.push(self.detail_toggle(pc, live));
             r = r.push(self.side_toggle(pc));
             container(r)
@@ -1290,7 +1285,7 @@ impl ServerApp {
         let has_term = live.attached || live.state.is_alive() || s.term_end > 0;
         let body: El<'_> = if has_term {
             let id = s.id.clone();
-            let composer = self.composer_shown(pc, live) && live.state.is_alive();
+            let composer = self.composer_shown(live) && live.state.is_alive();
             // With the input box shown, a new terminal widget does not grab the keys from it.
             let mut view = TerminalView::new(&live.term, &pc.term_config)
                 .autofocus(!composer)
@@ -1422,9 +1417,11 @@ impl ServerApp {
     /// Right of the detail toggle: shows / hides the side panel (Changes / History / Explore).
     fn side_toggle<'a>(&'a self, pc: &'a Pc) -> El<'a> {
         let on = !pc.prefs.side_hidden;
-        let b = button(crate::icons::icon(crate::icons::Icon::LayoutSidebarRight, SIDE_TOGGLE_ICON, style::TEXT))
-            .padding([3, 7])
-            .style(style::choice(on))
+        let icon = crate::icons::icon(crate::icons::Icon::LayoutSidebarRight, SIDE_TOGGLE_ICON, style::TEXT);
+        let b = button(container(icon).center_y(Fill))
+            .padding([0, 7])
+            .height(style::BAR_BUTTON_H)
+            .style(style::bar_choice(on))
             .on_press(Message::SetSide(!on));
         tip(b.boxed(), if on { tr::hide_side() } else { tr::show_side() })
     }
@@ -1455,21 +1452,25 @@ impl ServerApp {
                     .boxed(),
             );
         }
-        let b = button(content).padding([2, 8]).on_press(Message::ToggleDetail);
+        let b = button(container(content).center_y(Fill))
+            .padding([0, 8])
+            .height(style::BAR_BUTTON_H)
+            .on_press(Message::ToggleDetail);
         let no_windows = self.wins().is_empty();
         let b = if no_windows {
-            b.style(style::choice(on))
+            b.style(style::bar_choice(on))
         } else {
-            b.style(style::split_start(style::choice(on)))
+            b.style(style::split_start(style::bar_choice(on)))
         };
         let b = tip(b.boxed(), label);
         if no_windows {
             return b;
         }
         // With detached windows: a menu to show / hide each of them and the app window's pane.
-        let caret = button(crate::icons::icon(crate::icons::Icon::ChevronDown, 12.0, style::DIM))
-            .padding([4, 6])
-            .style(style::split_end(style::choice(self.detail_menu)))
+        let caret = button(container(crate::icons::icon(crate::icons::Icon::ChevronDown, 12.0, style::DIM)).center_y(Fill))
+            .padding([0, 6])
+            .height(style::BAR_BUTTON_H)
+            .style(style::split_end(style::bar_choice(self.detail_menu)))
             .on_press_maybe((!self.detail_menu).then_some(Message::DetailMenu(true)));
         let popup = self.detail_menu.then(|| self.detail_menu_view(pc, live));
         let caret = crate::side_popover::end_popover(tip(caret.boxed(), tr::detail_menu_tip()), popup, 4.0, Message::DetailMenu(false));

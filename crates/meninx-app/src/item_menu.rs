@@ -307,7 +307,7 @@ impl ServerApp {
                         }) else {
                             return Task::none();
                         };
-                        let dest = self.attach_dest(pc, sid);
+                        let dest = self.attach_dest(sid);
                         self.deliver(pc, sid, &file, dest)
                     }
                 }

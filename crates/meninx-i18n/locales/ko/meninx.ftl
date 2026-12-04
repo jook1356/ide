@@ -94,9 +94,6 @@ hide-detail = 상세 패널 숨기기
 show-side = 변경 사항 패널 보기
 hide-side = 변경 사항 패널 숨기기
 detail-toggle = 상세 영역
-composer-toggle = 입력창
-composer-show = 터미널 아래 입력창 보기
-composer-hide = 입력창 숨기기 (터미널에 직접 입력)
 composer-placeholder = 메시지 입력 (Enter 전송, Shift+Enter 줄바꿈, ↑ 이전 입력)
 composer-send-tip = 보내기 (Enter): 터미널에 붙여넣고 Enter를 눌러요
 attach-to-input = 입력창에 첨부
@@ -116,7 +113,6 @@ no-session = 세션 없음
 
 ## Detail window (the detail area in a window of its own, like Hermes Desk's region window)
 
-detail-popout = 새 창으로 분리
 detail-grip = 끌어서 여기 탭을 모두 다른 창으로 옮겨요
 detail-drag-window = { $n }번 창
 detail-drag-many = { $name } 등 { $count }개
