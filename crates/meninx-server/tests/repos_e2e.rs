@@ -90,10 +90,10 @@ async fn registry_workspaces_attach_detach_delete() {
     })
     .await);
 
-    // Configuration default repos round trip (None = all; the dialog pre-checks them). The
-    // first repo kept "all"; registering the second pinned that, so later ones start unchecked.
+    // Configuration default repos round trip (None = all; the dialog pre-checks them).
+    // Registering the first repo pinned "all" (none then), so every new repo starts unchecked.
     let mut cfg = c.configurations().await.unwrap().remove(0);
-    assert_eq!(cfg.default_repos.as_deref(), Some(&[ra.id.clone()][..]));
+    assert_eq!(cfg.default_repos, Some(Vec::new()));
     cfg.default_repos = Some(vec![ra.id.clone(), rb.id.clone()]);
     let cfg = c.update_configuration(cfg).await.unwrap();
     assert_eq!(cfg.default_repos.as_deref().unwrap(), [ra.id.clone(), rb.id.clone()]);

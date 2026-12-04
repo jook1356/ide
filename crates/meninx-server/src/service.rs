@@ -1867,9 +1867,9 @@ impl UserCtx {
                     let before: Vec<RepoId> = repos.list().iter().map(|r| r.id.clone()).collect();
                     (repos.register(&p, init).map_err(core)?, before)
                 };
-                // A new repository starts unchecked in every profile's default repos (the
-                // first one stays checked: nothing would be pre-checked otherwise).
-                if !before.is_empty() && !before.contains(&r.id) {
+                // A new repository (the first one too) starts unchecked in every profile's
+                // default repos.
+                if !before.contains(&r.id) {
                     let pinned = self.configs.lock().unwrap().pin_default_repos(&before).map_err(core)?;
                     if pinned > 0 {
                         self.notify(Notify::ConfigurationsChanged);

@@ -89,7 +89,7 @@ pub struct Configuration {
     /// Repositories pre-checked in the new-session dialog (Desk: the agent's "기본 레포").
     /// `None` = every registered repository (Desk's default when nothing was saved).
     /// Registering a repository turns `None` into the list registered until then
-    /// ([`ConfigurationStore::pin_default_repos`], not for the first one): a new repository
+    /// ([`ConfigurationStore::pin_default_repos`], the first one too): a new repository
     /// starts unchecked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_repos: Option<Vec<crate::registry::RepoId>>,
