@@ -71,22 +71,22 @@ fn popout_button<'a>(entries: Vec<crate::detail_hosts::Entry>) -> El<'a> {
 fn pane_grip<'a>(entries: Vec<crate::detail_hosts::Entry>) -> El<'a> {
     let dot = || {
         container(space())
-            .width(3)
-            .height(3)
+            .width(2)
+            .height(2)
             .style(|_| container::Style {
                 background: Some(style::FAINT.into()),
                 border: iced::Border {
-                    radius: 1.5.into(),
+                    radius: 1.0.into(),
                     ..Default::default()
                 },
                 ..Default::default()
             })
     };
-    let mut dots = column![].spacing(3);
-    for _ in 0..4 {
-        dots = dots.push(row![dot(), dot()].spacing(3));
+    let mut dots = column![].spacing(2);
+    for _ in 0..3 {
+        dots = dots.push(row![dot(), dot()].spacing(2));
     }
-    let handle = container(dots).center_x(12).center_y(HEADER_H - 8.0);
+    let handle = container(dots).center_x(10).center_y(HEADER_H - 8.0);
     tip(crate::detail_drag::grip(handle.boxed(), entries), tr::detail_grip())
 }
 
