@@ -59,7 +59,7 @@ impl Pc {
             }
             let options: Vec<RuleChoice> = rules.into_iter().map(RuleChoice).collect();
             row![
-                text(name).size(13).width(90),
+                text(name).size(13).width(130),
                 pick_list(Some(RuleChoice(p.rule(kind))), options, |c: &RuleChoice| c.label())
                     .on_select(move |c: RuleChoice| Message::SetTabPlace(TabPlaceSet::Rule(kind, c.0)))
                     .text_size(13)
@@ -78,6 +78,8 @@ impl Pc {
             rule(PlaceKind::Preview, tr::tab_place_preview()),
             rule(PlaceKind::Widget, tr::tab_place_widget()),
             text(tr::tab_place_widget_note()).size(12).color(style::DIM),
+            rule(PlaceKind::Terminal, tr::tab_place_terminal()),
+            rule(PlaceKind::Changes, tr::tab_place_changes()),
             check(p.no_raise, tr::tab_place_no_raise(), tr::tab_place_no_raise_note(), TabPlaceSet::NoRaise),
             check(p.reveal_hidden, tr::tab_place_reveal(), tr::tab_place_reveal_note(), TabPlaceSet::RevealHidden),
         ]

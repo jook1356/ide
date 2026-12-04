@@ -76,6 +76,18 @@ pub(super) enum PStep {
     ExpectOpenItems(bool),
     /// Window `n` is asleep (`Frame::dormant`) or not.
     ExpectDormant(WinNo, bool),
+    /// Session 0's 히스토리 lists commit `i` (waits up to the ms).
+    WaitCommit(usize, u64),
+    /// Click commit `i` in session 0's 히스토리 (`DetailMsg::OpenCommit`).
+    PanelCommit(usize),
+    /// Commit `i`'s tab is in that area.
+    ExpectCommitIn(usize, Host),
+    /// Close commit `i`'s tab.
+    CloseCommit(usize),
+    /// The app window becomes the window used last.
+    UseApp,
+    /// The last focused area of the 변경 사항/히스토리 kind is window `n` (0: the app window).
+    SetChangesPlace(WinNo),
     /// The area shows browser tab `next_browser - back`.
     ExpectShownBrowser(Host, u32),
 }
@@ -321,6 +333,25 @@ fn steps() -> Vec<Step> {
         p(CloseNewest),
         p(WaitWindows(1, 5000)),
         p(ExpectSaved(false, &[(1, 1, false, true)])),
+        Log("--- 히스토리 opens a commit where the 변경 사항/히스토리 rule says"),
+        Select(0),
+        p(WaitCommit(1, 15_000)),
+        Log("--- no such tab open: the kind's remembered area (window 1)"),
+        p(SetChangesPlace(1)),
+        p(PanelCommit(0)),
+        Wait(300),
+        p(ExpectCommitIn(0, Host::Win(1))),
+        Log("--- one open in window 1: the next goes there too, whatever is remembered"),
+        p(SetChangesPlace(0)),
+        p(PanelCommit(1)),
+        Wait(300),
+        p(ExpectCommitIn(1, Host::Win(1))),
+        Log("--- closed again"),
+        p(CloseCommit(1)),
+        p(CloseCommit(0)),
+        Wait(300),
+        p(ExpectWin(1, 0)),
+        p(UseApp),
         Log("--- Korean pass"),
         SetLang(LanguagePref::Fixed(Lang::Ko)),
         ExpectLang(Lang::Ko, "새 세션"),
@@ -411,6 +442,25 @@ fn steps() -> Vec<Step> {
         WaitDeleted(P2, 20_000),
         Select(0),
     ]
+}
+
+/// The tabs of the commits session 0's 히스토리 lists: each whole, then its README.md.
+fn commits(app: &ServerApp, sc: &Script) -> Vec<ItemKey> {
+    let sid = sc.id(0).unwrap_or_default();
+    let Some(d) = app.detail(&sid) else {
+        return Vec::new();
+    };
+    d.history
+        .commits
+        .iter()
+        .flat_map(|c| {
+            [None, Some("README.md".to_owned())].map(|path| ItemKey::Commit {
+                repo: d.repo.clone(),
+                sha: c.sha.clone(),
+                path,
+            })
+        })
+        .collect()
 }
 
 /// The open detached windows.
@@ -531,6 +581,39 @@ pub(super) fn run(pc: &mut Pc,
             let req = crate::browser_agent::SCRIPT_REQUESTS + n;
             let args = r#"{"url":"about:blank"}"#.to_owned();
             task = app.on_agent_request(pc, req, sid, "meninx_browser_open".into(), args);
+            true
+        }
+        PStep::WaitCommit(i, ms) => {
+            let n = commits(app, sc).len();
+            wait!(n > i, ms, format!("{n} commit tabs listed (want {})", i + 1))
+        }
+        PStep::PanelCommit(i) => {
+            let sid = sc.id(0).unwrap_or_default();
+            if let Some(k) = commits(app, sc).get(i).cloned() {
+                let ItemKey::Commit { sha, path, .. } = k else { unreachable!() };
+                task = app.update(pc, Message::Detail(sid, DetailMsg::OpenCommit(sha, path)));
+            }
+            true
+        }
+        PStep::ExpectCommitIn(i, want) => {
+            let sid = sc.id(0).unwrap_or_default();
+            let got = commits(app, sc).get(i).cloned().map(|k| app.host_of(&app.entry_owner(&sid, &k), &k));
+            sc.check(got == Some(want), &format!("commit {i}'s tab is in {got:?} (want {want:?})"));
+            true
+        }
+        PStep::CloseCommit(i) => {
+            let sid = sc.id(0).unwrap_or_default();
+            if let Some(k) = commits(app, sc).get(i).cloned() {
+                task = app.update(pc, Message::Detail(sid, DetailMsg::Close(k)));
+            }
+            true
+        }
+        PStep::UseApp => {
+            app.ui_host = Host::Main;
+            true
+        }
+        PStep::SetChangesPlace(n) => {
+            pc.prefs.kind_places.insert("changes".into(), n);
             true
         }
         PStep::ExpectDormant(n, want) => {

@@ -61,8 +61,14 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
   `Message::In`) if that is a visible detached window, else the app pane. Opening a tab that is
   already in a window shows it there and focuses that window. Menus and dialogs draw in
   `ui_host`'s window.
-- **Tabs the person did not open** (`tab_place.rs`, Settings -> 이 PC -> 새 탭 위치,
-  `PcPrefs::tab_place`):
+- **Tabs not opened from a tab area** (`tab_place.rs`, Settings -> 이 PC -> 새 탭 위치,
+  `PcPrefs::tab_place`; kinds: browser, preview, widget, terminal, 변경 사항/히스토리 = diffs and
+  commits):
+  - Opened by the person from the side panel (`Opener::Panel`: a diff of 변경 사항, a commit of
+    히스토리 via `open_from_panel`, a 스크립트 run's terminal): the kind's rule; it shows and
+    takes focus, a hidden area shows again. One already open shows where it is.
+  - A terminal that appears in a session's list without this client asking (a widget's
+    `term.open`; `uterms_opening` is 0): the terminal rule, like an agent's tab.
   - Opened from another tab (a page's new window, a link in its DevTools, a widget's
     `openBrowser`): into that tab's area (연 탭과 같은 영역에 열기, on by default).
   - Opened by the session's agent (`meninx_browser_open`, `meninx_preview`, `meninx_widget
@@ -76,7 +82,8 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
     (`note_focus`, after every update); the rules take the newest stamp of a live tab. The
     area is also kept per kind (`app.json` `kind_places`): with no live tab of the kind
     (after a restart) 같은 종류의 탭이 최근에 포커스된 영역 uses it (an asleep window wakes).
-  - Tabs the person opens go into the area used last; they have no setting.
+  - Tabs the person opens in a tab area (its + 새로 열기, its menus, a link in a tab) go into
+    that area (the window used last); they have no setting.
   - 창을 앞으로 가져오지 않기 (on): such a tab shows in its area without focusing its window.
     숨긴 영역이면 다시 보이기 (off): a folded pane or hidden window stays so; the tab waits there.
   - Terminals and files are opened by the person only, so they have no setting.

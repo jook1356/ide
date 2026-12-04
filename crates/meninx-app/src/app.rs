@@ -1373,6 +1373,9 @@ pub struct ServerApp {
     /// Sessions (`""`: 공용) whose terminal list arrived: a window's terminal tab of another one
     /// is not dead yet (`detail_hosts.rs` `entry_alive`).
     pub uterms_listed: std::collections::HashSet<String>,
+    /// Terminals this client asked for and not answered yet: a new terminal in a list is
+    /// someone else's (a widget's) only while none is.
+    pub uterms_opening: usize,
     /// The shown session and how many tabs the app window's pane had after the last update: the
     /// pane hides itself when its last tab goes (`auto_hide_main`).
     pub main_seen: Option<(String, usize)>,
@@ -1515,6 +1518,7 @@ impl ServerApp {
             xdrag: None,
             drag_zone: None,
             uterms_listed: Default::default(),
+            uterms_opening: 0,
             main_seen: None,
             focus_stamps: Default::default(),
             focus_clock: 0,

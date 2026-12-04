@@ -1344,11 +1344,20 @@ impl ServerApp {
     /// it (`detail_hosts.rs`), else in the app window's pane. A new item opens in the
     /// detached window used last, if that is where it was asked for.
     pub fn activate(&mut self, pc: &mut Pc, sid: &str, key: ItemKey) -> Task<Message> {
+        self.activate_in(pc, sid, key, true)
+    }
+
+    /// [`Self::activate`] of a tab already put in its area (`tab_place.rs`).
+    pub(crate) fn activate_placed(&mut self, pc: &mut Pc, sid: &str, key: ItemKey) -> Task<Message> {
+        self.activate_in(pc, sid, key, false)
+    }
+
+    fn activate_in(&mut self, pc: &mut Pc, sid: &str, key: ItemKey, place: bool) -> Task<Message> {
         if key != ItemKey::Nothing {
             let owner = self.entry_owner(sid, &key);
             let file_like = !matches!(key, ItemKey::Terminal(_) | ItemKey::Browser(_));
             let new = file_like && self.detail(sid).is_some_and(|d| d.item(&key).is_none());
-            if new {
+            if new && place {
                 self.place_new(&owner, &key);
             }
             if let crate::detail_hosts::Host::Win(n) = self.host_of(&owner, &key) {
@@ -1807,7 +1816,7 @@ impl ServerApp {
                             self.detail(sid).and_then(|d| d.item(&key)),
                             Some(Item::Diff(x)) if x.view.is_some()
                         );
-                        let act = self.activate(pc, sid, key.clone());
+                        let act = self.open_from_panel(pc, sid, key.clone());
                         let r = if reload {
                             self.load_diff(sid, key)
                         } else {
@@ -2199,7 +2208,7 @@ impl ServerApp {
                     path,
                 };
                 self.open_items = false;
-                let t = self.activate(pc, sid, key.clone());
+                let t = self.open_from_panel(pc, sid, key.clone());
                 if let Some(Item::Diff(x)) = self.detail_mut(sid).and_then(|d| d.item_mut(&key))
                     && info.is_some()
                 {

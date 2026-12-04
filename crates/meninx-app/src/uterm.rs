@@ -43,7 +43,8 @@ pub enum UTermMsg {
     /// 실행 중인 서버: ask again (while the menu is open), and the answer for a scope.
     PortsTick,
     Ports(String, Result<Vec<PortInfo>, ProtoError>),
-    Opened(String, Result<UserTerm, ProtoError>),
+    /// A terminal asked for; `true`: from the side panel (스크립트), placed by the rule.
+    Opened(String, Result<UserTerm, ProtoError>, bool),
     Stop(String),
     Rerun(String),
     /// Stop (if running) and forget (Desk's 종료하고 목록에서 지우기 / 목록에서 지우기).
@@ -166,14 +167,19 @@ impl ServerApp {
     }
 
     /// The server's list replaces the one of `sid` (output kept per id); a pane showing a
-    /// terminal that is gone shows nothing.
-    fn set_uterms(&mut self, pc: &mut Pc, sid: &str, list: Vec<UserTerm>) {
-        self.uterms_listed.insert(sid.to_owned());
+    /// terminal that is gone shows nothing. Returns the ids new in a list already known.
+    fn set_uterms(&mut self, pc: &mut Pc, sid: &str, list: Vec<UserTerm>) -> Vec<String> {
+        let known = !self.uterms_listed.insert(sid.to_owned());
         let config = pc.term_config.clone();
         let Some(cur) = self.uterm_list_mut(sid) else {
-            return;
+            return Vec::new();
         };
         let mut old = std::mem::take(cur);
+        let fresh: Vec<String> = list
+            .iter()
+            .filter(|i| known && !old.iter().any(|t| t.info.id == i.id))
+            .map(|i| i.id.clone())
+            .collect();
         for info in list {
             match old.iter().position(|t| t.info.id == info.id) {
                 Some(i) => {
@@ -197,6 +203,7 @@ impl ServerApp {
                 l.detail.active = ItemKey::Nothing;
             }
         }
+        fresh
     }
 
     fn uterm_infos(&self, sid: &str) -> Vec<UserTerm> {
@@ -208,9 +215,23 @@ impl ServerApp {
     pub(crate) fn on_uterm(&mut self, pc: &mut Pc, m: UTermMsg) -> Task<Message> {
         match m {
             UTermMsg::Loaded(sid, Ok(list)) => {
-                self.set_uterms(pc, &sid, list);
+                let fresh = self.set_uterms(pc, &sid, list);
+                let mut tasks = Vec::new();
+                // Opened by someone else (a widget's term.open): where the terminal rule says.
+                if self.uterms_opening == 0 {
+                    let show_in = if sid.is_empty() { self.selected.clone() } else { Some(sid.clone()) };
+                    for id in fresh.into_iter().filter(|_| show_in.is_some()) {
+                        let show_in = show_in.clone().unwrap_or_default();
+                        let key = ItemKey::Terminal(id);
+                        let owner = self.entry_owner(&show_in, &key);
+                        let opener = crate::tab_place::Opener::Agent;
+                        self.place_opened(pc, &opener, (owner, key.clone()), crate::ui_state::PlaceKind::Terminal, None);
+                        tasks.push(self.show_opened(pc, &opener, &show_in, key));
+                    }
+                }
                 self.sync_web(pc);
-                self.attach_uterms(&sid)
+                tasks.push(self.attach_uterms(&sid));
+                Task::batch(tasks)
             }
             UTermMsg::Loaded(_, Err(e)) => {
                 tracing::debug!("uterm.list: {e}");
@@ -224,6 +245,7 @@ impl ServerApp {
                 let Some(c) = self.online() else {
                     return Task::none();
                 };
+                self.uterms_opening += 1;
                 let global = self.new_global || pc.win.modifiers.alt();
                 let shell = shell.or_else(|| self.ui.default_shell.clone());
                 let mut o = meninx_client::UTermOpen {
@@ -252,7 +274,7 @@ impl ServerApp {
                 }
                 let target = o.session.clone();
                 Task::perform(async move { c.uterm_open(o).await }, move |r| {
-                    Message::UTerm(UTermMsg::Opened(target.clone(), r))
+                    Message::UTerm(UTermMsg::Opened(target.clone(), r, false))
                 })
             }
             UTermMsg::Shells(r) => {
@@ -293,7 +315,8 @@ impl ServerApp {
                 }
                 Task::none()
             }
-            UTermMsg::Opened(sid, Ok(t)) => {
+            UTermMsg::Opened(sid, Ok(t), panel) => {
+                self.uterms_opening = self.uterms_opening.saturating_sub(1);
                 let id = t.id.clone();
                 let mut list = self.uterm_infos(&sid);
                 if !list.iter().any(|x| x.id == id) {
@@ -311,11 +334,22 @@ impl ServerApp {
                 pc.prefs.detail_collapsed = false;
                 // In the detached window used last, if that is where it was asked for.
                 let owner = self.entry_owner(&show_in, &ItemKey::Terminal(id.clone()));
-                self.place_new(&owner, &ItemKey::Terminal(id.clone()));
+                if panel {
+                    // From the side panel (스크립트): where the terminal rule says.
+                    let e = (owner, ItemKey::Terminal(id.clone()));
+                    let kind = crate::ui_state::PlaceKind::Terminal;
+                    self.place_opened(pc, &crate::tab_place::Opener::Panel, e, kind, None);
+                } else {
+                    self.place_new(&owner, &ItemKey::Terminal(id.clone()));
+                }
                 let show = self.activate(pc, &show_in, ItemKey::Terminal(id));
                 Task::batch([show, self.attach_uterms(&sid), self.sync_detail(pc)])
             }
-            UTermMsg::Opened(sid, Err(e)) | UTermMsg::Done(sid, Err(e)) => {
+            UTermMsg::Opened(sid, Err(e), _) => {
+                self.uterms_opening = self.uterms_opening.saturating_sub(1);
+                self.on_uterm(pc, UTermMsg::Done(sid, Err(e)))
+            }
+            UTermMsg::Done(sid, Err(e)) => {
                 let target = if sid.is_empty() {
                     self.selected.clone().unwrap_or_default()
                 } else {
