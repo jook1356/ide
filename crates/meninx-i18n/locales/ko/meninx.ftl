@@ -454,7 +454,6 @@ tab-place-kind-focused = 같은 종류의 탭이 최근에 포커스된 영역
 tab-place-focused = 최근에 포커스된 영역
 tab-place-remember = 마지막 위치 기억
 tab-place-widget-default = 위젯 설정값을 따름
-tab-place-widget-note = 마지막 위치 기억: 위젯 탭이 마지막으로 있던 영역이에요. 그 창이 없어졌으면 위젯 설정값을 따라요.
 tab-place-no-raise = 창을 앞으로 가져오지 않기
 tab-place-no-raise-note = 탭은 그 영역에 보이지만 창을 앞으로 가져오거나 키보드 포커스를 가져가지 않아요.
 tab-place-reveal = 숨긴 영역이면 다시 보이기
