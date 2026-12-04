@@ -104,7 +104,7 @@ test: `bridge_e2e.rs` `signals_wake_a_bot`.
   | Setting | The bot is told when |
   |---|---|
   | `answer_done` | a watched session's turn ended (working, or waiting for the user, to idle) |
-  | `needs_input` | a watched session waits for the user (a permission or a question) |
+  | `needs_input` | a watched session waits for the user: its CLI's permission prompt or question (which of the two when its hook said, `BridgeState::needs`), or a question of Meninx itself about what its agent wants to do (`docs/approvals.md`: the capability and its target) |
   | `exited` | a watched session's process ended by itself (not a stop by the user or Meninx) |
   | `pr` | a watched session's pull request was opened, merged, closed without a merge, or started to conflict with its base |
   | `all_sessions` | (scope) watch every agent session; off: only the bot's workers and the sessions below them |
@@ -117,6 +117,8 @@ test: `bridge_e2e.rs` `signals_wake_a_bot`.
   `pr_merged` or landed on the base, `pr_conflict`; several repos: the badge's aggregate). The
   watch keeps each session as last seen (`Seen`) and `signal::events` names what changed. A
   session seen for the first time (a server start, the first signal turned on) says nothing.
+  What the tick cannot see is reported by the code that does it (`UserCtx::signal_push`, told
+  on the next tick): `approve_action` when it asks the user.
 - Delivery: one message typed into the bot like any queued message (`BridgeState::enqueue`
   with no sender, `deliver_pending`), starting with `[Meninx] Signals`, one line per event with
   the session's title and id; the bot reads the rest itself (`meninx_read_session`). Only when
@@ -126,7 +128,7 @@ test: `bridge_e2e.rs` `signals_wake_a_bot`.
   - Of one session's turn only the newest event is kept, and the same pull request event once.
   - What no longer holds when the message is written is left out: a finished turn of a
     session that works again (it signals when that turn ends), a wait for the user that is
-    over.
+    over, a question of Meninx that was answered or timed out.
   - A bot never gets signals about a bot (itself included), so two bots cannot keep each
     other busy. A worker the bot gave work still signals its end: that is the point.
   - A bot that is not running gets nothing and nothing is kept for it; its schedule counts
@@ -136,12 +138,16 @@ test: `bridge_e2e.rs` `signals_wake_a_bot`.
   nothing to do: one short line). It is part of the instructions, so a bot that already runs
   reads it from its next start; the signals themselves apply at once.
 - Audit: `bot.signal <bot> signals=<n>`.
-- Limits: `needs_input` does not say whether it is a permission or a question
-  (`docs/notifications.md`, "Open"); the branch badges are refreshed only while an app is
+- Limits: `needs_input` says permission or question only when the CLI's hook did (a screen
+  alone shows a dialog, not its kind; Claude Code's hook comes a few seconds after it); the
+  branch badges are refreshed only while an app is
   connected, so pull request signals wait for one; a session whose CLI Meninx cannot read
   (no hooks, no screen rules) signals only `exited`.
-- Later (not built): a signal when a session waits for one of Meninx's own approvals
-  (`docs/approvals.md`) and letting a bot answer within a policy; CI results and review
+- Not built on purpose: a bot answering Meninx's questions for the user. The approval system
+  exists because an agent can be made to claim anything (`docs/approvals.md`, "Why Meninx
+  asks"); a bot is an agent too, so its "yes" would be a way around the user. A bot tells the
+  user (`meninx_show_message`) or the asking session what to do instead.
+- Later (not built): CI results and review
   comments; session created / deleted, worktrees ready; a session stuck in a turn for long;
   schedules at a time of day; signals from outside (the "Not ported" list below).
 

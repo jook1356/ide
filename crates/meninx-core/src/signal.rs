@@ -130,6 +130,9 @@ pub enum Event {
     AnswerDone,
     NeedsInput,
     Exited(Option<u32>),
+    /// Meninx asks the user to allow something the session's agent wants to do
+    /// (`docs/approvals.md`); the signal's detail says what.
+    ApprovalAsked,
     PrOpened,
     PrMerged,
     PrClosed,
@@ -140,15 +143,28 @@ impl Event {
     pub fn kind(self) -> SignalKind {
         match self {
             Event::AnswerDone => SignalKind::AnswerDone,
-            Event::NeedsInput => SignalKind::NeedsInput,
+            Event::NeedsInput | Event::ApprovalAsked => SignalKind::NeedsInput,
             Event::Exited(_) => SignalKind::Exited,
             Event::PrOpened | Event::PrMerged | Event::PrClosed | Event::PrConflict => SignalKind::Pr,
         }
     }
 
-    /// About the session's turn (the newest one replaces the others), not its pull request.
+    /// About the session's turn: the newest of these replaces the others. Any other event
+    /// replaces only the same one.
     fn of_turn(self) -> bool {
-        self.kind() != SignalKind::Pr
+        matches!(self, Event::AnswerDone | Event::NeedsInput | Event::Exited(_))
+    }
+
+    /// Whether a waiting event still holds when it is told: `phase` is its session's turn now
+    /// (`None`: the session is gone). A session that works again signals when that turn ends;
+    /// one that no longer waits needs nobody.
+    pub fn holds(self, phase: Option<Phase>) -> bool {
+        match (self, phase) {
+            (_, None) => false,
+            (Event::AnswerDone, Some(p)) => p != Phase::Busy,
+            (Event::NeedsInput, Some(p)) => p == Phase::NeedsInput,
+            _ => true,
+        }
     }
 }
 
@@ -183,6 +199,14 @@ pub struct Signal {
     /// The session's id and title.
     pub session: String,
     pub title: String,
+    /// More about it, in words for the bot (empty: nothing).
+    pub detail: String,
+}
+
+impl Signal {
+    pub fn new(event: Event, session: &str, title: &str) -> Self {
+        Signal { event, session: session.to_owned(), title: title.to_owned(), detail: String::new() }
+    }
 }
 
 /// The most signals kept for a bot; the oldest go first.
@@ -216,26 +240,22 @@ impl Inbox {
         self.items.clear();
     }
 
-    /// Everything waiting, oldest first, without the turn events that no longer hold:
-    /// `phase` is each session's turn now (`None`: the session is gone). A session that works
-    /// again signals when that turn ends; one that no longer waits needs nobody.
-    pub fn take(&mut self, phase: impl Fn(&str) -> Option<Phase>) -> Vec<Signal> {
-        std::mem::take(&mut self.items)
-            .into_iter()
-            .filter(|s| match (s.event, phase(&s.session)) {
-                (_, None) => false,
-                (Event::AnswerDone, Some(p)) => p != Phase::Busy,
-                (Event::NeedsInput, Some(p)) => p == Phase::NeedsInput,
-                _ => true,
-            })
-            .collect()
+    /// Everything waiting, oldest first, without what `holds` says no longer holds
+    /// ([`Event::holds`]).
+    pub fn take(&mut self, holds: impl Fn(&Signal) -> bool) -> Vec<Signal> {
+        std::mem::take(&mut self.items).into_iter().filter(|s| holds(s)).collect()
     }
 }
 
 fn line(s: &Signal) -> String {
+    let detail = one_line(&s.detail);
     let what = match s.event {
         Event::AnswerDone => "finished its turn".to_owned(),
-        Event::NeedsInput => "is waiting for the user (a permission or a question)".to_owned(),
+        Event::NeedsInput if detail.is_empty() => {
+            "is waiting for the user (a permission or a question)".to_owned()
+        }
+        Event::NeedsInput => format!("is waiting for the user ({detail})"),
+        Event::ApprovalAsked => format!("waits for the user to allow in Meninx: {detail}"),
         Event::Exited(Some(code)) => format!("ended by itself (exit code {code})"),
         Event::Exited(None) => "ended by itself".to_owned(),
         Event::PrOpened => "has a pull request now".to_owned(),
@@ -243,9 +263,13 @@ fn line(s: &Signal) -> String {
         Event::PrClosed => "had its pull request closed without a merge".to_owned(),
         Event::PrConflict => "has a pull request that conflicts with its base".to_owned(),
     };
-    // A title is one line here, whatever it holds.
-    let title: String = s.title.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    format!("- session \"{}\" ({}) {what}", title.trim(), s.session)
+    format!("- session \"{}\" ({}) {what}", one_line(&s.title), s.session)
+}
+
+/// A title or detail as one line, whatever it holds.
+fn one_line(t: &str) -> String {
+    let t: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    t.trim().to_owned()
 }
 
 /// The interval as words ("30 minutes", "2 hours").
@@ -293,7 +317,12 @@ mod tests {
     }
 
     fn sig(session: &str, event: Event) -> Signal {
-        Signal { event, session: session.into(), title: session.to_uppercase() }
+        Signal::new(event, session, &session.to_uppercase())
+    }
+
+    /// [`Inbox::take`] with each session's turn now.
+    fn take(b: &mut Inbox, phase: impl Fn(&str) -> Option<Phase>) -> Vec<Signal> {
+        b.take(|s| s.event.holds(phase(&s.session)))
     }
 
     #[test]
@@ -339,9 +368,16 @@ mod tests {
         // The turn of `a` went on: only its end stays, after `b`; its pull request is apart.
         b.push(sig("a", Event::AnswerDone));
         b.push(sig("a", Event::PrOpened));
-        let got = b.take(|_| Some(Phase::Idle));
+        let got = take(&mut b, |_| Some(Phase::Idle));
         assert_eq!(got, [sig("b", Event::AnswerDone), sig("a", Event::AnswerDone), sig("a", Event::PrOpened)]);
         assert!(b.is_empty());
+        // A question of Meninx is apart from the turn; a newer one replaces it.
+        b.push(sig("a", Event::ApprovalAsked));
+        b.push(sig("a", Event::NeedsInput));
+        b.push(Signal { detail: "newer".into(), ..sig("a", Event::ApprovalAsked) });
+        let got = take(&mut b, |_| Some(Phase::NeedsInput));
+        assert_eq!(got.len(), 2);
+        assert_eq!((got[0].event, got[1].detail.as_str()), (Event::NeedsInput, "newer"));
 
         // What no longer holds is left out: working again, no longer waiting, deleted.
         for (id, e) in [
@@ -354,7 +390,7 @@ mod tests {
         ] {
             b.push(sig(id, e));
         }
-        let got = b.take(|id| match id {
+        let got = take(&mut b, |id| match id {
             "busy" => Some(Phase::Busy),
             "idle" => Some(Phase::Idle),
             "waits" => Some(Phase::NeedsInput),
@@ -369,7 +405,7 @@ mod tests {
         for i in 0..INBOX_MAX + 5 {
             b.push(sig(&format!("s{i}"), Event::AnswerDone));
         }
-        let got = b.take(|_| Some(Phase::Idle));
+        let got = take(&mut b, |_| Some(Phase::Idle));
         assert_eq!(got.len(), INBOX_MAX);
         assert_eq!(got[0].session, "s5");
     }
@@ -379,8 +415,11 @@ mod tests {
         assert_eq!(wake_prompt(&[], None), None);
         let p = wake_prompt(
             &[
-                Signal { event: Event::AnswerDone, session: "0a".into(), title: " Fix\nlogin ".into() },
+                Signal::new(Event::AnswerDone, "0a", " Fix\nlogin "),
                 sig("0b", Event::Exited(Some(2))),
+                sig("0c", Event::NeedsInput),
+                Signal { detail: "a permission".into(), ..sig("0d", Event::NeedsInput) },
+                Signal { detail: "session.steer on \"Other\"".into(), ..sig("0e", Event::ApprovalAsked) },
             ],
             Some(90),
         )
@@ -389,6 +428,9 @@ mod tests {
         assert!(p.contains("- scheduled wake-up (every 90 minutes)\n"));
         assert!(p.contains("- session \"Fix login\" (0a) finished its turn\n"));
         assert!(p.contains("- session \"0B\" (0b) ended by itself (exit code 2)\n"));
+        assert!(p.contains("(0c) is waiting for the user (a permission or a question)\n"));
+        assert!(p.contains("(0d) is waiting for the user (a permission)\n"));
+        assert!(p.contains("(0e) waits for the user to allow in Meninx: session.steer on \"Other\"\n"));
         assert!(wake_prompt(&[], Some(60)).unwrap().contains("every 1 hour)"));
         assert!(wake_prompt(&[], Some(120)).unwrap().contains("every 2 hours)"));
         assert!(wake_prompt(&[], Some(1)).unwrap().contains("every 1 minute)"));

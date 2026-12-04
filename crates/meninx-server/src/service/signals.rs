@@ -5,22 +5,31 @@
 //! running, not in a turn, nothing else queued. Until then they wait in the bot's inbox, where
 //! a session's newer event replaces its older one. A bot's schedule wakes it the same way.
 //!
+//! Two sources: what the tick sees changed since its last look ([`Watch::seen`]), and what the
+//! code that did something reports itself ([`UserCtx::signal_push`]: a question of Meninx to
+//! the user, ...), told on the next tick.
+//!
 //! Nothing is watched while no bot profile has a signal on, and nothing is kept for a bot that
 //! is not running: a bot started later starts from what it finds.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use meninx_core::signal::{self, BotSignals, Inbox, Phase, PrState, Seen, Signal};
+use meninx_core::signal::{self, BotSignals, Event, Inbox, Phase, PrState, Seen, Signal};
 use meninx_core::{Session, SessionKind};
 use meninx_proto::{AgentActivity, BranchBadge, Landed, SessionState};
 
 use super::UserCtx;
 use super::wait::{Settle, WaitState};
 
+/// The most reported events kept between two ticks.
+const PUSHED_MAX: usize = 200;
+
 /// What the signal watch knows (`UserCtx::signals`).
 #[derive(Default)]
 pub(super) struct Watch {
+    /// Some bot profile has a signal on (as of the last tick): reported events are kept.
+    active: bool,
     /// Each watched session as it was last seen.
     seen: HashMap<String, Seen>,
     /// How long each session's turn has been over ([`super::wait::SETTLE`], as for
@@ -28,6 +37,10 @@ pub(super) struct Watch {
     settle: Settle,
     /// By bot session id.
     bots: HashMap<String, BotBox>,
+    /// Reported since the last tick ([`UserCtx::signal_push`]): the session, what, the detail.
+    pushed: Vec<(Session, Event, String)>,
+    /// Questions of Meninx to the user that are open, by asking session.
+    asking: HashMap<String, usize>,
 }
 
 /// One bot's signals not told yet, and its schedule.
@@ -37,7 +50,42 @@ struct BotBox {
     scheduled: Instant,
 }
 
+impl BotBox {
+    fn new(now: Instant) -> Self {
+        BotBox { inbox: Inbox::default(), scheduled: now }
+    }
+}
+
 impl UserCtx {
+    /// Something happened in session `id` that the tick cannot see by itself (`detail`: more
+    /// about it, for the bot). Told to the bots that ask for it on the next tick.
+    pub(crate) fn signal_push(&self, id: &str, event: Event, detail: String) {
+        if !self.signals.lock().unwrap().active {
+            return;
+        }
+        // Resolved without the watch's lock (the tick takes the session store's inside it).
+        let Ok(s) = self.resolve_session(id) else {
+            return;
+        };
+        let mut watch = self.signals.lock().unwrap();
+        if watch.pushed.len() < PUSHED_MAX {
+            watch.pushed.push((s, event, detail));
+        }
+    }
+
+    /// A question of Meninx to the user for session `id`'s agent opened (`true`) or is over.
+    pub(crate) fn signal_asking(&self, id: &str, open: bool) {
+        let mut watch = self.signals.lock().unwrap();
+        if open {
+            *watch.asking.entry(id.to_owned()).or_default() += 1;
+        } else if let Some(n) = watch.asking.get_mut(id) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                watch.asking.remove(id);
+            }
+        }
+    }
+
     /// One look at the sessions (called on every screen watch tick).
     pub(crate) fn signal_tick(&self) {
         let all: Vec<Session> = self.sessions.lock().unwrap().list().to_vec();
@@ -54,9 +102,20 @@ impl UserCtx {
                 *watch = Watch::default();
                 return;
             }
-            let Watch { seen, settle, bots: boxes } = &mut *watch;
+            let Watch { active, seen, settle, bots: boxes, pushed, asking } = &mut *watch;
+            *active = true;
             let now = Instant::now();
             boxes.retain(|id, _| bots.iter().any(|(b, _)| b.id.as_str() == id));
+            // An event of `s`, to the bots that ask for it.
+            let mut route = |s: &Session, event: Event, detail: &str| {
+                for (bot, g) in &bots {
+                    if g.wants(event.kind()) && signal::in_scope(&all, bot, s, g) {
+                        let mut sig = Signal::new(event, s.id.as_str(), &s.title);
+                        sig.detail = detail.to_owned();
+                        boxes.entry(bot.id.to_string()).or_insert_with(|| BotBox::new(now)).inbox.push(sig);
+                    }
+                }
+            };
 
             if bots.iter().any(|(_, g)| g.watches()) {
                 seen.retain(|id, _| all.iter().any(|s| s.id.as_str() == id));
@@ -76,30 +135,19 @@ impl UserCtx {
                         continue;
                     };
                     for event in signal::events(&old, &new) {
-                        for (bot, g) in &bots {
-                            if g.wants(event.kind()) && signal::in_scope(&all, bot, s, g) {
-                                boxes
-                                    .entry(bot.id.to_string())
-                                    .or_insert_with(|| BotBox { inbox: Inbox::default(), scheduled: now })
-                                    .inbox
-                                    .push(Signal {
-                                        event,
-                                        session: id.to_owned(),
-                                        title: s.title.clone(),
-                                    });
-                            }
-                        }
+                        route(s, event, "");
                     }
                 }
             } else {
                 seen.clear();
             }
+            for (s, event, detail) in pushed.drain(..) {
+                route(&s, event, &detail);
+            }
 
             for (bot, g) in &bots {
                 let id = bot.id.as_str();
-                let bx = boxes
-                    .entry(id.to_owned())
-                    .or_insert_with(|| BotBox { inbox: Inbox::default(), scheduled: now });
+                let bx = boxes.entry(id.to_owned()).or_insert_with(|| BotBox::new(now));
                 if !self.existing_host(id).is_some_and(|h| h.state() == SessionState::Running) {
                     bx.inbox.clear();
                     bx.scheduled = now;
@@ -117,7 +165,20 @@ impl UserCtx {
                 {
                     continue;
                 }
-                let signals = bx.inbox.take(|s| seen.get(s).map(|x| x.phase));
+                let mut signals = bx.inbox.take(|s| match s.event {
+                    // Answered meanwhile (or timed out): nobody is needed.
+                    Event::ApprovalAsked => asking.contains_key(&s.session),
+                    e => e.holds(seen.get(&s.session).map(|x| x.phase)),
+                });
+                for s in &mut signals {
+                    if s.event == Event::NeedsInput {
+                        s.detail = match self.bridge.needs(&s.session) {
+                            Some(true) => "a permission".to_owned(),
+                            Some(false) => "a question".to_owned(),
+                            None => String::new(),
+                        };
+                    }
+                }
                 if due {
                     bx.scheduled = now;
                 }

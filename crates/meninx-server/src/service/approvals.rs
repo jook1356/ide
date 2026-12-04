@@ -71,6 +71,13 @@ impl UserCtx {
             "target_title": self.target_title(capability, target, action),
             "detail": detail,
         });
+        // A bot that watches the asking session hears that the user is needed.
+        self.signal_asking(requester, true);
+        self.signal_push(
+            requester,
+            meninx_core::signal::Event::ApprovalAsked,
+            format!("{capability} on {}", self.target_title(capability, target, action)),
+        );
         let r = crate::bridge::ask_app_within(
             &self.bridge,
             requester,
@@ -81,6 +88,7 @@ impl UserCtx {
             self.ask_wait(),
         )
         .await;
+        self.signal_asking(requester, false);
         let answer = if r.is_error { None } else { Answer::parse(&r.text) };
         // Why not: the user refused, nobody answered in time, no window (the audit tells them
         // apart).

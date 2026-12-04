@@ -1160,8 +1160,22 @@ async fn bots_reach_every_session() {
 async fn signals_wake_a_bot() {
     use meninx_proto::{AgentHookEvent as Hook, BotSignalsInfo};
     let dir = tmp_dir("bridge-signals");
+    outside_system_temp(&dir);
     let server = bridged_server(&dir.join("data"), &dir.join("bin"));
     let app = Client::connect(memory(&server), opts()).await.unwrap();
+    // Meninx's questions to the user, as the app gets them.
+    let requests = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+    let mut events = app.events().unwrap();
+    let requests2 = requests.clone();
+    tokio::spawn(async move {
+        while let Some(e) = events.next().await {
+            if let ClientEvent::Notify(Notify::AgentRequest { request, tool, .. }) = e
+                && tool == meninx_proto::APPROVAL_REQUEST
+            {
+                requests2.lock().unwrap().push(request);
+            }
+        }
+    });
     let mut ns = new_session("shell", None, Vec::new());
     ns.start = true;
     ns.title = "Builder".into();
@@ -1244,6 +1258,43 @@ async fn signals_wake_a_bot() {
     ctx.agent_hook(&w.id, Hook::NeedsInput { permission: true });
     run(3500).await;
     assert_eq!((told(&turn_end), told(&waiting)), (2, 1));
+    assert_eq!(told("is waiting for the user (a permission)"), 1, "what its hook said");
+
+    // A question of Meninx to the user (the write guard: a folder outside the session). The
+    // bot is in the turn the last message started: it hears of the question when that ends,
+    // while the question is still open.
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let edit = Hook::PreEdit {
+        tool: "Write".into(),
+        paths: vec![other.join("x.txt").display().to_string().replace('\\', "/")],
+    };
+    let ask = || {
+        let (c, id, e) = (ctx.clone(), w.id.clone(), edit.clone());
+        tokio::spawn(async move { c.agent_tool_hook(&id, e).await })
+    };
+    let refuse = async |n: usize| {
+        assert!(wait_until(Duration::from_secs(5), || requests.lock().unwrap().len() == n).await);
+        let request = *requests.lock().unwrap().last().unwrap();
+        app.agent_reply(request, Err("refused".into())).await.unwrap();
+    };
+    let asked = "waits for the user to allow in Meninx: folder.write on";
+    let first = ask();
+    run(800).await;
+    assert_eq!(told(asked), 0, "the bot is in its turn");
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    run(1500).await;
+    assert_eq!(told(asked), 1, "{:?}", ctx.term_host(&bot.id).unwrap().screen_text());
+    refuse(1).await;
+    assert!(first.await.unwrap().is_some(), "refused");
+    // One answered before the bot can hear of it is not told.
+    let second = ask();
+    run(800).await;
+    refuse(2).await;
+    assert!(second.await.unwrap().is_some());
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    run(1500).await;
+    assert_eq!(told(asked), 1);
 
     app.delete_configuration(&profile.slug).await.unwrap();
     app.delete_session(&w.id, true).await.unwrap();
