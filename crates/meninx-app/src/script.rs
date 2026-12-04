@@ -4377,7 +4377,18 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 let id = app.server_id.clone();
                 tasks.push(app.update(pc, Message::AskStopServer(id)));
             }
-            Step::ConfirmStopServer => tasks.push(app.update(pc, Message::StopServerConfirm)),
+            Step::ConfirmStopServer => {
+                // `AskStopServer` reaches the shell as a task of its own, which may come after
+                // this step's: confirming before the dialog is open did nothing (2026-12-04).
+                let shown = matches!(pc.modal, Some(crate::pc_dialogs::PcModal::StopServer(_)));
+                if shown {
+                    tasks.push(app.update(pc, Message::StopServerConfirm));
+                } else if timeout(5000) {
+                    sc.check(false, "stop server dialog shown");
+                } else {
+                    next = false;
+                }
+            }
             Step::WaitDaemonGone(ms) => {
                 let pid_file = sc.data.join("meninx-server.pid").exists();
                 let alive = match (pid_file, sc.daemon_pid) {

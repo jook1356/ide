@@ -535,8 +535,10 @@ async fn local_child_daemon_end_to_end() {
         .await
         .unwrap();
     assert_eq!(extra.state, SessionState::Running);
-    sc.c1.shutdown_server().await.unwrap();
+    // Client 2 would reconnect (and so start a daemon again): only the asking client stays.
+    let c1 = sc.c1.clone();
     drop(sc);
+    c1.shutdown_server().await.unwrap();
     let gone = wait_until(Duration::from_secs(10), || {
         !data.join("meninx-server.pid").exists()
     })
@@ -545,6 +547,15 @@ async fn local_child_daemon_end_to_end() {
         kill_pid(pid);
     }
     assert!(gone, "daemon exited after server.shutdown");
+    // The asking client does not reconnect: its relay would start a new daemon (2026-12-04).
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let restarted = std::fs::read_to_string(data.join("meninx-server.pid")).ok();
+    if let Some(p) = restarted.as_deref().and_then(|p| p.trim().parse().ok()) {
+        kill_pid(p);
+    }
+    assert!(restarted.is_none(), "no daemon started again after server.shutdown");
+    assert!(!c1.is_connected());
+    drop(c1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

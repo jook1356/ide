@@ -181,6 +181,9 @@ struct Inner {
     instance: Mutex<Option<String>>,
     shutdown: watch::Sender<bool>,
     kick: tokio::sync::Notify,
+    /// [`Client::shutdown_server`] asked the server to exit: a lost connection ends the
+    /// background loop instead of reconnecting (a local reconnect would start the daemon again).
+    stopping: AtomicBool,
 }
 
 struct Handle(Arc<Inner>);
@@ -232,6 +235,7 @@ impl Client {
             instance: Mutex::new(None),
             shutdown: watch::channel(false).0,
             kick: tokio::sync::Notify::new(),
+            stopping: AtomicBool::new(false),
         });
         tokio::spawn(run(inner.clone()));
         Client(Arc::new(Handle(inner)))
@@ -1506,10 +1510,22 @@ impl Client {
     }
 
     /// `server.shutdown`: the server stops every session and exits. The reply arrives before
-    /// the process exits; afterwards the connection drops (and a local transport would start
-    /// a new daemon on the next reconnect, so drop the client first if that is not wanted).
+    /// the process exits; afterwards the connection drops. This client then stays disconnected:
+    /// it does not reconnect, since a local transport's `--stdio` relay would start a new daemon
+    /// right away (seen 2026-12-04: the stopped Local server was back 0.5 s later, before the
+    /// app had dropped the client). Make a new client to start the server again. A refused
+    /// request (an error other than `disconnected`) keeps the client as it was.
     pub async fn shutdown_server(&self) -> Result<(), ProtoError> {
-        expect_unit(self.call(Request::ServerShutdown).await)
+        let inner = self.inner();
+        inner.stopping.store(true, Ordering::Release);
+        let r = expect_unit(self.call(Request::ServerShutdown).await);
+        match &r {
+            Err(e) if e.id != "disconnected" => inner.stopping.store(false, Ordering::Release),
+            _ => {
+                inner.shutdown.send_replace(true);
+            }
+        }
+        r
     }
 
     /// Terminal resize (the most recent caller sets the PTY size).
@@ -3124,6 +3140,11 @@ async fn run(inner: Arc<Inner>) {
                 let _ = inner
                     .ctrl_tx
                     .send(ClientEvent::Disconnected { error: None });
+                // The server was asked to exit: this may run before the reply reached
+                // `shutdown_server`, so do not wait for its shutdown signal.
+                if inner.stopping.load(Ordering::Acquire) {
+                    break;
+                }
             }
             Err(e) => {
                 tracing::debug!("connect to {} failed: {e}", inner.transport.describe());
@@ -3137,7 +3158,7 @@ async fn run(inner: Arc<Inner>) {
                         .ctrl_tx
                         .send(ClientEvent::Disconnected { error: Some(e) });
                 }
-                if !inner.opts.reconnect {
+                if !inner.opts.reconnect || inner.stopping.load(Ordering::Acquire) {
                     break;
                 }
                 tokio::select! {
