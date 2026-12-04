@@ -1151,3 +1151,101 @@ async fn bots_reach_every_session() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Signals (`docs/bots.md`): a bot whose profile asks for them is told by itself what happened
+/// in the sessions it watches. A session that is not its worker says nothing until the profile
+/// watches every session; while the bot is in a turn the signals wait, and of one session's
+/// turn only the newest is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn signals_wake_a_bot() {
+    use meninx_proto::{AgentHookEvent as Hook, BotSignalsInfo};
+    let dir = tmp_dir("bridge-signals");
+    let server = bridged_server(&dir.join("data"), &dir.join("bin"));
+    let app = Client::connect(memory(&server), opts()).await.unwrap();
+    let mut ns = new_session("shell", None, Vec::new());
+    ns.start = true;
+    ns.title = "Builder".into();
+    let (w, _) = app.create_session(ns).await.unwrap();
+
+    let profile = app.create_configuration_kind("Watcher", true).await.unwrap();
+    let b = profile.bot.clone().expect("a bot profile");
+    assert_eq!(b.signals, BotSignalsInfo::default(), "nothing wakes a new bot");
+    let signals = BotSignalsInfo { answer_done: true, needs_input: true, ..Default::default() };
+    let profile = app
+        .update_configuration(ConfigurationInfo {
+            bot: Some(meninx_proto::BotInfo { provider: "shell".into(), signals, ..b }),
+            ..profile
+        })
+        .await
+        .unwrap();
+    assert_eq!(profile.bot.as_ref().unwrap().signals, signals);
+    let bot = app.start_bot(&profile.slug, (200, 60)).await.unwrap();
+
+    let ctx = server.authorize(server.user()).unwrap();
+    // The watch's ticks for `ms` (the server's own watch may tick too).
+    let run = async |ms: u64| {
+        let end = std::time::Instant::now() + Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            ctx.screen_tick(&mut std::collections::HashMap::new());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let told = |needle: &str| {
+        ctx.term_host(&bot.id).unwrap().screen_text().join("\n").matches(needle).count()
+    };
+    let turn_end = "\"Builder\" (".to_owned() + &w.id + ") finished its turn";
+    let waiting = "\"Builder\" (".to_owned() + &w.id + ") is waiting for the user";
+
+    // First seen idle: nothing happened yet.
+    assert_eq!(ctx.agent_hook(&w.id, Hook::SessionStart { conversation: None, transcript: None }), None);
+    run(3000).await;
+    // A turn of a session that is not the bot's worker.
+    ctx.agent_hook(&w.id, Hook::PromptSubmitted { prompt: None });
+    run(400).await;
+    ctx.agent_hook(&w.id, Hook::Stopped);
+    run(3500).await;
+    assert_eq!((told(&turn_end), ctx.queued(&bot.id)), (0, 0), "not its worker");
+
+    // Every session: the next turn's end wakes the bot.
+    let c = app.configurations().await.unwrap().into_iter().find(|c| c.slug == profile.slug).unwrap();
+    let b = c.bot.clone().unwrap();
+    app.update_configuration(ConfigurationInfo {
+        bot: Some(meninx_proto::BotInfo { signals: BotSignalsInfo { all_sessions: true, ..signals }, ..b }),
+        ..c
+    })
+    .await
+    .unwrap();
+    ctx.agent_hook(&w.id, Hook::PromptSubmitted { prompt: None });
+    run(400).await;
+    ctx.agent_hook(&w.id, Hook::Stopped);
+    run(3500).await;
+    assert_eq!(told("[Meninx] Signals"), 1, "{:?}", ctx.term_host(&bot.id).unwrap().screen_text());
+    assert_eq!((told(&turn_end), told(&waiting)), (1, 0));
+
+    // The message started the bot's turn. Meanwhile the session waits for the user, is
+    // answered and finishes: when the bot's turn ends it hears of the end only.
+    ctx.agent_hook(&w.id, Hook::PromptSubmitted { prompt: None });
+    run(400).await;
+    ctx.agent_hook(&w.id, Hook::NeedsInput { permission: true });
+    run(3000).await;
+    ctx.agent_hook(&w.id, Hook::PromptSubmitted { prompt: None });
+    run(400).await;
+    ctx.agent_hook(&w.id, Hook::Stopped);
+    run(3000).await;
+    assert_eq!((told(&turn_end), told(&waiting)), (1, 0), "the bot is in its turn");
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    run(1500).await;
+    assert_eq!((told(&turn_end), told(&waiting)), (2, 0));
+
+    // Waiting for the user is told while it holds.
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    ctx.agent_hook(&w.id, Hook::PromptSubmitted { prompt: None });
+    run(400).await;
+    ctx.agent_hook(&w.id, Hook::NeedsInput { permission: true });
+    run(3500).await;
+    assert_eq!((told(&turn_end), told(&waiting)), (2, 1));
+
+    app.delete_configuration(&profile.slug).await.unwrap();
+    app.delete_session(&w.id, true).await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

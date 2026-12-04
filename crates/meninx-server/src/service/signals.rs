@@ -1,0 +1,165 @@
+//! Bot signals (`docs/bots.md`, "Signals"; model: `meninx_core::signal`): the server looks at
+//! every agent session on the screen watch's tick, turns what changed (a turn ended, it waits
+//! for the user, its process ended, its pull request moved) into events for the bots whose
+//! profile asks for them, and types them into each bot as one message when it can take one:
+//! running, not in a turn, nothing else queued. Until then they wait in the bot's inbox, where
+//! a session's newer event replaces its older one. A bot's schedule wakes it the same way.
+//!
+//! Nothing is watched while no bot profile has a signal on, and nothing is kept for a bot that
+//! is not running: a bot started later starts from what it finds.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use meninx_core::signal::{self, BotSignals, Inbox, Phase, PrState, Seen, Signal};
+use meninx_core::{Session, SessionKind};
+use meninx_proto::{AgentActivity, BranchBadge, Landed, SessionState};
+
+use super::UserCtx;
+use super::wait::{Settle, WaitState};
+
+/// What the signal watch knows (`UserCtx::signals`).
+#[derive(Default)]
+pub(super) struct Watch {
+    /// Each watched session as it was last seen.
+    seen: HashMap<String, Seen>,
+    /// How long each session's turn has been over ([`super::wait::SETTLE`], as for
+    /// `meninx_wait_session`: a turn can look idle for a moment between steps).
+    settle: Settle,
+    /// By bot session id.
+    bots: HashMap<String, BotBox>,
+}
+
+/// One bot's signals not told yet, and its schedule.
+struct BotBox {
+    inbox: Inbox,
+    /// The last scheduled wake-up (or since when the running bot has a schedule).
+    scheduled: Instant,
+}
+
+impl UserCtx {
+    /// One look at the sessions (called on every screen watch tick).
+    pub(crate) fn signal_tick(&self) {
+        let all: Vec<Session> = self.sessions.lock().unwrap().list().to_vec();
+        let bots: Vec<(&Session, BotSignals)> = all
+            .iter()
+            .filter(|s| s.is_bot())
+            .filter_map(|s| Some((s, self.bot_settings(s)?.signals)))
+            .filter(|(_, g)| g.active())
+            .collect();
+        let mut wakes: Vec<(String, String, usize)> = Vec::new();
+        {
+            let mut watch = self.signals.lock().unwrap();
+            if bots.is_empty() {
+                *watch = Watch::default();
+                return;
+            }
+            let Watch { seen, settle, bots: boxes } = &mut *watch;
+            let now = Instant::now();
+            boxes.retain(|id, _| bots.iter().any(|(b, _)| b.id.as_str() == id));
+
+            if bots.iter().any(|(_, g)| g.watches()) {
+                seen.retain(|id, _| all.iter().any(|s| s.id.as_str() == id));
+                settle.retain(|id| all.iter().any(|s| s.id.as_str() == id));
+                for s in all.iter().filter(|s| !s.is_bot() && s.kind == SessionKind::Agent) {
+                    let id = s.id.as_str();
+                    let old = seen.get(id).copied();
+                    // A turn end that has not held yet, a badge not known: as last seen.
+                    let Some(phase) = self.signal_phase(id, settle, now).or(old.map(|o| o.phase)) else {
+                        continue;
+                    };
+                    let pr = self.signal_pr(id).or(old.map(|o| o.pr)).unwrap_or_default();
+                    let new = Seen { phase, pr };
+                    seen.insert(id.to_owned(), new);
+                    // Seen for the first time: nothing happened yet.
+                    let Some(old) = old else {
+                        continue;
+                    };
+                    for event in signal::events(&old, &new) {
+                        for (bot, g) in &bots {
+                            if g.wants(event.kind()) && signal::in_scope(&all, bot, s, g) {
+                                boxes
+                                    .entry(bot.id.to_string())
+                                    .or_insert_with(|| BotBox { inbox: Inbox::default(), scheduled: now })
+                                    .inbox
+                                    .push(Signal {
+                                        event,
+                                        session: id.to_owned(),
+                                        title: s.title.clone(),
+                                    });
+                            }
+                        }
+                    }
+                }
+            } else {
+                seen.clear();
+            }
+
+            for (bot, g) in &bots {
+                let id = bot.id.as_str();
+                let bx = boxes
+                    .entry(id.to_owned())
+                    .or_insert_with(|| BotBox { inbox: Inbox::default(), scheduled: now });
+                if !self.existing_host(id).is_some_and(|h| h.state() == SessionState::Running) {
+                    bx.inbox.clear();
+                    bx.scheduled = now;
+                    continue;
+                }
+                let every = Duration::from_secs(u64::from(g.every_minutes) * 60);
+                let due = g.every_minutes > 0 && now.duration_since(bx.scheduled) >= every;
+                if bx.inbox.is_empty() && !due {
+                    continue;
+                }
+                // In a turn, or a message waits already: later, in one message.
+                if matches!(self.bridge.activity(id), AgentActivity::Working | AgentActivity::NeedsInput)
+                    || self.bridge.pending(id) > 0
+                    || self.in_handoff(id)
+                {
+                    continue;
+                }
+                let signals = bx.inbox.take(|s| seen.get(s).map(|x| x.phase));
+                if due {
+                    bx.scheduled = now;
+                }
+                if let Some(text) = signal::wake_prompt(&signals, due.then_some(g.every_minutes)) {
+                    wakes.push((id.to_owned(), text, signals.len()));
+                }
+            }
+        }
+        for (bot, text, n) in wakes {
+            self.bridge.enqueue(&bot, None, text);
+            self.audit("bot.signal", &format!("{bot} signals={n}"));
+            self.deliver_pending(&bot);
+        }
+    }
+
+    /// The turn of session `id` now (`None`: it just ended and may go on, see [`Settle`]).
+    fn signal_phase(&self, id: &str, settle: &mut Settle, now: Instant) -> Option<Phase> {
+        let state = self.wait_state(id);
+        let held = settle.update(id, state, now);
+        Some(match state {
+            WaitState::NotRunning => match self.existing_host(id).map(|h| h.state()) {
+                Some(SessionState::Exited(code)) => Phase::Exited(code),
+                _ => Phase::Off,
+            },
+            // Starting: its CLI draws its first screen. The input it then shows is no answer.
+            WaitState::Unreadable | WaitState::Starting => Phase::Off,
+            WaitState::Working | WaitState::PromptPending | WaitState::HandingOff => Phase::Busy,
+            WaitState::Idle if held => Phase::Idle,
+            WaitState::NeedsInput if held => Phase::NeedsInput,
+            WaitState::Idle | WaitState::NeedsInput => return None,
+        })
+    }
+
+    /// The pull request of session `id` from its branch badge (`None`: not known now).
+    fn signal_pr(&self, id: &str) -> Option<PrState> {
+        match self.branch_badges.get(id)? {
+            BranchBadge::Known(b) => Some(PrState {
+                open: Some(b.open_pr?),
+                merged: b.pr_merged || b.landed == Some(Landed::Base),
+                conflict: b.pr_conflict,
+            }),
+            BranchBadge::Failed(_) => None,
+        }
+    }
+}

@@ -116,6 +116,11 @@ impl Settle {
         let since = *self.since.entry(id.to_owned()).or_insert(now);
         now.duration_since(since) >= SETTLE
     }
+
+    /// Forget the sessions `keep` says no to.
+    pub(crate) fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.since.retain(|id, _| keep(id));
+    }
 }
 
 fn result(v: serde_json::Value, is_error: bool) -> AgentToolResult {
@@ -131,8 +136,8 @@ fn result(v: serde_json::Value, is_error: bool) -> AgentToolResult {
 }
 
 impl UserCtx {
-    /// What `id` is doing, for [`Self::wait_tool`].
-    fn wait_state(&self, id: &str) -> WaitState {
+    /// What `id` is doing, for [`Self::wait_tool`] (and the bots' signals, `signals.rs`).
+    pub(super) fn wait_state(&self, id: &str) -> WaitState {
         let running = self
             .existing_host(id)
             .is_some_and(|h| h.state() == SessionState::Running);

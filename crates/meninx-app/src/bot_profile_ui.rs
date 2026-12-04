@@ -8,7 +8,7 @@
 use iced::widget::{Column, Row, button, checkbox, column, container, pick_list, row, space, text, text_input};
 use iced::{Alignment, Border, Color, Element, Fill, Task, Widget as _};
 
-use meninx_client::{BotInfo, BotWritePolicy, ConfigurationInfo, ProtoError, SessionInfo};
+use meninx_client::{BotInfo, BotSignalsInfo, BotWritePolicy, ConfigurationInfo, ProtoError, SessionInfo};
 
 use crate::app::{Choice, ConfigEdit, Message, RunState, ServerApp};
 use crate::i18n::tr;
@@ -60,6 +60,8 @@ pub enum BotMsg {
     Account(String),
     Autostart(bool),
     Policy(BotWritePolicy),
+    /// What wakes the bot (the 자동화 section).
+    Signals(BotSignalsInfo),
     /// Start the profile's bot (or open it when it runs).
     Start(String),
     Started(Box<Result<SessionInfo, ProtoError>>),
@@ -141,6 +143,7 @@ impl ServerApp {
             BotMsg::Account(a) => self.with_bot(|b| b.account = (!a.is_empty()).then_some(a)),
             BotMsg::Autostart(v) => self.with_bot(|b| b.autostart = v),
             BotMsg::Policy(p) => self.with_bot(|b| b.write_policy = p),
+            BotMsg::Signals(g) => self.with_bot(|b| b.signals = g),
             BotMsg::Start(slug) => {
                 let Some(c) = self.online() else {
                     return Task::none();
@@ -406,12 +409,79 @@ impl ServerApp {
         });
         let policy = section(tr::bot_policy_section(), Some(tr::bot_policy_note()), policies.boxed());
 
+        let g = b.signals;
+        let signal = |on: bool, t: String, set: fn(&mut BotSignalsInfo, bool)| -> El<'a> {
+            checkbox(on)
+                .label(t)
+                .on_toggle(move |v| {
+                    let mut n = g;
+                    set(&mut n, v);
+                    Message::Bot(BotMsg::Signals(n))
+                })
+                .size(14)
+                .text_size(12)
+                .boxed()
+        };
+        let scope = [(false, tr::bot_signal_scope_workers()), (true, tr::bot_signal_scope_all())]
+            .into_iter()
+            .fold(row![].spacing(6), |r, (all, t)| {
+                r.push(
+                    button(text(t).size(12))
+                        .padding([4, 10])
+                        .style(style::choice(g.all_sessions == all))
+                        .on_press(Message::Bot(BotMsg::Signals(BotSignalsInfo { all_sessions: all, ..g })))
+                        .boxed(),
+                )
+            });
+        // The offered intervals, plus the profile's own when it is another one.
+        let mut every = SCHEDULES.to_vec();
+        if !every.contains(&g.every_minutes) {
+            every.push(g.every_minutes);
+            every.sort_unstable();
+        }
+        let every: Vec<Choice> = every
+            .into_iter()
+            .map(|m| Choice { key: m.to_string(), label: schedule_label(m) })
+            .collect();
+        let sel = every.iter().find(|c| c.key == g.every_minutes.to_string()).cloned();
         let automation = section(
             tr::bot_automation_section(),
             Some(tr::bot_automation_note()),
-            space().height(0).boxed(),
+            column![
+                label(tr::bot_signals_label()),
+                signal(g.answer_done, tr::bot_signal_answer_done(), |s, v| s.answer_done = v),
+                signal(g.needs_input, tr::bot_signal_needs_input(), |s, v| s.needs_input = v),
+                signal(g.exited, tr::bot_signal_exited(), |s, v| s.exited = v),
+                signal(g.pr, tr::bot_signal_pr(), |s, v| s.pr = v),
+                label(tr::bot_signal_scope_label()),
+                scope,
+                label(tr::bot_schedule_label()),
+                pick_list(sel, every, |c: &Choice| c.label.clone())
+                    .on_select(move |c: Choice| {
+                        Message::Bot(BotMsg::Signals(BotSignalsInfo {
+                            every_minutes: c.key.parse().unwrap_or(0),
+                            ..g
+                        }))
+                    })
+                    .text_size(12)
+                    .padding([5, 8])
+                    .width(Fill),
+            ]
+            .spacing(6)
+            .boxed(),
         );
         (bot, vec![run, policy, automation])
+    }
+}
+
+/// The schedule intervals offered (minutes; 0: off).
+const SCHEDULES: [u32; 8] = [0, 15, 30, 60, 180, 360, 720, 1440];
+
+fn schedule_label(minutes: u32) -> String {
+    match minutes {
+        0 => tr::bot_schedule_off(),
+        m if m % 60 == 0 => tr::bot_schedule_hours(i64::from(m / 60)),
+        m => tr::bot_schedule_minutes(i64::from(m)),
     }
 }
 

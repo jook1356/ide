@@ -275,6 +275,33 @@ pub struct BotInfo {
     pub write_policy: BotWritePolicy,
     /// Its session (the one in `SessionMode::Bot` with this profile), if it was started.
     pub session: Option<String>,
+    /// What wakes it by itself (protocol 31).
+    #[serde(default)]
+    pub signals: BotSignalsInfo,
+}
+
+/// What wakes a bot by itself (`docs/bots.md`, "Signals"): told to it as one message when it
+/// can take one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BotSignalsInfo {
+    /// A watched session finished its turn.
+    #[serde(default)]
+    pub answer_done: bool,
+    /// A watched session waits for the user.
+    #[serde(default)]
+    pub needs_input: bool,
+    /// A watched session's process ended by itself.
+    #[serde(default)]
+    pub exited: bool,
+    /// A watched session's pull request was opened, merged or closed, or conflicts.
+    #[serde(default)]
+    pub pr: bool,
+    /// Watch every agent session, not only the bot's workers and their children.
+    #[serde(default)]
+    pub all_sessions: bool,
+    /// Wake it this often (minutes; 0: never).
+    #[serde(default)]
+    pub every_minutes: u32,
 }
 
 /// A configuration: skills, MCP servers, instructions.

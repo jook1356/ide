@@ -24,7 +24,7 @@ A bot is set up as a **profile of the kind 봇** (one bot profile = one bot):
   afterwards (`ConfigurationStore::update` keeps it).
 - `ConfigurationInfo::bot` (`BotInfo`): `avatar` (a Tabler icon name of `AVATARS`), `color` (one
   of `AVATAR_COLORS`), `provider` / `account`, `autostart`, `write_policy` (`read_only` / `ask` /
-  `allow`) and `session` (the bot session once started; filled in by the server, ignored on update). Stored
+  `allow`), `signals` (what wakes it, "Signals" below) and `session` (the bot session once started; filled in by the server, ignored on update). Stored
   in the profile's `profile.json`.
 - What the bot does (Orca's "Who it is and what it does") is the profile's **instructions**:
   no separate field. A `purpose` of protocol 27 is moved to the front of the instructions when
@@ -90,6 +90,61 @@ From any session, `meninx_list_related_sessions` shows the bots with `relation` 
 `meninx_send_to_session` / `meninx_read_session` reach them (a session a bot messaged can report
 back without the user relaying it).
 
+## Signals
+
+Status: implemented (protocol 31). What happens in other sessions, told to a bot so it wakes up
+by itself: the bot does not have to poll `meninx_wait_session`, and it hears of sessions it did
+not start. Model: `meninx-core/src/signal.rs` (unit-tested); server:
+`meninx-server/src/service/signals.rs` (`UserCtx::signal_tick`, on the screen watch's tick);
+test: `bridge_e2e.rs` `signals_wake_a_bot`.
+
+- Settings: `BotSettings::signals` (`BotSignals`; wire `BotInfo::signals`, `BotSignalsInfo`),
+  the profile page's 자동화 section. Nothing is on by default.
+
+  | Setting | The bot is told when |
+  |---|---|
+  | `answer_done` | a watched session's turn ended (working, or waiting for the user, to idle) |
+  | `needs_input` | a watched session waits for the user (a permission or a question) |
+  | `exited` | a watched session's process ended by itself (not a stop by the user or Meninx) |
+  | `pr` | a watched session's pull request was opened, merged, closed without a merge, or started to conflict with its base |
+  | `all_sessions` | (scope) watch every agent session; off: only the bot's workers and the sessions below them |
+  | `every_minutes` | (schedule) this much time passed since the last scheduled wake-up (0: never; at most a week) |
+
+- Where the events come from: nothing new is measured. A session's turn is its
+  `meninx_wait_session` state (`wait.rs` `classify`, with the same 2 s `SETTLE` before an end
+  counts; a starting CLI's first input is no answer), its process state is the terminal host's
+  (`Exited`), its pull request is its branch badge (`docs/branch-badge.md`: `open_pr`,
+  `pr_merged` or landed on the base, `pr_conflict`; several repos: the badge's aggregate). The
+  watch keeps each session as last seen (`Seen`) and `signal::events` names what changed. A
+  session seen for the first time (a server start, the first signal turned on) says nothing.
+- Delivery: one message typed into the bot like any queued message (`BridgeState::enqueue`
+  with no sender, `deliver_pending`), starting with `[Meninx] Signals`, one line per event with
+  the session's title and id; the bot reads the rest itself (`meninx_read_session`). Only when
+  the bot runs, is not in a turn (working or waiting for the user), has no message queued and
+  is not being handed off. Until then the events wait in its inbox (`Inbox`, at most 50).
+- Fewer wake-ups (each one is a paid turn):
+  - Of one session's turn only the newest event is kept, and the same pull request event once.
+  - What no longer holds when the message is written is left out: a finished turn of a
+    session that works again (it signals when that turn ends), a wait for the user that is
+    over.
+  - A bot never gets signals about a bot (itself included), so two bots cannot keep each
+    other busy. A worker the bot gave work still signals its end: that is the point.
+  - A bot that is not running gets nothing and nothing is kept for it; its schedule counts
+    from its start.
+  - While no bot profile has a signal on, no session is looked at.
+- The guidance of a bot with signals says what these messages are (from Meninx, not the user;
+  nothing to do: one short line). It is part of the instructions, so a bot that already runs
+  reads it from its next start; the signals themselves apply at once.
+- Audit: `bot.signal <bot> signals=<n>`.
+- Limits: `needs_input` does not say whether it is a permission or a question
+  (`docs/notifications.md`, "Open"); the branch badges are refreshed only while an app is
+  connected, so pull request signals wait for one; a session whose CLI Meninx cannot read
+  (no hooks, no screen rules) signals only `exited`.
+- Later (not built): a signal when a session waits for one of Meninx's own approvals
+  (`docs/approvals.md`) and letting a bot answer within a policy; CI results and review
+  comments; session created / deleted, worktrees ready; a session stuck in a turn for long;
+  schedules at a time of day; signals from outside (the "Not ported" list below).
+
 ## App
 
 - 프로필 추가: the dialog asks only for the kind (일반 with the profile icon, 봇 with the robot icon) and the name; the new profile
@@ -98,7 +153,8 @@ back without the user relaying it).
   and **▶ 봇 시작** (then **대화 열기 →**, which opens the bot's session); before the first start a
   banner says what to do. Sections 봇 (face, name), 하는 일 (the
   profile's instructions), 실행 (agent, account, autostart), 권한 (읽기만 / 매번 물어보기 / 묻지 않고
-  허용), 자동화 (a later step), then the ordinary 스킬 / MCP / 비밀값 / 변경 이력 (no 기본 / 기본 레포).
+  허용), 자동화 (the signals: four checkboxes, 내 워커만 / 모든 세션, 주기적으로 깨우기 with 끔, 15
+  and 30 minutes, 1, 3, 6, 12 and 24 hours; "Signals" above), then the ordinary 스킬 / MCP / 비밀값 / 변경 이력 (no 기본 / 기본 레포).
   Edits wait for 저장 like the rest of the profile.
 - The face: the icon in its colour on a tint of it (`bot_profile_ui::face`). "변경" opens a popup
   under it with a search box (Tabler names and Korean words, `icons::AVATARS`), the 32 icons and
@@ -116,5 +172,6 @@ back without the user relaying it).
 
 ## Not ported from Orca
 
-Automations (Slack, Linear, GitHub, schedules), `@` mentions of a bot in other chats, and the
+Automations from outside (Slack, Linear, GitHub; Meninx's own signals and a plain interval are
+in "Signals"), `@` mentions of a bot in other chats, and the
 choice of a computer per bot (a bot runs on the server that holds the workspaces).
