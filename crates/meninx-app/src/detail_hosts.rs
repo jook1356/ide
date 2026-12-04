@@ -155,11 +155,43 @@ impl ServerApp {
             .find(|t| t.info.id == id)
     }
 
-    /// Detached window `n`'s items that still exist.
+    /// The entry shows while the selected session does: a 이 세션 tab only with its session
+    /// (its folder's area), 공용 and 공통 tabs with every session. A window shows only these;
+    /// one with none of them stays closed until its session is selected again.
+    pub(crate) fn in_scope(&self, e: &Entry) -> bool {
+        let owner = self.selected.as_deref().map(|s| self.workspace_owner(s)).unwrap_or_default();
+        self.in_scope_of(&owner, e)
+    }
+
+    /// The entry shows while the session of folder owner `owner` is selected.
+    pub(crate) fn in_scope_of(&self, owner: &str, (o, k): &Entry) -> bool {
+        o.is_empty()
+            || (!owner.is_empty() && o == owner)
+            || self.common.iter().any(|(s, x)| x == k && self.workspace_owner(s) == *o)
+    }
+
+    /// Detached window `n` holds something the selected session shows (alive or not yet
+    /// known: start-up).
+    pub(crate) fn win_in_scope(&self, n: WinNo) -> bool {
+        self.dwins.get(&n).is_some_and(|w| w.items.iter().any(|e| self.in_scope(e)))
+    }
+
+    /// The detached windows the selected session has (shown or hidden).
+    pub(crate) fn scoped_wins(&self) -> Vec<WinNo> {
+        self.dwins.keys().copied().filter(|n| self.win_in_scope(*n)).collect()
+    }
+
+    /// Detached window `n`'s items that still exist and the selected session shows.
     pub(crate) fn win_entries(&self, n: WinNo) -> Vec<Entry> {
         self.dwins
             .get(&n)
-            .map(|w| w.items.iter().filter(|e| self.entry_alive(e)).cloned().collect())
+            .map(|w| {
+                w.items
+                    .iter()
+                    .filter(|e| self.in_scope(e) && self.entry_alive(e))
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -194,21 +226,22 @@ impl ServerApp {
     /// detached window with items.
     pub(crate) fn detail_anything_hidden(&self, pc: &Pc) -> bool {
         let main_hidden = pc.prefs.detail_collapsed && self.shown_live().is_some();
-        main_hidden || self.dwins.values().any(|w| w.hidden)
+        main_hidden || self.dwins.iter().any(|(n, w)| w.hidden && self.win_in_scope(*n))
     }
 
-    /// The window `n` shows (not hidden and the app's windows are this server's).
+    /// The window `n` shows (not hidden, and it has something of the selected session).
     pub(crate) fn win_visible(&self, n: WinNo) -> bool {
-        self.dwins.get(&n).is_some_and(|w| !w.hidden)
+        self.dwins.get(&n).is_some_and(|w| !w.hidden) && self.win_in_scope(n)
     }
 
     /// The item window `n` shows (an existing one: the shown one, else its first).
     pub(crate) fn win_active(&self, n: WinNo) -> Option<Entry> {
         let w = self.dwins.get(&n)?;
+        let shows = |e: &Entry| self.in_scope(e) && self.entry_alive(e);
         w.active
             .clone()
-            .filter(|e| w.items.contains(e) && self.entry_alive(e))
-            .or_else(|| w.items.iter().find(|e| self.entry_alive(e)).cloned())
+            .filter(|e| w.items.contains(e) && shows(e))
+            .or_else(|| w.items.iter().find(|e| shows(e)).cloned())
     }
 
     /// Remember the windows in `ui.json`.
@@ -468,17 +501,14 @@ impl ServerApp {
         self.sync_web(pc);
     }
 
-    /// The 상세 영역 toggle: shows everything hidden, else hides everything.
+    /// The 상세 영역 toggle: shows everything of the selected session hidden, else hides it
+    /// all (other sessions' windows keep their state).
     pub(crate) fn toggle_all_detail(&mut self, pc: &mut Pc) {
-        if self.detail_anything_hidden(pc) {
-            pc.prefs.detail_collapsed = false;
-            for w in self.dwins.values_mut() {
-                w.hidden = false;
-            }
-        } else {
-            pc.prefs.detail_collapsed = true;
-            for w in self.dwins.values_mut() {
-                w.hidden = true;
+        let hide = !self.detail_anything_hidden(pc);
+        pc.prefs.detail_collapsed = hide;
+        for n in self.scoped_wins() {
+            if let Some(w) = self.dwins.get_mut(&n) {
+                w.hidden = hide;
             }
         }
         self.persist_wins();
@@ -488,20 +518,27 @@ impl ServerApp {
     pub(crate) fn merge_windows(&mut self, pc: &mut Pc, n: Option<WinNo>) -> Task<Message> {
         let wins: Vec<WinNo> = match n {
             Some(n) => vec![n],
-            None => self.dwins.keys().copied().collect(),
+            None => self.scoped_wins(),
         };
         let mut entries = Vec::new();
-        for n in wins {
-            entries.extend(self.win_entries(n));
+        for n in &wins {
+            entries.extend(self.win_entries(*n));
         }
         // The shown session's items first: the first moved item is shown.
         let shown = self.shown_live().map(|l| l.id().to_owned()).unwrap_or_default();
         entries.sort_by_key(|(o, _)| *o != shown);
         if entries.is_empty() {
-            if let Some(n) = n {
+            // Nothing left alive there: the selected session's part of them goes (another
+            // session's tabs keep their window).
+            let gone: Vec<WinNo> = wins
+                .into_iter()
+                .filter(|n| {
+                    let w = &self.dwins[n];
+                    w.items.iter().all(|e| self.in_scope(e))
+                })
+                .collect();
+            for n in gone {
                 self.dwins.remove(&n);
-            } else {
-                self.dwins.clear();
             }
             self.persist_wins();
             return Task::none();
