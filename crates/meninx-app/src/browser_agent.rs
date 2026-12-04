@@ -192,7 +192,7 @@ impl ServerApp {
         if self.live(session).is_none() {
             return Err("this session is not open in the Meninx window".into());
         }
-        let show = self.open_browser(pc, Some(session.to_owned()), false, url);
+        let show = self.open_browser_by(pc, Some(session.to_owned()), false, url, crate::tab_place::Opener::Agent);
         let id = self.next_browser;
         let tab = tab_id(id);
         let view = self.browser_view(pc, session, &tab)?;

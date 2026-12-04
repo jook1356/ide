@@ -290,6 +290,103 @@ pub struct PcPrefs {
     /// [`PcPrefs::browser_windowed`].
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub browser_mode: Option<BrowserMode>,
+    /// Where tabs that a session's agent or another tab opened go (`tab_place.rs`).
+    #[serde(deserialize_with = "lenient")]
+    pub tab_place: TabPlacePrefs,
+}
+
+/// How a new tab that the person did not open picks its area (Settings -> 이 PC -> 새 탭
+/// 위치, `tab_place.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceRule {
+    /// 같은 종류의 탭이 최근에 포커스된 영역.
+    #[default]
+    KindFocused,
+    /// 최근에 포커스된 영역.
+    Focused,
+    /// 마지막 위치 기억 (widgets only).
+    Remember,
+    /// 위젯 설정값을 따름 (widgets only: `widget.json` `placement`).
+    Widget,
+}
+
+/// A change of [`TabPlacePrefs`] (Settings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabPlaceSet {
+    Rule(PlaceKind, PlaceRule),
+    BesideSource(bool),
+    NoRaise(bool),
+    RevealHidden(bool),
+}
+
+/// The kinds of tab whose placement is a setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PlaceKind {
+    Browser,
+    Preview,
+    Widget,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TabPlacePrefs {
+    /// A tab opened from another tab (a link in a terminal, a page's new window) goes into
+    /// that tab's area.
+    pub beside_source: bool,
+    pub browser: PlaceRule,
+    pub preview: PlaceRule,
+    pub widget: PlaceRule,
+    /// Such a tab does not bring its window to the front nor take the keyboard.
+    pub no_raise: bool,
+    /// Such a tab shows its area again when that is hidden (the folded pane, a hidden window).
+    pub reveal_hidden: bool,
+}
+
+impl Default for TabPlacePrefs {
+    fn default() -> Self {
+        Self {
+            beside_source: true,
+            browser: PlaceRule::KindFocused,
+            preview: PlaceRule::KindFocused,
+            widget: PlaceRule::Remember,
+            no_raise: true,
+            reveal_hidden: false,
+        }
+    }
+}
+
+impl TabPlacePrefs {
+    pub fn rule(&self, k: PlaceKind) -> PlaceRule {
+        match k {
+            PlaceKind::Browser => self.browser,
+            PlaceKind::Preview => self.preview,
+            PlaceKind::Widget => self.widget,
+        }
+    }
+
+    pub fn apply(&mut self, s: TabPlaceSet) {
+        match s {
+            TabPlaceSet::Rule(k, r) => self.set_rule(k, r),
+            TabPlaceSet::BesideSource(v) => self.beside_source = v,
+            TabPlaceSet::NoRaise(v) => self.no_raise = v,
+            TabPlaceSet::RevealHidden(v) => self.reveal_hidden = v,
+        }
+    }
+
+    fn set_rule(&mut self, k: PlaceKind, r: PlaceRule) {
+        // The widget rules mean nothing for other tabs.
+        let r = match (k, r) {
+            (PlaceKind::Widget, r) => r,
+            (_, PlaceRule::Remember | PlaceRule::Widget) => PlaceRule::KindFocused,
+            (_, r) => r,
+        };
+        match k {
+            PlaceKind::Browser => self.browser = r,
+            PlaceKind::Preview => self.preview = r,
+            PlaceKind::Widget => self.widget = r,
+        }
+    }
 }
 
 /// What the app keeps for one server (`<data>/servers/<id>/ui.json`, Local's id is `local`;
@@ -334,6 +431,10 @@ pub struct ServerUi {
     /// (`detail_hosts.rs`).
     #[serde(deserialize_with = "lenient")]
     pub detail_windows: BTreeMap<crate::detail_hosts::WinNo, crate::detail_hosts::WinUi>,
+    /// Where each widget's tab was last (`tab_place.rs`, 마지막 위치 기억): its window
+    /// number, 0 for the app window. A window that goes takes its entries with it.
+    #[serde(deserialize_with = "lenient")]
+    pub widget_places: BTreeMap<String, u32>,
 }
 
 
@@ -492,6 +593,7 @@ impl Default for PcPrefs {
             explore_hide_ignored: true,
             bookmarks: Vec::new(),
             devtools: DevToolsPrefs::default(),
+            tab_place: TabPlacePrefs::default(),
             browser_mode: None,
         }
     }

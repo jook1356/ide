@@ -158,10 +158,16 @@ impl ServerApp {
     /// The entry shows while the selected session does: a 이 세션 tab only with its session
     /// (its folder's area), 공용 and 공통 tabs with every session. A window shows only these;
     /// one with none of them stays closed until its session is selected again.
-    pub(crate) fn in_scope(&self, (o, k): &Entry) -> bool {
+    pub(crate) fn in_scope(&self, e: &Entry) -> bool {
+        let owner = self.selected.as_deref().map(|s| self.workspace_owner(s)).unwrap_or_default();
+        self.in_scope_of(&owner, e)
+    }
+
+    /// The entry shows while the session of folder owner `owner` is selected.
+    pub(crate) fn in_scope_of(&self, owner: &str, (o, k): &Entry) -> bool {
         o.is_empty()
+            || (!owner.is_empty() && o == owner)
             || self.common.iter().any(|(s, x)| x == k && self.workspace_owner(s) == *o)
-            || self.selected.as_deref().is_some_and(|s| self.workspace_owner(s) == *o)
     }
 
     /// Detached window `n` holds something the selected session shows (alive or not yet

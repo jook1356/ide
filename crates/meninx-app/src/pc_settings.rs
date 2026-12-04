@@ -2,7 +2,7 @@
 //! server is shown (language, fonts, the server list, what closing the window does), and the
 //! two tabs' header. The server tab is the shown server's (`view.rs`).
 
-use iced::widget::{button, column, combo_box, container, row, space, text};
+use iced::widget::{button, checkbox, column, combo_box, container, pick_list, row, space, text};
 use iced::{Alignment, Element, Fill, Length, Widget as _};
 use meninx_i18n::LanguagePref;
 use meninx_term::TermConfig;
@@ -14,7 +14,7 @@ use crate::pc::Pc;
 use crate::server_menu::{DOT, state_color};
 use crate::shell::LinkState;
 use crate::style;
-use crate::ui_state::{BrowserMode, CloseAction, FontSlot, LOCAL_SERVER, SettingsTab};
+use crate::ui_state::{BrowserMode, CloseAction, FontSlot, LOCAL_SERVER, PlaceKind, PlaceRule, SettingsTab, TabPlaceSet};
 use crate::view::label;
 
 type El<'a> = Element<'a, Message>;
@@ -32,8 +32,57 @@ impl Pc {
             v.push(crate::view::card(self.browser_mode_section()));
         }
         v.push(crate::view::card(self.server_section()));
+        v.push(crate::view::card(self.tab_place_section()));
         v.push(crate::view::card(self.on_close_section()));
         v
+    }
+
+    /// Settings page: 새 탭 위치, where tabs that the person did not open go (`tab_place.rs`).
+    fn tab_place_section(&self) -> El<'_> {
+        let p = self.prefs.tab_place;
+        let check = |on: bool, name: String, note: String, set: fn(bool) -> TabPlaceSet| -> El<'_> {
+            column![
+                checkbox(on)
+                    .label(name)
+                    .on_toggle(move |v| Message::SetTabPlace(set(v)))
+                    .size(14)
+                    .text_size(13),
+                container(text(note).size(12).color(style::DIM)).padding(iced::Padding::ZERO.left(22)),
+            ]
+            .spacing(2)
+            .boxed()
+        };
+        let rule = |kind: PlaceKind, name: String| -> El<'_> {
+            let mut rules = vec![PlaceRule::KindFocused, PlaceRule::Focused];
+            if kind == PlaceKind::Widget {
+                rules.extend([PlaceRule::Remember, PlaceRule::Widget]);
+            }
+            let options: Vec<RuleChoice> = rules.into_iter().map(RuleChoice).collect();
+            row![
+                text(name).size(13).width(90),
+                pick_list(Some(RuleChoice(p.rule(kind))), options, |c: &RuleChoice| c.label())
+                    .on_select(move |c: RuleChoice| Message::SetTabPlace(TabPlaceSet::Rule(kind, c.0)))
+                    .text_size(13)
+                    .padding([5, 8])
+                    .width(Fill),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .boxed()
+        };
+        column![
+            label(tr::tab_place_label()),
+            text(tr::tab_place_note()).size(12).color(style::DIM),
+            check(p.beside_source, tr::tab_place_beside(), tr::tab_place_beside_note(), TabPlaceSet::BesideSource),
+            rule(PlaceKind::Browser, tr::tab_place_browser()),
+            rule(PlaceKind::Preview, tr::tab_place_preview()),
+            rule(PlaceKind::Widget, tr::tab_place_widget()),
+            text(tr::tab_place_widget_note()).size(12).color(style::DIM),
+            check(p.no_raise, tr::tab_place_no_raise(), tr::tab_place_no_raise_note(), TabPlaceSet::NoRaise),
+            check(p.reveal_hidden, tr::tab_place_reveal(), tr::tab_place_reveal_note(), TabPlaceSet::RevealHidden),
+        ]
+        .spacing(10)
+        .boxed()
     }
 
     /// Settings page: 브라우저 방식, windowed or off-screen (`docs/windowed-browser.md`). Fixed
@@ -346,6 +395,21 @@ impl Pc {
 }
 
 /// Name shown for the default UI font (iced's sans-serif family on each platform).
+/// A 새 탭 위치 choice of the pick list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RuleChoice(PlaceRule);
+
+impl RuleChoice {
+    fn label(&self) -> String {
+        match self.0 {
+            PlaceRule::KindFocused => tr::tab_place_kind_focused(),
+            PlaceRule::Focused => tr::tab_place_focused(),
+            PlaceRule::Remember => tr::tab_place_remember(),
+            PlaceRule::Widget => tr::tab_place_widget_default(),
+        }
+    }
+}
+
 fn default_ui_font_name() -> String {
     if cfg!(windows) { "Segoe UI".into() } else { tr::font_system() }
 }

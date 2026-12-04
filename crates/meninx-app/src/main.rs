@@ -26,6 +26,7 @@ mod composer;
 mod detail;
 mod detail_drag;
 mod detail_hosts;
+mod tab_place;
 mod detail_rail;
 mod detail_view;
 mod detail_window;

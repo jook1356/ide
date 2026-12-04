@@ -35,10 +35,27 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
   session's tabs) it hides itself (`auto_hide_main`); opening a tab or the 상세 영역 toggle shows
   it again. The 열린 항목 badge counts every tab its list shows (terminals, 공용 and 공통 ones
   too: `main_entries`), and the ⠿ grip / 새 창으로 분리 move them all.
-- **Where new tabs open**: the window used last (`ServerApp::ui_host`, set by the window's
-  activation and by every message of its view, `Message::In`) if that is a visible detached
-  window, else the app pane. Opening a tab that is already in a window shows it there and focuses
-  that window. Menus and dialogs draw in `ui_host`'s window.
+- **Where new tabs open**: a tab the person opens goes into the window used last
+  (`ServerApp::ui_host`, set by the window's activation and by every message of its view,
+  `Message::In`) if that is a visible detached window, else the app pane. Opening a tab that is
+  already in a window shows it there and focuses that window. Menus and dialogs draw in
+  `ui_host`'s window.
+- **Tabs the person did not open** (`tab_place.rs`, Settings -> 이 PC -> 새 탭 위치,
+  `PcPrefs::tab_place`):
+  - Opened from another tab (a page's new window, a link in its DevTools, a widget's
+    `openBrowser`): into that tab's area (연 탭과 같은 영역에 열기, on by default).
+  - Opened by the session's agent (`meninx_browser_open`, `meninx_preview`, `meninx_widget
+    open`) or by a program in its terminal (`$BROWSER`): the kind's rule, among the areas of that
+    session (the app pane, its windows): 같은 종류의 탭이 최근에 포커스된 영역 (browser / preview
+    default), 최근에 포커스된 영역, and for widgets 마지막 위치 기억 (default: its window or the app
+    pane, kept per widget in `ui.json` `widget_places`; a window that goes takes its entries) or
+    위젯 설정값을 따름 (`widget.json` `placement.area`: `window` = a new window, `right` /
+    `left` / `bottom` = the app pane for now, none = the first rule). No answer: the app pane.
+  - Focus: whenever the active tab of the window used last changes it is stamped
+    (`note_focus`, after every update); the rules take the newest stamp of a live tab.
+  - 창을 앞으로 가져오지 않기 (on): such a tab shows in its area without focusing its window.
+    숨긴 영역이면 다시 보이기 (off): a folded pane or hidden window stays so; the tab waits there.
+  - Terminals and files are opened by the person only, so they have no setting.
 - **Showing things again**: the 상세 영역 toggle in the session header shows everything hidden
   (the app pane and every hidden window), or hides everything when nothing is hidden. Its ▾ menu
   (shown while there are windows) lists the app pane and every window with its tab count and

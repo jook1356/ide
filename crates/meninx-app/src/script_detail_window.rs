@@ -63,6 +63,10 @@ pub(super) enum PStep {
     /// Like closing the app / starting it again (state from `ui.json` + the server).
     CloseApp,
     ReopenApp,
+    /// Session 0's agent opens a browser tab (`meninx_browser_open`, request `n`).
+    AgentBrowser(u64),
+    /// The newest browser tab is in this area (`tab_place.rs`).
+    ExpectNewTab(Host),
 }
 
 fn p(x: PStep) -> Step {
@@ -299,6 +303,21 @@ fn steps() -> Vec<Step> {
         SetLang(LanguagePref::Fixed(Lang::En)),
         Wait(300),
         Step::Shot("pop_09_merged"),
+        Log("--- an agent's browser tab: the area where a browser tab was focused last (window 2)"),
+        p(DragWeb(DropTarget::NewWindow(None))),
+        p(WaitWindows(1, 10_000)),
+        Wait(300),
+        p(AgentBrowser(1)),
+        Wait(300),
+        p(ExpectNewTab(Host::Win(2))),
+        p(ExpectWin(2, 2)),
+        Log("--- every tab back in the app pane: the next agent tab goes there"),
+        win(WinMsg::Merge(None)),
+        p(WaitWindows(0, 5000)),
+        Wait(300),
+        p(AgentBrowser(2)),
+        Wait(300),
+        p(ExpectNewTab(Host::Main)),
         AskDelete(P2),
         ConfirmDelete,
         WaitDeleted(P2, 20_000),
@@ -420,6 +439,21 @@ pub(super) fn run(pc: &mut Pc,
         }
         PStep::DragWindow(n, t) => {
             task = app.update(pc, Message::XDrag(XMsg::Scripted(DragWhat::Window(n), t)));
+            true
+        }
+        PStep::AgentBrowser(n) => {
+            let sid = sc.id(0).unwrap_or_default();
+            let req = crate::browser_agent::SCRIPT_REQUESTS + n;
+            let args = r#"{"url":"about:blank"}"#.to_owned();
+            task = app.on_agent_request(pc, req, sid, "meninx_browser_open".into(), args);
+            true
+        }
+        PStep::ExpectNewTab(want) => {
+            let sid = sc.id(0).unwrap_or_default();
+            let k = ItemKey::Browser(app.next_browser);
+            let owner = app.entry_owner(&sid, &k);
+            let got = app.host_of(&owner, &k);
+            sc.check(got == want, &format!("the agent's new tab is in {got:?} (want {want:?})"));
             true
         }
         PStep::DragWeb(t) => {
