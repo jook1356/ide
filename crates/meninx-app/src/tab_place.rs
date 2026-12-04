@@ -7,8 +7,11 @@
 //!   window's pane, its detached windows): the area of the kind's most recently focused tab,
 //!   the most recently focused area, a widget's last area, or the widget's `placement`.
 //!   No answer: the app window's pane.
-//! - Such a tab does not bring its window forward nor take the keyboard (`no_raise`), and it
-//!   leaves a hidden area hidden (`reveal_hidden` off).
+//! - Such a tab does not bring its window forward nor take the keyboard (`no_raise`). An area
+//!   that is hidden (the folded app pane, a hidden window) is skipped, whatever the rule says:
+//!   the tab goes to the most recently focused shown area ([`ServerApp::shown_area`]); one
+//!   already open in a hidden area moves there. With no area shown, the area shows again
+//!   (`reveal_hidden`) or the tab waits there.
 //!
 //! Focus: the active tab of the window used last (`ui_host`) is stamped whenever it changes
 //! ([`ServerApp::note_focus`], after every update).
@@ -161,6 +164,10 @@ impl ServerApp {
         widget: Option<&str>,
     ) {
         let prefs = pc.prefs.tab_place;
+        let owner = match &e.0 {
+            o if o.is_empty() => self.selected.as_deref().map(|s| self.workspace_owner(s)).unwrap_or_default(),
+            o => o.clone(),
+        };
         let target = match opener {
             Opener::Person => {
                 pc.prefs.detail_collapsed = false;
@@ -170,13 +177,12 @@ impl ServerApp {
             Opener::Tab(src) if prefs.beside_source && self.entry_alive(src) => {
                 Target::Host(self.host_of(&src.0, &src.1))
             }
-            _ => {
-                let owner = match &e.0 {
-                    o if o.is_empty() => self.selected.as_deref().map(|s| self.workspace_owner(s)).unwrap_or_default(),
-                    o => o.clone(),
-                };
-                self.rule_target(pc, &owner, kind, widget)
-            }
+            _ => self.rule_target(pc, &owner, kind, widget),
+        };
+        // A hidden area is skipped: the most recently focused shown one instead.
+        let target = match target {
+            Target::Host(h) if !self.area_shown(pc, h) => self.shown_area(pc, &owner).map_or(target, Target::Host),
+            t => t,
         };
         crate::script::log(&format!("new tab {e:?} ({kind:?}, {opener:?}): {target:?}"));
         match target {
@@ -228,7 +234,72 @@ impl ServerApp {
         self.activate_placed(pc, sid, key)
     }
 
+    /// Area `h` is shown (an asleep window counts: a tab wakes it).
+    fn area_shown(&self, pc: &Pc, h: Host) -> bool {
+        match h {
+            Host::Main => !pc.prefs.detail_collapsed,
+            Host::Win(n) => self.frames.get(&n).is_some_and(|f| !f.hidden),
+        }
+    }
+
+    /// The shown area for a tab of `owner`'s session whose area is hidden: the one of its
+    /// most recently focused tab, else the app pane, else the first shown window.
+    pub(crate) fn shown_area(&self, pc: &Pc, owner: &str) -> Option<Host> {
+        self.focus_stamps
+            .iter()
+            .filter(|(e, _)| self.in_scope_of(owner, e) && self.entry_alive(e))
+            .map(|(e, t)| (self.host_of(&e.0, &e.1), *t))
+            .filter(|(h, _)| self.area_shown(pc, *h))
+            .max_by_key(|(_, t)| *t)
+            .map(|(h, _)| h)
+            .or_else(|| (!pc.prefs.detail_collapsed).then_some(Host::Main))
+            .or_else(|| self.visible_wins().first().map(|n| Host::Win(*n)))
+    }
+
+    /// Tab `(owner, k)` already open in a hidden area moves to a shown one (an agent showing
+    /// its preview again, a widget opened again).
+    fn rehome_hidden(&mut self, pc: &Pc, owner: &str, k: &ItemKey) {
+        let from = self.host_of(owner, k);
+        if self.area_shown(pc, from) {
+            return;
+        }
+        let scope = if owner.is_empty() {
+            self.selected.as_deref().map(|s| self.workspace_owner(s)).unwrap_or_default()
+        } else {
+            owner.to_owned()
+        };
+        let Some(to) = self.shown_area(pc, &scope) else {
+            return;
+        };
+        crate::script::log(&format!("detail: {k:?} is in hidden {from:?}: moved to {to:?}"));
+        let e = (owner.to_owned(), k.clone());
+        for w in self.dwins.values_mut() {
+            w.items.retain(|x| *x != e);
+            if w.active.as_ref() == Some(&e) {
+                w.active = None;
+            }
+        }
+        if let Host::Win(n) = to {
+            let w = self.dwins.entry(n).or_default();
+            w.items.push(e.clone());
+            w.active = Some(e);
+        }
+        self.persist_wins();
+    }
+
     pub(crate) fn show_opened(&mut self, pc: &mut Pc, opener: &Opener, sid: &str, k: ItemKey) -> Task<Message> {
+        if *opener != Opener::Person {
+            let owner = self.entry_owner(sid, &k);
+            self.rehome_hidden(pc, &owner, &k);
+            // No area shown: its own shows again when the setting says so.
+            let h = self.host_of(&owner, &k);
+            if !self.area_shown(pc, h) && pc.prefs.tab_place.reveal_hidden {
+                match h {
+                    Host::Main => pc.prefs.detail_collapsed = false,
+                    Host::Win(n) => self.wake_frame(pc, n),
+                }
+            }
+        }
         if matches!(opener, Opener::Person | Opener::Panel) || !pc.prefs.tab_place.no_raise {
             return self.activate(pc, sid, k);
         }

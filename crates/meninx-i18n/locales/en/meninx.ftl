@@ -505,8 +505,8 @@ tab-place-remember = Remember the last position
 tab-place-widget-default = Follow the widget's setting
 tab-place-no-raise = Don't bring windows forward
 tab-place-no-raise-note = The tab shows in its area without bringing its window to the front or taking the keyboard.
-tab-place-reveal = Show a hidden area again
-tab-place-reveal-note = Off: a tab for a folded pane or a hidden window waits there.
+tab-place-reveal = Show a hidden area again when none is shown
+tab-place-reveal-note = A tab whose area is hidden opens in the most recently used area that is shown. With none shown: on, its area shows again; off, the tab waits there.
 close-title = Agents are still running
 close-body = { $count ->
     [one] 1 session is

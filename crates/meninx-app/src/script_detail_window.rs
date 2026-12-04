@@ -86,6 +86,8 @@ pub(super) enum PStep {
     CloseCommit(usize),
     /// The app window becomes the window used last.
     UseApp,
+    /// Window `n` hidden (`true`) or shown, as the 상세 영역 menu does.
+    SetHidden(WinNo, bool),
     /// The last focused area of the 변경 사항/히스토리 kind is window `n` (0: the app window).
     SetChangesPlace(WinNo),
     /// The area shows browser tab `next_browser - back`.
@@ -407,6 +409,15 @@ fn steps() -> Vec<Step> {
         Wait(300),
         p(ExpectNewTab(Host::Win(1))),
         p(ExpectWin(1, 2)),
+        Log("--- window 1 hidden: the next agent tab goes to the shown app pane instead"),
+        p(SetHidden(1, true)),
+        Wait(300),
+        p(AgentBrowser(4)),
+        Wait(300),
+        p(ExpectNewTab(Host::Main)),
+        p(CloseNewest),
+        p(SetHidden(1, false)),
+        Wait(300),
         Log("--- every tab back in the app pane: the next agent tab goes there"),
         win(WinMsg::Merge(None)),
         p(WaitWindows(0, 5000)),
@@ -421,7 +432,8 @@ fn steps() -> Vec<Step> {
         p(ExpectOpenItems(true)),
         p(CloseNewest),
         Wait(300),
-        p(ExpectShownBrowser(Host::Main, 1)),
+        // The tab above: the one before the hidden-window check's (closed) tab.
+        p(ExpectShownBrowser(Host::Main, 2)),
         Log("--- closing a tab keeps 열린 항목's pop-over open"),
         p(ExpectOpenItems(true)),
         Step::Shot("pop_10_open_items_after_close"),
@@ -606,6 +618,14 @@ pub(super) fn run(pc: &mut Pc,
             if let Some(k) = commits(app, sc).get(i).cloned() {
                 task = app.update(pc, Message::Detail(sid, DetailMsg::Close(k)));
             }
+            true
+        }
+        PStep::SetHidden(n, on) => {
+            app.edit_frames(pc, |f| {
+                if let Some(f) = f.get_mut(&n) {
+                    f.hidden = on;
+                }
+            });
             true
         }
         PStep::UseApp => {
