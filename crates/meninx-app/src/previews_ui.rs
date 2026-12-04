@@ -222,9 +222,6 @@ impl ServerApp {
                 }
             }
             self.new_menu = false;
-            if pc.prefs.tab_place.reveal_hidden {
-                pc.prefs.detail_collapsed = false;
-            }
             if pc.prefs.page != crate::ui_state::Page::Work {
                 pc.prefs.page = crate::ui_state::Page::Work;
             }

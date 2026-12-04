@@ -78,6 +78,12 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
     pane, kept per widget in `ui.json` `widget_places`; a window that goes takes its entries) or
     위젯 설정값을 따름 (`widget.json` `placement.area`: `window` = a new window, `right` /
     `left` / `bottom` = the app pane for now, none = the first rule). No answer: the app pane.
+  - A hidden area (the folded app pane, a hidden window; not an asleep one) is skipped,
+    whatever the rule says: the tab goes to the area of the session's most recently focused
+    tab that is shown, else the app pane, else the first shown window (`shown_area`). A tab
+    shown again (an agent's preview reloaded, a widget opened again) that sits in a hidden
+    area moves there (`rehome_hidden`). Only with no area shown does 보이는 영역이 없으면 다시
+    보이기 (`reveal_hidden`) show its area again; off, the tab waits there.
   - Focus: whenever the active tab of the window used last changes it is stamped
     (`note_focus`, after every update); the rules take the newest stamp of a live tab. The
     area is also kept per kind (`app.json` `kind_places`): with no live tab of the kind

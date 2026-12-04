@@ -415,7 +415,7 @@ impl ServerApp {
             }
             let owner = self.workspace_owner(session);
             self.new_menu = false;
-            if opener == Opener::Person || pc.prefs.tab_place.reveal_hidden {
+            if opener == Opener::Person {
                 pc.prefs.detail_collapsed = false;
             }
             if pc.prefs.page != crate::ui_state::Page::Work {
