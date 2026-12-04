@@ -1157,6 +1157,18 @@ impl Client {
         }
     }
 
+    /// `preview.content`: what the agent sent to a renderer preview: media type, bytes.
+    pub async fn preview_content(&self, session: &str, preview: &str) -> Result<(String, Vec<u8>), ProtoError> {
+        let req = Request::PreviewContent {
+            session: session.into(),
+            preview: preview.into(),
+        };
+        match self.call(req).await? {
+            Response::WidgetFile { mime, data } => Ok((mime, data)),
+            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a preview's content")),
+        }
+    }
+
     /// `preview.event`: a preview page sends an event (`kind`, `data` as JSON text) to its
     /// session's agent.
     pub async fn preview_event(

@@ -3117,6 +3117,7 @@ impl UserCtx {
             Request::PreviewEvent { session, preview, kind, data } => {
                 Ok(Response::AgentResult(self.preview_event(&session, &preview, &kind, &data)))
             }
+            Request::PreviewContent { session, preview } => self.preview_content(&session, &preview),
             Request::ApprovalList => Ok(self.approval_list()),
             Request::ApprovalRevoke { id } => self.approval_revoke(&id),
             Request::ApprovalWait => Ok(Response::ApprovalWait(self.grants.lock().unwrap().wait())),
@@ -4106,7 +4107,14 @@ impl UserCtx {
             &repos,
             guidance,
         )
-        .with_bridge(self.bridge.for_session(s.id.as_str()))
+        .with_bridge(self.bridge.for_session(s.id.as_str()).map(|mut b| {
+            // The agent learns its profile's preview renderers without asking.
+            if let Some(note) = self.renderers_note(&s.configuration) {
+                b.instructions.push_str("\n\n");
+                b.instructions.push_str(&note);
+            }
+            b
+        }))
         .with_first_prompt(first_prompt)
         .with_secrets(self.profile_secrets(&s.configuration));
         drop(repos);

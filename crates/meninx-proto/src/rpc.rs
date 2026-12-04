@@ -1526,6 +1526,12 @@ pub enum Request {
         kind: String,
         data: String,
     },
+    /// What the agent sent to a renderer preview (`meninx.preview.content()`) -> `WidgetFile`
+    /// (`application/json` for renderers that take JSON, else text).
+    PreviewContent {
+        session: String,
+        preview: String,
+    },
 }
 
 impl Request {
@@ -1682,6 +1688,7 @@ impl Request {
             Request::WidgetSetBlocked { .. } => "widget.set_blocked",
             Request::PreviewFile { .. } => "preview.file",
             Request::PreviewEvent { .. } => "preview.event",
+            Request::PreviewContent { .. } => "preview.content",
         }
     }
 }

@@ -45,6 +45,9 @@ pub enum Kind {
     Markdown,
     File,
     Url,
+    /// A renderer of the session's profile draws the content (`crate::renderer`); agents name
+    /// the renderer itself as the kind.
+    Renderer,
 }
 
 impl Kind {
@@ -64,6 +67,7 @@ impl Kind {
             Self::Markdown => "markdown",
             Self::File => "file",
             Self::Url => "url",
+            Self::Renderer => "renderer",
         }
     }
 }
@@ -80,6 +84,9 @@ pub struct Preview {
     /// `Url`: the web address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// `Renderer`: its id (folder name in the session's profile); the content is `<id>.content`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renderer: Option<String>,
     /// Whether the page may send events to the session's agent, and how they reach it
     /// (`docs/preview-renderers.md`); only HTML pages ([`Preview::takes_events`]).
     #[serde(default, skip_serializing_if = "Events::is_off")]
@@ -129,7 +136,7 @@ impl Preview {
     /// Markdown runs no scripts ([`MARKDOWN_CSP`]), images and web addresses have no Meninx page.
     pub fn takes_events(&self) -> bool {
         match self.kind {
-            Kind::Html => true,
+            Kind::Html | Kind::Renderer => true,
             Kind::File => self.file.as_deref().is_some_and(|f| matches!(ext(f).as_str(), "html" | "htm")),
             Kind::Markdown | Kind::Url => false,
         }
@@ -185,6 +192,51 @@ fn page_file(paths: &Paths, session: &str, id: &str) -> PathBuf {
     previews_dir(paths, session).join(format!("{id}.html"))
 }
 
+fn content_file(paths: &Paths, session: &str, id: &str) -> PathBuf {
+    previews_dir(paths, session).join(format!("{id}.content"))
+}
+
+/// Show `content` (already checked against what the renderer takes) with renderer `renderer`
+/// of the session's profile.
+pub fn put_renderer(
+    paths: &Paths,
+    session: &str,
+    id: &str,
+    title: &str,
+    renderer: &str,
+    content: &str,
+) -> Result<Preview, PreviewError> {
+    let title = check(id, title)?;
+    if content.len() as u64 > MAX_SIZE {
+        return Err(PreviewError::TooLarge("content".into()));
+    }
+    let file = content_file(paths, session, id);
+    crate::paths::ensure_dir(file.parent().expect("previews dir")).map_err(io)?;
+    std::fs::write(&file, content).map_err(io)?;
+    let _ = std::fs::remove_file(page_file(paths, session, id));
+    let p = Preview {
+        id: id.to_owned(),
+        title,
+        kind: Kind::Renderer,
+        file: None,
+        url: None,
+        renderer: Some(renderer.to_owned()),
+        events: Events::Off,
+        updated: now_unix(),
+    };
+    save(paths, session, &p)?;
+    Ok(p)
+}
+
+/// The content a renderer preview shows (what the agent sent).
+pub fn content(paths: &Paths, session: &str, id: &str) -> Result<Vec<u8>, PreviewError> {
+    let p = load(paths, session, id)?;
+    if p.kind != Kind::Renderer {
+        return Err(PreviewError::Invalid(format!("preview `{id}` has no renderer content")));
+    }
+    std::fs::read(content_file(paths, session, id)).map_err(|_| PreviewError::NotFound(id.to_owned()))
+}
+
 fn io(e: impl std::fmt::Display) -> PreviewError {
     PreviewError::Io(e.to_string())
 }
@@ -226,12 +278,14 @@ pub fn put_content(
     let page = page_file(paths, session, id);
     crate::paths::ensure_dir(page.parent().expect("previews dir")).map_err(io)?;
     std::fs::write(&page, html).map_err(io)?;
+    let _ = std::fs::remove_file(content_file(paths, session, id));
     let p = Preview {
         id: id.to_owned(),
         title,
         kind,
         file: None,
         url: None,
+        renderer: None,
         events: Events::Off,
         updated: now_unix(),
     };
@@ -301,12 +355,14 @@ pub fn put_file(
         )));
     }
     let _ = std::fs::remove_file(page_file(paths, session, id));
+    let _ = std::fs::remove_file(content_file(paths, session, id));
     let p = Preview {
         id: id.to_owned(),
         title,
         kind: Kind::File,
         file: Some(real),
         url: None,
+        renderer: None,
         events: Events::Off,
         updated: now_unix(),
     };
@@ -325,12 +381,14 @@ pub fn put_url(paths: &Paths, session: &str, id: &str, title: &str, url: &str) -
         ));
     }
     let _ = std::fs::remove_file(page_file(paths, session, id));
+    let _ = std::fs::remove_file(content_file(paths, session, id));
     let p = Preview {
         id: id.to_owned(),
         title,
         kind: Kind::Url,
         file: None,
         url: Some(url.to_owned()),
+        renderer: None,
         events: Events::Off,
         updated: now_unix(),
     };
@@ -370,6 +428,7 @@ pub fn remove(paths: &Paths, session: &str, id: &str) -> bool {
     }
     let a = std::fs::remove_file(record_file(paths, session, id)).is_ok();
     let _ = std::fs::remove_file(page_file(paths, session, id));
+    let _ = std::fs::remove_file(content_file(paths, session, id));
     a
 }
 
@@ -405,7 +464,8 @@ pub fn read(
                     Ok((bytes, crate::widget::mime(&real)))
                 }
             }
-            Kind::Url => Err(PreviewError::NoFile(String::new())),
+            // Served from the renderer of the session's profile (`crate::renderer::file`).
+            Kind::Url | Kind::Renderer => Err(PreviewError::NoFile(String::new())),
         };
     }
     let base = match p.kind {
@@ -419,7 +479,7 @@ pub fn read(
             .first()
             .cloned()
             .ok_or_else(|| PreviewError::NoFile(rel.to_owned()))?,
-        Kind::Url => return Err(PreviewError::NoFile(rel.to_owned())),
+        Kind::Url | Kind::Renderer => return Err(PreviewError::NoFile(rel.to_owned())),
     };
     let sub = safe_relative(rel).ok_or_else(|| PreviewError::NoFile(rel.to_owned()))?;
     let real = inside(roots, &base.join(sub), rel)?;
@@ -592,6 +652,25 @@ mod tests {
         assert!(put_url(&paths, "s1", "x", "X", "file:///c:/x").is_err());
         assert!(put_url(&paths, "s1", "x", "X", "https://").is_err());
         assert!(read(&paths, "s1", std::slice::from_ref(&t.0), "docs", "").is_err());
+    }
+
+    #[test]
+    fn renderer_previews_keep_their_content() {
+        let t = tmp("preview-renderer");
+        let paths = Paths::new(t.0.join("data"));
+        let mut p = put_renderer(&paths, "s1", "order", "Order", "a2ui", r#"{"a":1}"#).unwrap();
+        assert_eq!((p.kind, p.renderer.as_deref()), (Kind::Renderer, Some("a2ui")));
+        assert_eq!(content(&paths, "s1", "order").unwrap(), br#"{"a":1}"#);
+        // Its page and files come from the renderer, not from here.
+        assert!(read(&paths, "s1", std::slice::from_ref(&t.0), "order", "").is_err());
+        set_events(&paths, "s1", &mut p, Events::Prompt).unwrap();
+        // Shown as HTML again: no content any more.
+        put_content(&paths, "s1", "order", "Order", Kind::Html, "<p>").unwrap();
+        assert!(content(&paths, "s1", "order").is_err());
+        assert!(!previews_dir(&paths, "s1").join("order.content").exists());
+        put_renderer(&paths, "s1", "order", "Order", "a2ui", "[]").unwrap();
+        assert!(remove(&paths, "s1", "order"));
+        assert!(!previews_dir(&paths, "s1").join("order.content").exists());
     }
 
     #[test]

@@ -15,6 +15,7 @@ configurations/<slug>/              one folder per profile, a git repository of 
   mcp/<name>.json                   one MCP server: {"command": "...", "args": [...], "env": [["K", "v"]]}
   skills/<name>/SKILL.md ...        one skill (`skill.rs`)
   memory/<name>.md                  one memory topic (`memory.rs`, see "Memory")
+  renderers/<name>/renderer.json ...  one preview renderer (`renderer.rs`, `docs/previews.md` "Renderers")
 secrets/<slug>.env                  the profile's secrets (`secrets.rs`, see "Secrets"): not in its folder
 ```
 

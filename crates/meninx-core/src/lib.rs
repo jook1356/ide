@@ -56,6 +56,7 @@ pub mod profile_files;
 pub mod profile_history;
 pub mod prompts;
 pub mod registry;
+pub mod renderer;
 pub mod repo;
 pub mod secrets;
 pub mod session;

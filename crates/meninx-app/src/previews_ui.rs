@@ -38,6 +38,15 @@ pub struct PreviewTab {
     pub kind: String,
     /// The page may send events to the agent (`meninx.preview.send`).
     pub events: bool,
+    /// A renderer of the session's profile draws the agent's content (`meninx.preview.content`).
+    pub renderer: Option<String>,
+}
+
+impl PreviewTab {
+    /// The page gets `window.meninx.preview`.
+    fn has_api(&self) -> bool {
+        self.events || self.renderer.is_some()
+    }
 }
 
 /// Where a preview page's Meninx API is (only pages that send events have one).
@@ -58,7 +67,12 @@ const PREVIEW_JS: &str = r#"(() => {
     if (!j.ok) throw new Error(j.error || ('Meninx: HTTP ' + r.status));
     return { seq: j.seq, delivery: j.delivery };
   }
-  window.meninx = Object.freeze({ preview: Object.freeze({ info: () => info, send }) });
+  async function content() {
+    const r = await fetch('/__meninx/content');
+    if (!r.ok) throw new Error('Meninx: ' + (await r.text()));
+    return (r.headers.get('Content-Type') || '').startsWith('application/json') ? r.json() : r.text();
+  }
+  window.meninx = Object.freeze({ preview: Object.freeze({ info: () => info, content, send }) });
 })();
 "#;
 
@@ -218,6 +232,7 @@ impl ServerApp {
                     title: s("title"),
                     kind: s("kind"),
                     events: !matches!(s("events").as_str(), "" | "off"),
+                    renderer: Some(s("renderer")).filter(|r| !r.is_empty()),
                 };
                 let (show, how) = self.show_preview(pc, tab, s("url"));
                 Task::batch([show, self.reply_preview(request, Ok(how.to_owned()))])
@@ -302,8 +317,8 @@ impl ServerApp {
             resp.respond(SchemeResponse::text(403, "not a preview tab of Meninx"));
             return Task::none();
         };
-        let events = tab.events;
-        if events && let Some(endpoint) = path.strip_prefix(API) {
+        let api = tab.has_api();
+        if api && let Some(endpoint) = path.strip_prefix(API) {
             return self.serve_preview_api(req, resp, endpoint, session, id);
         }
         if req.method != "GET" && req.method != "HEAD" {
@@ -317,8 +332,8 @@ impl ServerApp {
         Task::perform(
             async move {
                 resp.respond(match c.preview_file(&session, &id, &path).await {
-                    // A page that sends events gets `window.meninx.preview` first.
-                    Ok((mime, data)) if events && mime.starts_with("text/html") => {
+                    // A page that sends events or draws content gets `window.meninx.preview` first.
+                    Ok((mime, data)) if api && mime.starts_with("text/html") => {
                         let html = String::from_utf8_lossy(&data);
                         SchemeResponse::new(200, mime, crate::widgets_ui::inject_script(&html, "/__meninx/preview.js").into_bytes())
                     }
@@ -339,25 +354,42 @@ impl ServerApp {
             resp.respond(SchemeResponse::new(200, "text/javascript; charset=utf-8", PREVIEW_JS));
             return Task::none();
         }
-        if endpoint != "event" {
-            resp.respond(SchemeResponse::text(404, "unknown Meninx endpoint"));
-            return Task::none();
-        }
+        // GET `content`, POST `event`: from the preview's own page only (not pages it embeds).
         // The frame's origin: its URL, or the `Origin` header while CEF has not filled in the
         // URL of a reloaded page's new frame yet (`SchemeRequest::requester_origin`).
+        let method = match endpoint {
+            "content" => "GET",
+            "event" => "POST",
+            _ => {
+                resp.respond(SchemeResponse::text(404, "unknown Meninx endpoint"));
+                return Task::none();
+            }
+        };
         let from = req.requester_origin();
-        if req.method != "POST" || from.is_empty() || from != meninx_web::origin_of(&req.url) {
+        if req.method != method || from.is_empty() || from != meninx_web::origin_of(&req.url) {
             crate::script::log(&format!(
                 "preview API refused: {} from frame {:?} / origin {:?} ({})",
                 req.method, req.frame_url, req.origin, req.url
             ));
-            resp.respond(SchemeResponse::text(403, "Meninx API: POST from the preview's page only"));
+            resp.respond(SchemeResponse::text(403, format!("Meninx API: {method} from the preview's page only")));
             return Task::none();
         }
         let Some(c) = self.online() else {
             resp.respond(SchemeResponse::text(503, "Meninx is not connected to its server"));
             return Task::none();
         };
+        if endpoint == "content" {
+            return Task::perform(
+                async move {
+                    resp.respond(match c.preview_content(&session, &id).await {
+                        Ok((mime, data)) => SchemeResponse::new(200, mime, data),
+                        Err(e) => SchemeResponse::text(404, e.get("detail").unwrap_or(&e.to_string()).to_owned()),
+                    });
+                },
+                |_| (),
+            )
+            .discard();
+        }
         let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
         let kind = body.get("type").and_then(|v| v.as_str()).unwrap_or("").to_owned();
         let data = body.get("data").cloned().unwrap_or(serde_json::Value::Null).to_string();
@@ -419,6 +451,7 @@ mod tests {
             title: "Chart".into(),
             kind: "html".into(),
             events: false,
+            renderer: None,
         };
         assert!(page.is_page());
         assert!(!PreviewTab { kind: "url".into(), ..page }.is_page());

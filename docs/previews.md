@@ -86,11 +86,40 @@ does in it to the session's agent. Markdown and URL previews refuse `events`.
 - Opening shows the tab (work page, detail area expanded); the same id navigates the open tab
   again. Preview tabs are not remembered across restarts (unlike widget tabs).
 
+## Renderers (protocol 31)
+
+Design: `docs/preview-renderers.md`. A renderer is a page kept in a profile that draws what the
+agent sends (`meninx-core/src/renderer.rs`):
+
+```text
+configurations/<slug>/renderers/<name>/
+  renderer.json   {"name", "description", "entry" (.html, default index.html),
+                   "content": json | text | any, "events": prompt | queue | off, "tools": []}
+  index.html      its page; GUIDE.md (optional, for agents); any other files
+```
+
+- Names: lowercase `a-z0-9-` (like skills), not a built-in kind (`html`, `markdown`, `md`,
+  `file`, `url`, `renderer`). Unknown manifest keys are refused; `tools` must be empty for now.
+- Agents add them with `meninx_profile_edit` (`profile_files.rs`: `renderers/<name>/...`,
+  the manifest is checked on every edit, `renderers/<name>` deletes the folder by its
+  manifest's revision) and see them with `meninx_preview {action: renderers}` and
+  `{action: guide, renderer}` (its `GUIDE.md`, or a line from its manifest). When the profile
+  has usable ones, a line naming them is added to the session's base instructions at start.
+- `meninx_preview {kind: "<name>", content}`: `content` is checked against `content` (`json`:
+  a JSON value, or a string that parses; `text`: a string) and stored as
+  `previews/<id>.content`; the record is `kind: renderer, renderer: <name>`. `events` default
+  to the manifest's. `list` shows the renderer's name as the kind.
+- Serving: the page and its relative files come from the renderer's folder of the session's
+  profile, read on each request (`preview.file`); nothing of the session folder. The page gets
+  `/__meninx/preview.js` like event pages, with `meninx.preview.content()` (`GET
+  /__meninx/content` -> `preview.content`: `application/json` for JSON renderers, else text).
+
 ## Protocol
 
 | Request | Payload |
 |---|---|
-| `preview.file` | `{session, preview, path}` -> `WidgetFile {mime, data}` |
+| `preview.file` | `{session, preview, path}` -> `WidgetFile {mime, data}` (renderer previews: the renderer's files) |
+| `preview.content` (31) | `{session, preview}` -> `WidgetFile {mime, data}`: a renderer preview's content |
 | `preview.event` (31) | `{session, preview, kind, data}` (`kind`: the event type, `data`: JSON text) -> `AgentResult` (`{seq, delivery}`, or an error text the page gets) |
 
 Agent tool name: `meninx_proto::AGENT_TOOL_PREVIEW`. Error id `preview {detail}`.

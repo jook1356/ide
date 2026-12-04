@@ -1,7 +1,13 @@
 # 미리보기 렌더러와 응답 통로 (설계)
 
-상태: 1단계(응답 통로) 구현됨(protocol 31, `docs/previews.md` "Events"). 2단계부터는 설계. 먼저 `docs/previews.md`,
-`docs/widgets.md`, `docs/profile-editing.md`를 읽으세요.
+상태: 1단계(응답 통로)와 2단계(렌더러 패키지) 구현됨(protocol 31, `docs/previews.md` "Events", "Renderers").
+3단계부터는 설계. 먼저 `docs/previews.md`, `docs/widgets.md`, `docs/profile-editing.md`를 읽으세요.
+
+2단계에서 설계와 달라진 점:
+- `renderer.json`의 `tools`는 비어 있어야 한다. 무엇이든 적으면 거절한다(4단계의 승인이 생길 때까지).
+- `entry`는 `.html` 페이지여야 하고, 렌더러 이름에는 `renderer`도 쓸 수 없다(내장 kind 이름과 함께).
+- 기본 지침의 한 줄은 프로필에 쓸 수 있는 렌더러가 있을 때만, 세션이 시작될 때 붙는다.
+- `meninx.preview.info()`는 아직 `{id, session}`만 준다.
 
 1단계에서 설계와 달라진 점:
 - `html` / `file` 페이지는 `interactive: true` 대신 `events: "prompt" | "queue"`로 통로를 연다(기본 `off`).

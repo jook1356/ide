@@ -23,6 +23,8 @@ pub(super) enum PStep {
     WaitPage(u64),
     /// The page with events logged `FORM DONE`; then its lines are checked.
     WaitForm(u64),
+    /// The renderer page logged `DRAW DONE`; then its lines are checked.
+    WaitDrawn(u64),
     /// The Markdown page loaded and its inline script was blocked (rendered Markdown runs none).
     WaitMarkdown(u64),
     /// Forget the pages' lines.
@@ -78,7 +80,31 @@ try {
 </script></body></html>
 "#;
 
-const CSS: &str ="body { background: #1e1f22; color: #d4d6db; font: 14px sans-serif; }\n";
+/// A renderer of the profile (`renderers/cards/`): draws the agent's JSON, loads its own
+/// files, never the session's, and sends a pick back.
+const CARDS_MANIFEST: &str = r#"{"name": "Cards", "description": "a card per item", "content": "json", "events": "queue"}"#;
+const CARDS: &str = r#"<!doctype html>
+<html><head><meta charset="utf-8"><title>cards</title><script src="lib/cards.js"></script></head>
+<body><h1>Cards</h1><ul id="out"></ul>
+<script type="module">
+const out = (t) => {
+  const li = document.createElement('li');
+  li.textContent = t;
+  document.getElementById('out').append(li);
+  console.log('DRAW ' + t);
+};
+try {
+  const c = await meninx.preview.content();
+  out('content ' + c.items.join(','));
+  out('own ' + window.cardsLoaded);
+  out('session ' + (await fetch('/preview-assets/a.css').then((r) => r.status)));
+  out('sent ' + (await meninx.preview.send('pick', c.items[0])).delivery);
+  out('DONE');
+} catch (e) { out('FAIL ' + e.message); }
+</script></body></html>
+"#;
+
+const CSS: &str = "body { background: #1e1f22; color: #d4d6db; font: 14px sans-serif; }\n";
 
 const MARKDOWN: &str = "# Release notes\n\n| Item | State |\n|---|---|\n| Previews | done |\n\n- [x] html\n- [x] markdown\n- [ ] more\n\n```rust\nfn main() {}\n```\n\n<script>console.log('PREVIEW MD ' + document.querySelector('h1').textContent)</script>\n";
 
@@ -163,6 +189,15 @@ fn steps() -> Vec<Step> {
         Shot("preview_03_events"),
         p(PStep::Agent("close", "form")),
         p(PStep::WaitTabs(2, None, 5_000)),
+        // A renderer of the profile draws the agent's content.
+        p(PStep::ClearConsole),
+        p(PStep::Agent("show", "drawn")),
+        p(PStep::WaitTabs(3, Some("drawn"), 10_000)),
+        p(PStep::WaitDrawn(30_000)),
+        Wait(500),
+        Shot("preview_04_renderer"),
+        p(PStep::Agent("close", "drawn")),
+        p(PStep::WaitTabs(2, None, 5_000)),
         p(PStep::Agent("close", "page")),
         p(PStep::WaitTabs(1, None, 5_000)),
         p(PStep::Agent("close", "notes")),
@@ -213,6 +248,17 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
                 std::fs::write(dir.join("page.html"), PAGE)?;
                 std::fs::write(dir.join("form.html"), FORM)?;
                 let rec = |v: serde_json::Value| serde_json::to_vec_pretty(&v).expect("json");
+                // A renderer of the session's profile and a preview drawn with it.
+                let cards = pc.data_dir.join("configurations").join("default").join("renderers").join("cards");
+                std::fs::create_dir_all(cards.join("lib"))?;
+                std::fs::write(cards.join("renderer.json"), CARDS_MANIFEST)?;
+                std::fs::write(cards.join("index.html"), CARDS)?;
+                std::fs::write(cards.join("lib").join("cards.js"), "window.cardsLoaded = 'yes';")?;
+                std::fs::write(dir.join("drawn.content"), r#"{"items": ["alpha", "beta"]}"#)?;
+                std::fs::write(
+                    dir.join("drawn.json"),
+                    rec(serde_json::json!({"id": "drawn", "title": "Cards", "kind": "renderer", "renderer": "cards", "events": "queue", "updated": 1})),
+                )?;
                 std::fs::write(
                     dir.join("form.json"),
                     rec(serde_json::json!({"id": "form", "title": "Order form", "kind": "html", "events": "queue", "updated": 1})),
@@ -235,6 +281,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             let (title, kind, events) = match id {
                 "page" => ("Preview page", "html", "off"),
                 "form" => ("Order form", "html", "queue"),
+                "drawn" => ("Cards", "renderer", "queue"),
                 _ => ("Release notes", "file", "off"),
             };
             let args = serde_json::json!({
@@ -244,6 +291,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
                 "kind": kind,
                 "url": crate::previews_ui::preview_url(&sid, id),
                 "events": events,
+                "renderer": (id == "drawn").then_some("cards"),
             });
             // As the server hands it over (the reply goes to an unknown request: ignored).
             task = app.on_agent_request(pc, u64::MAX, sid.clone(), "meninx_preview".into(), args.to_string());
@@ -291,6 +339,21 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
                 true
             } else {
                 wait!(false, ms, format!("the page with events never finished: {lines:?}"))
+            }
+        }
+        PStep::WaitDrawn(ms) => {
+            let lines = console_lines();
+            let done = lines.iter().any(|l| l == "DRAW DONE" || l.starts_with("DRAW FAIL"));
+            if done {
+                let has = |t: &str| lines.iter().any(|l| l == t);
+                sc.check(has("DRAW content alpha,beta"), "a renderer page gets the agent's JSON content");
+                sc.check(has("DRAW own yes"), "a renderer page loads its own files");
+                sc.check(has("DRAW session 404"), "a renderer page gets no files of the session");
+                sc.check(has("DRAW sent queue"), "a renderer page sends events (the renderer's delivery)");
+                sc.check(has("DRAW DONE"), &format!("the renderer page finished: {lines:?}"));
+                true
+            } else {
+                wait!(false, ms, format!("the renderer page never finished: {lines:?}"))
             }
         }
         PStep::WaitMarkdown(ms) => {

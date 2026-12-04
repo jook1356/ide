@@ -323,3 +323,125 @@ async fn preview_events_reach_the_agent() {
     let seen = answering.await.unwrap();
     assert_eq!(seen, ["plain off", "order prompt", "form queue", "form off"]);
 }
+
+/// Renderers (`docs/preview-renderers.md`): a page kept in the session's profile draws the
+/// content the agent sends; it is served from the profile, gets the content and sends events,
+/// and never sees the session's files.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn renderers_of_the_profile_draw_content() {
+    let dir = tmp_dir("preview-renderers");
+    let repo = dir.join("repo");
+    init_repo(&repo);
+    let data = dir.join("data");
+    let server = server(&data);
+    let app = Client::connect(memory(&server), opts()).await.unwrap();
+    let repo_id = app.register_repo(&repo.display().to_string()).await.unwrap().id;
+    let (s, _) = app
+        .create_session(NewSession {
+            provider: "shell".into(),
+            account: None,
+            configuration: "default".into(),
+            repos: vec![repo_id],
+            original: true,
+            work_path: None,
+            refresh_base: false,
+            background: false,
+            bases: Default::default(),
+            title: String::new(),
+            start: false,
+            cols: 80,
+            rows: 24,
+        })
+        .await
+        .unwrap();
+    let sid = s.id.as_str().to_owned();
+    write(&std::path::PathBuf::from(&s.root).join("secret.txt"), "session file");
+    let profile = data.join("configurations").join("default").join("renderers");
+    write(&profile.join("a2ui").join("renderer.json"), r#"{"name": "A2UI", "description": "A2UI messages", "content": "json", "events": "prompt"}"#);
+    write(&profile.join("a2ui").join("index.html"), "<div id=root></div>");
+    write(&profile.join("a2ui").join("lib").join("app.js"), "render()");
+    write(&profile.join("a2ui").join("GUIDE.md"), "# A2UI\nSend an array of messages.");
+    write(&profile.join("notes").join("renderer.json"), r#"{"name": "Notes", "content": "text"}"#);
+    write(&profile.join("notes").join("index.html"), "<pre></pre>");
+    write(&profile.join("broken").join("renderer.json"), "{");
+
+    let ctx = server.authorize(server.user()).unwrap();
+    let call = |args: serde_json::Value| {
+        let ctx = ctx.clone();
+        let sid = sid.clone();
+        async move { ctx.agent_call(&sid, "meninx_preview", &args.to_string()).await }
+    };
+    let json = |t: &str| serde_json::from_str::<serde_json::Value>(t).unwrap();
+
+    // What the profile has, and a renderer's own guide.
+    let r = call(serde_json::json!({"action": "renderers"})).await;
+    let v = json(&r.text);
+    let kinds: Vec<&str> = v["renderers"].as_array().unwrap().iter().map(|r| r["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["a2ui", "broken", "notes"], "{}", r.text);
+    assert_eq!((&v["renderers"][0]["content"], &v["renderers"][0]["guide"]), (&serde_json::json!("json"), &serde_json::json!(true)));
+    assert!(v["renderers"][1]["problem"].as_str().unwrap().contains("not valid"), "{}", r.text);
+    let r = call(serde_json::json!({"action": "guide", "renderer": "a2ui"})).await;
+    assert_eq!(r.text, "# A2UI\nSend an array of messages.");
+    let r = call(serde_json::json!({"action": "guide", "renderer": "notes"})).await;
+    assert!(!r.is_error && r.text.contains("no GUIDE.md") && r.text.contains("text content"), "{}", r.text);
+    let r = call(serde_json::json!({"action": "guide"})).await;
+    assert!(r.text.contains("## Renderers"), "the tool's own guide");
+
+    let mut events = app.events().unwrap();
+    let app2 = app.clone();
+    let answering = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Some(e) = events.next().await {
+            if let ClientEvent::Notify(Notify::AgentRequest { request, args, .. }) = e {
+                let v: serde_json::Value = serde_json::from_str(&args).unwrap();
+                seen.push(format!("{} {} {} {}", v["preview"].as_str().unwrap(), v["kind"].as_str().unwrap(), v["renderer"], v["events"].as_str().unwrap()));
+                app2.agent_reply(request, Ok("opened".into())).await.unwrap();
+                if seen.len() == 3 {
+                    return seen;
+                }
+            }
+        }
+        seen
+    });
+
+    // Refused: unknown kinds, broken renderers, content it does not take.
+    for (args, needle) in [
+        (serde_json::json!({"title": "x", "kind": "nope", "content": "{}"}), "no renderer `nope`"),
+        (serde_json::json!({"title": "x", "kind": "broken", "content": "{}"}), "not valid"),
+        (serde_json::json!({"title": "x", "kind": "a2ui"}), "`content` is required"),
+        (serde_json::json!({"title": "x", "kind": "a2ui", "content": "{not json"}), "not JSON"),
+        (serde_json::json!({"title": "x", "kind": "notes", "content": {"a": 1}}), "string"),
+    ] {
+        let r = call(args.clone()).await;
+        assert!(r.is_error && r.text.contains(needle), "{args}: {}", r.text);
+    }
+
+    // JSON content as a value; the renderer's events unless the call says otherwise.
+    let r = call(serde_json::json!({"title": "Order", "kind": "a2ui", "content": [{"beginRendering": {"root": "r"}}]})).await;
+    assert_eq!(json(&r.text), serde_json::json!({"id": "order", "kind": "a2ui", "events": "prompt", "tab": "opened"}), "{}", r.text);
+    let (mime, body) = app.preview_content(&sid, "order").await.unwrap();
+    assert_eq!((mime.as_str(), body.as_slice()), ("application/json; charset=utf-8", &br#"[{"beginRendering":{"root":"r"}}]"#[..]));
+    // Its page and files come from the renderer; nothing of the session.
+    assert_eq!(app.preview_file(&sid, "order", "").await.unwrap(), ("text/html; charset=utf-8".into(), b"<div id=root></div>".to_vec()));
+    assert_eq!(app.preview_file(&sid, "order", "/lib/app.js").await.unwrap().1, b"render()");
+    assert!(app.preview_file(&sid, "order", "/secret.txt").await.is_err());
+    assert!(app.preview_file(&sid, "order", "/../notes/index.html").await.is_err());
+    let r = app.preview_event(&sid, "order", "a2ui.action", r#"{"name":"submit"}"#).await.unwrap();
+    assert_eq!(json(&r.text)["delivery"], "prompt", "{}", r.text);
+
+    let r = call(serde_json::json!({"title": "Notes", "kind": "notes", "content": "plain <b>", "events": "queue"})).await;
+    assert_eq!(json(&r.text)["events"], "queue", "{}", r.text);
+    assert_eq!(app.preview_content(&sid, "notes").await.unwrap(), ("text/plain; charset=utf-8".into(), b"plain <b>".to_vec()));
+    // An HTML preview has no renderer content.
+    call(serde_json::json!({"title": "Page", "kind": "html", "content": "<p>"})).await;
+    assert!(app.preview_content(&sid, "page").await.is_err());
+
+    let r = call(serde_json::json!({"action": "list"})).await;
+    let mut kinds: Vec<String> = json(&r.text)["previews"].as_array().unwrap().iter().map(|p| format!("{} {}", p["id"].as_str().unwrap(), p["kind"].as_str().unwrap())).collect();
+    kinds.sort();
+    assert_eq!(kinds, ["notes notes", "order a2ui", "page html"]);
+    assert_eq!(
+        answering.await.unwrap(),
+        ["order renderer \"a2ui\" prompt", "notes renderer \"notes\" queue", "page html null off"]
+    );
+}
