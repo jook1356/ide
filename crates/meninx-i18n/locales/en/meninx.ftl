@@ -503,7 +503,6 @@ tab-place-kind-focused = Area where a tab of the same kind was last focused
 tab-place-focused = Most recently focused area
 tab-place-remember = Remember the last position
 tab-place-widget-default = Follow the widget's setting
-tab-place-widget-note = Remember the last position: where the widget's tab was last. If that window is gone, the widget's setting.
 tab-place-no-raise = Don't bring windows forward
 tab-place-no-raise-note = The tab shows in its area without bringing its window to the front or taking the keyboard.
 tab-place-reveal = Show a hidden area again

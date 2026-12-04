@@ -76,10 +76,9 @@ impl Pc {
             check(p.beside_source, tr::tab_place_beside(), tr::tab_place_beside_note(), TabPlaceSet::BesideSource),
             rule(PlaceKind::Browser, tr::tab_place_browser()),
             rule(PlaceKind::Preview, tr::tab_place_preview()),
-            rule(PlaceKind::Widget, tr::tab_place_widget()),
-            text(tr::tab_place_widget_note()).size(12).color(style::DIM),
             rule(PlaceKind::Terminal, tr::tab_place_terminal()),
             rule(PlaceKind::Changes, tr::tab_place_changes()),
+            rule(PlaceKind::Widget, tr::tab_place_widget()),
             check(p.no_raise, tr::tab_place_no_raise(), tr::tab_place_no_raise_note(), TabPlaceSet::NoRaise),
             check(p.reveal_hidden, tr::tab_place_reveal(), tr::tab_place_reveal_note(), TabPlaceSet::RevealHidden),
         ]
