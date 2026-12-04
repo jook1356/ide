@@ -188,8 +188,9 @@ impl ServerApp {
         stack![base, meninx_web::web_layer(overlay)].width(Fill).height(Fill).boxed()
     }
 
-    /// Window `n`'s list: settings and pin on top, then its items by session (a heading per
-    /// session when it holds several) and group. `wide`: names, labels and close buttons
+    /// Window `n`'s list: settings and pin on top, then as Desk's 열린 항목: the 공용 items in
+    /// one group, other sessions' 공통 tabs under their session's name, then the selected
+    /// session's own by kind (no heading: the window shows that session). `wide`: names, labels and close buttons
     /// (else icons and coloured group lines). `menu`: this one shows the settings menu.
     fn rail_list<'a>(&'a self, pc: &'a Pc, n: WinNo, wide: bool, menu: bool) -> El<'a> {
         let host = Host::Win(n);
@@ -231,14 +232,20 @@ impl ServerApp {
         }
 
         let mut list = Column::new();
-        // Sessions in the order their first item comes.
+        // 공용 first, then other sessions' 공통 tabs, then the selected session's.
+        let shown = self.shown_live().map(|l| l.id().to_owned()).unwrap_or_default();
         let mut owners: Vec<&str> = Vec::new();
+        if entries.iter().any(|(o, _)| o.is_empty()) {
+            owners.push("");
+        }
         for (o, _) in &entries {
-            if !owners.contains(&o.as_str()) {
+            if !o.is_empty() && *o != shown && !owners.contains(&o.as_str()) {
                 owners.push(o);
             }
         }
-        let several = owners.len() > 1;
+        if entries.iter().any(|(o, _)| !o.is_empty() && *o == shown) {
+            owners.push(&shown);
+        }
         for owner in owners {
             // 공용 items (no session) are drawn with the shown session's data.
             let Some(live) = self.live(owner).or_else(|| self.shown_live()) else {
@@ -246,10 +253,23 @@ impl ServerApp {
             };
             let sid = live.info.id.as_str();
             let mine: Vec<&ItemKey> = entries.iter().filter(|(o, _)| o == owner).map(|(_, k)| k).collect();
-            if several {
-                let label = if owner.is_empty() { tr::new_scope_global() } else { live.info.title.clone() };
+            if owner != shown {
+                // 공용, or another session's 공통 tabs: one group, whatever their kind.
+                let (label, color) = if owner.is_empty() {
+                    (tr::new_scope_global(), style::FAINT)
+                } else {
+                    (live.info.title.clone(), style::ACCENT_TEXT)
+                };
                 let all = mine.iter().map(|k| (owner.to_owned(), (*k).clone())).collect();
-                list = list.push(group_drag(group_heading(label, mine.len(), style::ACCENT_TEXT, wide), host, all));
+                list = list.push(group_drag(group_heading(label, mine.len(), color, wide), host, all));
+                for k in mine {
+                    let on = active.as_ref().is_some_and(|(o, a)| o == owner && a == k);
+                    let row = rail_row(self, sid, live, k, on, false, wide);
+                    let row = if owner.is_empty() { tip(row, tr::global_item_tip()) } else { row };
+                    list = list.push(self.item_row(live, row, k, host));
+                }
+                list = list.push(space().height(4).boxed());
+                continue;
             }
             let mut kinds: Vec<Group> = groups().into_iter().collect();
             kinds.push(Group {

@@ -126,7 +126,7 @@ impl Shell {
         let crate::detail_hosts::Host::Win(n) = app.ui_host else {
             return None;
         };
-        self.pc.dwin(&app.server_id, n)?.id?;
+        self.pc.dwin(n)?.id?;
         let (owner, _) = app.win_active(n)?;
         Some((app.server_id.as_str(), owner, n))
     }

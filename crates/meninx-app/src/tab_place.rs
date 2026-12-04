@@ -118,7 +118,7 @@ impl ServerApp {
             PlaceRule::Focused => focused(None),
             PlaceRule::Remember => match widget.and_then(|w| self.ui.widget_places.get(w)) {
                 Some(0) => Target::Host(Host::Main),
-                Some(n) if self.dwins.contains_key(n) => Target::Host(Host::Win(*n)),
+                Some(n) if self.frames.contains_key(n) => Target::Host(Host::Win(*n)),
                 _ => by_widget(),
             },
             PlaceRule::Widget => by_widget(),
@@ -161,28 +161,29 @@ impl ServerApp {
                     pc.prefs.detail_collapsed = false;
                 }
             }
-            Target::Host(Host::Win(n)) => {
-                if let Some(w) = self.dwins.get_mut(&n) {
-                    w.items.push(e.clone());
-                    w.active = Some(e);
-                    if prefs.reveal_hidden {
-                        w.hidden = false;
-                    }
+            Target::Host(Host::Win(n)) if self.frames.contains_key(&n) => {
+                let w = self.dwins.entry(n).or_default();
+                w.items.push(e.clone());
+                w.active = Some(e);
+                if prefs.reveal_hidden {
+                    self.edit_frames(pc, |f| {
+                        if let Some(f) = f.get_mut(&n) {
+                            f.hidden = false;
+                        }
+                    });
                 }
                 self.persist_wins();
             }
+            Target::Host(Host::Win(_)) => {}
             Target::NewWindow => {
-                let n = self.dwins.keys().max().map_or(1, |m| m + 1);
+                let n = self.add_frame(pc, None);
                 self.dwins.insert(
                     n,
                     DetachedWin {
                         items: vec![e.clone()],
                         active: Some(e),
-                        pinned: pc.prefs.detail_pinned,
-                        ..Default::default()
                     },
                 );
-                crate::script::log(&format!("detail: new window {n}"));
                 self.persist_wins();
             }
         }
@@ -213,13 +214,13 @@ impl ServerApp {
     }
 
     /// Remember where each widget's tab is (마지막 위치 기억): its window, 0 for the app
-    /// window. A window that went takes its widgets' places with it.
+    /// window. A window that closed takes its widgets' places with it.
     pub(crate) fn track_widget_places(&mut self) {
         if !self.loaded {
             return;
         }
         let mut places = self.ui.widget_places.clone();
-        places.retain(|_, n| *n == 0 || self.dwins.contains_key(n));
+        places.retain(|_, n| *n == 0 || self.frames.contains_key(n));
         let tabs: Vec<(String, Entry)> = self
             .sessions
             .iter()

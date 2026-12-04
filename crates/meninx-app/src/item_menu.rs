@@ -463,7 +463,7 @@ impl ServerApp {
         if here != Host::Main {
             items.push(entry(tr::item_move_to_app(), Some(Message::ItemAct(ItemAct::MoveTo(Some(Host::Main))))));
         }
-        for n in self.scoped_wins().into_iter().filter(|n| Host::Win(*n) != here) {
+        for n in self.wins().into_iter().filter(|n| Host::Win(*n) != here) {
             items.push(entry(
                 tr::item_move_to_window(&n.to_string()),
                 Some(Message::ItemAct(ItemAct::MoveTo(Some(Host::Win(n))))),
@@ -498,7 +498,7 @@ impl ServerApp {
             .style(style::modal_card);
         // Kept inside the window.
         let win = match host {
-            Host::Win(n) => pc.dwin(&self.server_id, n).map_or(pc.win.size, |w| w.size),
+            Host::Win(n) => pc.dwin(n).map_or(pc.win.size, |w| w.size),
             Host::Main => pc.win.size,
         };
         // Flipped to the left / upwards near an edge.
