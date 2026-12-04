@@ -59,9 +59,14 @@ pub struct Pc {
     pub boot_ui_font: String,
     /// The app window: one, whichever server it shows.
     pub win: AppWindow,
-    /// The detached detail windows (`detail_window.rs`, `detail_hosts.rs`): the shown
-    /// server's, plus ones of the server shown before while they close.
+    /// The detached detail windows while open (`detail_window.rs`; the list of them is
+    /// `PcPrefs::frames`): whichever server is shown draws them.
     pub detail_wins: Vec<DetailWindow>,
+    /// Where a new detached window goes: the drop point (physical screen px), used once.
+    pub spawn_at: std::collections::BTreeMap<crate::detail_hosts::WinNo, (i32, i32)>,
+    /// Windows dropped onto another (from, into): every server's tabs of the first move into
+    /// the second (`Shell::tidy_frames`).
+    pub frame_merges: Vec<(crate::detail_hosts::WinNo, crate::detail_hosts::WinNo)>,
     /// Detail windows being closed (their pages move back to the app window first): they draw
     /// nothing until they are gone.
     pub detail_closing: Vec<(window::Id, crate::detail_hosts::WinNo)>,
@@ -111,6 +116,8 @@ impl Pc {
             env_windowed: meninx_web::windowed_env().filter(|_| cfg!(windows)),
             win: AppWindow::default(),
             detail_wins: Vec::new(),
+            spawn_at: Default::default(),
+            frame_merges: Vec::new(),
             detail_closing: Vec::new(),
             ghost: None,
             drag: Drags::default(),
@@ -201,8 +208,7 @@ pub struct DetailWindow {
     pub remaximize: bool,
     /// Its HWND (Windows): the parent of windowed browsers drawn in it.
     pub hwnd: Option<isize>,
-    /// The server whose window it is, and its number there (`detail_hosts::WinNo`).
-    pub server: String,
+    /// Its number (`PcPrefs::frames`).
     pub no: crate::detail_hosts::WinNo,
 }
 
@@ -217,20 +223,19 @@ impl Default for DetailWindow {
             maximized: false,
             remaximize: false,
             hwnd: None,
-            server: String::new(),
             no: 0,
         }
     }
 }
 
 impl Pc {
-    /// Detached window `no` of `server`, while open.
-    pub fn dwin(&self, server: &str, no: crate::detail_hosts::WinNo) -> Option<&DetailWindow> {
-        self.detail_wins.iter().find(|w| w.server == server && w.no == no)
+    /// Detached window `no`, while open.
+    pub fn dwin(&self, no: crate::detail_hosts::WinNo) -> Option<&DetailWindow> {
+        self.detail_wins.iter().find(|w| w.no == no)
     }
 
-    pub fn dwin_mut(&mut self, server: &str, no: crate::detail_hosts::WinNo) -> Option<&mut DetailWindow> {
-        self.detail_wins.iter_mut().find(|w| w.server == server && w.no == no)
+    pub fn dwin_mut(&mut self, no: crate::detail_hosts::WinNo) -> Option<&mut DetailWindow> {
+        self.detail_wins.iter_mut().find(|w| w.no == no)
     }
 
     /// The first open detached window (or a closed default): the test scripts, which open one

@@ -1410,7 +1410,7 @@ impl ServerApp {
         } else {
             0.0
         };
-        let menu = if self.scoped_wins().is_empty() { 0.0 } else { 26.0 };
+        let menu = if self.wins().is_empty() { 0.0 } else { 26.0 };
         button_width(&tr::detail_toggle()) + badge + menu
     }
 
@@ -1441,7 +1441,7 @@ impl ServerApp {
             );
         }
         let b = button(content).padding([2, 8]).on_press(Message::ToggleDetail);
-        let no_windows = self.scoped_wins().is_empty();
+        let no_windows = self.wins().is_empty();
         let b = if no_windows {
             b.style(style::choice(on))
         } else {
@@ -1495,7 +1495,7 @@ impl ServerApp {
             Some(Message::SetMainDetail(!main_shown)),
         ));
         let _ = live;
-        for (n, w) in self.dwins.iter().filter(|(n, _)| self.win_in_scope(**n)) {
+        for (n, w) in &self.frames {
             let count = self.win_entries(*n).len();
             let note = if w.hidden {
                 tr::detail_menu_hidden_count(count as i64)
@@ -2191,7 +2191,7 @@ impl ServerApp {
     pub fn modal_host(&self, pc: &Pc) -> crate::detail_hosts::Host {
         match self.ui_host {
             crate::detail_hosts::Host::Win(n)
-                if pc.dwin(&self.server_id, n).is_some_and(|w| w.id.is_some())
+                if pc.dwin(n).is_some_and(|w| w.id.is_some())
                     && matches!(self.modal, Some(Modal::CloseDirty(_) | Modal::DefPicker(_))) =>
             {
                 crate::detail_hosts::Host::Win(n)

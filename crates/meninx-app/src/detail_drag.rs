@@ -192,7 +192,7 @@ impl ServerApp {
                 // the button changes. Each message rebuilds every window's view, which made the
                 // moving window stutter (most of all across monitors of different DPI).
                 let skip: Vec<isize> = pc
-                    .dwin(&self.server_id, n)
+                    .dwin(n)
                     .and_then(|w| w.hwnd)
                     .into_iter()
                     .chain(pc.ghost.and_then(|(_, h)| h))
@@ -315,13 +315,25 @@ impl ServerApp {
             XMsg::MergeWindow(n, h) => {
                 let target_ok = match h {
                     Host::Main => true,
-                    Host::Win(m) => self.dwins.contains_key(&m),
+                    Host::Win(m) => self.frames.contains_key(&m),
                 };
-                if !self.dwins.contains_key(&n) || !target_ok {
+                if !self.frames.contains_key(&n) || !target_ok {
                     return Task::none();
                 }
+                let Host::Win(m) = h else {
+                    return self.merge_windows(pc, Some(n));
+                };
+                // The selected session's tabs move (the first shown); every other tab of the
+                // window, of any session and server, follows it there (`Shell::tidy_frames`)
+                // and the window closes.
                 let entries = self.win_entries(n);
-                self.move_entries(pc, entries, h, None)
+                let moved = self.move_entries(pc, entries, h, None);
+                pc.frame_merges.push((n, m));
+                self.fold_frame(n, m);
+                self.edit_frames(pc, |f| {
+                    f.remove(&n);
+                });
+                Task::batch([moved, self.sync_detail_window(pc)])
             }
             XMsg::Scripted(what, t) => {
                 crate::script::log(&format!("detail drag (script): {what:?} -> {t:?}"));
@@ -374,7 +386,7 @@ impl ServerApp {
         }
         let start_pos = match &what {
             DragWhat::Window(n) => pc
-                .dwin(&self.server_id, *n)
+                .dwin(*n)
                 .and_then(|w| w.hwnd)
                 .and_then(meninx_web::window_placement)
                 .map(|p| (p.x, p.y)),
@@ -420,7 +432,7 @@ impl ServerApp {
             _ => None,
         };
         if let Some(n) = dragged_window
-            && let Some(h) = pc.dwin(&self.server_id, n).and_then(|w| w.hwnd)
+            && let Some(h) = pc.dwin(n).and_then(|w| w.hwnd)
         {
             skip.push(h);
         }
@@ -442,7 +454,7 @@ impl ServerApp {
                 _ => DropTarget::Nowhere,
             };
         }
-        if let Some(w) = pc.detail_wins.iter().find(|w| w.hwnd == Some(top) && w.server == self.server_id) {
+        if let Some(w) = pc.detail_wins.iter().find(|w| w.hwnd == Some(top)) {
             return DropTarget::Host(Host::Win(w.no));
         }
         // The app's other windows (DevTools, a closing window): nothing.
@@ -455,7 +467,7 @@ impl ServerApp {
     /// The dragged window was moved (not just clicked): its top-left changed.
     fn window_moved(&self, pc: &Pc, n: WinNo, start: Option<(i32, i32)>) -> bool {
         let now = pc
-            .dwin(&self.server_id, n)
+            .dwin(n)
             .and_then(|w| w.hwnd)
             .and_then(meninx_web::window_placement)
             .map(|p| (p.x, p.y));

@@ -160,6 +160,12 @@ detail-window-pin = Always show above the app window
 detail-window-unpin = Unpin (no longer shown above the app)
 detail-window-merge = Merge into app
 detail-window-merge-tip = Merge into the app window
+detail-window-empty = This session has no tabs in this window
+detail-window-empty-hint = Drag a tab here to show it in this window
+detail-window-closed-others = { $count ->
+    [one] A tab of another session went back to the app window too
+   *[other] { $count } tabs of other sessions went back to the app window too
+}
 window-minimize = Minimize
 window-maximize = Maximize
 window-restore = Restore Down

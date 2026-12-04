@@ -54,10 +54,11 @@ another server is a later addition.
 - **Notices**: one notification centre, the app's (`Pc::notices`, `docs/notifications.md`): each
   notice names the server it is about (shown in the list with two servers or more); opening it,
   its session chip or its buttons go to that server, showing it first.
-- **Switching** (`Shell::switch_to`): the windows are the app's (`Pc::win`, `Pc::detail_win`),
-  so nothing is handed over: the old `ServerApp` hides its menus and web views
-  (`ServerApp::suspend`), the new one shows its items in the same windows (`resume`; the detail
-  window like a session switch) and is connected if it was not. Its selected session is the one last shown there.
+- **Switching** (`Shell::switch_to`): the windows are the app's (`Pc::win`, and the detached
+  detail windows `PcPrefs::frames`), so nothing is handed over: the old `ServerApp` hides its
+  menus and web views (`ServerApp::suspend`), the new one shows its tabs in the same windows
+  (`resume`; a detached window where it has none stays open, empty: `docs/detail-window.md`)
+  and is connected if it was not. Its selected session is the one last shown there.
 - **Closing the window** (`pc_dialogs.rs`): the app's dialog asks about Local's running
   sessions (ask / keep / stop) whichever server is shown; 모두 종료 stops Local through its
   `ServerApp`.

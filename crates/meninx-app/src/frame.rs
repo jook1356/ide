@@ -176,9 +176,10 @@ impl ServerApp {
                 pc.win.minimized = now;
                 if now {
                     // Remembered as the app goes away (the owned windows' own state changes next).
+                    let frames = &pc.prefs.frames;
                     for w in &mut pc.detail_wins {
-                        let pinned = self.dwins.get(&w.no).is_some_and(|d| d.pinned);
-                        w.remaximize = pinned && w.maximized && w.server == self.server_id;
+                        let pinned = frames.get(&w.no).is_some_and(|f| f.pinned);
+                        w.remaximize = pinned && w.maximized;
                     }
                     return Task::none();
                 }

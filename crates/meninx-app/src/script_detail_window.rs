@@ -1,11 +1,12 @@
 //! App script steps for the detached detail windows (`detail_window.rs`, `detail_hosts.rs`,
 //! `detail_drag.rs`): 새 창으로 분리 puts the app pane's tabs into window 1 (the pane folds, the
-//! terminal takes the room), a window shows only the selected session's tabs (one with none
-//! of them closes until that session is selected again), a tab dragged onto it joins it, a tab
-//! dragged out makes window 2, window 2 dragged onto window 1
-//! merges them, the 상세 영역 toggle hides / shows everything, a window's close button hides it,
-//! the pin makes it an owned window of the app window, the windows (tabs, pin, size) come back
-//! after a restart, 분리 창 모두 앱으로 합치기 puts every tab back. Drags are whole drags at once
+//! terminal takes the room), a window shows only the selected session's tabs and stays open
+//! (empty) for a session with none there and while another server is shown, a tab dragged onto
+//! it joins it, a tab dragged out makes window 2, window 2 dragged onto window 1 merges them,
+//! the 상세 영역 toggle hides / shows everything, a window's close button closes it (every
+//! session's tabs back in the app window), the pin makes it an owned window of the app window,
+//! the windows (tabs, pin, size) come back after a restart, 분리 창 모두 앱으로 합치기 puts
+//! every tab back. Drags are whole drags at once
 //! (`XMsg::Scripted`): no OS input. English `pop_*` and Korean `ko_pop_*` screenshots.
 //! A child module of `script.rs`: it uses the script's helpers.
 
@@ -29,8 +30,8 @@ pub(super) enum PStep {
     WaitRepo(u64),
     /// This many detached windows are open (and created).
     WaitWindows(usize, u64),
-    /// Saved: the app pane folded (`app.json`), and per window (`ui.json`) its number, tab count,
-    /// hidden and pinned (browser tabs are not kept: a window of only those is not saved).
+    /// Saved: the app pane folded, and per window (`app.json`) its number, this server's tab
+    /// count (`ui.json`: browser tabs are not kept), hidden and pinned.
     ExpectSaved(bool, &'static [(WinNo, usize, bool, bool)]),
     /// The detail pane is drawn in the app window (`true`) or not.
     ExpectInApp(bool),
@@ -52,7 +53,7 @@ pub(super) enum PStep {
     ExpectWebDrawn(WinNo),
     /// Window `n`'s title contains the text.
     ExpectTitle(WinNo, &'static str),
-    /// Window `n`'s own close button.
+    /// Window `n`'s own close button (it closes).
     CloseButton(WinNo),
     /// Window `n`'s owner is the app window (`true`) or none.
     WaitOwner(WinNo, bool, u64),
@@ -162,7 +163,7 @@ fn steps() -> Vec<Step> {
         win(WinMsg::Popout),
         p(WaitWindows(1, 10_000)),
         p(ExpectWin(1, 1)),
-        p(ExpectSaved(false, &[])),
+        p(ExpectSaved(false, &[(1, 0, false, false)])),
         p(ExpectInApp(false)),
         p(WaitWider(20, 5000)),
         p(ExpectTitle(1, "Detail · shell A")),
@@ -174,14 +175,18 @@ fn steps() -> Vec<Step> {
         Wait(200),
         p(ExpectWebDrawn(1)),
         Pause("pop_window_web"),
-        Log("--- another session: session 0's window closes, that session's file shows in the app"),
+        Log("--- another session: window 1 stays, empty; that session's file shows in the app"),
         Select(P2),
-        p(WaitWindows(0, 5000)),
         Step::D(DetailMsg::Activate(ItemKey::File(main.into()))),
         WaitFile(main, 10_000),
         Wait(600),
+        p(WaitWindows(1, 5000)),
+        p(ExpectWin(1, 0)),
+        p(ExpectTitle(1, "Detail · detail window")),
         p(ExpectInApp(true)),
         Step::Shot("pop_04_main_other_session"),
+        p(Shot(1, "pop_04b_window_empty")),
+        Wait(200),
         Log("--- the file dragged onto window 1: it shows only this session's tab"),
         p(DragFile(main, Host::Main, to(Host::Win(1)))),
         p(WaitWindows(1, 10_000)),
@@ -201,12 +206,12 @@ fn steps() -> Vec<Step> {
         Select(P2),
         Wait(600),
         p(ExpectTitle(1, "Detail · detail window")),
-        Log("--- the file dragged out of window 1: window 2; window 1 has nothing of this session"),
+        Log("--- the file dragged out of window 1: window 2; window 1 stays (session 0's tab)"),
         p(DragFile(main, Host::Win(1), DropTarget::NewWindow(None))),
-        p(WaitWindows(1, 10_000)),
+        p(WaitWindows(2, 10_000)),
         p(ExpectWin(1, 0)),
         p(ExpectWin(2, 1)),
-        p(ExpectSaved(false, &[(2, 1, false, false)])),
+        p(ExpectSaved(false, &[(1, 0, false, false), (2, 1, false, false)])),
         Wait(800),
         p(Shot(2, "pop_06_window2_file")),
         Wait(200),
@@ -226,8 +231,37 @@ fn steps() -> Vec<Step> {
         toggle(),
         p(WaitWindows(1, 10_000)),
         p(ExpectSaved(false, &[(1, 1, false, false)])),
-        Log("--- a window's own close button hides it (its tabs stay in it)"),
+        Log("--- another server shown: window 1 stays (empty there); Local again: its tabs"),
+        A(Message::SettingsTab(SettingsTab::Pc)),
+        Step::SettingsServer("ssh", UNREACHABLE),
+        Step::ApplyServer,
+        Step::ExpectSavedServers(1),
+        Step::ShowServer(UNREACHABLE_ID),
+        Wait(1500),
+        Step::ExpectShown(UNREACHABLE_ID),
+        p(WaitWindows(1, 5000)),
+        p(Shot(1, "pop_06b_window_other_server")),
+        Wait(200),
+        Step::ShowServer(LOCAL_SERVER),
+        Wait(500),
+        Step::ExpectShown(LOCAL_SERVER),
+        WaitReady(30_000),
+        p(WaitWindows(1, 5000)),
+        p(ExpectWin(1, 1)),
+        A(Message::ServerRemove(UNREACHABLE_ID.into())),
+        Step::ExpectSavedServers(0),
+        Step::GoPage(Page::Work),
+        p(ExpectSaved(false, &[(1, 1, false, false)])),
+        Log("--- a window's own close button closes it: every session's tabs back in the app window"),
         p(CloseButton(1)),
+        p(WaitWindows(0, 5000)),
+        p(ExpectSaved(false, &[])),
+        p(ExpectInApp(true)),
+        Log("--- the 상세 영역 menu hides and shows a window"),
+        p(DragFile(main, Host::Main, DropTarget::NewWindow(None))),
+        p(WaitWindows(1, 10_000)),
+        p(ExpectWin(1, 1)),
+        win(WinMsg::SetHidden(1, true)),
         p(WaitWindows(0, 5000)),
         p(ExpectSaved(false, &[(1, 1, true, false)])),
         win(WinMsg::SetHidden(1, false)),
@@ -263,8 +297,9 @@ fn steps() -> Vec<Step> {
         Select(0),
         Step::EnsureWebPage,
         WaitWebTitle(PAGE_TITLE, 15_000),
-        // Window 1 holds the other session's file only: closed until the page joins it.
-        p(WaitWindows(0, 5000)),
+        // Window 1 holds the other session's file only: open, empty for this one.
+        p(WaitWindows(1, 5000)),
+        p(ExpectWin(1, 0)),
         p(DragWeb(to(Host::Win(1)))),
         p(WaitWindows(1, 10_000)),
         p(ExpectWin(1, 1)),
@@ -285,10 +320,10 @@ fn steps() -> Vec<Step> {
         Step::Shot("ko_pop_04_main_hidden"),
         toggle(),
         p(WaitWindows(1, 10_000)),
-        Log("--- window 1 dragged by its title bar onto the app window: its tabs come back (the other session's file stays in it)"),
+        Log("--- window 1 dragged by its title bar onto the app window: it closes, every tab comes back"),
         p(DragWindow(1, to(Host::Main))),
         p(WaitWindows(0, 5000)),
-        p(ExpectSaved(false, &[(1, 1, false, true)])),
+        p(ExpectSaved(false, &[])),
         p(ExpectInApp(true)),
         Wait(800),
         Log("--- 분리 창 모두 앱으로 합치기: every tab comes back into the app window"),
@@ -296,21 +331,21 @@ fn steps() -> Vec<Step> {
         p(WaitWindows(1, 10_000)),
         win(WinMsg::Merge(None)),
         p(WaitWindows(0, 5000)),
-        p(ExpectSaved(false, &[(1, 1, false, true)])),
+        p(ExpectSaved(false, &[])),
         p(ExpectInApp(true)),
         Wait(800),
         Step::Shot("ko_pop_05_merged"),
         SetLang(LanguagePref::Fixed(Lang::En)),
         Wait(300),
         Step::Shot("pop_09_merged"),
-        Log("--- an agent's browser tab: the area where a browser tab was focused last (window 2)"),
+        Log("--- an agent's browser tab: the area where a browser tab was focused last (window 1)"),
         p(DragWeb(DropTarget::NewWindow(None))),
         p(WaitWindows(1, 10_000)),
         Wait(300),
         p(AgentBrowser(1)),
         Wait(300),
-        p(ExpectNewTab(Host::Win(2))),
-        p(ExpectWin(2, 2)),
+        p(ExpectNewTab(Host::Win(1))),
+        p(ExpectWin(1, 2)),
         Log("--- every tab back in the app pane: the next agent tab goes there"),
         win(WinMsg::Merge(None)),
         p(WaitWindows(0, 5000)),
@@ -325,19 +360,16 @@ fn steps() -> Vec<Step> {
     ]
 }
 
-/// The open detached windows of the shown server.
-fn open_windows(pc: &Pc, app: &ServerApp) -> usize {
-    pc.detail_wins
-        .iter()
-        .filter(|w| w.server == app.server_id && w.id.is_some() && w.ready)
-        .count()
+/// The open detached windows.
+fn open_windows(pc: &Pc) -> usize {
+    pc.detail_wins.iter().filter(|w| w.id.is_some() && w.ready).count()
 }
 
 /// Mean (r, g, b) of the web area of a screenshot of window `n` (below the window's bar and
 /// the detail header).
-fn web_rgb(pc: &Pc, app: &ServerApp, n: WinNo, shot: &window::Screenshot) -> (f32, f32, f32) {
+fn web_rgb(pc: &Pc, n: WinNo, shot: &window::Screenshot) -> (f32, f32, f32) {
     let (w, h) = (shot.size.width as usize, shot.size.height as usize);
-    let logical = pc.dwin(&app.server_id, n).map_or(1.0, |d| d.size.width);
+    let logical = pc.dwin(n).map_or(1.0, |d| d.size.width);
     let scale = shot.size.width as f32 / logical.max(1.0);
     let top = ((36.0 + 1.0 + 40.0 + 1.0 + 20.0) * scale) as usize;
     let bottom = h.saturating_sub((20.0 * scale) as usize);
@@ -382,8 +414,8 @@ pub(super) fn run(pc: &mut Pc,
             }
         }};
     }
-    let dwin = |pc: &Pc, app: &ServerApp, n: WinNo| {
-        pc.dwin(&app.server_id, n).map(|w| (w.id, w.hwnd, w.size, w.pos, w.ready, w.owner))
+    let dwin = |pc: &Pc, n: WinNo| {
+        pc.dwin(n).map(|w| (w.id, w.hwnd, w.size, w.pos, w.ready, w.owner))
     };
     let next = match st {
         PStep::Open(path) => {
@@ -397,17 +429,17 @@ pub(super) fn run(pc: &mut Pc,
             wait!(!repo.is_empty(), ms, format!("phase 2 repo known: {repo:?}"))
         }
         PStep::WaitWindows(n, ms) => {
-            let open = open_windows(pc, app);
+            let open = open_windows(pc);
             wait!(open == n, ms, format!("{open} detail windows open (want {n})"))
         }
         PStep::ExpectSaved(collapsed, wins) => {
             pc.save_if_changed();
             let prefs = PcPrefs::load(&sc.data);
             let ui = ServerUi::load(&sc.data, &app.server_id);
-            let got: Vec<(WinNo, usize, bool, bool)> = ui
-                .detail_windows
+            let got: Vec<(WinNo, usize, bool, bool)> = prefs
+                .frames
                 .iter()
-                .map(|(n, w)| (*n, w.items.len(), w.hidden, w.pinned))
+                .map(|(n, f)| (*n, ui.detail_windows.get(n).map_or(0, |w| w.items.len()), f.hidden, f.pinned))
                 .collect();
             sc.check(
                 prefs.detail_collapsed == collapsed && got == wins,
@@ -483,7 +515,7 @@ pub(super) fn run(pc: &mut Pc,
             )
         }
         PStep::Shot(n, name) => {
-            match dwin(pc, app, n) {
+            match dwin(pc, n) {
                 Some((Some(id), hwnd, ..)) => {
                     sc.waiting_shot = true;
                     // Windowed browsers in the detail window are its children: composited in.
@@ -497,7 +529,7 @@ pub(super) fn run(pc: &mut Pc,
         PStep::ExpectWebDrawn(n) => {
             match sc.last_shot.as_ref() {
                 Some((name, shot)) => {
-                    let (r, g, b) = web_rgb(pc, app, n, shot);
+                    let (r, g, b) = web_rgb(pc, n, shot);
                     // The page is a blue-violet gradient; the empty pane is near-black grey.
                     sc.check(
                         b > 110.0 && b > g + 20.0 && b > r,
@@ -509,7 +541,7 @@ pub(super) fn run(pc: &mut Pc,
             true
         }
         PStep::ExpectTitle(n, needle) => {
-            let title = dwin(pc, app, n)
+            let title = dwin(pc, n)
                 .and_then(|w| w.0)
                 .map(|id| app.title(pc, id))
                 .unwrap_or_default();
@@ -520,13 +552,13 @@ pub(super) fn run(pc: &mut Pc,
             true
         }
         PStep::CloseButton(n) => {
-            if let Some((Some(id), ..)) = dwin(pc, app, n) {
+            if let Some((Some(id), ..)) = dwin(pc, n) {
                 task = app.update(pc, Message::WindowCloseRequest(id));
             }
             true
         }
         PStep::WaitOwner(n, pinned, ms) => {
-            let owner = dwin(pc, app, n).and_then(|w| w.5);
+            let owner = dwin(pc, n).and_then(|w| w.5);
             let ok = match owner {
                 Some((Some(main), owner)) => {
                     if pinned {
@@ -540,7 +572,7 @@ pub(super) fn run(pc: &mut Pc,
             wait!(ok, ms, format!("window {n} owner {owner:?} (pinned {pinned})"))
         }
         PStep::Place(n, x, y, w, h) => {
-            if let Some((Some(id), ..)) = dwin(pc, app, n) {
+            if let Some((Some(id), ..)) = dwin(pc, n) {
                 log(&format!("place window {n} at {x},{y} size {w}x{h}"));
                 // Then ask where it is (Windows sends the app no `Moved` messages).
                 task = Task::batch([
@@ -553,7 +585,7 @@ pub(super) fn run(pc: &mut Pc,
         }
         PStep::WaitPlace(n, x, y, w, h, ms) => {
             let near = |a: f32, b: f32| (a - b).abs() <= 2.0;
-            let got = dwin(pc, app, n);
+            let got = dwin(pc, n);
             let ok = got.is_some_and(|(_, _, s, pos, ready, _)| {
                 ready
                     && pos.is_some_and(|p| near(p.x, x) && near(p.y, y))
@@ -567,7 +599,7 @@ pub(super) fn run(pc: &mut Pc,
                     "window {n} at {:?} size {:?} (saved {:?})",
                     got.and_then(|g| g.3),
                     got.map(|g| g.2),
-                    app.ui.detail_windows.get(&n).and_then(|w| w.geom)
+                    pc.prefs.frames.get(&n).and_then(|f| f.geom)
                 )
             )
         }

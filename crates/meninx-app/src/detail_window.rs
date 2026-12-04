@@ -1,13 +1,13 @@
 //! Detached detail windows (Hermes Desk's region window for `detail`, one per group of
 //! detached items: `docs/detail-window.md`; which items each shows is `detail_hosts.rs`).
 //!
-//! - A window opens while it has items and is not hidden, once the app window exists; it is
-//!   drawn by the shown server (`chrome.rs`): another server shown closes this server's windows.
-//! - Its close button hides it (its items stay, the 상세 영역 toggle shows it again); its
-//!   "앱으로 합치기" moves its items back to the app window and it closes.
+//! - A window (`PcPrefs::frames`) is open while it is not hidden, once the app window exists,
+//!   whichever server and session is shown; the shown server draws it (`chrome.rs`) with the
+//!   selected session's tabs there, or says it has none.
+//! - Its close button and "앱으로 합치기" close it: its tabs go back to the app window.
 //! - The pin keeps it in front of the app window (owned window, like Electron's
 //!   `setParentWindow`): it comes up and minimises with the app.
-//! - Its place is kept with it (`ui.json`). On Windows that is the restored rectangle in
+//! - Its place is kept with it (`app.json`). On Windows that is the restored rectangle in
 //!   physical pixels with the monitor's DPI and the maximised flag (`meninx_web::Placement`),
 //!   read when the window loses focus, hides or the app quits, and applied (clamped onto a
 //!   monitor) while the window is still hidden. A new window opens where its items were dropped.
@@ -123,16 +123,19 @@ impl ServerApp {
         !pc.prefs.detail_collapsed && !self.main_pane_empty()
     }
 
-    /// This server's window number of iced window `id`.
+    /// The window number of iced window `id`.
     pub(crate) fn win_no(&self, pc: &Pc, id: window::Id) -> Option<WinNo> {
-        pc.dwin_by_id(id).filter(|w| w.server == self.server_id).map(|w| w.no)
+        pc.dwin_by_id(id).map(|w| w.no)
     }
 
-    /// Desk's `상세 · <session>` for window `n` (its shown item's session; `상세 보기` without).
+    /// Desk's `상세 · <session>` for window `n` (its shown item's session, else the selected
+    /// one; `상세 보기` without).
     fn detail_window_label(&self, n: WinNo) -> String {
         let session = self
             .win_active(n)
-            .and_then(|(o, _)| self.live(&o).map(|l| l.info.title.clone()));
+            .and_then(|(o, _)| self.live(&o))
+            .or_else(|| self.shown_live())
+            .map(|l| l.info.title.clone());
         match session {
             Some(t) => tr::detail_window_title(&t),
             None => tr::detail_window_title_idle(),
@@ -148,35 +151,26 @@ impl ServerApp {
         format!("{label} — Meninx")
     }
 
-    /// Open or close the detail windows so they match the state: open while a window has items
-    /// of the selected session (or 공용 / 공통 ones) and is not hidden, closed otherwise;
-    /// another server's are closed.
+    /// Open or close the detail windows so they match the PC's list: open while not hidden.
     pub(crate) fn sync_detail_window(&mut self, pc: &mut Pc) -> Task<Message> {
         // The windows are the PC's: only the shown server opens or closes them (`shell.rs`).
         if !self.shown {
             return Task::none();
         }
         let mut tasks = Vec::new();
-        let want: Vec<WinNo> = if pc.win.id.is_some() {
-            self.dwins
-                .iter()
-                .filter(|(n, w)| !w.hidden && self.win_in_scope(**n))
-                .map(|(n, _)| *n)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        self.frames = pc.prefs.frames.clone();
+        let want: Vec<WinNo> = if pc.win.id.is_some() { self.visible_wins() } else { Vec::new() };
         let mut i = 0;
         while i < pc.detail_wins.len() {
             let w = &pc.detail_wins[i];
-            if w.server != self.server_id || !want.contains(&w.no) {
+            if !want.contains(&w.no) {
                 tasks.push(close_detail(pc, i));
             } else {
                 i += 1;
             }
         }
         for n in want {
-            if pc.dwin(&self.server_id, n).is_none() {
+            if pc.dwin(n).is_none() {
                 tasks.push(self.open_detail_window(pc, n));
             }
         }
@@ -184,16 +178,16 @@ impl ServerApp {
     }
 
     fn open_detail_window(&mut self, pc: &mut Pc, n: WinNo) -> Task<Message> {
-        let Some(w) = self.dwins.get(&n) else {
+        let Some(f) = self.frames.get(&n) else {
             return Task::none();
         };
         // Windows: opened hidden, placed from the saved physical rectangle (or at the drop
         // point) once it exists, then shown (`show_detail_window`).
-        let geom = w.geom.filter(|g| !cfg!(windows) && g.dpi.is_none());
+        let geom = f.geom.filter(|g| !cfg!(windows) && g.dpi.is_none());
         let size = geom
             .map(|g| Size::new(g.width.max(MIN_SIZE.width), g.height.max(MIN_SIZE.height)))
             .unwrap_or(DEFAULT_SIZE);
-        let position = match (geom, w.spawn_at) {
+        let position = match (geom, pc.spawn_at.get(&n).copied()) {
             (Some(g), _) => window::Position::Specific(Point::new(g.x, g.y)),
             // Off Windows the drop point is taken as logical px (no physical placement there).
             (None, Some((x, y))) if !cfg!(windows) => window::Position::Specific(Point::new(x as f32, y as f32)),
@@ -204,7 +198,7 @@ impl ServerApp {
             position,
             visible: !cfg!(windows),
             min_size: Some(MIN_SIZE),
-            // Its close button hides it (its items stay): handled by the app.
+            // Its close button closes it through the app (its tabs go back first).
             exit_on_close_request: false,
             ..window::Settings::default()
         }));
@@ -212,7 +206,6 @@ impl ServerApp {
         pc.detail_wins.push(crate::pc::DetailWindow {
             id: Some(id),
             size,
-            server: self.server_id.clone(),
             no: n,
             ..Default::default()
         });
@@ -233,7 +226,7 @@ impl ServerApp {
                 self.merge_windows(pc, n)
             }
             WinMsg::SetHidden(n, hidden) => {
-                if !hidden && let Some(id) = pc.dwin(&self.server_id, n).and_then(|w| w.id) {
+                if !hidden && let Some(id) = pc.dwin(n).and_then(|w| w.id) {
                     self.set_win_hidden(pc, n, false);
                     return window::gain_focus(id);
                 }
@@ -241,17 +234,20 @@ impl ServerApp {
                 Task::none()
             }
             WinMsg::TogglePin(n) => {
-                let Some(w) = self.dwins.get_mut(&n) else {
+                let Some(pinned) = self.frames.get(&n).map(|f| !f.pinned) else {
                     return Task::none();
                 };
-                w.pinned = !w.pinned;
-                pc.prefs.detail_pinned = w.pinned;
-                crate::script::log(&format!("detail window {n} pinned: {}", w.pinned));
-                self.persist_wins();
+                self.edit_frames(pc, |f| {
+                    if let Some(f) = f.get_mut(&n) {
+                        f.pinned = pinned;
+                    }
+                });
+                pc.prefs.detail_pinned = pinned;
+                crate::script::log(&format!("detail window {n} pinned: {pinned}"));
                 self.apply_pin(pc, n)
             }
             WinMsg::Opened(n, id) => {
-                let Some(dw) = pc.dwin_mut(&self.server_id, n).filter(|w| w.id == Some(id)) else {
+                let Some(dw) = pc.dwin_mut(n).filter(|w| w.id == Some(id)) else {
                     return Task::none();
                 };
                 crate::script::log(&format!("detail window {n}: opened"));
@@ -263,7 +259,7 @@ impl ServerApp {
                     frame::enable_snap_layout(id),
                     frame::watch_activation(id),
                 ]);
-                let pinned = self.dwins.get(&n).is_some_and(|w| w.pinned);
+                let pinned = self.frames.get(&n).is_some_and(|f| f.pinned);
                 let then = if pinned { Task::batch([size, self.apply_pin(pc, n)]) } else { size };
                 self.show_detail_window(pc, n, id).chain(then)
             }
@@ -297,15 +293,15 @@ impl ServerApp {
     /// Windows: place the hidden window from its saved place or at the drop point (clamped onto
     /// a monitor), show it and maximise it if it was. Elsewhere it is already shown where iced
     /// put it.
-    fn show_detail_window(&mut self, pc: &Pc, n: WinNo, id: window::Id) -> Task<Message> {
+    fn show_detail_window(&mut self, pc: &mut Pc, n: WinNo, id: window::Id) -> Task<Message> {
+        let spawn = pc.spawn_at.remove(&n);
         if !cfg!(windows) {
             return Task::none();
         }
-        let Some(w) = self.dwins.get_mut(&n) else {
+        let Some(f) = self.frames.get(&n) else {
             return Task::none();
         };
-        let spawn = w.spawn_at.take();
-        let saved = saved_placement(w.geom).or_else(|| {
+        let saved = saved_placement(f.geom).or_else(|| {
             // At the drop point: the pointer near the top-left of its title bar, the default
             // size at the app window's DPI.
             let (x, y) = spawn?;
@@ -335,8 +331,8 @@ impl ServerApp {
         place.chain(window::set_mode(id, window::Mode::Windowed)).chain(maximize)
     }
 
-    /// Keep a placement read from window `id` (Windows) with its window (`ui.json`).
-    fn remember_placement(&mut self, pc: &Pc, id: window::Id, p: Option<meninx_web::Placement>) {
+    /// Keep a placement read from window `id` (Windows) with its window (`app.json`).
+    fn remember_placement(&mut self, pc: &mut Pc, id: window::Id, p: Option<meninx_web::Placement>) {
         let closing = pc.detail_closing.iter().find(|(w, _)| *w == id).map(|(_, n)| *n);
         let (Some(p), Some(n)) = (p, pc.dwin_by_id(id).map(|w| w.no).or(closing)) else {
             return;
@@ -349,12 +345,13 @@ impl ServerApp {
             dpi: Some(p.dpi),
             maximized: p.maximized,
         };
-        if let Some(w) = self.dwins.get_mut(&n)
-            && w.geom != Some(g)
-        {
+        if self.frames.get(&n).is_some_and(|f| f.geom != Some(g)) {
             crate::script::log(&format!("detail window {n}: saved place {p:?}"));
-            w.geom = Some(g);
-            self.persist_wins();
+            self.edit_frames(pc, |f| {
+                if let Some(f) = f.get_mut(&n) {
+                    f.geom = Some(g);
+                }
+            });
         }
     }
 
@@ -386,10 +383,10 @@ impl ServerApp {
     /// Make window `n` owned by the app window (pinned) or a top-level window again: an owned
     /// window on Windows, a child window on macOS (`meninx_web::set_window_owner`).
     fn apply_pin(&self, pc: &Pc, n: WinNo) -> Task<Message> {
-        let (Some(main), Some(detail)) = (pc.win.id, pc.dwin(&self.server_id, n).and_then(|w| w.id)) else {
+        let (Some(main), Some(detail)) = (pc.win.id, pc.dwin(n).and_then(|w| w.id)) else {
             return Task::none();
         };
-        let pinned = self.dwins.get(&n).is_some_and(|w| w.pinned);
+        let pinned = self.frames.get(&n).is_some_and(|f| f.pinned);
         // Linux (X11 / Wayland) has no owner to set on a live window: the pin keeps it on top.
         if !cfg!(any(windows, target_os = "macos")) {
             let _ = main;
@@ -406,55 +403,56 @@ impl ServerApp {
         })
     }
 
-    /// Window `id`'s own close button: it hides (its items stay).
+    /// Window `id`'s own close button: it closes, its tabs go back to the app window (as
+    /// 앱으로 합치기).
     pub(crate) fn on_detail_window_close(&mut self, pc: &mut Pc, id: window::Id) -> Task<Message> {
         let Some(n) = self.win_no(pc, id) else {
             return Task::none();
         };
-        crate::script::log(&format!("detail window {n}: close button (hide)"));
-        self.set_win_hidden(pc, n, true);
-        self.sync_detail(pc)
+        crate::script::log(&format!("detail window {n}: close button"));
+        self.open_items = false;
+        self.merge_windows(pc, Some(n))
     }
 
     /// A window is gone. A detail window closing by itself (not through the app) counts as
-    /// hiding it.
+    /// its close button.
     pub(crate) fn on_window_closed(&mut self, pc: &mut Pc, id: window::Id) -> Task<Message> {
         pc.detail_closing.retain(|(w, _)| *w != id);
         let Some(i) = pc.detail_wins.iter().position(|w| w.id == Some(id)) else {
             return Task::none();
         };
         let w = pc.detail_wins.remove(i);
-        if w.server != self.server_id {
-            return Task::none();
-        }
-        self.set_win_hidden(pc, w.no, true);
-        self.sync_detail(pc)
+        self.merge_windows(pc, Some(w.no))
     }
 
     /// Remember the window's place for the next opening, once both its position and size are
     /// known; not while maximised or minimised. Windows reads the placement from the OS instead
     /// (`remember_placement`).
-    fn remember_detail_geometry(&mut self, pc: &Pc, id: window::Id) {
+    fn remember_detail_geometry(&mut self, pc: &mut Pc, id: window::Id) {
         if cfg!(windows) {
             return;
         }
         let Some(w) = pc.dwin_by_id(id).filter(|w| !w.maximized) else {
             return;
         };
+        let (n, size) = (w.no, w.size);
         if let Some(p) = w.pos
             && p.x > -10_000.0
             && p.y > -10_000.0
-            && let Some(dw) = self.dwins.get_mut(&w.no)
         {
-            dw.geom = Some(WindowGeom {
+            let g = WindowGeom {
                 x: p.x,
                 y: p.y,
-                width: w.size.width,
-                height: w.size.height,
+                width: size.width,
+                height: size.height,
                 dpi: None,
                 maximized: false,
+            };
+            self.edit_frames(pc, |f| {
+                if let Some(f) = f.get_mut(&n) {
+                    f.geom = Some(g);
+                }
             });
-            self.persist_wins();
         }
     }
 
@@ -473,7 +471,7 @@ impl ServerApp {
         let (Some(n), Some(dw)) = (self.win_no(pc, id), pc.dwin_by_id(id)) else {
             return text("").boxed();
         };
-        let pinned = self.dwins.get(&n).is_some_and(|w| w.pinned);
+        let pinned = self.frames.get(&n).is_some_and(|f| f.pinned);
         let pin = button(
             container(icons::icon(
                 if pinned { Icon::PinFilled } else { Icon::Pin },
@@ -509,9 +507,17 @@ impl ServerApp {
         let host = Host::Win(n);
         let body: El<'_> = match self.win_active(n).and_then(|(o, _)| self.live(&o).or_else(|| self.shown_live())) {
             Some(live) => self.pane(pc, live, host),
-            None => container(text(tr::rail_empty()).size(13).color(style::DIM))
-                .center(Fill)
-                .boxed(),
+            // The selected session has no tab here (the window is the PC's): a drop target.
+            None => container(
+                column![
+                    text(tr::detail_window_empty()).size(13).color(style::DIM),
+                    text(tr::detail_window_empty_hint()).size(12).color(style::DIM),
+                ]
+                .spacing(6)
+                .align_x(Alignment::Center),
+            )
+            .center(Fill)
+            .boxed(),
         };
         // Dragging the title bar moves the window; dropped over another window, its items
         // merge there (`frame.rs` starts the drag, `detail_drag.rs`).

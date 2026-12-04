@@ -1358,8 +1358,11 @@ pub struct ServerApp {
     pub session_menu: Option<crate::session_menu::SessionMenu>,
     /// An open item dragged within its group.
     pub item_drag: Option<crate::item_menu::ItemDrag>,
-    /// Detached detail windows of this server and their items (`detail_hosts.rs`).
+    /// This server's tabs in the PC's detached windows (`detail_hosts.rs`).
     pub dwins: std::collections::BTreeMap<crate::detail_hosts::WinNo, crate::detail_hosts::DetachedWin>,
+    /// The PC's detached windows (`PcPrefs::frames`) as last seen: followed at every update
+    /// and changed through `edit_frames`.
+    pub frames: std::collections::BTreeMap<crate::detail_hosts::WinNo, crate::ui_state::Frame>,
     /// Items or a window dragged between windows (`detail_drag.rs`), and the app window's drop
     /// zone under the pointer.
     pub xdrag: Option<crate::detail_drag::XDrag>,
@@ -1504,6 +1507,7 @@ impl ServerApp {
             session_menu: None,
             item_drag: None,
             dwins,
+            frames: pc.prefs.frames.clone(),
             xdrag: None,
             drag_zone: None,
             uterms_listed: Default::default(),
@@ -2450,6 +2454,9 @@ impl ServerApp {
     // ------------------------------------------------------------------ update
 
     pub fn update(&mut self, pc: &mut Pc, message: Message) -> Task<Message> {
+        if self.frames != pc.prefs.frames {
+            self.frames = pc.prefs.frames.clone();
+        }
         let task = self.update_inner(pc, message);
         // An approval question waits for the dialog in front of it to close.
         self.next_approval();

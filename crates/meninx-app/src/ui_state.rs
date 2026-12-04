@@ -293,6 +293,23 @@ pub struct PcPrefs {
     /// Where tabs that a session's agent or another tab opened go (`tab_place.rs`).
     #[serde(deserialize_with = "lenient")]
     pub tab_place: TabPlacePrefs,
+    /// The detached detail windows (`detail_hosts.rs`): the PC's, whichever server and
+    /// session is shown; each server keeps which of its tabs are in which.
+    #[serde(deserialize_with = "lenient")]
+    pub frames: BTreeMap<crate::detail_hosts::WinNo, Frame>,
+}
+
+/// A detached detail window of this PC (`PcPrefs::frames`): it stays while sessions and
+/// servers change, empty for a session with no tab in it.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Frame {
+    /// Hidden by the 상세 영역 toggle or its menu: it waits with its tabs.
+    pub hidden: bool,
+    /// Owned by the app window (stays in front of it, minimises with it).
+    pub pinned: bool,
+    /// Its last place (physical px with the DPI on Windows).
+    pub geom: Option<WindowGeom>,
 }
 
 /// How a new tab that the person did not open picks its area (Settings -> 이 PC -> 새 탭
@@ -595,6 +612,7 @@ impl Default for PcPrefs {
             devtools: DevToolsPrefs::default(),
             tab_place: TabPlacePrefs::default(),
             browser_mode: None,
+            frames: BTreeMap::new(),
         }
     }
 }

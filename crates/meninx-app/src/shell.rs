@@ -153,7 +153,8 @@ impl Shell {
     }
 
     fn new_slot(&mut self, entry: Option<ServerEntry>, server: (String, String), target: crate::app::Target, connect: bool) -> Slot {
-        let app = ServerApp::start(&self.pc, server, target, connect);
+        let mut app = ServerApp::start(&self.pc, server, target, connect);
+        app.adopt_frames(&mut self.pc);
         self.next_serial += 1;
         Slot {
             serial: self.next_serial,
@@ -351,7 +352,7 @@ impl Shell {
     /// After a message: save the PC's prefs when they changed, follow the server list and the
     /// shown server they name, refresh the servers' summaries.
     fn after_update(&mut self) -> Task<ShellMsg> {
-        let mut tasks = Vec::new();
+        let mut tasks = vec![self.tidy_frames()];
         self.pc.sync_update_notice();
         self.pc.save_if_changed();
         if !self.single {
@@ -366,6 +367,44 @@ impl Shell {
         self.asking_toasts();
         self.refresh_briefs();
         Task::batch(tasks)
+    }
+
+    /// Every server follows the PC's detached windows (`detail_hosts.rs`): tabs of a window
+    /// dropped onto another move there, tabs of a closed window go back to the app window (a
+    /// toast counts those the person did not see go), and a window left with no tab of any
+    /// session of any server closes.
+    fn tidy_frames(&mut self) -> Task<ShellMsg> {
+        let merges = std::mem::take(&mut self.pc.frame_merges);
+        for (from, into) in &merges {
+            for s in &mut self.slots {
+                s.app.fold_frame(*from, *into);
+            }
+        }
+        let back: usize = self.slots.iter_mut().map(|s| s.app.prune_frames(&self.pc)).sum();
+        if back > 0 {
+            crate::script::log(&format!("detail: {back} tab(s) of other sessions back in the app window"));
+            let n = back as i64;
+            self.pc
+                .notices
+                .push(Notice::info(Text::tr(move || tr::detail_window_closed_others(n))).toast());
+        }
+        let empty: Vec<crate::detail_hosts::WinNo> = self
+            .pc
+            .prefs
+            .frames
+            .keys()
+            .filter(|n| !self.slots.iter().any(|s| s.app.has_tabs_in(**n)))
+            .copied()
+            .collect();
+        if empty.is_empty() {
+            return Task::none();
+        }
+        crate::script::log(&format!("detail: window(s) {empty:?} have no tab left: closed"));
+        self.pc.prefs.frames.retain(|n, _| !empty.contains(n));
+        let s = &mut self.slots[self.cur];
+        let serial = s.serial;
+        s.app.prune_frames(&self.pc);
+        s.app.sync_detail_window(&mut self.pc).map(move |m| ShellMsg::Server(serial, m))
     }
 
     /// A server that is not shown asks the user (an approval, a widget's registration): its

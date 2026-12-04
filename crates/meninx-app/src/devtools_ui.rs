@@ -151,7 +151,7 @@ impl ServerApp {
         let Some(id) = self.devtools_drag else { return };
         let pane_window = match self.browser_host(id) {
             crate::detail_hosts::Host::Main => pc.win.id,
-            crate::detail_hosts::Host::Win(n) => pc.dwin(&self.server_id, n).and_then(|w| w.id),
+            crate::detail_hosts::Host::Win(n) => pc.dwin(n).and_then(|w| w.id),
         };
         if pane_window != Some(win) {
             return;

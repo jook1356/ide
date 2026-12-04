@@ -1,17 +1,19 @@
 //! Where open items are shown (`docs/detail-window.md`): the app window's detail pane
 //! ([`Host::Main`]) or one of the detached detail windows ([`Host::Win`]), VSCode-like.
 //!
-//! - An item belongs to the app window unless a detached window lists it. A window keeps its
-//!   own tab order and shown item, and may hold items of several sessions: switching sessions
-//!   leaves it as it is (the items are tied to the window, not to the selection).
+//! - The windows are the PC's (`PcPrefs::frames`, `app.json`: hidden flag, pin, place): they
+//!   stay while the selected session or the shown server changes. Each shows the selected
+//!   session's tabs that are in it, with the 공용 and 공통 ones; a session with none there sees
+//!   it empty (a drop target).
+//! - Each server keeps which of its tabs are in which window ([`ServerApp::dwins`], its
+//!   `ui.json`: files, diffs, commits, terminals), with the window's tab order and shown tab.
 //! - Items get to a window by dragging them out (`detail_drag.rs`): one row, a group, or the
-//!   whole pane. A window whose last item leaves closes; 앱으로 합치기 moves its items back.
-//! - Its close button hides it (the items stay); the session header's 상세 영역 toggle and its
-//!   menu show it again. The app window's pane folds away while its own list is empty and the
-//!   session's items are all in windows.
-//! - Windows are this server's: another server shown closes them (their pages go back to the
-//!   app window first), coming back opens them again. Their items (files, diffs, commits),
-//!   order, place, pin and hidden flag are kept in the server's `ui.json`.
+//!   whole pane. A window left with no tab of any session of any server closes
+//!   (`Shell::tidy_frames`).
+//! - 앱으로 합치기 and its close button close the window: every tab in it, of every session
+//!   and server, goes back to the app window (a toast counts the other sessions' ones). The
+//!   session header's 상세 영역 toggle and its menu hide and show windows. The app window's
+//!   pane folds away while its own list is empty and the session's items are all in windows.
 
 use std::collections::BTreeMap;
 
@@ -21,9 +23,9 @@ use serde::{Deserialize, Serialize};
 use crate::app::{Message, ServerApp};
 use crate::detail::ItemKey;
 use crate::pc::Pc;
-use crate::ui_state::WindowGeom;
+use crate::ui_state::{Frame, WindowGeom};
 
-/// A detached window's number (per server, from 1).
+/// A detached window's number (the PC's, from 1).
 pub type WinNo = u32;
 
 /// Where an item is shown.
@@ -39,34 +41,38 @@ pub enum Host {
 /// a 공용 item) and its key.
 pub type Entry = (String, ItemKey);
 
-/// A detached window of this server.
+/// This server's tabs in a detached window of the PC.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DetachedWin {
     /// Its items in tab order.
     pub items: Vec<Entry>,
     /// The item shown.
     pub active: Option<Entry>,
-    /// Closed by its own close button or the 상세 영역 toggle: its items wait for it.
-    pub hidden: bool,
-    /// Owned by the app window (stays in front of it, minimises with it).
-    pub pinned: bool,
-    /// Its last place (as `PcPrefs::detail_window` was: physical px with the DPI on Windows).
-    pub geom: Option<WindowGeom>,
-    /// Where a new window goes: the drop point (physical screen px), used once.
-    pub spawn_at: Option<(i32, i32)>,
 }
 
-/// A detached window as `ui.json` keeps it (items that survive a restart: files, diffs,
-/// commits; a window left with none is dropped).
+/// A detached window's tabs as `ui.json` keeps them (items that survive a restart: files,
+/// diffs, commits, terminals; a window left with none is dropped).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WinUi {
     /// `(owner session, ItemKey::encode)` in tab order.
     pub items: Vec<(String, String)>,
     pub active: Option<(String, String)>,
-    pub hidden: bool,
-    pub pinned: bool,
+    /// Written before the windows were the PC's (`PcPrefs::frames`): read once to make the
+    /// window a frame of the PC (`ServerApp::adopt_frames`), no longer written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub geom: Option<WindowGeom>,
+}
+
+impl WinUi {
+    /// Kept by a server before the windows were the PC's.
+    fn legacy(&self) -> bool {
+        self.hidden.is_some() || self.pinned.is_some() || self.geom.is_some()
+    }
 }
 
 impl DetachedWin {
@@ -75,9 +81,7 @@ impl DetachedWin {
         WinUi {
             items: self.items.iter().filter_map(enc).collect(),
             active: self.active.as_ref().and_then(enc),
-            hidden: self.hidden,
-            pinned: self.pinned,
-            geom: self.geom,
+            ..Default::default()
         }
     }
 
@@ -86,10 +90,6 @@ impl DetachedWin {
         Self {
             items: u.items.iter().filter_map(dec).collect(),
             active: u.active.as_ref().and_then(dec),
-            hidden: u.hidden,
-            pinned: u.pinned,
-            geom: u.geom,
-            spawn_at: None,
         }
     }
 
@@ -108,7 +108,99 @@ pub fn load_wins(saved: &BTreeMap<WinNo, WinUi>) -> BTreeMap<WinNo, DetachedWin>
         .collect()
 }
 
+/// The number of a new window: past the PC's.
+pub(crate) fn next_frame(pc: &Pc) -> WinNo {
+    pc.prefs.frames.keys().max().map_or(1, |m| m + 1)
+}
+
 impl ServerApp {
+    /// This server's windows from its `ui.json` become the PC's (once, as the server's
+    /// `ServerApp` starts): one kept the old way becomes a frame of the PC (another number if
+    /// another server's has its number); one whose frame was closed meanwhile is dropped (its
+    /// tabs are back in the app window).
+    pub(crate) fn adopt_frames(&mut self, pc: &mut Pc) {
+        let saved = self.ui.detail_windows.clone();
+        let mut wins = BTreeMap::new();
+        for (n, w) in std::mem::take(&mut self.dwins) {
+            match saved.get(&n).filter(|u| u.legacy()) {
+                Some(u) => {
+                    let m = if pc.prefs.frames.contains_key(&n) { next_frame(pc) } else { n };
+                    let frame = Frame {
+                        hidden: u.hidden.unwrap_or(false),
+                        pinned: u.pinned.unwrap_or(false),
+                        geom: u.geom,
+                    };
+                    crate::script::log(&format!("detail: window {n} of {} is the PC's window {m}", self.server_id));
+                    pc.prefs.frames.insert(m, frame);
+                    wins.insert(m, w);
+                }
+                None if pc.prefs.frames.contains_key(&n) => {
+                    wins.insert(n, w);
+                }
+                None => {}
+            }
+        }
+        self.dwins = wins;
+        self.frames = pc.prefs.frames.clone();
+        self.persist_wins();
+    }
+
+    /// Follow the PC's windows: tabs of a window that closed go back to the app window. The
+    /// number of tabs that went.
+    pub(crate) fn prune_frames(&mut self, pc: &Pc) -> usize {
+        if self.frames != pc.prefs.frames {
+            self.frames = pc.prefs.frames.clone();
+        }
+        let gone: Vec<WinNo> = self.dwins.keys().filter(|n| !self.frames.contains_key(n)).copied().collect();
+        if gone.is_empty() {
+            return 0;
+        }
+        let mut back = 0;
+        for n in gone {
+            if let Some(w) = self.dwins.remove(&n) {
+                back += w.items.iter().filter(|e| self.entry_alive(e)).count();
+            }
+        }
+        if let Host::Win(n) = self.ui_host
+            && !self.frames.contains_key(&n)
+        {
+            self.ui_host = Host::Main;
+        }
+        self.persist_wins();
+        back
+    }
+
+    /// Window `from` was dropped onto window `into`: this server's tabs there move along.
+    pub(crate) fn fold_frame(&mut self, from: WinNo, into: WinNo) {
+        let Some(w) = self.dwins.remove(&from) else {
+            return;
+        };
+        let to = self.dwins.entry(into).or_default();
+        for e in w.items {
+            if !to.items.contains(&e) {
+                to.items.push(e);
+            }
+        }
+        if to.active.is_none() {
+            to.active = w.active;
+        }
+        if self.ui_host == Host::Win(from) {
+            self.ui_host = Host::Win(into);
+        }
+        self.persist_wins();
+    }
+
+    /// This server has a tab in window `n` (of any session).
+    pub(crate) fn has_tabs_in(&self, n: WinNo) -> bool {
+        self.dwins.get(&n).is_some_and(|w| !w.items.is_empty())
+    }
+
+    /// Write the PC's windows (`f` changes them) and follow them here.
+    pub(crate) fn edit_frames(&mut self, pc: &mut Pc, f: impl FnOnce(&mut BTreeMap<WinNo, Frame>)) {
+        f(&mut pc.prefs.frames);
+        self.frames = pc.prefs.frames.clone();
+    }
+
     /// The detail area owner of an item opened from session `sid`'s area: `""` for 공용 items.
     pub(crate) fn entry_owner(&self, sid: &str, k: &ItemKey) -> String {
         if self.is_global_item(k) {
@@ -170,15 +262,14 @@ impl ServerApp {
             || self.common.iter().any(|(s, x)| x == k && self.workspace_owner(s) == *o)
     }
 
-    /// Detached window `n` holds something the selected session shows (alive or not yet
-    /// known: start-up).
-    pub(crate) fn win_in_scope(&self, n: WinNo) -> bool {
-        self.dwins.get(&n).is_some_and(|w| w.items.iter().any(|e| self.in_scope(e)))
+    /// The PC's detached windows (shown or hidden).
+    pub(crate) fn wins(&self) -> Vec<WinNo> {
+        self.frames.keys().copied().collect()
     }
 
-    /// The detached windows the selected session has (shown or hidden).
-    pub(crate) fn scoped_wins(&self) -> Vec<WinNo> {
-        self.dwins.keys().copied().filter(|n| self.win_in_scope(*n)).collect()
+    /// The PC's detached windows that are shown.
+    pub(crate) fn visible_wins(&self) -> Vec<WinNo> {
+        self.frames.iter().filter(|(_, f)| !f.hidden).map(|(n, _)| *n).collect()
     }
 
     /// Detached window `n`'s items that still exist and the selected session shows.
@@ -222,16 +313,16 @@ impl ServerApp {
         !(items || tabs || terms)
     }
 
-    /// Something of the shown session waits hidden: the app window's pane (collapsed) or a
-    /// detached window with items.
+    /// Something waits hidden: the app window's pane (collapsed, with a session shown) or a
+    /// detached window.
     pub(crate) fn detail_anything_hidden(&self, pc: &Pc) -> bool {
         let main_hidden = pc.prefs.detail_collapsed && self.shown_live().is_some();
-        main_hidden || self.dwins.iter().any(|(n, w)| w.hidden && self.win_in_scope(*n))
+        main_hidden || self.frames.values().any(|f| f.hidden)
     }
 
-    /// The window `n` shows (not hidden, and it has something of the selected session).
+    /// Window `n` is shown (it exists and is not hidden).
     pub(crate) fn win_visible(&self, n: WinNo) -> bool {
-        self.dwins.get(&n).is_some_and(|w| !w.hidden) && self.win_in_scope(n)
+        self.frames.get(&n).is_some_and(|f| !f.hidden)
     }
 
     /// The item window `n` shows (an existing one: the shown one, else its first).
@@ -244,7 +335,7 @@ impl ServerApp {
             .or_else(|| w.items.iter().find(|e| shows(e)).cloned())
     }
 
-    /// Remember the windows in `ui.json`.
+    /// Remember which tabs are in which window in `ui.json`.
     pub(crate) fn persist_wins(&mut self) {
         let ui: BTreeMap<WinNo, WinUi> = self
             .dwins
@@ -346,6 +437,14 @@ impl ServerApp {
         let mut tasks = Vec::new();
         match to {
             Host::Win(n) => {
+                if !self.frames.contains_key(&n) {
+                    return Task::none();
+                }
+                self.edit_frames(pc, |f| {
+                    if let Some(f) = f.get_mut(&n) {
+                        f.hidden = false;
+                    }
+                });
                 let w = self.dwins.entry(n).or_default();
                 let at = before
                     .as_ref()
@@ -354,13 +453,12 @@ impl ServerApp {
                 for (i, e) in entries.iter().enumerate() {
                     w.items.insert(at + i, e.clone());
                 }
-                w.hidden = false;
                 w.show(first.clone());
                 // It gets the focus: the window used last (where new tabs open).
                 self.ui_host = Host::Win(n);
                 let (owner, k) = first;
                 tasks.push(self.ensure_loaded(&owner, &k));
-                if let Some(id) = pc.dwin(&self.server_id, n).and_then(|d| d.id) {
+                if let Some(id) = pc.dwin(n).and_then(|d| d.id) {
                     tasks.push(iced::window::gain_focus(id));
                 }
             }
@@ -408,17 +506,22 @@ impl ServerApp {
 
     /// A new detached window with `entries`, its top-left near `at` (physical screen px).
     pub(crate) fn new_window(&mut self, pc: &mut Pc, entries: Vec<Entry>, at: Option<(i32, i32)>) -> Task<Message> {
-        let n = self.dwins.keys().max().map_or(1, |m| m + 1);
-        self.dwins.insert(
-            n,
-            DetachedWin {
-                pinned: pc.prefs.detail_pinned,
-                spawn_at: at,
-                ..Default::default()
-            },
-        );
-        crate::script::log(&format!("detail: new window {n}"));
+        let n = self.add_frame(pc, at);
         self.move_entries(pc, entries, Host::Win(n), None)
+    }
+
+    /// A new window of the PC (pinned as the last pin set), its top-left near `at`.
+    pub(crate) fn add_frame(&mut self, pc: &mut Pc, at: Option<(i32, i32)>) -> WinNo {
+        let n = next_frame(pc);
+        let pinned = pc.prefs.detail_pinned;
+        self.edit_frames(pc, |f| {
+            f.insert(n, Frame { pinned, ..Default::default() });
+        });
+        if let Some(at) = at {
+            pc.spawn_at.insert(n, at);
+        }
+        crate::script::log(&format!("detail: new window {n}"));
+        n
     }
 
     /// The app window's pane hides itself when its last tab is closed while the same session
@@ -492,33 +595,31 @@ impl ServerApp {
         out
     }
 
-    /// Show / hide window `n` (the 상세 영역 menu, its close button).
+    /// Show / hide window `n` (the 상세 영역 menu).
     pub(crate) fn set_win_hidden(&mut self, pc: &mut Pc, n: WinNo, hidden: bool) {
-        if let Some(w) = self.dwins.get_mut(&n) {
-            w.hidden = hidden;
-        }
-        self.persist_wins();
+        self.edit_frames(pc, |f| {
+            if let Some(f) = f.get_mut(&n) {
+                f.hidden = hidden;
+            }
+        });
         self.sync_web(pc);
     }
 
-    /// The 상세 영역 toggle: shows everything of the selected session hidden, else hides it
-    /// all (other sessions' windows keep their state).
+    /// The 상세 영역 toggle: shows everything hidden, else hides it all.
     pub(crate) fn toggle_all_detail(&mut self, pc: &mut Pc) {
         let hide = !self.detail_anything_hidden(pc);
         pc.prefs.detail_collapsed = hide;
-        for n in self.scoped_wins() {
-            if let Some(w) = self.dwins.get_mut(&n) {
-                w.hidden = hide;
-            }
-        }
-        self.persist_wins();
+        self.edit_frames(pc, |f| f.values_mut().for_each(|f| f.hidden = hide));
     }
 
-    /// 앱으로 합치기 of window `n` (`None`: every window).
+    /// 앱으로 합치기 of window `n` (`None`: every window), also its close button: the
+    /// selected session's tabs there move to the app window (the first one shown) and the
+    /// window closes. The other sessions' and servers' tabs in it go back to the app window
+    /// too (`prune_frames`).
     pub(crate) fn merge_windows(&mut self, pc: &mut Pc, n: Option<WinNo>) -> Task<Message> {
         let wins: Vec<WinNo> = match n {
             Some(n) => vec![n],
-            None => self.scoped_wins(),
+            None => self.wins(),
         };
         let mut entries = Vec::new();
         for n in &wins {
@@ -527,23 +628,14 @@ impl ServerApp {
         // The shown session's items first: the first moved item is shown.
         let shown = self.shown_live().map(|l| l.id().to_owned()).unwrap_or_default();
         entries.sort_by_key(|(o, _)| *o != shown);
-        if entries.is_empty() {
-            // Nothing left alive there: the selected session's part of them goes (another
-            // session's tabs keep their window).
-            let gone: Vec<WinNo> = wins
-                .into_iter()
-                .filter(|n| {
-                    let w = &self.dwins[n];
-                    w.items.iter().all(|e| self.in_scope(e))
-                })
-                .collect();
-            for n in gone {
-                self.dwins.remove(&n);
-            }
-            self.persist_wins();
-            return Task::none();
-        }
-        self.move_entries(pc, entries, Host::Main, None)
+        let moved = if entries.is_empty() {
+            Task::none()
+        } else {
+            self.move_entries(pc, entries, Host::Main, None)
+        };
+        crate::script::log(&format!("detail: close window(s) {wins:?}"));
+        self.edit_frames(pc, |f| f.retain(|n, _| !wins.contains(n)));
+        Task::batch([moved, self.sync_detail_window(pc)])
     }
 
     /// A new item opened from the detached window used last goes there (its + 새로 열기, a
@@ -552,9 +644,8 @@ impl ServerApp {
         if let Host::Win(n) = self.ui_host
             && self.win_visible(n)
             && self.host_of(owner, k) == Host::Main
-            && let Some(w) = self.dwins.get_mut(&n)
         {
-            w.items.push((owner.to_owned(), k.clone()));
+            self.dwins.entry(n).or_default().items.push((owner.to_owned(), k.clone()));
             self.persist_wins();
         }
     }
@@ -564,12 +655,16 @@ impl ServerApp {
         let Some(w) = self.dwins.get_mut(&n) else {
             return Task::none();
         };
-        w.hidden = false;
         w.show(e.clone());
         self.ui_host = Host::Win(n);
         self.persist_wins();
+        self.edit_frames(pc, |f| {
+            if let Some(f) = f.get_mut(&n) {
+                f.hidden = false;
+            }
+        });
         self.sync_web(pc);
-        let focus = match pc.dwin(&self.server_id, n).and_then(|d| d.id) {
+        let focus = match pc.dwin(n).and_then(|d| d.id) {
             Some(id) => iced::window::gain_focus(id),
             None => Task::none(),
         };
@@ -612,15 +707,16 @@ mod tests {
                 ("s2".into(), ItemKey::Commit { repo: "ab".into(), sha: "cd".into(), path: None }),
             ],
             active: Some(("s1".into(), ItemKey::Browser(3))),
-            hidden: true,
-            pinned: true,
-            geom: None,
-            spawn_at: Some((1, 2)),
         };
-        let back = DetachedWin::from_ui(&w.to_ui());
+        let ui = w.to_ui();
+        assert!(!ui.legacy());
+        let back = DetachedWin::from_ui(&ui);
         assert_eq!(back.items.len(), 2);
         assert_eq!(back.active, None);
-        assert!(back.hidden && back.pinned && back.spawn_at.is_none());
+        // The old form (window state kept by the server) is told apart.
+        let old: WinUi = serde_json::from_str(r#"{"items": [], "hidden": false, "pinned": true}"#).unwrap();
+        assert!(old.legacy() && old.pinned == Some(true));
+        assert!(!serde_json::to_string(&ui).unwrap().contains("hidden"));
         let mut saved = BTreeMap::new();
         saved.insert(4, w.to_ui());
         saved.insert(5, WinUi::default());
