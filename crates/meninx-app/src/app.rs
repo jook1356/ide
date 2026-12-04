@@ -2475,7 +2475,7 @@ impl ServerApp {
         let follow = self.follow_removed_active(pc);
         self.tidy_hosts();
         self.auto_hide_main(pc);
-        self.note_focus();
+        self.note_focus(pc);
         self.track_widget_places();
         self.note_areas();
         Task::batch([task, usage, follow, self.sync_detail_window(pc), self.sync_devtools_windows(pc)])

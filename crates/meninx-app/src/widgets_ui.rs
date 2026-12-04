@@ -479,8 +479,10 @@ impl ServerApp {
         Task::batch(tasks)
     }
 
-    /// Bring back the tabs open when Meninx last ran (once per tab and run), quietly.
-    fn restore_widget_tabs(&mut self) {
+    /// Bring back the tabs open when Meninx last ran (once per tab and run), quietly, each in
+    /// its widget's last window if that window is still the PC's (an asleep one wakes,
+    /// `Frame::dormant`).
+    fn restore_widget_tabs(&mut self, pc: &mut Pc) {
         if !self.loaded {
             return;
         }
@@ -517,6 +519,23 @@ impl ServerApp {
                 name: w.name.clone(),
             };
             self.add_browser_tab_quietly(&session, is_global(&w), widget_url(&session, &w.id), Some(tab));
+            let place = self.ui.widget_places.get(&w.id).copied();
+            if let Some(n) = place.filter(|n| *n != 0 && self.frames.contains_key(n)) {
+                let owner = if is_global(&w) { String::new() } else { self.workspace_owner(&session) };
+                let e = (owner, ItemKey::Browser(self.next_browser));
+                crate::script::log(&format!("widget {} back in window {n}", w.id));
+                let win = self.dwins.entry(n).or_default();
+                win.items.push(e.clone());
+                if win.active.is_none() {
+                    win.active = Some(e);
+                }
+                self.edit_frames(pc, |f| {
+                    if let Some(f) = f.get_mut(&n) {
+                        f.dormant = false;
+                    }
+                });
+                self.persist_wins();
+            }
         }
     }
 
@@ -610,7 +629,7 @@ impl ServerApp {
                         self.widgets.delete_armed = false;
                     }
                     self.drop_unregistered_tabs(pc);
-                    self.restore_widget_tabs();
+                    self.restore_widget_tabs(pc);
                     return self.sync_detail(pc);
                 }
                 Task::none()

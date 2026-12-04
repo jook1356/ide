@@ -1495,7 +1495,7 @@ impl ServerApp {
             Some(Message::SetMainDetail(!main_shown)),
         ));
         let _ = live;
-        for (n, w) in &self.frames {
+        for (n, w) in self.frames.iter().filter(|(_, f)| !f.dormant) {
             let count = self.win_entries(*n).len();
             let note = if w.hidden {
                 tr::detail_menu_hidden_count(count as i64)

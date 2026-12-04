@@ -297,6 +297,11 @@ pub struct PcPrefs {
     /// session is shown; each server keeps which of its tabs are in which.
     #[serde(deserialize_with = "lenient")]
     pub frames: BTreeMap<crate::detail_hosts::WinNo, Frame>,
+    /// The area where a tab of each kind (`PlaceKind::key`) was focused last: its window, 0
+    /// for the app window. 같은 종류의 탭이 최근에 포커스된 영역 uses it while no tab of the kind
+    /// is left (after a restart).
+    #[serde(deserialize_with = "lenient")]
+    pub kind_places: BTreeMap<String, crate::detail_hosts::WinNo>,
 }
 
 /// A detached detail window of this PC (`PcPrefs::frames`): it stays while sessions and
@@ -310,6 +315,12 @@ pub struct Frame {
     pub pinned: bool,
     /// Its last place (physical px with the DPI on Windows).
     pub geom: Option<WindowGeom>,
+    /// Asleep: its tabs were not brought back by a restart (browser, preview and widget tabs
+    /// are not kept), so it is not shown; a tab that remembers it (a widget's last place, a
+    /// kind's last focused area) opens it again at its place. One still asleep at the next
+    /// start is forgotten.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dormant: bool,
 }
 
 /// How a new tab that the person did not open picks its area (Settings -> 이 PC -> 새 탭
@@ -343,6 +354,17 @@ pub enum PlaceKind {
     Browser,
     Preview,
     Widget,
+}
+
+impl PlaceKind {
+    /// Its key in `PcPrefs::kind_places`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Browser => "browser",
+            Self::Preview => "preview",
+            Self::Widget => "widget",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -613,6 +635,7 @@ impl Default for PcPrefs {
             tab_place: TabPlacePrefs::default(),
             browser_mode: None,
             frames: BTreeMap::new(),
+            kind_places: BTreeMap::new(),
         }
     }
 }

@@ -129,6 +129,7 @@ impl ServerApp {
                         hidden: u.hidden.unwrap_or(false),
                         pinned: u.pinned.unwrap_or(false),
                         geom: u.geom,
+                        dormant: false,
                     };
                     crate::script::log(&format!("detail: window {n} of {} is the PC's window {m}", self.server_id));
                     pc.prefs.frames.insert(m, frame);
@@ -262,14 +263,24 @@ impl ServerApp {
             || self.common.iter().any(|(s, x)| x == k && self.workspace_owner(s) == *o)
     }
 
-    /// The PC's detached windows (shown or hidden).
+    /// The PC's detached windows (shown or hidden; not asleep).
     pub(crate) fn wins(&self) -> Vec<WinNo> {
-        self.frames.keys().copied().collect()
+        self.frames.iter().filter(|(_, f)| !f.dormant).map(|(n, _)| *n).collect()
     }
 
     /// The PC's detached windows that are shown.
     pub(crate) fn visible_wins(&self) -> Vec<WinNo> {
-        self.frames.iter().filter(|(_, f)| !f.hidden).map(|(n, _)| *n).collect()
+        self.frames.iter().filter(|(_, f)| !f.hidden && !f.dormant).map(|(n, _)| *n).collect()
+    }
+
+    /// Window `n` shows again (shown if hidden, woken if asleep): a tab was put in it.
+    pub(crate) fn wake_frame(&mut self, pc: &mut Pc, n: WinNo) {
+        self.edit_frames(pc, |f| {
+            if let Some(f) = f.get_mut(&n) {
+                f.hidden = false;
+                f.dormant = false;
+            }
+        });
     }
 
     /// Detached window `n`'s items that still exist and the selected session shows.
@@ -307,12 +318,12 @@ impl ServerApp {
     /// detached window.
     pub(crate) fn detail_anything_hidden(&self, pc: &Pc) -> bool {
         let main_hidden = pc.prefs.detail_collapsed && self.shown_live().is_some();
-        main_hidden || self.frames.values().any(|f| f.hidden)
+        main_hidden || self.frames.values().any(|f| f.hidden && !f.dormant)
     }
 
     /// Window `n` is shown (it exists and is not hidden).
     pub(crate) fn win_visible(&self, n: WinNo) -> bool {
-        self.frames.get(&n).is_some_and(|f| !f.hidden)
+        self.frames.get(&n).is_some_and(|f| !f.hidden && !f.dormant)
     }
 
     /// The item window `n` shows (an existing one: the shown one, else its first).
@@ -430,11 +441,7 @@ impl ServerApp {
                 if !self.frames.contains_key(&n) {
                     return Task::none();
                 }
-                self.edit_frames(pc, |f| {
-                    if let Some(f) = f.get_mut(&n) {
-                        f.hidden = false;
-                    }
-                });
+                self.wake_frame(pc, n);
                 let w = self.dwins.entry(n).or_default();
                 let at = before
                     .as_ref()
