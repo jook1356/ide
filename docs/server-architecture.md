@@ -273,7 +273,8 @@ Known gaps (phase 1):
 `meninx-app/src/detail.rs` (state + logic) and `detail_view.rs` (drawing), mirroring Hermes Desk's
 `DetailTabs` + `ChangesPanel`:
 - **Layout**: sidebar | terminal | divider | detail pane | side panel (290 px by default, resized
-  by dragging its left edge, `app.json` `side_width`, min 220 px; outside the split; the divider
+  by dragging its left edge, `app.json` `side_width`, min 220 px; hidden with the session header's panel icon or the » in its tab
+  row, `app.json` `side_hidden`; outside the split; the divider
   shares the rest; hidden or detached, the detail pane takes no room and the session header's
   "상세 영역" toggle shows it). The detail pane has one header row: the shown item's
   identity (file-type icon, name, dirty dot, "kind · folder") or, for a browser tab, its

@@ -930,6 +930,8 @@ pub enum Message {
     DetailMenu(bool),
     /// Show / hide the app window's detail pane (the 상세 영역 menu).
     SetMainDetail(bool),
+    /// Show / hide the side panel (Changes / History / Explore).
+    SetSide(bool),
     /// 탭 모두 닫기 (`false`) / 작업 중 아닌 항목 닫기 (`true`) of detached window `n`.
     CloseWindowItems(crate::detail_hosts::WinNo, bool),
     DividerPressed,
@@ -1658,12 +1660,23 @@ impl ServerApp {
     /// minus the rail, the session list, the divider and the side panel.
     pub fn split_avail(&self, pc: &Pc) -> f32 {
         // The side panel stays while the detail pane is hidden (they are not one area).
-        let side = if self.selected.is_none() {
+        let side = if self.selected.is_none() || pc.prefs.side_hidden {
             0.0
         } else {
             self.side_w(pc) + DIVIDER_W
         };
         (pc.win.size.width - self.left_w(pc) - DIVIDER_W - side).max(1.0)
+    }
+
+    /// Shows / hides the side panel; the terminal and the detail pane share the room it leaves.
+    pub fn set_side(&mut self, pc: &mut Pc, on: bool) {
+        if pc.prefs.side_hidden != on {
+            return;
+        }
+        pc.prefs.side_hidden = !on;
+        pc.drag.side = false;
+        self.save_ui();
+        self.sync_web(pc);
     }
 
     /// The side panel's width: the dragged one, kept within what the window leaves it.
@@ -3981,6 +3994,10 @@ impl ServerApp {
                 self.save_ui();
                 self.sync_web(pc);
                 self.sync_detail(pc)
+            }
+            Message::SetSide(on) => {
+                self.set_side(pc, on);
+                Task::none()
             }
             Message::ToggleDetail => {
                 self.toggle_all_detail(pc);
