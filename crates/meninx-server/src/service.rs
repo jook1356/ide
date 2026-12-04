@@ -1862,7 +1862,19 @@ impl UserCtx {
                 let p = crate::jail::canonicalize(std::path::Path::new(path.trim())).map_err(|_| {
                     ProtoError::new("fs-not-found").arg("path", path.clone())
                 })?;
-                let r = self.repos.lock().unwrap().register(&p, init).map_err(core)?;
+                let (r, before) = {
+                    let mut repos = self.repos.lock().unwrap();
+                    let before: Vec<RepoId> = repos.list().iter().map(|r| r.id.clone()).collect();
+                    (repos.register(&p, init).map_err(core)?, before)
+                };
+                // A new repository starts unchecked in every profile's default repos (the
+                // first one stays checked: nothing would be pre-checked otherwise).
+                if !before.is_empty() && !before.contains(&r.id) {
+                    let pinned = self.configs.lock().unwrap().pin_default_repos(&before).map_err(core)?;
+                    if pinned > 0 {
+                        self.notify(Notify::ConfigurationsChanged);
+                    }
+                }
                 self.audit(
                     "repo.register",
                     &format!("{} {}{}", r.id, r.path.display(), if init { " init" } else { "" }),

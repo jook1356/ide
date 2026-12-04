@@ -88,6 +88,9 @@ pub struct Configuration {
     pub memory: Vec<crate::memory::MemoryEntry>,
     /// Repositories pre-checked in the new-session dialog (Desk: the agent's "기본 레포").
     /// `None` = every registered repository (Desk's default when nothing was saved).
+    /// Registering a repository turns `None` into the list registered until then
+    /// ([`ConfigurationStore::pin_default_repos`], not for the first one): a new repository
+    /// starts unchecked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_repos: Option<Vec<crate::registry::RepoId>>,
     /// The work mode the new-session dialog starts with.
@@ -749,6 +752,25 @@ impl ConfigurationStore {
         Ok(&self.configs[idx])
     }
 
+    /// A repository was just registered: every configuration still on "every registered
+    /// repository" (`default_repos: None`) saves `before` (the repositories registered until
+    /// then) as its explicit list, so the new one starts unchecked. Returns how many changed.
+    pub fn pin_default_repos(&mut self, before: &[crate::registry::RepoId]) -> Result<usize> {
+        let slugs: Vec<String> = self
+            .configs
+            .iter_mut()
+            .filter(|c| c.default_repos.is_none())
+            .map(|c| {
+                c.default_repos = Some(before.to_vec());
+                c.slug.clone()
+            })
+            .collect();
+        for slug in &slugs {
+            self.save_change(slug, &ChangeNote::new(ChangeSource::Ui, "Keep default repos"))?;
+        }
+        Ok(slugs.len())
+    }
+
     /// Delete a configuration (not the last one).
     pub fn delete(&mut self, slug: &str) -> Result<Configuration> {
         let idx = self
@@ -1060,6 +1082,21 @@ mod tests {
         );
         with.default_repos = Some(Vec::new());
         assert!(with.default_repos_for(&all).is_empty());
+
+        // A newly registered repository is not a default of a profile on "all": the old
+        // list is pinned; saved lists stay as they are.
+        let mut on_all = store.get(&with.slug).unwrap().clone();
+        on_all.default_repos = None;
+        store.update(on_all).unwrap();
+        let other = store.list().iter().find(|c| c.slug != with.slug).unwrap().slug.clone();
+        let mut picked = store.get(&other).unwrap().clone();
+        picked.default_repos = Some(vec![r2.clone()]);
+        store.update(picked).unwrap();
+        let on_all = store.list().iter().filter(|c| c.default_repos.is_none()).count();
+        assert_eq!(store.pin_default_repos(std::slice::from_ref(&r1)).unwrap(), on_all);
+        assert!(store.list().iter().all(|c| c.default_repos.is_some()));
+        assert_eq!(store.get(&with.slug).unwrap().default_repos_for(&all), vec![r1.clone()]);
+        assert_eq!(store.get(&other).unwrap().default_repos_for(&all), vec![r2.clone()]);
 
         let reopened = ConfigurationStore::open(&paths).unwrap();
         assert_eq!(reopened.list(), store.list());
