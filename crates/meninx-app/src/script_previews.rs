@@ -3,7 +3,7 @@
 //! tabs when the agent's `meninx_preview` arrives as the server hands it over; the HTML page (real
 //! CEF, served through `meninx-preview://`) has no `window.meninx`, loads files of the session folder,
 //! is refused files outside it, other origins and writes; the same id reloads the tab; a
-//! Markdown file is rendered; a page shown with `events` gets `meninx.preview.send` and its
+//! Markdown file is rendered and its script blocked; a page shown with `events` gets `meninx.preview.send` and its
 //! events reach the server (`docs/preview-renderers.md`); `close` closes the tab. Screenshots `preview_*` (Korean
 //! `ko_preview_*`). A child module of `script.rs`: it uses the script's helpers.
 
@@ -23,7 +23,7 @@ pub(super) enum PStep {
     WaitPage(u64),
     /// The page with events logged `FORM DONE`; then its lines are checked.
     WaitForm(u64),
-    /// The Markdown page's script logged its heading.
+    /// The Markdown page loaded and its inline script was blocked (rendered Markdown runs none).
     WaitMarkdown(u64),
     /// Forget the pages' lines.
     ClearConsole,
@@ -294,12 +294,19 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             }
         }
         PStep::WaitMarkdown(ms) => {
+            // Rendered Markdown runs no scripts (`meninx_core::preview::MARKDOWN_CSP`): the page
+            // loaded and CEF refused its inline script.
             let lines = console_lines();
+            let blocked = lines.iter().any(|l| l.contains("violates the following Content Security Policy"));
+            let ran = lines.iter().any(|l| l.starts_with("PREVIEW MD"));
             wait!(
-                lines.iter().any(|l| l == "PREVIEW MD Release notes"),
+                blocked || ran,
                 ms,
                 format!("the Markdown file is rendered: {lines:?}")
-            )
+            ) && {
+                sc.check(blocked && !ran, &format!("rendered Markdown runs no scripts: {lines:?}"));
+                true
+            }
         }
         PStep::ClearConsole => {
             crate::previews_ui::clear_console();
