@@ -1296,6 +1296,28 @@ async fn signals_wake_a_bot() {
     run(1500).await;
     assert_eq!(told(asked), 1);
 
+    // Created and deleted sessions, once the profile asks for them.
+    let c = app.configurations().await.unwrap().into_iter().find(|c| c.slug == profile.slug).unwrap();
+    let b = c.bot.clone().unwrap();
+    let lifecycle = BotSignalsInfo { lifecycle: true, all_sessions: true, ..Default::default() };
+    app.update_configuration(ConfigurationInfo {
+        bot: Some(meninx_proto::BotInfo { signals: lifecycle, ..b }),
+        ..c
+    })
+    .await
+    .unwrap();
+    run(300).await;
+    assert_eq!(told("was created"), 0, "the sessions that were there say nothing");
+    let mut ns = new_session("shell", None, Vec::new());
+    ns.title = "Newcomer".into();
+    let (n, _) = app.create_session(ns).await.unwrap();
+    run(1000).await;
+    assert_eq!(told(&format!("\"Newcomer\" ({}) was created", n.id)), 1);
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    app.delete_session(&n.id, true).await.unwrap();
+    run(1000).await;
+    assert_eq!(told(&format!("\"Newcomer\" ({}) was deleted", n.id)), 1);
+
     app.delete_configuration(&profile.slug).await.unwrap();
     app.delete_session(&w.id, true).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);

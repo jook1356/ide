@@ -4037,6 +4037,14 @@ impl UserCtx {
         if let Some(s) = self.sessions.lock().unwrap().get(id).cloned() {
             let _ = meninx_core::write_pending_marker(&s);
         }
+        let failed = match failures.len() {
+            0 => String::new(),
+            n => format!(
+                "{n} of its repositories failed ({})",
+                failures.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")
+            ),
+        };
+        self.signal_push(id.as_str(), meninx_core::signal::Event::Prepared, failed);
         self.notify(Notify::SessionPrepared {
             session: id.to_string(),
             failures,
@@ -5297,6 +5305,8 @@ fn bot_info(b: &meninx_core::BotSettings) -> meninx_proto::BotInfo {
             needs_input: b.signals.needs_input,
             exited: b.signals.exited,
             pr: b.signals.pr,
+            lifecycle: b.signals.lifecycle,
+            stuck_minutes: b.signals.stuck_minutes,
             all_sessions: b.signals.all_sessions,
             every_minutes: b.signals.every_minutes,
         },
@@ -5322,6 +5332,8 @@ fn bot_from_info(b: meninx_proto::BotInfo) -> meninx_core::BotSettings {
             needs_input: b.signals.needs_input,
             exited: b.signals.exited,
             pr: b.signals.pr,
+            lifecycle: b.signals.lifecycle,
+            stuck_minutes: b.signals.stuck_minutes.min(meninx_core::signal::MAX_EVERY_MINUTES),
             all_sessions: b.signals.all_sessions,
             every_minutes: b.signals.every_minutes.min(meninx_core::signal::MAX_EVERY_MINUTES),
         },

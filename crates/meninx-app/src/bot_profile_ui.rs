@@ -433,17 +433,19 @@ impl ServerApp {
                         .boxed(),
                 )
             });
-        // The offered intervals, plus the profile's own when it is another one.
-        let mut every = SCHEDULES.to_vec();
-        if !every.contains(&g.every_minutes) {
-            every.push(g.every_minutes);
-            every.sort_unstable();
-        }
-        let every: Vec<Choice> = every
-            .into_iter()
-            .map(|m| Choice { key: m.to_string(), label: schedule_label(m) })
-            .collect();
-        let sel = every.iter().find(|c| c.key == g.every_minutes.to_string()).cloned();
+        // The offered times, plus the profile's own when it is another one.
+        let minutes = |offered: &[u32], own: u32, label: fn(u32) -> String| {
+            let mut all = offered.to_vec();
+            if !all.contains(&own) {
+                all.push(own);
+                all.sort_unstable();
+            }
+            let all: Vec<Choice> = all.into_iter().map(|m| Choice { key: m.to_string(), label: label(m) }).collect();
+            let sel = all.iter().find(|c| c.key == own.to_string()).cloned();
+            (sel, all)
+        };
+        let (sel, every) = minutes(&SCHEDULES, g.every_minutes, schedule_label);
+        let (stuck_sel, stuck) = minutes(&STUCK, g.stuck_minutes, stuck_label);
         let automation = section(
             tr::bot_automation_section(),
             Some(tr::bot_automation_note()),
@@ -453,6 +455,18 @@ impl ServerApp {
                 signal(g.needs_input, tr::bot_signal_needs_input(), |s, v| s.needs_input = v),
                 signal(g.exited, tr::bot_signal_exited(), |s, v| s.exited = v),
                 signal(g.pr, tr::bot_signal_pr(), |s, v| s.pr = v),
+                signal(g.lifecycle, tr::bot_signal_lifecycle(), |s, v| s.lifecycle = v),
+                label(tr::bot_stuck_label()),
+                pick_list(stuck_sel, stuck, |c: &Choice| c.label.clone())
+                    .on_select(move |c: Choice| {
+                        Message::Bot(BotMsg::Signals(BotSignalsInfo {
+                            stuck_minutes: c.key.parse().unwrap_or(0),
+                            ..g
+                        }))
+                    })
+                    .text_size(12)
+                    .padding([5, 8])
+                    .width(Fill),
                 label(tr::bot_signal_scope_label()),
                 scope,
                 label(tr::bot_schedule_label()),
@@ -476,6 +490,17 @@ impl ServerApp {
 
 /// The schedule intervals offered (minutes; 0: off).
 const SCHEDULES: [u32; 8] = [0, 15, 30, 60, 180, 360, 720, 1440];
+
+/// The "long in one turn" limits offered (minutes; 0: off).
+const STUCK: [u32; 5] = [0, 10, 30, 60, 120];
+
+fn stuck_label(minutes: u32) -> String {
+    match minutes {
+        0 => tr::bot_schedule_off(),
+        m if m % 60 == 0 => tr::bot_stuck_hours(i64::from(m / 60)),
+        m => tr::bot_stuck_minutes(i64::from(m)),
+    }
+}
 
 fn schedule_label(minutes: u32) -> String {
     match minutes {

@@ -296,6 +296,12 @@ pub struct BotSignalsInfo {
     /// A watched session's pull request was opened, merged or closed, or conflicts.
     #[serde(default)]
     pub pr: bool,
+    /// A watched session was created or deleted, or its worktrees are ready.
+    #[serde(default)]
+    pub lifecycle: bool,
+    /// A watched session has been in one turn for this long (minutes; 0: never told).
+    #[serde(default)]
+    pub stuck_minutes: u32,
     /// Watch every agent session, not only the bot's workers and their children.
     #[serde(default)]
     pub all_sessions: bool,

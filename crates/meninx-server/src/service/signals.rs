@@ -12,7 +12,7 @@
 //! Nothing is watched while no bot profile has a signal on, and nothing is kept for a bot that
 //! is not running: a bot started later starts from what it finds.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use meninx_core::signal::{self, BotSignals, Event, Inbox, Phase, PrState, Seen, Signal};
@@ -41,6 +41,11 @@ pub(super) struct Watch {
     pushed: Vec<(Session, Event, String)>,
     /// Questions of Meninx to the user that are open, by asking session.
     asking: HashMap<String, usize>,
+    /// The agent sessions there were at the last tick (`None`: no bot asks for created and
+    /// deleted sessions, or the first look).
+    known: Option<HashMap<String, Session>>,
+    /// Since when each session has been in its turn.
+    busy: HashMap<String, Instant>,
 }
 
 /// One bot's signals not told yet, and its schedule.
@@ -48,11 +53,13 @@ struct BotBox {
     inbox: Inbox,
     /// The last scheduled wake-up (or since when the running bot has a schedule).
     scheduled: Instant,
+    /// The sessions it was told are long in their turn (until that turn ends).
+    stuck: HashSet<String>,
 }
 
 impl BotBox {
     fn new(now: Instant) -> Self {
-        BotBox { inbox: Inbox::default(), scheduled: now }
+        BotBox { inbox: Inbox::default(), scheduled: now, stuck: HashSet::new() }
     }
 }
 
@@ -102,7 +109,7 @@ impl UserCtx {
                 *watch = Watch::default();
                 return;
             }
-            let Watch { active, seen, settle, bots: boxes, pushed, asking } = &mut *watch;
+            let Watch { active, seen, settle, bots: boxes, pushed, asking, known, busy } = &mut *watch;
             *active = true;
             let now = Instant::now();
             boxes.retain(|id, _| bots.iter().any(|(b, _)| b.id.as_str() == id));
@@ -130,6 +137,11 @@ impl UserCtx {
                     let pr = self.signal_pr(id).or(old.map(|o| o.pr)).unwrap_or_default();
                     let new = Seen { phase, pr };
                     seen.insert(id.to_owned(), new);
+                    if phase == Phase::Busy {
+                        busy.entry(id.to_owned()).or_insert(now);
+                    } else {
+                        busy.remove(id);
+                    }
                     // Seen for the first time: nothing happened yet.
                     let Some(old) = old else {
                         continue;
@@ -141,8 +153,53 @@ impl UserCtx {
             } else {
                 seen.clear();
             }
+            busy.retain(|id, _| seen.contains_key(id));
+            // Created and deleted sessions: against the last tick's.
+            if bots.iter().any(|(_, g)| g.lifecycle) {
+                let now_known: HashMap<String, Session> = all
+                    .iter()
+                    .filter(|s| !s.is_bot() && s.kind == SessionKind::Agent)
+                    .map(|s| (s.id.to_string(), s.clone()))
+                    .collect();
+                if let Some(before) = known.as_ref() {
+                    for (id, s) in &now_known {
+                        if !before.contains_key(id) {
+                            route(s, Event::Created, "");
+                        }
+                    }
+                    for (id, s) in before {
+                        if !now_known.contains_key(id) {
+                            route(s, Event::Deleted, "");
+                        }
+                    }
+                }
+                *known = Some(now_known);
+            } else {
+                *known = None;
+            }
             for (s, event, detail) in pushed.drain(..) {
                 route(&s, event, &detail);
+            }
+            // Long in one turn: once per turn and bot, by the bot's own limit.
+            for (bot, g) in &bots {
+                let bx = boxes.entry(bot.id.to_string()).or_insert_with(|| BotBox::new(now));
+                bx.stuck.retain(|id| busy.contains_key(id));
+                if g.stuck_minutes == 0 {
+                    continue;
+                }
+                let limit = Duration::from_secs(u64::from(g.stuck_minutes) * 60);
+                for (id, since) in busy.iter() {
+                    if now.duration_since(*since) < limit || bx.stuck.contains(id) {
+                        continue;
+                    }
+                    let Some(s) = all.iter().find(|s| s.id.as_str() == id) else {
+                        continue;
+                    };
+                    if signal::in_scope(&all, bot, s, g) {
+                        bx.stuck.insert(id.clone());
+                        bx.inbox.push(Signal::new(Event::Stuck(g.stuck_minutes), id, &s.title));
+                    }
+                }
             }
 
             for (bot, g) in &bots {
@@ -150,6 +207,7 @@ impl UserCtx {
                 let bx = boxes.entry(id.to_owned()).or_insert_with(|| BotBox::new(now));
                 if !self.existing_host(id).is_some_and(|h| h.state() == SessionState::Running) {
                     bx.inbox.clear();
+                    bx.stuck.clear();
                     bx.scheduled = now;
                     continue;
                 }
@@ -168,7 +226,10 @@ impl UserCtx {
                 let mut signals = bx.inbox.take(|s| match s.event {
                     // Answered meanwhile (or timed out): nobody is needed.
                     Event::ApprovalAsked => asking.contains_key(&s.session),
-                    e => e.holds(seen.get(&s.session).map(|x| x.phase)),
+                    // A session not looked at yet (just created) is there all the same.
+                    e => e.holds(seen.get(&s.session).map(|x| x.phase).or_else(|| {
+                        all.iter().any(|x| x.id.as_str() == s.session).then_some(Phase::Off)
+                    })),
                 });
                 for s in &mut signals {
                     if s.event == Event::NeedsInput {

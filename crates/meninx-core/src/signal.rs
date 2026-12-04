@@ -19,6 +19,10 @@ pub enum SignalKind {
     Exited,
     /// A session's pull request was opened, merged or closed, or conflicts with its base.
     Pr,
+    /// A session was created or deleted, or its worktrees are ready.
+    Lifecycle,
+    /// A session has been in one turn for long.
+    Stuck,
 }
 
 /// The signals part of a bot profile (`profile.json` `bot.signals`). Nothing is on by default:
@@ -33,6 +37,11 @@ pub struct BotSignals {
     pub exited: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pr: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lifecycle: bool,
+    /// A session in one turn for this long (minutes; 0: never told).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stuck_minutes: u32,
     /// Every agent session, not only the bot's workers and their children.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all_sessions: bool,
@@ -55,12 +64,19 @@ impl BotSignals {
             SignalKind::NeedsInput => self.needs_input,
             SignalKind::Exited => self.exited,
             SignalKind::Pr => self.pr,
+            SignalKind::Lifecycle => self.lifecycle,
+            SignalKind::Stuck => self.stuck_minutes > 0,
         }
     }
 
     /// Some session signal is on.
     pub fn watches(&self) -> bool {
-        self.answer_done || self.needs_input || self.exited || self.pr
+        self.answer_done
+            || self.needs_input
+            || self.exited
+            || self.pr
+            || self.lifecycle
+            || self.stuck_minutes > 0
     }
 
     /// The bot is woken by something.
@@ -137,6 +153,12 @@ pub enum Event {
     PrMerged,
     PrClosed,
     PrConflict,
+    Created,
+    Deleted,
+    /// Its worktrees, created in the background, are done; the detail names what failed.
+    Prepared,
+    /// In one turn for this many minutes.
+    Stuck(u32),
 }
 
 impl Event {
@@ -146,13 +168,15 @@ impl Event {
             Event::NeedsInput | Event::ApprovalAsked => SignalKind::NeedsInput,
             Event::Exited(_) => SignalKind::Exited,
             Event::PrOpened | Event::PrMerged | Event::PrClosed | Event::PrConflict => SignalKind::Pr,
+            Event::Created | Event::Deleted | Event::Prepared => SignalKind::Lifecycle,
+            Event::Stuck(_) => SignalKind::Stuck,
         }
     }
 
     /// About the session's turn: the newest of these replaces the others. Any other event
     /// replaces only the same one.
     fn of_turn(self) -> bool {
-        matches!(self, Event::AnswerDone | Event::NeedsInput | Event::Exited(_))
+        matches!(self, Event::AnswerDone | Event::NeedsInput | Event::Exited(_) | Event::Stuck(_))
     }
 
     /// Whether a waiting event still holds when it is told: `phase` is its session's turn now
@@ -160,9 +184,11 @@ impl Event {
     /// one that no longer waits needs nobody.
     pub fn holds(self, phase: Option<Phase>) -> bool {
         match (self, phase) {
+            (Event::Deleted, _) => true,
             (_, None) => false,
             (Event::AnswerDone, Some(p)) => p != Phase::Busy,
             (Event::NeedsInput, Some(p)) => p == Phase::NeedsInput,
+            (Event::Stuck(_), Some(p)) => p == Phase::Busy,
             _ => true,
         }
     }
@@ -223,7 +249,12 @@ impl Inbox {
     pub fn push(&mut self, s: Signal) {
         self.items.retain(|x| {
             x.session != s.session
-                || if s.event.of_turn() { !x.event.of_turn() } else { x.event != s.event }
+                || match s.event {
+                    // Nothing else about a session that is gone.
+                    Event::Deleted => false,
+                    e if e.of_turn() => !x.event.of_turn(),
+                    e => x.event != e,
+                }
         });
         self.items.push(s);
         if self.items.len() > INBOX_MAX {
@@ -262,6 +293,11 @@ fn line(s: &Signal) -> String {
         Event::PrMerged => "had its pull request merged".to_owned(),
         Event::PrClosed => "had its pull request closed without a merge".to_owned(),
         Event::PrConflict => "has a pull request that conflicts with its base".to_owned(),
+        Event::Created => "was created".to_owned(),
+        Event::Deleted => "was deleted".to_owned(),
+        Event::Prepared if detail.is_empty() => "has its worktrees ready".to_owned(),
+        Event::Prepared => format!("has its worktrees done, but {detail}"),
+        Event::Stuck(m) => format!("has been in one turn for {}", interval(m)),
     };
     format!("- session \"{}\" ({}) {what}", one_line(&s.title), s.session)
 }
@@ -378,6 +414,19 @@ mod tests {
         let got = take(&mut b, |_| Some(Phase::NeedsInput));
         assert_eq!(got.len(), 2);
         assert_eq!((got[0].event, got[1].detail.as_str()), (Event::NeedsInput, "newer"));
+        // Long in a turn: told while it lasts; its end replaces it. A deleted session leaves
+        // only that, and it is told though the session is gone.
+        b.push(sig("a", Event::Stuck(30)));
+        assert_eq!(take(&mut b, |_| Some(Phase::Busy)), [sig("a", Event::Stuck(30))]);
+        b.push(sig("a", Event::Stuck(30)));
+        assert!(take(&mut b, |_| Some(Phase::Idle)).is_empty());
+        b.push(sig("a", Event::Stuck(30)));
+        b.push(sig("a", Event::AnswerDone));
+        b.push(sig("a", Event::Created));
+        b.push(sig("a", Event::PrOpened));
+        b.push(sig("b", Event::Created));
+        b.push(sig("a", Event::Deleted));
+        assert_eq!(take(&mut b, |id| (id == "b").then_some(Phase::Off)), [sig("b", Event::Created), sig("a", Event::Deleted)]);
 
         // What no longer holds is left out: working again, no longer waiting, deleted.
         for (id, e) in [
@@ -431,6 +480,26 @@ mod tests {
         assert!(p.contains("(0c) is waiting for the user (a permission or a question)\n"));
         assert!(p.contains("(0d) is waiting for the user (a permission)\n"));
         assert!(p.contains("(0e) waits for the user to allow in Meninx: session.steer on \"Other\"\n"));
+        let p = wake_prompt(
+            &[
+                sig("1a", Event::Created),
+                sig("1b", Event::Deleted),
+                sig("1c", Event::Prepared),
+                Signal { detail: "1 repository failed (api)".into(), ..sig("1d", Event::Prepared) },
+                sig("1e", Event::Stuck(90)),
+            ],
+            None,
+        )
+        .unwrap();
+        for line in [
+            "(1a) was created\n",
+            "(1b) was deleted\n",
+            "(1c) has its worktrees ready\n",
+            "(1d) has its worktrees done, but 1 repository failed (api)\n",
+            "(1e) has been in one turn for 90 minutes\n",
+        ] {
+            assert!(p.contains(line), "{line}: {p}");
+        }
         assert!(wake_prompt(&[], Some(60)).unwrap().contains("every 1 hour)"));
         assert!(wake_prompt(&[], Some(120)).unwrap().contains("every 2 hours)"));
         assert!(wake_prompt(&[], Some(1)).unwrap().contains("every 1 minute)"));
@@ -468,6 +537,9 @@ mod tests {
         assert_eq!(serde_json::to_string(&off).unwrap(), "{}");
         let timer = BotSignals { every_minutes: 30, ..off };
         assert!(timer.active() && !timer.watches());
+        let long = BotSignals { stuck_minutes: 30, ..off };
+        assert!(long.watches() && long.wants(SignalKind::Stuck) && !long.wants(SignalKind::Lifecycle));
+        assert!(BotSignals { lifecycle: true, ..off }.wants(SignalKind::Lifecycle));
         let s = BotSignals { needs_input: true, pr: true, ..off };
         assert!(s.wants(SignalKind::NeedsInput) && s.wants(SignalKind::Pr) && !s.wants(SignalKind::AnswerDone));
         let json = serde_json::to_string(&s).unwrap();
