@@ -28,9 +28,10 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
   `adopt_frames`, renumbered if another server's has the number); tabs that no longer exist
   leave their window.
 - **A 이 세션 tab shows only with its session** (`in_scope`): a window shows the selected
-  session's tabs (its folder's area) plus 공용 and 공통 tabs. With none of them it stays open,
-  empty ("이 세션은 이 창에 탭이 없어요", a drop target), its title naming the selected session;
-  the same with another server shown. The tab menu's window list offers every window. The app
+  session's tabs (its folder's area) plus 공용 and 공통 tabs. With none of them it stays open
+  and shows the pane as with no tab shown (its tab list with + 새로 열기, which opens tabs in
+  this window; tabs can be dropped on it), its title naming the selected session; the same with
+  another server shown. The tab menu's window list offers every window. The app
   pane shows the selected session's tabs that are in no window.
 - **A window closes** when no session of any server has a tab left in it (`Shell::tidy_frames`,
   after every message: the last tab dragged out or closed), and by 앱으로 합치기, its close

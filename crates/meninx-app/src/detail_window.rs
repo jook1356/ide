@@ -505,19 +505,14 @@ impl ServerApp {
         .spacing(4)
         .align_y(Alignment::Center);
         let host = Host::Win(n);
-        let body: El<'_> = match self.win_active(n).and_then(|(o, _)| self.live(&o).or_else(|| self.shown_live())) {
+        // No tab of the selected session here: the pane as with no tab shown (its tab list and
+        // + 새로 열기 open tabs in this window).
+        let live = self.win_active(n).and_then(|(o, _)| self.live(&o)).or_else(|| self.shown_live());
+        let body: El<'_> = match live {
             Some(live) => self.pane(pc, live, host),
-            // The selected session has no tab here (the window is the PC's): a drop target.
-            None => container(
-                column![
-                    text(tr::detail_window_empty()).size(13).color(style::DIM),
-                    text(tr::detail_window_empty_hint()).size(12).color(style::DIM),
-                ]
-                .spacing(6)
-                .align_x(Alignment::Center),
-            )
-            .center(Fill)
-            .boxed(),
+            None => container(text(tr::rail_empty()).size(13).color(style::DIM))
+                .center(Fill)
+                .boxed(),
         };
         // Dragging the title bar moves the window; dropped over another window, its items
         // merge there (`frame.rs` starts the drag, `detail_drag.rs`).
