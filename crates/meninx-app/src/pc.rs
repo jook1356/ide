@@ -18,6 +18,10 @@ use crate::ui_state::PcPrefs;
 pub struct Pc {
     pub data_dir: PathBuf,
     pub runtime: WebRuntime,
+    /// This PC's browser context (`meninx_web::BrowserContext::local`), made on first use:
+    /// tabs of Local and of servers without a browser proxy. `Err` once making it failed
+    /// (logged; those tabs then use CEF's global context).
+    local_web: Option<Result<meninx_web::BrowserContext, ()>>,
     pub prefs: PcPrefs,
     /// `prefs` as last written to `app.json`.
     saved: PcPrefs,
@@ -100,6 +104,7 @@ impl Pc {
         let mut pc = Self {
             data_dir,
             runtime,
+            local_web: None,
             saved: prefs.clone(),
             prefs,
             update,
@@ -130,6 +135,19 @@ impl Pc {
         };
         pc.apply_terminal_font();
         pc
+    }
+
+    /// This PC's browser context for new views (`None`: CEF's global one, when it could not
+    /// be made). Not the global context itself: Chrome's runtime opens that in the profile
+    /// `Local State` names last used, a remote server's once one of its tabs was active
+    /// (`docs/remote-browser.md`, "Start-up profile").
+    pub fn local_web(&mut self) -> Option<meninx_web::BrowserContext> {
+        let made = self.local_web.get_or_insert_with(|| {
+            meninx_web::BrowserContext::local(&self.runtime).map_err(|e| {
+                tracing::warn!(error = %format!("{e:#}"), "this PC's browser context: using the global one");
+            })
+        });
+        made.as_ref().ok().cloned()
     }
 
     /// Write `app.json` when the prefs changed since the last write.

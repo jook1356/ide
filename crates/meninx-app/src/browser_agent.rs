@@ -117,9 +117,9 @@ impl ServerApp {
     fn browser_view(&mut self, pc: &mut Pc, session: &str, tab: &str) -> Result<WebView, String> {
         let owner = self.workspace_owner(session);
         let runtime = pc.runtime.clone();
-        // A remote server's tabs use its browser context (`remote_browser.rs`).
+        // A remote server's tabs use its browser context, others this PC's (`remote_browser.rs`).
         let context = self
-            .web_context()
+            .web_context(pc)
             .map_err(|()| "the browser is still connecting to the server; call again".to_owned())?;
         let parent_window = crate::browser::windowed_parent(pc);
         let make = |url: &str| {

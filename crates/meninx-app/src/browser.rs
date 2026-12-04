@@ -262,7 +262,7 @@ impl ServerApp {
         let runtime = pc.runtime.clone();
         // A remote server's tabs wait for its browser proxy (`remote_browser.rs`): created
         // now they would open on this PC's network.
-        let context = self.web_context();
+        let context = self.web_context(pc);
         for &id in &shown {
             let Ok(context) = context.clone() else { break };
             let Some(b) = self.browser_mut(id) else { continue };

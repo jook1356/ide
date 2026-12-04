@@ -197,6 +197,10 @@ pub(crate) static OPTIONS: std::sync::OnceLock<RuntimeOptions> = std::sync::Once
 /// [`RuntimeSettings::paint_when_covered`], for the command line handler.
 static PAINT_WHEN_COVERED: AtomicBool = AtomicBool::new(false);
 
+/// The folder of CEF's `cache_path` below the root: this PC's profile
+/// (`crate::BrowserContext::local`).
+pub(crate) const DEFAULT_PROFILE: &str = "default";
+
 /// CEF's `root_cache_path` (`<data>/cef`); request contexts keep their caches below it.
 static CACHE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
@@ -236,7 +240,7 @@ pub fn initialize(settings: RuntimeSettings) -> Result<WebRuntime> {
     let root = PathBuf::from(settings.data_dir.to_string_lossy().replace('/', "\\")).join("cef");
     #[cfg(not(windows))]
     let root = settings.data_dir.join("cef");
-    let cache = root.join("default");
+    let cache = root.join(DEFAULT_PROFILE);
     let _ = CACHE_ROOT.set(root.clone());
     std::fs::create_dir_all(&cache).with_context(|| format!("creating {}", cache.display()))?;
     let path_str = |p: &std::path::Path| CefString::from(p.to_string_lossy().as_ref());
