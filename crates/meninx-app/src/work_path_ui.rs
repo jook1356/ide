@@ -1,0 +1,338 @@
+//! 작업 방식 (워크트리 / 원본 레포 / 지정 경로) and the 지정 경로 folder, shared by the
+//! new-session dialog and the profile page's 기본 작업 방식 (`docs/repos-and-workspaces.md`).
+//!
+//! The folder is the server's: "이 PC" (no folder, every drive) or one folder, typed, picked
+//! with the server folder picker or from chips of the server's home folder and drives. The
+//! field keeps one height whether it shows the 이 PC badge or the typed path.
+
+use iced::widget::{button, container, row, space, text, text_input};
+use iced::{Alignment, Border, Element, Fill, Task, Widget as _};
+use meninx_client::{BrowseListing, ProtoError, WorkMode};
+
+use crate::app::{Modal, PickPurpose, PickRootForm, ServerApp, Message};
+use crate::i18n::tr;
+use crate::icons::{self, Icon};
+use crate::style;
+use crate::view::tip;
+
+type El<'a> = Element<'a, Message>;
+
+/// Height of the 지정 경로 field: the badge and the text input both fit inside it.
+pub const PATH_FIELD_H: f32 = 30.0;
+
+/// Which form a [`WpMsg`] changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WpTarget {
+    /// The new-session dialog.
+    New,
+    /// The profile page's editor.
+    Profile,
+}
+
+#[derive(Debug, Clone)]
+pub enum WpMsg {
+    /// 작업 방식 picked.
+    Mode(WpTarget, WorkMode),
+    /// The folder set (`None` = 이 PC; a chip, ↺, or the badge pressed to type one).
+    Path(WpTarget, Option<String>),
+    /// The folder typed.
+    Input(WpTarget, String),
+    /// 찾아보기… (the server folder picker).
+    Browse(WpTarget),
+    /// The server's start list (home folder, drives) for the chips.
+    Starts(Result<BrowseListing, ProtoError>),
+    /// Whether the profile's default folder exists on this server (the dialog falls back to
+    /// 이 PC when it does not).
+    Checked(String, bool),
+}
+
+/// Id of the dialog's path input (focused when the badge is pressed).
+pub const NEW_PATH_ID: &str = "new-work-path";
+/// Id of the profile page's path input.
+pub const PROFILE_PATH_ID: &str = "profile-work-path";
+
+impl ServerApp {
+    pub(crate) fn on_work_path(&mut self, m: WpMsg) -> Task<Message> {
+        match m {
+            WpMsg::Mode(WpTarget::New, mode) => {
+                let starts = (mode == WorkMode::Path).then(|| self.load_pc_starts());
+                let t = self.with_new(|f| {
+                    f.mode = mode;
+                    f.error = None;
+                });
+                Task::batch([t, starts.unwrap_or_else(Task::none)])
+            }
+            WpMsg::Mode(WpTarget::Profile, mode) => {
+                let starts = (mode == WorkMode::Path).then(|| self.load_pc_starts());
+                let t = self.with_cfg(|e| e.default_mode = mode);
+                Task::batch([t, starts.unwrap_or_else(Task::none)])
+            }
+            WpMsg::Path(target, p) => {
+                let typing = p.as_deref() == Some("");
+                let t = self.set_work_path(target, p);
+                if typing {
+                    let id = match target {
+                        WpTarget::New => NEW_PATH_ID,
+                        WpTarget::Profile => PROFILE_PATH_ID,
+                    };
+                    return Task::batch([t, iced::widget::operation::focus(id)]);
+                }
+                t
+            }
+            WpMsg::Input(target, v) => self.set_work_path(target, Some(v)),
+            WpMsg::Browse(target) => {
+                if self.online().is_none() {
+                    return Task::none();
+                }
+                let (purpose, start) = match target {
+                    WpTarget::New => (
+                        PickPurpose::NewWorkPath,
+                        match &self.modal {
+                            Some(Modal::NewSession(f)) => f.work_path.clone(),
+                            _ => None,
+                        },
+                    ),
+                    WpTarget::Profile => (
+                        PickPurpose::ProfileWorkPath,
+                        self.settings.cfg_edit.as_ref().and_then(|e| e.default_path.clone()),
+                    ),
+                };
+                // The new-session dialog waits behind the picker and comes back after it.
+                let back = match purpose {
+                    PickPurpose::NewWorkPath => self.modal.take().map(Box::new),
+                    _ => None,
+                };
+                self.modal = Some(Modal::PickRoot(PickRootForm {
+                    purpose,
+                    back,
+                    ..PickRootForm::default()
+                }));
+                self.pick_go(start.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()))
+            }
+            WpMsg::Starts(r) => {
+                match r {
+                    Ok(l) => self.pc_starts = Some(l.entries),
+                    Err(e) => crate::script::log(&format!("work path: start list: {e}")),
+                }
+                Task::none()
+            }
+            WpMsg::Checked(path, ok) => {
+                if !ok {
+                    // The profile's folder is not on this server: start from 이 PC.
+                    self.with_new(|f| {
+                        if f.work_path.as_deref() == Some(path.as_str()) {
+                            f.work_path = None;
+                        }
+                    })
+                } else {
+                    Task::none()
+                }
+            }
+        }
+    }
+
+    fn set_work_path(&mut self, target: WpTarget, p: Option<String>) -> Task<Message> {
+        match target {
+            WpTarget::New => self.with_new(|f| {
+                f.work_path = p;
+                f.error = None;
+            }),
+            WpTarget::Profile => self.with_cfg(|e| e.default_path = p),
+        }
+    }
+
+    /// The profile's 기본 작업 방식 and folder for the new-session dialog.
+    pub(crate) fn default_work_for(&self, configuration: &str) -> (WorkMode, Option<String>) {
+        self.configs
+            .iter()
+            .find(|c| c.slug == configuration)
+            .filter(|c| c.bot.is_none())
+            .map_or((WorkMode::Worktrees, None), |c| (c.default_mode, c.default_path.clone()))
+    }
+
+    /// Load the server's home folder and drives once (the 지정 경로 chips).
+    pub(crate) fn load_pc_starts(&mut self) -> Task<Message> {
+        if self.pc_starts.is_some() {
+            return Task::none();
+        }
+        let Some(c) = self.online() else {
+            return Task::none();
+        };
+        Task::perform(async move { c.browse_pick_list(None).await }, |r| {
+            Message::WorkPath(WpMsg::Starts(r))
+        })
+    }
+
+    /// Check that the profile's default folder exists on this server.
+    pub(crate) fn check_new_work_path(&mut self, path: Option<String>) -> Task<Message> {
+        let (Some(c), Some(p)) = (self.online(), path) else {
+            return Task::none();
+        };
+        Task::perform(
+            {
+                let p = p.clone();
+                async move { c.browse_pick_list(Some(&p)).await.is_ok() }
+            },
+            move |ok| Message::WorkPath(WpMsg::Checked(p.clone(), ok)),
+        )
+    }
+
+    /// A folder picked for a 지정 경로 ([`PickPurpose::takes_roots`]).
+    pub(crate) fn work_path_picked(&mut self, purpose: PickPurpose, path: String) -> Task<Message> {
+        let back = match &mut self.modal {
+            Some(Modal::PickRoot(f)) => f.back.take(),
+            _ => None,
+        };
+        self.modal = back.map(|b| *b);
+        match purpose {
+            PickPurpose::NewWorkPath => self.set_work_path(WpTarget::New, Some(path)),
+            _ => self.set_work_path(WpTarget::Profile, Some(path)),
+        }
+    }
+
+    /// The 작업 방식 buttons (워크트리 / 원본 레포 / 지정 경로), like the profile dialog's
+    /// 일반 / 봇.
+    pub(crate) fn work_mode_picker<'a>(&self, mode: WorkMode, target: WpTarget, enabled: bool) -> El<'a> {
+        let pick = |m: WorkMode, icon: Icon, t: String| {
+            let on = mode == m;
+            let c = if on { style::ACCENT_TEXT } else { style::DIM };
+            button(
+                row![icons::icon(icon, 15.0, c), text(t).size(13)]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+            )
+            .padding([5, 14])
+            .style(style::choice(on))
+            .on_press_maybe(enabled.then_some(Message::WorkPath(WpMsg::Mode(target, m))))
+        };
+        row![
+            pick(WorkMode::Worktrees, Icon::GitBranch, tr::session_kind_worktrees()),
+            pick(WorkMode::Original, Icon::Folder, tr::session_kind_original()),
+            pick(WorkMode::Path, Icon::FolderOpen, tr::session_kind_path()),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .boxed()
+    }
+
+    /// The 지정 경로 field (fixed height: the 이 PC badge or the typed folder, ↺ back to 이 PC),
+    /// 찾아보기…, and the chips (이 PC, home, drives).
+    pub(crate) fn work_path_editor<'a>(&'a self, path: Option<&'a str>, target: WpTarget, enabled: bool) -> El<'a> {
+        let msg = move |p: Option<String>| Message::WorkPath(WpMsg::Path(target, p));
+        let id = match target {
+            WpTarget::New => NEW_PATH_ID,
+            WpTarget::Profile => PROFILE_PATH_ID,
+        };
+        let inner: El<'a> = match path {
+            None => {
+                // The badge: pressing it starts typing a folder.
+                let badge = container(
+                    row![
+                        icons::icon(Icon::DeviceLaptop, 12.0, style::ACCENT_TEXT),
+                        text(tr::work_path_pc_badge()).size(12).color(style::ACCENT_TEXT),
+                    ]
+                    .spacing(5)
+                    .align_y(Alignment::Center),
+                )
+                .padding([0, 7])
+                .height(20)
+                .center_y(20)
+                .style(|_| container::Style {
+                    background: Some(style::SELECTED.into()),
+                    border: Border {
+                        color: style::ACCENT,
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                });
+                let b = button(badge)
+                    .padding(0)
+                    .style(|_, _| button::Style::default())
+                    .on_press_maybe(enabled.then(|| msg(Some(String::new()))));
+                row![tip(b.boxed(), tr::work_path_type_tip()), space().width(Fill)]
+                    .align_y(Alignment::Center)
+                    .boxed()
+            }
+            Some(p) => {
+                let mut input = text_input(tr::work_path_placeholder(), p)
+                    .id(id)
+                    .size(12)
+                    .font(style::mono())
+                    .padding(0)
+                    .style(bare_input)
+                    .width(Fill);
+                if enabled {
+                    input = input.on_input(move |v| Message::WorkPath(WpMsg::Input(target, v)));
+                }
+                input.boxed()
+            }
+        };
+        let reset: El<'a> = match path {
+            Some(_) => tip(
+                button(icons::icon(Icon::ArrowBackUp, 13.0, style::DIM))
+                    .padding(2)
+                    .style(style::icon)
+                    .on_press_maybe(enabled.then(|| msg(None)))
+                    .boxed(),
+                tr::work_path_reset(),
+            ),
+            None => space().width(0).boxed(),
+        };
+        let field = container(row![inner, reset].spacing(6).align_y(Alignment::Center))
+            .padding([0, 8])
+            .height(PATH_FIELD_H)
+            .center_y(PATH_FIELD_H)
+            .width(Fill)
+            .style(|_| container::Style {
+                background: Some(style::INPUT.into()),
+                border: Border {
+                    color: style::BORDER,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            });
+        let browse = button(text(tr::work_path_browse()).size(12))
+            .padding([0, 12])
+            .height(PATH_FIELD_H)
+            .style(style::secondary)
+            .on_press_maybe(
+                (enabled && self.connected()).then_some(Message::WorkPath(WpMsg::Browse(target))),
+            );
+        let line = row![field, container(browse).center_y(PATH_FIELD_H)]
+            .spacing(6)
+            .align_y(Alignment::Center);
+
+        // Chips: 이 PC, then the server's home folder and drives.
+        let same = |a: &str, b: &str| {
+            let n = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_lowercase();
+            n(a) == n(b)
+        };
+        let chip = |label: String, value: Option<String>, on: bool| {
+            button(text(label).size(11))
+                .padding([2, 9])
+                .style(style::choice(on))
+                .on_press_maybe(enabled.then(|| msg(value)))
+                .boxed()
+        };
+        let mut chips = row![chip(tr::work_path_pc(), None, path.is_none())].spacing(6);
+        for e in self.pc_starts.iter().flatten() {
+            let on = path.is_some_and(|p| same(p, &e.path));
+            // The home folder is listed by its path; drives by their letter.
+            let label = if e.name == e.path { tr::work_path_home() } else { e.path.clone() };
+            chips = chips.push(chip(label, Some(e.path.clone()), on));
+        }
+        iced::widget::column![line, chips.wrap().vertical_spacing(4)]
+            .spacing(7)
+            .boxed()
+    }
+}
+
+/// A text input without its own box (the 지정 경로 field draws the box).
+fn bare_input(theme: &iced::Theme, status: text_input::Status) -> text_input::Style {
+    let mut s = style::input(theme, status);
+    s.background = iced::Background::Color(iced::Color::TRANSPARENT);
+    s.border = Border::default();
+    s
+}

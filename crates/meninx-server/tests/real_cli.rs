@@ -80,6 +80,7 @@ async fn real_cli_launch() {
                 configuration: cfg.slug.clone(),
                 repos: vec![repo_id.clone()],
                 original: false,
+                work_path: None,
                 refresh_base: false,
                 background: false,
                 bases: Default::default(),

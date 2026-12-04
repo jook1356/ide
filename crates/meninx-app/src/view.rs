@@ -1004,7 +1004,10 @@ impl ServerApp {
         // phase and the text take what is left (cut with …).
         let mut sub = Row::<El<'a>>::new().spacing(4).align_y(Alignment::Center);
         // A shared child works in its parent's worktrees: its badge would repeat the parent's.
-        if let Some(b) = self.branch_badge(s.branch.as_ref(), !s.repos.is_empty() && !s.shared) {
+        if let Some(b) = self.branch_badge(
+            s.branch.as_ref(),
+            !s.repos.is_empty() && !s.shared && s.mode != meninx_client::SessionMode::Path,
+        ) {
             sub = sub.push(b);
         }
         let has_phase = phase.is_some();
@@ -1553,38 +1556,47 @@ impl ServerApp {
     }
 
     /// The new-session dialog's "워크스페이스" part (Desk's `NewSessionModal`): the session kind
-    /// (워크트리 / 원본 레포, picked like the profile dialog's 일반 / 봇) and a checkbox per
-    /// registered repo (pre-checked: the configuration's default repos). 워크트리: a worktree
-    /// per checked repo, none = an empty workspace, with a base per repo. 원본 레포: the checked
-    /// repos are worked on in their own checkouts (at least one). Repos are listed most
+    /// (워크트리 / 원본 레포 / 지정 경로, picked like the profile dialog's 일반 / 봇; first the
+    /// profile's default) and a checkbox per registered repo (pre-checked: the configuration's
+    /// default repos). 워크트리: a worktree per checked repo (at least one), with a base per
+    /// repo. 원본 레포: the checked repos are worked on in their own checkouts (at least one).
+    /// 지정 경로: no repo, a folder or this PC instead (`work_path_ui.rs`). Repos are listed most
     /// recently used first; the list scrolls past `REPO_LIST_MAX_H`, and from
     /// `SEARCH_MIN_REPOS` repos on it gets a search box and the checked repos as chips.
     fn new_workspace_section<'a>(&'a self, f: &'a NewForm) -> El<'a> {
-        let worktrees = f.use_worktrees;
-        let pick = |on: bool, icon: Icon, t: String| {
-            let c = if worktrees == on { style::ACCENT_TEXT } else { style::DIM };
-            button(
-                row![icons::icon(icon, 15.0, c), text(t).size(13)]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-            )
-            .padding([5, 14])
-            .style(style::choice(worktrees == on))
-            .on_press_maybe((!f.busy).then_some(Message::NewUseWorktrees(on)))
-        };
+        use crate::work_path_ui::WpTarget;
+        let worktrees = f.mode == meninx_client::WorkMode::Worktrees;
         let mut c = column![
             label(tr::workspace_label()),
-            row![
-                pick(true, Icon::GitBranch, tr::session_kind_worktrees()),
-                pick(false, Icon::Folder, tr::session_kind_original()),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-            text(if worktrees { tr::use_worktrees_note() } else { tr::original_repos_note() })
-                .size(11)
-                .color(style::FAINT),
+            self.work_mode_picker(f.mode, WpTarget::New, !f.busy),
+            text(match f.mode {
+                meninx_client::WorkMode::Worktrees => tr::use_worktrees_note(),
+                meninx_client::WorkMode::Original => tr::original_repos_note(),
+                meninx_client::WorkMode::Path => tr::work_path_note(),
+            })
+            .size(11)
+            .color(style::FAINT),
         ]
         .spacing(6);
+        // 지정 경로: the folder instead of the repos.
+        if f.mode == meninx_client::WorkMode::Path {
+            c = c.push(text(tr::work_path_label()).size(12).font(style::bold()).boxed());
+            c = c.push(self.work_path_editor(f.work_path.as_deref(), WpTarget::New, !f.busy));
+            c = c.push(
+                container(
+                    text(match f.work_path.as_deref().map(str::trim) {
+                        Some(p) if !p.is_empty() => tr::work_path_warning_dir(p),
+                        _ => tr::work_path_warning_pc(),
+                    })
+                    .size(11),
+                )
+                .padding(8)
+                .width(Fill)
+                .style(style::warn_box)
+                .boxed(),
+            );
+            return container(c).padding(10).width(Fill).style(style::card).boxed();
+        }
         if !worktrees {
             c = c.push(
                 container(text(tr::original_repo_warning()).size(11))
@@ -2051,6 +2063,8 @@ impl ServerApp {
                 tr::pick_term_title()
             } else if matches!(f.purpose, crate::app::PickPurpose::Skill(_)) {
                 tr::pick_skill_title()
+            } else if f.purpose.takes_roots() {
+                tr::pick_work_path_title()
             } else {
                 tr::pick_root_title()
             })

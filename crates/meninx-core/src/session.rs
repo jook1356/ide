@@ -2,7 +2,7 @@
 //! worktree per attached repository). Persisted without scrollback.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -125,6 +125,52 @@ pub enum SessionMode {
     /// Writes there are not its own area (the write guard asks); its own files go in
     /// [`crate::bot::bot_home`].
     Bot,
+    /// 지정 경로: a session folder (`workspaces/<id>`) as cwd and no repository; the agent works
+    /// under [`Session::work_path`] (a folder, or every drive), written without asking.
+    Path,
+}
+
+/// The folder a 지정 경로 session ([`SessionMode::Path`]) works under.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkPath {
+    /// This PC: every drive ([`pc_roots`]).
+    Pc,
+    /// One folder.
+    Dir(PathBuf),
+}
+
+/// The tops of this PC's file system: the drives that exist (`C:\`, `D:\` ...) on Windows, `/`
+/// elsewhere.
+pub fn pc_roots() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        ('A'..='Z')
+            .map(|l| PathBuf::from(format!("{l}:\\")))
+            .filter(|p| p.is_dir())
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        vec![PathBuf::from("/")]
+    }
+}
+
+/// The key a work folder of a 지정 경로 session is browsed by (in the place of a repository id,
+/// 8 hex digits): FNV-1a of the folder, compared case-insensitively with `/` separators.
+pub fn work_dir_key(dir: &Path) -> String {
+    let norm = dir
+        .display()
+        .to_string()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase();
+    let mut h: u32 = 0x811c_9dc5;
+    for b in norm.bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!("{h:08x}")
 }
 
 /// One repository attached to a session (Desk's `Worktree`).
@@ -184,6 +230,9 @@ pub struct Session {
     /// Attached repositories.
     #[serde(default)]
     pub worktrees: Vec<SessionWorktree>,
+    /// A 지정 경로 session's work folder ([`SessionMode::Path`]; `None` otherwise).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_path: Option<WorkPath>,
     /// The session's own base branch per repository (Desk `SessionWorkspace.bases`): set to the
     /// worktree's base on creation, changed in the session repos dialog; what the session is
     /// measured against. Missing = the repository's default ([`Session::base_of`]).
@@ -312,6 +361,7 @@ impl Session {
             mode,
             root,
             worktrees: Vec::new(),
+            work_path: None,
             bases: Default::default(),
             pending: Vec::new(),
             created_at: now,
@@ -364,13 +414,32 @@ impl Session {
         self.kind == SessionKind::Agent && self.mode == SessionMode::Workspace
     }
 
+    /// Whether this session is a 지정 경로 session ([`SessionMode::Path`]).
+    pub fn is_path(&self) -> bool {
+        self.kind == SessionKind::Agent && self.mode == SessionMode::Path
+    }
+
+    /// A 지정 경로 session's work folders: its folder, or every drive ([`pc_roots`]); empty for
+    /// other sessions.
+    pub fn work_dirs(&self) -> Vec<PathBuf> {
+        if !self.is_path() {
+            return Vec::new();
+        }
+        match &self.work_path {
+            Some(WorkPath::Dir(d)) => vec![d.clone()],
+            Some(WorkPath::Pc) | None => pc_roots(),
+        }
+    }
+
     /// The folders the session works in: its root, then attached repositories outside it (an
-    /// original-repo session's checkouts). Previews may show files from any of them.
+    /// original-repo session's checkouts) and a 지정 경로 session's work folders. Previews may
+    /// show files from any of them.
     pub fn area(&self) -> Vec<PathBuf> {
         let mut out = vec![self.root.clone()];
-        for w in &self.worktrees {
-            if !w.path.starts_with(&self.root) && !out.iter().any(|o| crate::repo::same_path(o, &w.path)) {
-                out.push(w.path.clone());
+        let outside = self.worktrees.iter().map(|w| w.path.clone()).chain(self.work_dirs());
+        for p in outside {
+            if !p.starts_with(&self.root) && !out.iter().any(|o| crate::repo::same_path(o, &p)) {
+                out.push(p);
             }
         }
         out

@@ -18,7 +18,8 @@ the user.
 
 - The session folder (`Session::root`: the workspace folder, also for original-repo sessions;
   older original-repo sessions: the repository) and attached repositories outside it (an
-  original-repo session's checkouts).
+  original-repo session's checkouts). A 지정 경로 session's work folder, or every drive for
+  이 PC (`Session::work_dirs`): that session writes anywhere there without asking.
 - Git writes in the session's worktrees **on the session's branch** (`meninx/<id>`); an
   original-repo session on the repository's **current** branch.
 - The session's data folder (`<data>/sessions/<id>`: scratch files, attachments), the agents'

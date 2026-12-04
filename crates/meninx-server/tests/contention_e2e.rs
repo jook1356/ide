@@ -33,6 +33,7 @@ async fn terminal_and_sessions_stay_fast_while_repos_are_listed() {
             configuration: "default".into(),
             repos: ids[..1].to_vec(),
             original: false,
+            work_path: None,
             refresh_base: false,
             background: false,
             bases: Default::default(),

@@ -131,7 +131,8 @@ impl Caps {
     /// Support in a session mode.
     pub fn mode(&self, mode: SessionMode) -> ModeSupport {
         match mode {
-            SessionMode::Workspace => ModeSupport {
+            // A 지정 경로 session launches from its own session folder like a workspace.
+            SessionMode::Workspace | SessionMode::Path => ModeSupport {
                 skills: self.skills,
                 mcp: self.mcp,
                 instructions: self.instructions,
@@ -663,10 +664,11 @@ impl<'a> SessionInput<'a> {
             title: &session.title,
             auto_title: !session.auto_title.is_off(),
             ctx: SessionContext {
-                // An original-repo session with its own session folder launches like a
-                // workspace session: its files (guidance, skills) go into that folder and its
-                // repositories, outside it, are passed as outside dirs.
-                mode: if session.is_original_in_folder() {
+                // An original-repo session with its own session folder and a 지정 경로 session
+                // launch like a workspace session: their files (guidance, skills) go into that
+                // folder and their repositories or work folders, outside it, are passed as
+                // outside dirs.
+                mode: if session.is_original_in_folder() || session.is_path() {
                     SessionMode::Workspace
                 } else {
                     session.mode
@@ -674,7 +676,11 @@ impl<'a> SessionInput<'a> {
                 root: session.root.clone(),
                 repos,
                 scratch: paths.session_agent_dir(session.id.as_str()),
-                extra_dirs: vec![meninx_core::handoff::dir(&paths.session_dir(session.id.as_str()))],
+                extra_dirs: session
+                    .work_dirs()
+                    .into_iter()
+                    .chain([meninx_core::handoff::dir(&paths.session_dir(session.id.as_str()))])
+                    .collect(),
                 guidance,
                 shared_root: session.shared,
             },

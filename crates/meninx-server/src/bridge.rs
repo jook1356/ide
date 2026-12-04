@@ -1299,6 +1299,20 @@ fn err(text: impl Into<String>) -> AgentToolResult {
 
 /// `meninx_session`'s answer.
 pub fn session_json(s: &SessionInfo) -> String {
+    // A 지정 경로 session: its `repos` are its work folders.
+    if s.mode == meninx_proto::SessionMode::Path {
+        let dirs: Vec<&str> = s.repos.iter().map(|r| r.path.as_str()).collect();
+        let v = serde_json::json!({
+            "id": s.id,
+            "title": s.title,
+            "agent": s.provider,
+            "mode": "path",
+            "folder": s.root,
+            "work_folders": dirs,
+            "repositories": [],
+        });
+        return serde_json::to_string_pretty(&v).expect("json");
+    }
     let repos: Vec<serde_json::Value> = s
         .repos
         .iter()
@@ -1319,6 +1333,7 @@ pub fn session_json(s: &SessionInfo) -> String {
             meninx_proto::SessionMode::Workspace => "workspace",
             meninx_proto::SessionMode::OriginalRepo => "original-repo",
             meninx_proto::SessionMode::Bot => "bot",
+            meninx_proto::SessionMode::Path => "path",
         },
         "folder": s.root,
         "repositories": repos,

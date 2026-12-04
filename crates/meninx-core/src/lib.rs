@@ -20,6 +20,7 @@
 //!     provider_name: "Shell".into(),
 //!     repos: vec![repo.id.clone()],
 //!     original: false,
+//!     work_path: None,
 //!     refresh_base: true, // 기준 브랜치 최신화
 //!     background: false,
 //!     bases: Default::default(),
@@ -67,7 +68,7 @@ pub mod write_guard;
 
 pub use account::{Account, AccountStore};
 pub use configuration::{
-    Configuration, ConfigurationStore, DEFAULT_CONFIGURATION, McpServer, SkillRef,
+    Configuration, ConfigurationStore, DEFAULT_CONFIGURATION, McpServer, SkillRef, WorkMode,
     validate_mcp_name,
 };
 pub use error::{Error, ErrorMessage, IoAction, NameRule, Result};
@@ -91,7 +92,7 @@ pub use repo::{GitOutput, Repo, git_raw, same_path};
 pub use session::{
     AutoTitle,
     PendingWorktree, PreviousConversation, Session, SessionId, SessionKind, SessionMode, SessionStatus, SessionStore,
-    SessionTarget, SessionWorktree,
+    SessionTarget, SessionWorktree, WorkPath, pc_roots, work_dir_key,
 };
 pub use skill::{SKILL_FILE, SkillEntry};
 pub use slug::{slugify, validate_slug};

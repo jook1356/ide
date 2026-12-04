@@ -19,7 +19,7 @@ use meninx_client::{
     AccountInfo, AccountState, AgentActivity, BrowseListing, Client, ClientEvent, ClientOptions,
     ConfigurationInfo, DefTarget, FileMatch, LocalChild, McpServerInfo, NewSession, Notify,
     ProtoError, ProviderInfo, RepoFailureInfo, RepoInfo, SessionInfo, SessionKind, SessionState,
-    Switchable, Transport, Welcome,
+    Switchable, Transport, Welcome, WorkMode,
 };
 use meninx_i18n::LanguagePref;
 use meninx_term::{TermConfig, TermModel, ViewEvent};
@@ -176,9 +176,12 @@ pub struct NewForm {
     /// Configuration slug.
     pub configuration: String,
     pub title: String,
-    /// The session kind (워크트리 / 원본 레포): one worktree per checked repo, or the checked
-    /// repos worked on in their own checkouts. Both get a session folder as the agent's cwd.
-    pub use_worktrees: bool,
+    /// 작업 방식 (워크트리 / 원본 레포 / 지정 경로; first the profile's default): one worktree
+    /// per checked repo, the checked repos worked on in their own checkouts, or no repo and a
+    /// work folder. Each gets a session folder as the agent's cwd.
+    pub mode: WorkMode,
+    /// 지정 경로's folder (on the server); `None` = this PC (every drive).
+    pub work_path: Option<String>,
     /// Checked repos (ids; pre-checked: the configuration's default repos).
     pub repos: Vec<String>,
     /// Desk's "기준 브랜치 최신화" (on each time the dialog opens).
@@ -202,6 +205,17 @@ pub enum PickPurpose {
     Terminal,
     /// A skill folder to copy into profile `.0`.
     Skill(String),
+    /// The new-session dialog's 지정 경로 (the dialog waits in [`PickRootForm::back`]).
+    NewWorkPath,
+    /// The profile page's 기본 작업 경로.
+    ProfileWorkPath,
+}
+
+impl PickPurpose {
+    /// A whole drive (`C:\`, `/`) may be picked: a work folder, never a repository.
+    pub fn takes_roots(&self) -> bool {
+        matches!(self, PickPurpose::NewWorkPath | PickPurpose::ProfileWorkPath)
+    }
 }
 
 /// (`browse.pick_list`), to register as a repository. Server-side, so it works over SSH too.
@@ -221,19 +235,24 @@ pub struct PickRootForm {
     /// The path input above the list: the listed folder, or what the user typed / pasted
     /// (Enter opens it).
     pub path: String,
+    /// The dialog the picker was opened from, shown again when it closes (the new-session
+    /// dialog for [`PickPurpose::NewWorkPath`]).
+    pub back: Option<Box<Modal>>,
 }
 
 impl PickRootForm {
     /// The folder "Select this folder" registers: the highlighted entry, else the listed
-    /// folder. `None` for the start list without a highlight and for filesystem roots.
+    /// folder. `None` for the start list without a highlight and for filesystem roots (unless
+    /// the purpose [`PickPurpose::takes_roots`]).
     pub fn target(&self) -> Option<&str> {
+        let roots = self.purpose.takes_roots();
         let l = self.listing.as_ref()?;
         let p = match self.selected.and_then(|i| l.entries.get(i)) {
             Some(e) => e.path.as_str(),
-            None if l.path.is_empty() || l.parent.is_none() => return None,
+            None if l.path.is_empty() || (l.parent.is_none() && !roots) => return None,
             None => l.path.as_str(),
         };
-        (!is_fs_root(p)).then_some(p)
+        (roots || !is_fs_root(p)).then_some(p)
     }
 }
 
@@ -560,6 +579,10 @@ pub struct ConfigEdit {
     pub mcp: Vec<McpRow>,
     /// Desk's "기본 레포" (`None` = every registered repo).
     pub default_repos: Option<Vec<String>>,
+    /// 기본 작업 방식.
+    pub default_mode: WorkMode,
+    /// 기본 작업 경로 (`None` = this PC).
+    pub default_path: Option<String>,
     /// A bot profile's settings (`docs/bots.md`).
     pub bot: Option<meninx_client::BotInfo>,
     /// The saved profile changed elsewhere (e.g. a session's `meninx_profile_edit`) while this
@@ -577,6 +600,8 @@ impl ConfigEdit {
             skills: Default::default(),
             bot: c.bot.clone(),
             default_repos: c.default_repos.clone(),
+            default_mode: c.default_mode,
+            default_path: c.default_path.clone(),
             mcp: c
                 .mcp_servers
                 .iter()
@@ -623,11 +648,18 @@ impl ConfigEdit {
                 .collect(),
             bot: self.bot.clone(),
             default_repos: self.default_repos.clone(),
+            default_mode: self.default_mode,
+            default_path: self
+                .default_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned),
             ..self.base.clone()
         }
     }
 
-    /// Edits not saved yet (name, instructions, MCP servers, default repos).
+    /// Edits not saved yet (name, instructions, MCP servers, default work mode and repos).
     pub fn dirty(&self) -> bool {
         let i = self.to_info();
         let b = &self.base;
@@ -635,6 +667,8 @@ impl ConfigEdit {
             || i.instructions != b.instructions
             || i.mcp_servers != b.mcp_servers
             || i.default_repos != b.default_repos
+            || i.default_mode != b.default_mode
+            || i.default_path != b.default_path
             || !crate::bot_profile_ui::same_bot(i.bot.as_ref(), b.bot.as_ref())
     }
 }
@@ -736,7 +770,9 @@ pub enum Message {
 
     OpenNew,
     /// The session kind: 워크트리 (true) / 원본 레포 (false).
-    NewUseWorktrees(bool),
+    /// 작업 방식 and 지정 경로 of the new-session dialog and the profile page
+    /// (`work_path_ui.rs`).
+    WorkPath(crate::work_path_ui::WpMsg),
     /// Check / uncheck a repo for the session folder.
     NewRepoChecked(String, bool),
     /// The repo list's search box.
@@ -1258,6 +1294,9 @@ pub struct ServerApp {
     pub repos: Vec<RepoInfo>,
     /// origin's branches per repo id, as of the last fetch (base pickers).
     pub origin_branches: std::collections::HashMap<String, Vec<String>>,
+    /// The server's home folder and drives (`browse.pick_list` start list): the 지정 경로
+    /// chips (`work_path_ui.rs`).
+    pub pc_starts: Option<Vec<meninx_client::BrowseEntry>>,
     pub sessions: Vec<Live>,
     pub selected: Option<String>,
     pub ui: ServerUi,
@@ -1433,6 +1472,7 @@ impl ServerApp {
             configs: Vec::new(),
             repos: Vec::new(),
             origin_branches: Default::default(),
+            pc_starts: None,
             sessions: Vec::new(),
             selected: None,
             ui,
@@ -2160,6 +2200,8 @@ impl ServerApp {
     fn on_client(&mut self, pc: &mut Pc, ev: ClientEvent) -> Task<Message> {
         match ev {
             ClientEvent::Connected(w) => {
+                // Another server (or the same, restarted): its drives are asked again.
+                self.pc_starts = None;
                 self.server_outdated = false;
                 crate::script::log(&format!(
                     "connected: server {} (instance {}, resumed {})",
@@ -2673,12 +2715,14 @@ impl ServerApp {
                     .unwrap_or_default();
                 let configuration = self.current_configuration();
                 let repos = self.default_repos_for(&configuration);
+                let (mode, work_path) = self.default_work_for(&configuration);
                 self.modal = Some(Modal::NewSession(NewForm {
                     account: self.default_account(&provider),
                     provider,
                     configuration,
                     title: String::new(),
-                    use_worktrees: true,
+                    mode,
+                    work_path: work_path.clone(),
                     repos,
                     refresh_base: true,
                     bases: Default::default(),
@@ -2691,9 +2735,11 @@ impl ServerApp {
                     operation::focus(NEW_TITLE_ID),
                     self.load_repos(),
                     self.load_origin_branches(),
+                    self.load_pc_starts(),
+                    self.check_new_work_path(work_path),
                 ])
             }
-            Message::NewUseWorktrees(v) => self.with_new(|f| f.use_worktrees = v),
+            Message::WorkPath(m) => self.on_work_path(m),
             Message::NewRepoChecked(id, on) => {
                 let order: Vec<String> = self.repos.iter().map(|r| r.id.clone()).collect();
                 self.with_new(|f| {
@@ -2900,10 +2946,15 @@ impl ServerApp {
             Message::NewConfiguration(v) => {
                 // Desk: the agent's default repos are the first selection.
                 let repos = self.default_repos_for(&v);
-                self.with_new(|f| {
+                let (mode, work_path) = self.default_work_for(&v);
+                let check = self.check_new_work_path(work_path.clone());
+                let t = self.with_new(|f| {
                     f.configuration = v;
                     f.repos = repos;
-                })
+                    f.mode = mode;
+                    f.work_path = work_path;
+                });
+                Task::batch([t, check])
             }
             Message::NewTitle(v) => self.with_new(|f| f.title = v),
             Message::NewSubmit => self.submit_new(),
@@ -2925,6 +2976,13 @@ impl ServerApp {
                 }
                 // A widget registration closed without 허용 is refused (the agent is told).
                 let refused = Task::batch([self.widget_register_closed(), self.approval_closed()]);
+                // A folder picker opened from a dialog returns to it.
+                if let Some(Modal::PickRoot(f)) = &mut self.modal
+                    && let Some(back) = f.back.take()
+                {
+                    self.modal = Some(*back);
+                    return refused;
+                }
                 self.modal = None;
                 // The next waiting question, if any.
                 self.next_approval();
@@ -2991,7 +3049,7 @@ impl ServerApp {
                         let load = match page {
                             Page::Repos => self.load_repos(),
                             Page::Widgets => self.load_widgets(),
-                            Page::Configurations => self.load_profile_history(pc),
+                            Page::Configurations => Task::batch([self.load_profile_history(pc), self.load_pc_starts()]),
                             // Logged in since (a login terminal)? Ask again.
                             Page::Agents => {
                                 self.settings.acct_status.clear();
@@ -3411,6 +3469,9 @@ impl ServerApp {
                 let Some(path) = target else {
                     return Task::none();
                 };
+                if purpose.takes_roots() {
+                    return self.work_path_picked(purpose, path);
+                }
                 if purpose == PickPurpose::Terminal {
                     self.modal = None;
                     return self.on_uterm(pc, crate::uterm::UTermMsg::PickedDir(path));
@@ -4386,6 +4447,8 @@ impl ServerApp {
                     || b.instructions != shown.instructions
                     || b.mcp_servers != shown.mcp_servers
                     || b.default_repos != shown.default_repos
+                    || b.default_mode != shown.default_mode
+                    || b.default_path != shown.default_path
                     || !crate::bot_profile_ui::same_bot(b.bot.as_ref(), shown.bot.as_ref());
                 // The bot session is the server's, never an edit.
                 let session = shown.bot.as_ref().and_then(|b| b.session.clone());
@@ -4408,7 +4471,7 @@ impl ServerApp {
         }
     }
 
-    fn with_cfg(&mut self, f: impl FnOnce(&mut ConfigEdit)) -> Task<Message> {
+    pub(crate) fn with_cfg(&mut self, f: impl FnOnce(&mut ConfigEdit)) -> Task<Message> {
         if let Some(e) = &mut self.settings.cfg_edit {
             f(e);
         }
@@ -4529,7 +4592,7 @@ impl ServerApp {
         }))
     }
 
-    fn with_new(&mut self, f: impl FnOnce(&mut NewForm)) -> Task<Message> {
+    pub(crate) fn with_new(&mut self, f: impl FnOnce(&mut NewForm)) -> Task<Message> {
         if let Some(Modal::NewSession(form)) = &mut self.modal {
             f(form);
         }
@@ -4559,12 +4622,19 @@ impl ServerApp {
         if f.busy {
             return Task::none();
         }
-        let original = !f.use_worktrees;
-        if original && f.repos.is_empty() {
+        let original = f.mode == WorkMode::Original;
+        let path_mode = f.mode == WorkMode::Path;
+        if !path_mode && f.repos.is_empty() {
             f.error = Some(tr::err_choose_repo());
             return Task::none();
         }
-        let repos = f.repos.clone();
+        // 지정 경로: no repository; an empty folder is this PC.
+        let work_path = path_mode.then(|| match f.work_path.as_deref().map(str::trim) {
+            Some(p) if !p.is_empty() => meninx_client::WorkPath::Dir(p.to_owned()),
+            _ => meninx_client::WorkPath::Pc,
+        });
+        let repos = if path_mode { Vec::new() } else { f.repos.clone() };
+        let original = original && !path_mode;
         f.busy = true;
         f.error = None;
         // Desk: only bases that differ from the repo default (the default keeps following the
@@ -4587,13 +4657,14 @@ impl ServerApp {
             provider: f.provider.clone(),
             account: f.account.clone(),
             configuration: f.configuration.clone(),
-            refresh_base: f.refresh_base && !original,
+            refresh_base: f.refresh_base && !original && !path_mode,
             bases,
             // The dialog closes once the session folder exists; the worktrees follow in the
             // background (the session list shows 워크트리 생성 중 meanwhile).
             background: !original && !repos.is_empty(),
             repos,
             original,
+            work_path,
             title: f.title.clone(),
             start: true,
             cols,

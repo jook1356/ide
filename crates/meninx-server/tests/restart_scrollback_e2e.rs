@@ -86,6 +86,7 @@ async fn session_with_output(c: &Client, repo: &Path, data: &Path) -> (SessionIn
             configuration: "default".into(),
             repos: vec![repo_id],
             original: false,
+            work_path: None,
             refresh_base: false,
             background: false,
             bases: Default::default(),

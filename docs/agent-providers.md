@@ -106,7 +106,7 @@ is the profile migration in `meninx-core::migrate` (the legacy format had exactl
 4. **Provider-specific details stay inside the provider.** No `match provider` outside `meninx-agents`;
    mode-dependent behaviour goes through `SessionContext` + the trait (`prepare_root`, `apply_dirs`,
    `account_home`, `after_exit`, `Caps::mode`), never through server branches.
-5. **Workspace sessions** and **original-repo sessions** may get generated files in the session
+5. **Workspace sessions**, **original-repo sessions** and **지정 경로 sessions** may get generated files in the session
    folder (outside every repo); an original-repo session made before it had a session folder (its
    cwd is the repository itself) and bots never get a file in their cwd.
 
@@ -164,14 +164,14 @@ pub struct SessionContext {
   from its cwd. `assemble()` only calls it for `Workspace`; writes go through
   `LaunchPlan::write_root_file` / `root_dir`, which return an error in `OriginalRepo` mode, so a
   provider cannot write into a repository even by mistake. An original-repo session with a session
-  folder (`Session::is_original_in_folder`) gets `mode: Workspace` in its context
+  folder (`Session::is_original_in_folder`) and a 지정 경로 session get `mode: Workspace` in their context
   (`SessionInput::for_session`): it launches exactly like a workspace session. It returns `RootPrepared { skills,
   guidance }`: what it covered (the skills / guidance are then not passed again by the apply steps).
   The files are regenerated on every start (a configuration change applies on the next start,
   attach/detach regenerates the guidance right away); the previous generated `skills` folder and
   guidance file are removed first (`LaunchPlan::clear_root_path`).
 - `apply_dirs` gets `ctx.outside_dirs()`: repositories outside the root (an original-repo
-  session's checkouts) and every repo's shared git dir (commits on the worktree branch write there). Claude and Codex
+  session's checkouts, a 지정 경로 session's work folder or every drive) and every repo's shared git dir (commits on the worktree branch write there). Claude and Codex
   pass them with `--add-dir` (both listed in `analysis/*-help.txt`). Codex takes them only with a
   writable sandbox: a session folder is no trusted project, so it would start `read-only` and
   refuse them ("the effective permissions do not allow additional writable roots", (v) 0.172.0);

@@ -208,6 +208,7 @@ async fn session(c: &Client, provider: &str, repo: &str, original: bool) -> Sess
             configuration: "default".into(),
             repos: vec![repo.into()],
             original,
+            work_path: None,
             refresh_base: false,
             background: false,
             bases: Default::default(),

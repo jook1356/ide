@@ -37,6 +37,7 @@ fn shell_session(repos: Vec<String>) -> NewSession {
         configuration: "default".into(),
         repos,
         original: false,
+        work_path: None,
         refresh_base: false,
         background: false,
         bases: Default::default(),

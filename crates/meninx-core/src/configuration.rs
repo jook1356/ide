@@ -17,6 +17,26 @@ use crate::slug::{slugify, validate_slug};
 /// Slug of the configuration created on first run.
 pub const DEFAULT_CONFIGURATION: &str = "default";
 
+/// How a new session works (the new-session dialog's 작업 방식; a profile's default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkMode {
+    /// 워크트리: one worktree per checked repository.
+    #[default]
+    Worktrees,
+    /// 원본 레포: the checked repositories in their own checkouts.
+    Original,
+    /// 지정 경로: no repository, a work folder or the whole PC.
+    Path,
+}
+
+impl WorkMode {
+    /// The default (not written to `profile.json`).
+    pub fn is_default(&self) -> bool {
+        *self == WorkMode::Worktrees
+    }
+}
+
 /// A skill: a folder containing `SKILL.md` (agent skills format: YAML front matter with
 /// `name` and `description`, then instructions).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +90,13 @@ pub struct Configuration {
     /// `None` = every registered repository (Desk's default when nothing was saved).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_repos: Option<Vec<crate::registry::RepoId>>,
+    /// The work mode the new-session dialog starts with.
+    #[serde(default, skip_serializing_if = "WorkMode::is_default")]
+    pub default_mode: WorkMode,
+    /// The folder a 지정 경로 session starts with (on the server); `None` = this PC (every
+    /// drive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_path: Option<String>,
     /// A bot profile (`docs/bots.md`): its bot settings; `None` = an ordinary profile. Fixed
     /// at creation ([`ConfigurationStore::create_kind`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,6 +134,8 @@ impl Configuration {
             instructions: String::new(),
             memory: Vec::new(),
             default_repos: None,
+            default_mode: WorkMode::Worktrees,
+            default_path: None,
             bot: None,
             created_at: now_unix(),
         }
@@ -177,6 +206,10 @@ struct ProfileMeta {
     created_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_repos: Option<Vec<crate::registry::RepoId>>,
+    #[serde(default, skip_serializing_if = "WorkMode::is_default")]
+    default_mode: WorkMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_path: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     disabled_skills: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,6 +312,8 @@ fn load_profile(paths: &Paths, slug: &str) -> Result<Option<Configuration>> {
         instructions,
         memory: Vec::new(),
         default_repos: meta.default_repos,
+        default_mode: meta.default_mode,
+        default_path: meta.default_path,
         bot,
         created_at: meta.created_at,
     }))
@@ -302,6 +337,8 @@ fn store_profile(paths: &Paths, c: &Configuration) -> Result<()> {
         name: c.name.clone(),
         created_at: c.created_at,
         default_repos: c.default_repos.clone(),
+        default_mode: c.default_mode,
+        default_path: c.default_path.clone(),
         disabled_skills: c.disabled_skills.clone(),
         bot: c.bot.clone(),
     };

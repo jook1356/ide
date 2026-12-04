@@ -913,7 +913,6 @@ repo-sessions-label = { $count ->
 }
 provider-support-modes = { $provider }: workspace { $workspace } · original repo { $original } (skills, MCP, instructions)
 configuration-default-repos = Default repositories
-configuration-default-repos-note = Pre-checked when a session is created with this profile; each session can change them.
 workspace-label = WORKSPACE
 use-worktrees-note = The session gets its own folder with a worktree of each checked repository (branch meninx/<session-id>), separate from the originals.
 session-kind-worktrees = Worktrees
@@ -926,8 +925,8 @@ new-repos-selected = { $count ->
    *[other] { $count } selected
 }
 new-repo-chip-remove = Uncheck
-no-repos-empty-workspace = No repositories registered: the session starts with an empty workspace.
-empty-workspace-note = No repository checked: the session starts with an empty workspace.
+no-repos-empty-workspace = No repositories registered. Register one, or pick Folder to work without a repository.
+empty-workspace-note = Check at least one repository. To work without one, pick a folder instead.
 worktree-repos-note = The first selection is the profile's default repositories; repositories can be added later from the session's ⚙.
 original-repos-note = The session gets its own folder; the checked repositories are worked on in their own folders, on the branch they have checked out. No worktree or session branch is made.
 original-repo-warning = The agent edits and commits directly in the checked repositories' own folders. Other sessions and your own work in those repositories can get mixed up; clean up uncommitted changes first.
@@ -1918,3 +1917,22 @@ askpass-more = { $count ->
 }
 askpass-ok = OK
 askpass-connect = Connect
+
+# Folder sessions (no repository: a folder or this whole PC)
+session-kind-path = Folder
+work-path-note = No repository: the agent works under the chosen folder like Claude Code or Codex started on their own, and reads and writes there freely. The session still gets its own folder (instructions, output).
+work-path-label = Work folder
+work-path-pc = This PC
+work-path-pc-badge = This PC · every drive
+work-path-home = ~ Home
+work-path-placeholder = A folder on the server
+work-path-browse = Browse…
+work-path-reset = Back to this PC
+work-path-type-tip = Click to type a folder
+work-path-warning-pc = Files anywhere on this PC are changed without Meninx asking for approval. The Changes and History tabs and scripts are not shown.
+work-path-warning-dir = Files under { $path } are changed without Meninx asking for approval. The Changes and History tabs and scripts are not shown.
+pick-work-path-title = Choose the work folder
+configuration-default-work = Default work mode
+configuration-default-work-note = The work mode, repositories or folder the new-session dialog starts with. Each session can change them.
+configuration-default-path = Default work folder
+configuration-default-path-note = "This PC" is every drive of the server the session is created on. A folder the server does not have makes the dialog start with "This PC".

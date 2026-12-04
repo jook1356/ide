@@ -45,6 +45,7 @@ fn shell(repos: Vec<String>) -> NewSession {
         configuration: "default".into(),
         repos,
         original: false,
+        work_path: None,
         refresh_base: false,
         background: false,
         bases: Default::default(),
@@ -176,6 +177,7 @@ async fn registry_workspaces_attach_detach_delete() {
     let (o, _) = c
         .create_session(NewSession {
             original: true,
+            work_path: None,
             refresh_base: false,
             background: false,
             bases: Default::default(),

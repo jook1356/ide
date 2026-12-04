@@ -40,6 +40,7 @@ async fn previews_end_to_end() {
             configuration: "default".into(),
             repos: vec![repo_id],
             original: true,
+            work_path: None,
             refresh_base: false,
             background: false,
             bases: Default::default(),
