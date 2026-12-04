@@ -332,7 +332,8 @@ impl ServerApp {
         }
         if !rail {
             header_row = header_row
-                .push(vline_short())
+                // Room on both sides: this row's own spacing is the grip's 2 px.
+                .push(container(vline_short()).padding([0, 5]).boxed())
                 // 열린 항목 | + as one split button: the "+" used to be the list's last row,
                 // a menu inside a menu.
                 .push(
