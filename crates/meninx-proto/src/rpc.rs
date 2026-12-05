@@ -2088,6 +2088,16 @@ mod tests {
                         session: Some("0mx5abc".into()),
                         ..Default::default()
                     }),
+                    renderers: vec![crate::RendererInfo {
+                        id: "a2ui".into(),
+                        name: "A2UI".into(),
+                        content: "json".into(),
+                        events: "prompt".into(),
+                        tools: vec!["sessions".into()],
+                        blocked: vec!["sessions".into()],
+                        guide: true,
+                        ..Default::default()
+                    }],
                 }),
             },
             RpcMessage::Response {

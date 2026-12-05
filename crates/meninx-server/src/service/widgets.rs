@@ -295,7 +295,12 @@ impl UserCtx {
         };
         if changed {
             self.audit("widget.set_blocked", &format!("{id} {name} {blocked}"));
-            self.notify(Notify::WidgetsChanged);
+            // A renderer's tools (`renderer:<profile>/<id>`) show on the profile page.
+            self.notify(if id.starts_with(meninx_core::renderer::POLICY_PREFIX) {
+                Notify::ConfigurationsChanged
+            } else {
+                Notify::WidgetsChanged
+            });
         }
         Ok(Response::Unit)
     }

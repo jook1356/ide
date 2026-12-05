@@ -118,6 +118,14 @@ configurations/<slug>/renderers/<name>/
   and answers `tab: updated`; `preview.js` fetches the content again and calls the page's
   `meninx.preview.onUpdate` callbacks, or reloads the page when it registered none (or the
   fetch failed). Another kind or renderer under that id navigates as before (`reloaded`).
+- The profile page shows them (미리보기 렌더러, `profiles_view.rs`): `configuration.list` /
+  `configuration.*` answers carry `ConfigurationInfo.renderers` (`RendererInfo {id, name,
+  description, content, events, tools, blocked, guide, error?}`, filled by the daemon,
+  ignored by `configuration.update`), each listed tool with 차단 / 허용.
+- Meninx ships none. Examples to copy into a profile: `docs/examples/renderers/` (`a2ui`: A2UI
+  v1.0, basic catalog, no dependencies; `react`: a TSX module, React 18 and Babel from unpkg
+  with SRI). The app script copies them from the repository (`include_str!`) and checks them in
+  CEF (`react` only with `MENINX_APP_SCRIPT_NET=1`).
 
 ## Renderer tools (protocol 31)
 
@@ -129,7 +137,8 @@ A renderer may list `tools` in `renderer.json`: `meninx_*` tool names and the ho
 
 - The daemon (`UserCtx::preview_call`): a renderer preview only; the name must be a tool the
   bridge has or a host method, and its tool / feature listed; not blocked in the widget
-  policy under `renderer:<profile>/<renderer>`; `fs` paths inside the session folder
+  policy under `renderer:<profile>/<renderer>` (the profile page's 차단; changes notify
+  `ConfigurationsChanged`); `fs` paths inside the session folder
   (`widget_host::inside_session`). Then it runs as the session's agent's call or as a widget's
   host call; audit `preview.call <session> <id> <renderer> <name>` (not for reads).
 - Approval (`approve_renderer`, `docs/approvals.md`): capability `renderer.tools`, asked with the
@@ -159,7 +168,8 @@ Agent tool name: `meninx_proto::AGENT_TOOL_PREVIEW`. Error id `preview {detail}`
 
 ## Not like Desk (yet)
 
-- No React / TSX runtime (Desk bundles one and transpiles the block): write HTML (CDN modules
-  work).
+- No built-in React / TSX runtime (Desk bundles one and transpiles the block): write HTML (CDN
+  modules work), or add the example `react` renderer (`docs/examples/renderers/react/`) to the
+  profile.
 - No restore of open preview tabs after a restart; no preview list in the UI.
 - `macOS` / Linux: the scheme code is not OS-specific; the app script ran on Windows only.

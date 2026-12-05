@@ -564,7 +564,18 @@ async fn renderer_tools_need_the_users_approval() {
     app.widget_set_blocked("renderer:default/runner", "fs", true).await.unwrap();
     let r = call("fs.read", serde_json::json!({"path": "secret.txt"})).await;
     assert!(r.is_error && r.text.contains("blocked"), "{}", r.text);
+    // The profile page sees the renderer and what is blocked for it.
+    let profile = |list: Vec<meninx_proto::ConfigurationInfo>| list.into_iter().find(|c| c.slug == "default").unwrap();
+    let listed = profile(app.configurations().await.unwrap())
+        .renderers
+        .into_iter()
+        .find(|r| r.id == "runner")
+        .expect("the runner is listed");
+    assert_eq!(listed.blocked, ["fs"], "{listed:?}");
+    assert!(listed.error.is_none() && listed.tools.iter().any(|t| t == "fs"), "{listed:?}");
     app.widget_set_blocked("renderer:default/runner", "fs", false).await.unwrap();
+    let listed = profile(app.configurations().await.unwrap()).renderers.into_iter().find(|r| r.id == "runner").unwrap();
+    assert!(listed.blocked.is_empty(), "{listed:?}");
     // Only renderer pages call.
     let r = app.preview_call(&sid, "page", "sessions.list", "{}").await.unwrap();
     assert!(r.is_error && r.text.contains("only pages of renderers"), "{}", r.text);

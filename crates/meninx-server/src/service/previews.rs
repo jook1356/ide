@@ -224,8 +224,7 @@ impl UserCtx {
         if !r.manifest.tools.iter().any(|t| t == feature) {
             return Err(format!("renderer `{rid}` does not list `{feature}` in the `tools` of its renderer.json"));
         }
-        let key = format!("{}/{rid}", s.configuration);
-        if meninx_core::widget::Policy::load(&self.paths).blocks(&format!("renderer:{key}"), feature) {
+        if meninx_core::widget::Policy::load(&self.paths).blocks(&renderer::policy_key(&s.configuration, rid), feature) {
             return Err(format!("the user blocked `{feature}` for renderer `{rid}`"));
         }
         let fp = renderer::fingerprint(&r)?;

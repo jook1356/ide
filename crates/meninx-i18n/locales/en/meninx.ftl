@@ -877,6 +877,16 @@ skills-count = { $total ->
 }, { NUMBER($on) } on
 skills-none = No skills yet.
 skills-note = Changes apply right away, to new sessions. Each skill is a folder with a SKILL.md, kept with the profile.
+profile-renderers = Preview renderers
+profile-renderers-note = Pages that draw what the agent sends to meninx_preview under their name (the profile's renderers/<name>/; agents add them with meninx_profile_edit). Changes apply at once, also in running sessions.
+profile-renderers-none = No renderers. Examples (A2UI, React) are in docs/examples/renderers of the Meninx repository.
+renderer-kind = kind: { $kind }
+renderer-content = content: { $content }
+renderer-events = events: { $events }
+renderer-guide = has a guide
+renderer-broken = Cannot be used: { $why }
+renderer-tools-none = Calls no Meninx tools.
+renderer-tools-note = Meninx asks you before a page of this renderer first calls these, and again whenever its files change. A blocked one fails even though the renderer lists it.
 skill-new = New skill
 skill-import = Import folder
 skill-name-placeholder = Name (e.g. pdf-tools)

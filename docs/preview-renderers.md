@@ -1,8 +1,20 @@
 # 미리보기 렌더러와 응답 통로 (설계)
 
-상태: 1단계(응답 통로), 2단계(렌더러 패키지), 3단계(새로고침 없는 갱신), 4단계(렌더러 도구와 승인) 구현됨
-(protocol 31, `docs/previews.md` "Events", "Renderers", "Renderer tools"). 5단계는 설계. 먼저 `docs/previews.md`,
-`docs/widgets.md`, `docs/profile-editing.md`를 읽으세요.
+상태: 1단계(응답 통로), 2단계(렌더러 패키지), 3단계(새로고침 없는 갱신), 4단계(렌더러 도구와 승인), 5단계(프로필 페이지,
+예제 렌더러) 구현됨 (protocol 31, `docs/previews.md` "Events", "Renderers", "Renderer tools"). 남은 것은 탭 헤더의 이벤트
+끄기 토글(`preview.set_events`)이다. 먼저 `docs/previews.md`, `docs/widgets.md`, `docs/profile-editing.md`를 읽으세요.
+
+5단계에서 설계와 달라진 점:
+- Meninx는 렌더러를 내장하지 않는다. 예제는 저장소의 `docs/examples/renderers/`(A2UI, React)에 두고, 프로필에 복사해서 쓴다
+  (사용자가 직접, 또는 에이전트가 `meninx_profile_edit`로). 앱 스크립트는 저장소의 예제 파일을 그대로(`include_str!`)
+  프로필에 넣고 실제 CEF에서 확인한다.
+- A2UI 예제는 Lit 렌더러가 아니라 의존성 없는 JS로 직접 그린다. A2UI v0.8은 지원이 끝나서 v1.0(기본 카탈로그)을 따른다.
+  인라인 스크립트가 없어서 `tools`를 선언해도(엄격한 CSP) 그대로 돈다.
+- React 예제는 unpkg에서 React 18과 Babel standalone을 버전 고정 + SRI로 불러 TSX를 페이지에서 변환한다(256 KiB 제한 때문).
+  CDN과 `eval`을 쓰므로 `tools`를 선언할 수 없다. 앱 스크립트에서 이 예제는 `MENINX_APP_SCRIPT_NET=1`일 때만 확인한다.
+- 프로필 페이지의 "미리보기 렌더러" 칸은 `configuration.list`의 `ConfigurationInfo.renderers`(서버가 채움)를 보여 준다:
+  이름, kind, 내용 형식, 이벤트, 안내서 유무, 쓸 수 없는 이유, 선언한 도구마다 차단 / 허용(`widget.set_blocked`,
+  키 `renderer:<프로필>/<렌더러>`; 바꾸면 `ConfigurationsChanged`). 승인 취소는 설정 -> 권한(기존 승인 목록)에서 한다.
 
 4단계에서 설계와 달라진 점:
 - 승인은 등록 때가 아니라 페이지가 처음 도구를 부를 때 기존 승인 체계(`docs/approvals.md`)로 묻는다. 답은 거절 / 이번만 /
@@ -21,7 +33,7 @@
 - 호스트 기능(`exec`, `fs`, `terminal`, `sessions`)도 선언하고 승인받으면 쓸 수 있다. `fs`는 세션 폴더 안만 쓴다.
 - 위젯 코드를 일반화하지 않고 `preview.call` 하나를 새로 두었다. `meninx_*`면 에이전트 도구로, 아니면 위젯의 호스트
   기능(`host_call`)으로 실행한다.
-- 차단 목록은 위젯의 `policy.json`을 `renderer:<프로필>/<렌더러>` 키로 같이 쓴다(`widget.set_blocked`). 화면은 5단계에서 만든다.
+- 차단 목록은 위젯의 `policy.json`을 `renderer:<프로필>/<렌더러>` 키로 같이 쓴다(`widget.set_blocked`). 화면은 프로필 페이지(5단계).
 - `tools`에 `*`는 쓸 수 없다.
 
 3단계에서 설계와 달라진 점:

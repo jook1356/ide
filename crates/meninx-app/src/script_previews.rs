@@ -39,6 +39,19 @@ pub(super) enum PStep {
     NewToolContent,
     /// The renderer with tools got it without a reload (its CSP lets Meninx's update through).
     WaitToolUpdated(u64),
+    /// Run `A2UI_PROBE` in the A2UI preview's page.
+    ProbeA2ui,
+    /// The probe logged `A2UI DONE`; then its lines are checked.
+    WaitA2ui(u64),
+    /// New A2UI content (an `updateDataModel` added), and a probe that waits for it.
+    NewA2uiContent,
+    ProbeA2uiUpdated,
+    WaitA2uiUpdated(u64),
+    /// Run `REACT_PROBE` in the React preview's page, then check what it logged.
+    ProbeReact,
+    WaitReact(u64),
+    /// The profile page lists the renderers of `default` (the runner's `sessions` blocked or not).
+    WaitRenderers(bool, u64),
     /// Forget the pages' lines.
     ClearConsole,
 }
@@ -145,6 +158,112 @@ const RUNNER_JS: &str = r#"const out = (t) => {
 })();
 "#;
 
+/// The A2UI example renderer of `docs/examples/renderers/a2ui/` as it is in the repository,
+/// copied into the profile as `renderers/a2ui/`.
+const A2UI_FILES: &[(&str, &str)] = &[
+    ("renderer.json", include_str!("../../../docs/examples/renderers/a2ui/renderer.json")),
+    ("index.html", include_str!("../../../docs/examples/renderers/a2ui/index.html")),
+    ("a2ui.js", include_str!("../../../docs/examples/renderers/a2ui/a2ui.js")),
+    ("a2ui.css", include_str!("../../../docs/examples/renderers/a2ui/a2ui.css")),
+    ("GUIDE.md", include_str!("../../../docs/examples/renderers/a2ui/GUIDE.md")),
+];
+
+/// An A2UI surface (v1.0, basic catalog): a templated list, a bound text field, a button whose
+/// label is a formatted string and whose action carries bound values.
+const A2UI_CONTENT: &str = r#"[
+{"version": "1.0", "createSurface": {"surfaceId": "order",
+  "dataModel": {"item": "Coffee beans", "qty": 2, "note": "", "sizes": [{"name": "Small"}, {"name": "Large"}]},
+  "components": [
+    {"id": "root", "component": "Card", "child": "body"},
+    {"id": "body", "component": "Column", "children": ["title", "sizes", "note", "actions"]},
+    {"id": "title", "component": "Text", "variant": "h2", "text": {"@path": "/item"}},
+    {"id": "sizes", "component": "List", "direction": "horizontal", "children": {"path": "/sizes", "componentId": "size"}},
+    {"id": "size", "component": "Text", "variant": "caption", "text": {"@call": "formatString", "args": {"value": "${name} #${/qty}"}}},
+    {"id": "note", "component": "TextField", "label": "Note", "value": {"@path": "/note"},
+     "@checks": [{"condition": {"@call": "length", "args": {"value": {"@path": "/note"}, "max": 20}}, "message": "At most 20 characters."}]},
+    {"id": "actions", "component": "Row", "justify": "end", "children": ["buy"]},
+    {"id": "buy_label", "component": "Text", "text": {"@call": "formatString", "args": {"value": "Order ${/qty}"}}},
+    {"id": "buy", "component": "Button", "variant": "primary", "child": "buy_label",
+     "action": {"event": {"name": "order", "context": {"qty": {"@path": "/qty"}, "note": {"@path": "/note"}}}},
+     "@checks": [{"condition": {"@call": "length", "args": {"value": {"@path": "/note"}, "max": 20}}, "message": "Note too long."}]}
+  ]}}
+]"#;
+
+/// Run in the A2UI page (`WebView::execute_js`): reads what it drew, types a note, clicks the
+/// button and logs the event the page posts.
+const A2UI_PROBE: &str = r#"(async () => {
+  const log = (t) => console.log('A2UI ' + t);
+  const q = (s) => document.querySelector(s);
+  const until = async (f) => { for (let i = 0; i < 100 && !f(); i++) await new Promise((r) => setTimeout(r, 100)); };
+  try {
+    const send = window.fetch;
+    window.fetch = (u, o) => { if (String(u).includes('/__meninx/event')) log('event ' + o.body); return send(u, o); };
+    await until(() => q('[data-id=title]'));
+    log('title ' + q('[data-id=title]').textContent);
+    log('problems ' + (q('.problem') ? q('.problem').textContent : 'none'));
+    log('sizes ' + [...document.querySelectorAll('[data-id=size]')].map((e) => e.textContent).join(','));
+    const note = q('[data-id=note] input');
+    note.value = 'gift wrap';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    log('label ' + q('[data-id=buy_label]').textContent);
+    q('[data-id=buy]').click();
+    await until(() => !q('#status').hidden && !/…$/.test(q('#status').textContent));
+    log('status ' + (q('#status').classList.contains('error') ? 'error ' : 'ok ') + q('#status').textContent);
+    note.value = 'a much too long note for this';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    log('checked ' + q('[data-id=buy]').disabled + ' ' + q('[data-id=note] .errors').textContent);
+    note.value = 'gift wrap';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    log('DONE');
+  } catch (e) { log('FAIL ' + e.message); }
+})();"#;
+
+/// The React example renderer of `docs/examples/renderers/react/`, copied as `renderers/react/`.
+const REACT_FILES: &[(&str, &str)] = &[
+    ("renderer.json", include_str!("../../../docs/examples/renderers/react/renderer.json")),
+    ("index.html", include_str!("../../../docs/examples/renderers/react/index.html")),
+    ("react-runner.js", include_str!("../../../docs/examples/renderers/react/react-runner.js")),
+    ("react.css", include_str!("../../../docs/examples/renderers/react/react.css")),
+    ("GUIDE.md", include_str!("../../../docs/examples/renderers/react/GUIDE.md")),
+];
+
+/// A TSX module with state, a typed prop and an event.
+const REACT_CONTENT: &str = r#"import { useState } from 'react';
+import { preview } from 'meninx';
+
+type Props = { start?: number };
+
+export default function App({ start = 2 }: Props) {
+  const [n, setN] = useState<number>(start);
+  return (
+    <div style={{ display: 'flex', gap: 12 }}>
+      <button id="inc" onClick={() => setN(n + 1)}>Clicked {n} times</button>
+      <button id="done" onClick={() => preview.send('counter.done', { n })}>Done</button>
+    </div>
+  );
+}
+"#;
+
+/// Run in the React page: clicks, reads, sends.
+const REACT_PROBE: &str = r#"(async () => {
+  const log = (t) => console.log('REACT ' + t);
+  const q = (s) => document.querySelector(s);
+  const until = async (f) => { for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 100)); };
+  try {
+    const send = window.fetch;
+    window.fetch = (u, o) => { if (String(u).includes('/__meninx/event')) log('event ' + o.body); return send(u, o); };
+    await until(() => q('#inc') || !q('#error').hidden);
+    if (!q('#inc')) { log('FAIL ' + q('#error').textContent); return; }
+    log('first ' + q('#inc').textContent);
+    q('#inc').click();
+    await until(() => q('#inc').textContent.includes('3'));
+    log('clicked ' + q('#inc').textContent);
+    q('#done').click();
+    await new Promise((r) => setTimeout(r, 300));
+    log('DONE');
+  } catch (e) { log('FAIL ' + e.message); }
+})();"#;
+
 const CSS: &str = "body { background: #1e1f22; color: #d4d6db; font: 14px sans-serif; }\n";
 
 const MARKDOWN: &str = "# Release notes\n\n| Item | State |\n|---|---|\n| Previews | done |\n\n- [x] html\n- [x] markdown\n- [ ] more\n\n```rust\nfn main() {}\n```\n\n<script>console.log('PREVIEW MD ' + document.querySelector('h1').textContent)</script>\n";
@@ -186,8 +305,8 @@ pub(super) fn steps_only() -> Vec<Step> {
 }
 
 fn steps() -> Vec<Step> {
-    use Step::{FillNew, Log, MarkP2, Pause, SetLang, Shot, Submit, Wait, WaitCreated, WaitText};
-    vec![
+    use Step::{FillNew, GoPage, Log, MarkP2, Pause, SetLang, Shot, SnapTo, Submit, Wait, WaitCreated, WaitText};
+    let mut s = vec![
         Log("--- previews: html page, reload, markdown file, close"),
         FillNew {
             repo: Repo::Test,
@@ -264,11 +383,57 @@ fn steps() -> Vec<Step> {
         p(PStep::WaitToolUpdated(15_000)),
         p(PStep::Agent("close", "tooled")),
         p(PStep::WaitTabs(2, None, 5_000)),
+        // The A2UI example renderer of the repository.
+        p(PStep::ClearConsole),
+        p(PStep::Agent("show", "ui")),
+        p(PStep::WaitTabs(3, Some("ui"), 10_000)),
+        Wait(1500),
+        p(PStep::ProbeA2ui),
+        p(PStep::WaitA2ui(30_000)),
+        Shot("preview_06_a2ui"),
+        p(PStep::NewA2uiContent),
+        p(PStep::Agent("show", "ui")),
+        p(PStep::ProbeA2uiUpdated),
+        p(PStep::WaitA2uiUpdated(15_000)),
+        p(PStep::Agent("close", "ui")),
+        p(PStep::WaitTabs(2, None, 5_000)),
+    ];
+    // The React example renderer loads React and Babel from unpkg.com: only with the network.
+    if std::env::var_os("MENINX_APP_SCRIPT_NET").is_some() {
+        s.extend([
+            p(PStep::ClearConsole),
+            p(PStep::Agent("show", "rx")),
+            p(PStep::WaitTabs(3, Some("rx"), 10_000)),
+            Wait(3000),
+            p(PStep::ProbeReact),
+            p(PStep::WaitReact(30_000)),
+            Shot("preview_08_react"),
+            p(PStep::Agent("close", "rx")),
+            p(PStep::WaitTabs(2, None, 5_000)),
+        ]);
+    }
+    s.extend([
         p(PStep::Agent("close", "page")),
         p(PStep::WaitTabs(1, None, 5_000)),
         p(PStep::Agent("close", "notes")),
         p(PStep::WaitTabs(0, None, 5_000)),
-    ]
+        // The profile page lists them; a tool blocked there is shown blocked.
+        GoPage(Page::Configurations),
+        Step::App(Message::CfgEdit("default".into())),
+        Step::App(Message::RendererBlock("default".into(), "runner".into(), "sessions".into(), true)),
+        p(PStep::WaitRenderers(true, 10_000)),
+        SnapTo(crate::app::PROFILE_PAGE_ID, 0.3),
+        Wait(400),
+        Shot("preview_07_profile_renderers"),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        Wait(400),
+        Shot("ko_preview_07_profile_renderers"),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+        Step::App(Message::RendererBlock("default".into(), "runner".into(), "sessions".into(), false)),
+        p(PStep::WaitRenderers(false, 10_000)),
+        GoPage(Page::Work),
+    ]);
+    s
 }
 
 /// Open preview tabs of the session and whether one shows `id`.
@@ -327,6 +492,26 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
                 std::fs::write(runner.join("index.html"), RUNNER)?;
                 std::fs::write(runner.join("lib").join("run.js"), RUNNER_JS)?;
                 std::fs::write(dir.join("tooled.content"), "hi")?;
+                let a2ui = cards.with_file_name("a2ui");
+                std::fs::create_dir_all(&a2ui)?;
+                for (name, text) in A2UI_FILES {
+                    std::fs::write(a2ui.join(name), text)?;
+                }
+                std::fs::write(dir.join("ui.content"), A2UI_CONTENT)?;
+                let react = cards.with_file_name("react");
+                std::fs::create_dir_all(&react)?;
+                for (name, text) in REACT_FILES {
+                    std::fs::write(react.join(name), text)?;
+                }
+                std::fs::write(dir.join("rx.content"), REACT_CONTENT)?;
+                std::fs::write(
+                    dir.join("rx.json"),
+                    rec(serde_json::json!({"id": "rx", "title": "Counter", "kind": "renderer", "renderer": "react", "events": "queue", "updated": 1})),
+                )?;
+                std::fs::write(
+                    dir.join("ui.json"),
+                    rec(serde_json::json!({"id": "ui", "title": "Order", "kind": "renderer", "renderer": "a2ui", "events": "queue", "updated": 1})),
+                )?;
                 std::fs::write(
                     dir.join("tooled.json"),
                     rec(serde_json::json!({"id": "tooled", "title": "Runner", "kind": "renderer", "renderer": "runner", "updated": 1})),
@@ -359,11 +544,15 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
                 "form" => ("Order form", "html", "queue"),
                 "drawn" => ("Cards", "renderer", "queue"),
                 "tooled" => ("Runner", "renderer", "off"),
+                "ui" => ("Order", "renderer", "queue"),
+                "rx" => ("Counter", "renderer", "queue"),
                 _ => ("Release notes", "file", "off"),
             };
             let renderer = match id {
                 "drawn" => Some("cards"),
                 "tooled" => Some("runner"),
+                "ui" => Some("a2ui"),
+                "rx" => Some("react"),
                 _ => None,
             };
             let args = serde_json::json!({
@@ -516,6 +705,112 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             } else {
                 wait!(false, ms, format!("the renderer with tools never got the new content: {lines:?}"))
             }
+        }
+        PStep::ProbeA2ui | PStep::ProbeA2uiUpdated | PStep::ProbeReact => {
+            let id = if matches!(st, PStep::ProbeReact) { "rx" } else { "ui" };
+            let js = if matches!(st, PStep::ProbeA2ui) {
+                A2UI_PROBE.to_owned()
+            } else if matches!(st, PStep::ProbeReact) {
+                REACT_PROBE.to_owned()
+            } else {
+                // The page kept its state (no reload) and drew the new data model.
+                r#"(async () => {
+  const q = (s) => document.querySelector(s);
+  for (let i = 0; i < 100 && q('[data-id=title]')?.textContent !== 'Tea'; i++) await new Promise((r) => setTimeout(r, 100));
+  console.log('A2UI updated ' + q('[data-id=title]')?.textContent + ' ' + (window.fetch.toString().includes('/__meninx/event') ? 'same page' : 'reloaded'));
+})();"#
+                    .to_owned()
+            };
+            let view = app
+                .sessions
+                .iter()
+                .flat_map(|l| l.browsers.iter())
+                .find(|b| b.preview.as_ref().is_some_and(|p| p.session == sid && p.id == id))
+                .and_then(|b| b.view.as_ref());
+            sc.check(view.is_some(), &format!("the preview {id} has a page"));
+            if let Some(v) = view {
+                v.execute_js(&js);
+            }
+            true
+        }
+        PStep::WaitReact(ms) => {
+            let lines = console_lines();
+            let done = lines.iter().any(|l| l == "REACT DONE" || l.starts_with("REACT FAIL"));
+            if done {
+                let has = |t: &str| lines.iter().any(|l| l == t);
+                let event = lines.iter().find(|l| l.starts_with("REACT event ")).cloned().unwrap_or_default();
+                sc.check(has("REACT first Clicked 2 times"), "the React renderer runs the TSX module (a typed default prop)");
+                sc.check(has("REACT clicked Clicked 3 times"), "React state updates on a click");
+                sc.check(
+                    event.contains(r#""type":"counter.done""#) && event.contains(r#""data":{"n":3}"#),
+                    &format!("the component sends an event with `meninx`: {event}"),
+                );
+                sc.check(has("REACT DONE"), &format!("the React probe finished: {lines:?}"));
+                true
+            } else {
+                wait!(false, ms, format!("the React probe never finished: {lines:?}"))
+            }
+        }
+        PStep::WaitA2ui(ms) => {
+            let lines = console_lines();
+            let done = lines.iter().any(|l| l == "A2UI DONE" || l.starts_with("A2UI FAIL"));
+            if done {
+                let has = |t: &str| lines.iter().any(|l| l == t);
+                let event = lines.iter().find(|l| l.starts_with("A2UI event ")).cloned().unwrap_or_default();
+                sc.check(has("A2UI title Coffee beans"), "the A2UI renderer draws a bound Text");
+                sc.check(has("A2UI problems none"), "the A2UI content has no problems");
+                sc.check(has("A2UI sizes Small #2,Large #2"), "a template draws an item each, relative paths and formatString");
+                sc.check(has("A2UI label Order 2"), "a Button label from formatString");
+                sc.check(
+                    event.contains(r#""type":"a2ui.action""#)
+                        && event.contains(r#""name":"order""#)
+                        && event.contains(r#""context":{"qty":2,"note":"gift wrap"}"#)
+                        && event.contains(r#""surfaceId":"order""#),
+                    &format!("the Button sends its action with the typed note: {event}"),
+                );
+                sc.check(
+                    lines.iter().any(|l| l.starts_with("A2UI status ok ")),
+                    "the server took the A2UI action",
+                );
+                sc.check(
+                    has("A2UI checked true At most 20 characters."),
+                    "@checks: a failing check disables the Button and shows its message",
+                );
+                sc.check(has("A2UI DONE"), &format!("the A2UI probe finished: {lines:?}"));
+                true
+            } else {
+                wait!(false, ms, format!("the A2UI probe never finished: {lines:?}"))
+            }
+        }
+        PStep::NewA2uiContent => {
+            let file = pc.data_dir.join("sessions").join(&sid).join("previews").join("ui.content");
+            let mut v: Vec<serde_json::Value> = serde_json::from_str(A2UI_CONTENT).expect("A2UI content");
+            v.push(serde_json::json!({"version": "1.0", "updateDataModel": {"surfaceId": "order", "path": "/item", "value": "Tea"}}));
+            let r = std::fs::write(&file, serde_json::to_vec(&v).expect("json"));
+            sc.check(r.is_ok(), &format!("new A2UI content written to {} ({r:?})", file.display()));
+            true
+        }
+        PStep::WaitA2uiUpdated(ms) => {
+            let lines = console_lines();
+            let line = lines.iter().find(|l| l.starts_with("A2UI updated "));
+            wait!(
+                line.is_some_and(|l| l == "A2UI updated Tea same page"),
+                ms,
+                format!("the A2UI page drew the new content without a reload: {line:?}")
+            )
+        }
+        PStep::WaitRenderers(blocked, ms) => {
+            let list = app.configs.iter().find(|c| c.slug == "default").map(|c| c.renderers.clone()).unwrap_or_default();
+            let ids: Vec<&str> = list.iter().map(|r| r.id.as_str()).collect();
+            let runner = list.iter().find(|r| r.id == "runner");
+            let a2ui = list.iter().find(|r| r.id == "a2ui");
+            wait!(
+                ids == ["a2ui", "cards", "react", "runner"]
+                    && a2ui.is_some_and(|r| r.error.is_none() && r.guide && r.content == "json")
+                    && runner.is_some_and(|r| r.tools == ["sessions"] && r.blocked.iter().any(|b| b == "sessions") == blocked),
+                ms,
+                format!("the profile lists its renderers, the runner's sessions blocked: {blocked} ({list:?})")
+            )
         }
         PStep::ClearConsole => {
             crate::previews_ui::clear_console();

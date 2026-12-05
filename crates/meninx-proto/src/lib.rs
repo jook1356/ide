@@ -21,7 +21,7 @@ pub mod term;
 
 pub use agents::{
     AccountInfo, AccountState, BotInfo, BotWritePolicy, TokenUsageInfo, UsageInfo, UsageProblemInfo, UsageWindowInfo, ConfigurationChange, ConfigurationInfo, IntegrationAction, IntegrationInfo, IntegrationState,
-    McpServerInfo, ModeCaps, ProviderCaps, SkillInfo,
+    McpServerInfo, ModeCaps, ProviderCaps, RendererInfo, SkillInfo,
     ProviderDetection, ProviderInfo, AutoAnswerInfo, RepoInfo, BaseRuleInfo, BaseRulePreview, SessionKind, SessionMode, SessionRepo, Support, WorkMode, WorkPath,
 };
 pub use build_id::BuildId;

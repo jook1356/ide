@@ -2776,13 +2776,43 @@ impl UserCtx {
             .cloned()
     }
 
-    /// `c` with its bot session filled in (takes the session store's lock: call it without
-    /// the configuration store's).
+    /// `c` with its bot session and its renderers filled in (takes the session store's lock:
+    /// call it without the configuration store's).
     fn with_bot_session(&self, mut c: ConfigurationInfo) -> ConfigurationInfo {
         if let Some(b) = c.bot.as_mut() {
             b.session = self.bot_session_of(&c.slug).map(|s| s.id.to_string());
         }
+        c.renderers = self.renderer_infos(&c.slug);
         c
+    }
+
+    /// The renderers of profile `slug` as the profile page shows them, with the tools the user
+    /// blocked (`docs/previews.md` "Renderer tools").
+    fn renderer_infos(&self, slug: &str) -> Vec<meninx_proto::RendererInfo> {
+        use meninx_core::renderer;
+        let policy = meninx_core::widget::Policy::load(&self.paths);
+        renderer::list(&self.paths.configuration_dir(slug))
+            .into_iter()
+            .map(|r| match r {
+                Ok(r) => meninx_proto::RendererInfo {
+                    blocked: policy.blocked(&renderer::policy_key(slug, &r.id)),
+                    name: r.manifest.name,
+                    description: r.manifest.description,
+                    content: r.manifest.content.as_str().to_owned(),
+                    events: r.manifest.events.as_str().to_owned(),
+                    tools: r.manifest.tools,
+                    guide: r.guide,
+                    error: None,
+                    id: r.id,
+                },
+                Err((id, e)) => meninx_proto::RendererInfo {
+                    blocked: policy.blocked(&renderer::policy_key(slug, &id)),
+                    id,
+                    error: Some(e),
+                    ..Default::default()
+                },
+            })
+            .collect()
     }
 
     /// The settings of a new bot profile: the first usable agent (else the first one) with
@@ -4523,6 +4553,8 @@ fn configuration_info(
         default_path: c.default_path.clone(),
         created_at: c.created_at,
         bot: c.bot.as_ref().map(bot_info),
+        // `UserCtx::with_bot_session` fills them in.
+        renderers: Vec::new(),
     }
 }
 

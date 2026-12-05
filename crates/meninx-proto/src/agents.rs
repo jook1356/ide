@@ -227,6 +227,29 @@ pub struct SkillInfo {
     pub enabled: bool,
 }
 
+/// A preview renderer of a profile (`renderers/<id>/`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RendererInfo {
+    /// Folder name: the `kind` agents show it with.
+    pub id: String,
+    /// `renderer.json` `name` and `description` (empty when it cannot be used).
+    pub name: String,
+    pub description: String,
+    /// `json`, `text` or `any`.
+    pub content: String,
+    /// `off`, `prompt` or `queue`.
+    pub events: String,
+    /// Tools and host features it calls (each version asks the user).
+    pub tools: Vec<String>,
+    /// Of those, the ones the user blocked (`*`: all).
+    pub blocked: Vec<String>,
+    /// It has a `GUIDE.md`.
+    pub guide: bool,
+    /// Why it cannot be used (a broken manifest, a missing entry).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// One change in a configuration's history (`configuration.history`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ConfigurationChange {
@@ -303,6 +326,10 @@ pub struct ConfigurationInfo {
     /// A bot profile's settings; `None` = an ordinary profile (fixed at creation).
     #[serde(default)]
     pub bot: Option<BotInfo>,
+    /// Its preview renderers (`docs/previews.md` "Renderers"; protocol 31): filled by the
+    /// daemon, ignored by `configuration.update`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub renderers: Vec<RendererInfo>,
 }
 
 /// A registered repository (`repo.list`).

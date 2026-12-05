@@ -841,6 +841,10 @@ pub enum Message {
     ProfileAdding(bool),
     ProfileCreated(Result<ConfigurationInfo, ProtoError>),
     ProfileDeleteArm(bool),
+    /// Profiles page, 미리보기 렌더러: block / allow a tool for a renderer (profile, renderer,
+    /// tool, blocked), and its answer (`docs/previews.md` "Renderer tools").
+    RendererBlock(String, String, String, bool),
+    RendererBlocked(Result<(), ProtoError>),
     SettingsDone(SettingsOp, Result<(), ProtoError>),
     SetLanguage(LanguagePref),
 
@@ -3747,6 +3751,22 @@ impl ServerApp {
                 }
             }
             Message::ProfileDeleteArm(on) => self.with_settings(|f| f.profile_delete_armed = on),
+            Message::RendererBlock(profile, id, tool, blocked) => {
+                let Some(c) = self.online() else {
+                    return Task::none();
+                };
+                // The daemon's key (`meninx_core::renderer::policy_key`).
+                let key = format!("renderer:{profile}/{id}");
+                Task::perform(
+                    async move { c.widget_set_blocked(&key, &tool, blocked).await },
+                    Message::RendererBlocked,
+                )
+            }
+            Message::RendererBlocked(r) => {
+                // The list follows `ConfigurationsChanged`.
+                self.settings.error = r.err().map(|e| i18n::proto_error(&e));
+                Task::none()
+            }
             Message::CfgEdit(slug) => {
                 // Picks the profile shown on the profiles page (its editor follows).
                 let f = &mut self.settings;

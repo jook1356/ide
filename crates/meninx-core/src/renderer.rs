@@ -225,6 +225,15 @@ pub fn fingerprint(r: &Renderer) -> Result<Fingerprint, String> {
     })
 }
 
+/// The key of renderer `id` of profile `profile` in the widgets' block policy
+/// (`widget::Policy`): `renderer:<profile>/<id>`.
+pub fn policy_key(profile: &str, id: &str) -> String {
+    format!("{POLICY_PREFIX}{profile}/{id}")
+}
+
+/// What renderer keys of the block policy start with.
+pub const POLICY_PREFIX: &str = "renderer:";
+
 /// `<data>/renderer-approvals.json`: per `<profile>/<renderer>`, the files the user last
 /// allowed its tools for (to show what changed when asking again).
 pub fn approved_file(paths: &crate::paths::Paths) -> PathBuf {
