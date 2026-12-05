@@ -1222,6 +1222,18 @@ impl Client {
         }
     }
 
+    /// `preview.set_events`: the user turns a preview page's events off or back on.
+    pub async fn preview_set_events(&self, session: &str, preview: &str, on: bool) -> Result<(), ProtoError> {
+        expect_unit(
+            self.call(Request::PreviewSetEvents {
+                session: session.into(),
+                preview: preview.into(),
+                on,
+            })
+            .await,
+        )
+    }
+
     /// `widget.register`: the user allowed registering the session's draft with `tools` (as shown).
     pub async fn widget_register(&self, session: &str, widget: &str, tools: Vec<String>) -> Result<(), ProtoError> {
         expect_unit(

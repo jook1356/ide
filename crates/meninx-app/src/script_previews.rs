@@ -39,6 +39,12 @@ pub(super) enum PStep {
     NewToolContent,
     /// The renderer with tools got it without a reload (its CSP lets Meninx's update through).
     WaitToolUpdated(u64),
+    /// The header's events switch of preview `id`'s tab, and the tab showing that state.
+    Switch(&'static str, bool),
+    WaitSwitched(&'static str, bool, u64),
+    /// The form page sends an event; it logs `FORM switch sent` or `FORM switch refused`.
+    ProbeFormSend,
+    WaitFormSend(&'static str, u64),
     /// Run `A2UI_PROBE` in the A2UI preview's page.
     ProbeA2ui,
     /// The probe logged `A2UI DONE`; then its lines are checked.
@@ -347,6 +353,21 @@ fn steps() -> Vec<Step> {
         p(PStep::WaitForm(30_000)),
         Wait(500),
         Shot("preview_03_events"),
+        // The header's switch turns the page's events off: its sends are refused, then on again.
+        p(PStep::Switch("form", false)),
+        p(PStep::WaitSwitched("form", false, 5_000)),
+        p(PStep::ProbeFormSend),
+        p(PStep::WaitFormSend("refused", 10_000)),
+        Wait(300),
+        Shot("preview_03b_events_off"),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        Wait(300),
+        Shot("ko_preview_03b_events_off"),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+        p(PStep::Switch("form", true)),
+        p(PStep::WaitSwitched("form", true, 5_000)),
+        p(PStep::ProbeFormSend),
+        p(PStep::WaitFormSend("sent", 10_000)),
         p(PStep::Agent("close", "form")),
         p(PStep::WaitTabs(2, None, 5_000)),
         // A renderer of the profile draws the agent's content.
@@ -434,6 +455,20 @@ fn steps() -> Vec<Step> {
         GoPage(Page::Work),
     ]);
     s
+}
+
+/// Run `js` in the page of preview `id` of the session.
+fn run_js(sc: &mut Script, app: &ServerApp, sid: &str, id: &str, js: &str) {
+    let view = app
+        .sessions
+        .iter()
+        .flat_map(|l| l.browsers.iter())
+        .find(|b| b.preview.as_ref().is_some_and(|p| p.session == sid && p.id == id))
+        .and_then(|b| b.view.as_ref());
+    sc.check(view.is_some(), &format!("the preview {id} has a page"));
+    if let Some(v) = view {
+        v.execute_js(js);
+    }
 }
 
 /// Open preview tabs of the session and whether one shows `id`.
@@ -721,17 +756,46 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
 })();"#
                     .to_owned()
             };
-            let view = app
+            run_js(sc, app, &sid, id, &js);
+            true
+        }
+        PStep::Switch(id, on) => {
+            let tab = app.preview_tab_id(&sid, id);
+            sc.check(tab.is_some(), &format!("preview {id} has a tab"));
+            if let Some(tab) = tab {
+                task = app.update(pc, Message::Preview(crate::previews_ui::PreviewMsg::SetEvents(tab, on)));
+            }
+            true
+        }
+        PStep::WaitSwitched(id, on, ms) => {
+            let paused = app
                 .sessions
                 .iter()
                 .flat_map(|l| l.browsers.iter())
-                .find(|b| b.preview.as_ref().is_some_and(|p| p.session == sid && p.id == id))
-                .and_then(|b| b.view.as_ref());
-            sc.check(view.is_some(), &format!("the preview {id} has a page"));
-            if let Some(v) = view {
-                v.execute_js(&js);
-            }
+                .filter_map(|b| b.preview.as_ref())
+                .find(|p| p.session == sid && p.id == id)
+                .map(|p| p.paused);
+            wait!(paused == Some(!on), ms, format!("the tab of {id} shows its events on: {on} (paused {paused:?})"))
+        }
+        PStep::ProbeFormSend => {
+            crate::previews_ui::clear_console();
+            run_js(
+                sc,
+                app,
+                &sid,
+                "form",
+                "meninx.preview.send('switch', 1).then(() => console.log('FORM switch sent'), (e) => console.log('FORM switch refused ' + e.message));",
+            );
             true
+        }
+        PStep::WaitFormSend(what, ms) => {
+            let lines = console_lines();
+            let line = lines.iter().find(|l| l.starts_with("FORM switch ")).cloned();
+            wait!(
+                line.as_deref().is_some_and(|l| l.starts_with(&format!("FORM switch {what}"))),
+                ms,
+                format!("the form page's send was {what}: {line:?}")
+            )
         }
         PStep::WaitReact(ms) => {
             let lines = console_lines();

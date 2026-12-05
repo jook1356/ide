@@ -38,6 +38,8 @@ pub struct PreviewTab {
     pub kind: String,
     /// The page may send events to the agent (`meninx.preview.send`).
     pub events: bool,
+    /// The user turned its events off in the header (`preview.set_events`).
+    pub paused: bool,
     /// A renderer of the session's profile draws the agent's content (`meninx.preview.content`).
     pub renderer: Option<String>,
 }
@@ -137,6 +139,9 @@ pub enum PreviewMsg {
     /// A request of a preview page (CEF).
     Request(SchemeRequest, Responder),
     Reload(u32),
+    /// The header's events switch of a tab (browser id, on), and the server's answer.
+    SetEvents(u32, bool),
+    EventsSet(u32, bool, Result<(), meninx_client::ProtoError>),
 }
 
 /// The URL of a preview's page.
@@ -282,6 +287,7 @@ impl ServerApp {
                     kind: s("kind"),
                     events: !matches!(s("events").as_str(), "" | "off"),
                     renderer: Some(s("renderer")).filter(|r| !r.is_empty()),
+                    paused: false,
                 };
                 let (show, how) = self.show_preview(pc, tab, s("url"));
                 Task::batch([show, self.reply_preview(request, Ok(how.to_owned()))])
@@ -361,6 +367,32 @@ impl ServerApp {
                     && let (Some(v), Some(p)) = (&b.view, &b.preview)
                 {
                     v.navigate(&preview_url(&p.session, &p.id));
+                }
+                Task::none()
+            }
+            PreviewMsg::SetEvents(id, on) => {
+                let (Some(c), Some(p)) = (self.online(), self.browser_mut(id).and_then(|b| b.preview.clone())) else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move { c.preview_set_events(&p.session, &p.id, on).await },
+                    move |r| Message::Preview(PreviewMsg::EventsSet(id, on, r)),
+                )
+            }
+            PreviewMsg::EventsSet(id, on, r) => {
+                crate::script::log(&format!("preview events of tab {id}: on {on}, {r:?}"));
+                match r {
+                    Ok(()) => {
+                        if let Some(p) = self.browser_mut(id).and_then(|b| b.preview.as_mut()) {
+                            p.paused = !on;
+                        }
+                    }
+                    Err(e) => {
+                        let sid = self.browser_mut(id).and_then(|b| b.preview.as_ref()).map(|p| p.session.clone());
+                        if let Some(d) = sid.and_then(|s| self.detail_mut(&s)) {
+                            d.toast(crate::notices::Tone::Error, crate::i18n::proto_error(&e));
+                        }
+                    }
                 }
                 Task::none()
             }
@@ -498,6 +530,22 @@ impl ServerApp {
     }
 
     /// The pane's header for a preview page: its title, reload, developer tools.
+    /// The header's switch of a page that sends events to the agent: on (accent) or off.
+    fn preview_events_switch(&self, id: u32, p: &PreviewTab) -> El<'static> {
+        let on = !p.paused;
+        let (icon, color) = if on {
+            (crate::icons::Icon::Broadcast, style::ACCENT_TEXT)
+        } else {
+            (crate::icons::Icon::BroadcastOff, style::DIM)
+        };
+        svg_button(
+            icon,
+            color,
+            self.online().is_some().then_some(Message::Preview(PreviewMsg::SetEvents(id, !on))),
+            if on { tr::preview_events_on_tip() } else { tr::preview_events_off_tip() },
+        )
+    }
+
     pub(crate) fn preview_identity<'a>(&'a self, b: &'a Browser, p: &'a PreviewTab) -> El<'a> {
         row![
             tip(crate::icons::icon(crate::icons::Icon::Eye, 14.0, style::DIM), tr::preview_tip()),
@@ -506,6 +554,7 @@ impl ServerApp {
                 .wrapping(text::Wrapping::None)
                 .ellipsis(text::Ellipsis::End)
                 .width(Fill),
+            p.events.then(|| self.preview_events_switch(b.id, p)),
             svg_button(crate::icons::Icon::Refresh, style::DIM, Some(Message::Preview(PreviewMsg::Reload(b.id))), tr::web_reload()),
             self.devtools_buttons(b),
         ]
@@ -538,6 +587,7 @@ mod tests {
             kind: "html".into(),
             events: false,
             renderer: None,
+            paused: false,
         };
         assert!(page.is_page());
         assert!(!PreviewTab { kind: "url".into(), ..page }.is_page());

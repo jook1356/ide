@@ -285,6 +285,19 @@ async fn preview_events_reach_the_agent() {
     assert_eq!((&v["events"][0]["type"], &v["events"][0]["data"]), (&serde_json::json!("answer"), &serde_json::json!({"ok": true})));
     let r = call(serde_json::json!({"action": "events", "id": "form"})).await;
     assert_eq!(json(&r.text)["events"], serde_json::json!([]), "read once: {}", r.text);
+    // The user turns the page's events off in its tab (the agent sees it in `list`), and on.
+    app.preview_set_events(&sid, "form", false).await.unwrap();
+    let r = app.preview_event(&sid, "form", "answer", "0").await.unwrap();
+    assert!(r.is_error && r.text.contains("turned this page's events off"), "{}", r.text);
+    let r = call(serde_json::json!({"action": "list"})).await;
+    let paused = |r: &meninx_proto::AgentToolResult| {
+        json(&r.text)["previews"].as_array().unwrap().iter().find(|p| p["id"] == "form").unwrap()["events_paused"].clone()
+    };
+    assert_eq!(paused(&r), true, "{}", r.text);
+    app.preview_set_events(&sid, "form", true).await.unwrap();
+    let r = call(serde_json::json!({"action": "list"})).await;
+    assert_eq!(paused(&r), false, "{}", r.text);
+    assert!(app.preview_set_events(&sid, "plain", false).await.is_err(), "a page without events has no switch");
     let got = |r: &meninx_proto::AgentToolResult| -> Vec<(String, String, bool)> {
         json(&r.text)["events"]
             .as_array()

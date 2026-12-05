@@ -1903,6 +1903,8 @@ auto-answer-trust-added-dir-note = The agent asks before it uses a folder added 
 
 ## Previews (docs/previews.md)
 preview-tip = A preview from the session's agent
+preview-events-on-tip = Events on: what you do in this page goes to the agent. Click to stop it.
+preview-events-off-tip = Events off: the page's events do not reach the agent. Click to send them again.
 err-preview = Preview: { $detail }
 
 ## Terminals (agent terminal tools: approvals_ui.rs)

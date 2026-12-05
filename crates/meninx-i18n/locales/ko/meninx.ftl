@@ -1628,6 +1628,8 @@ auto-answer-trust-added-dir-note = 레포지토리의 git 폴더처럼 세션에
 
 ## Previews (docs/previews.md)
 preview-tip = 세션의 에이전트가 보여 주는 미리보기예요
+preview-events-on-tip = 이벤트 켜짐: 이 페이지에서 한 일이 에이전트에게 가요. 누르면 멈춰요.
+preview-events-off-tip = 이벤트 꺼짐: 페이지의 이벤트가 에이전트에게 가지 않아요. 누르면 다시 보내요.
 err-preview = 미리보기: { $detail }
 
 ## Terminals (agent terminal tools: approvals_ui.rs)

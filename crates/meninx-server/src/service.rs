@@ -3148,6 +3148,7 @@ impl UserCtx {
                 Ok(Response::AgentResult(self.preview_event(&session, &preview, &kind, &data)))
             }
             Request::PreviewContent { session, preview } => self.preview_content(&session, &preview),
+            Request::PreviewSetEvents { session, preview, on } => self.preview_set_events(&session, &preview, on),
             Request::ApprovalList => Ok(self.approval_list()),
             Request::ApprovalRevoke { id } => self.approval_revoke(&id),
             Request::ApprovalWait => Ok(Response::ApprovalWait(self.grants.lock().unwrap().wait())),

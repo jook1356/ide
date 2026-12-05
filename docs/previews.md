@@ -71,7 +71,10 @@ does in it to the session's agent. Markdown and URL previews refuse `events`.
 - `meninx_preview {action: events, id?, wait_ms?}` (daemon): the events sent since the last
   `events` call (one preview or all of the session's), `prompted` marking those already typed
   in; `wait_ms` (at most 600000) waits for one. `close` forgets a preview's events.
-- Not yet: a header switch to turn a page's events off (the user closes the tab instead).
+- The tab's header has a switch (broadcast icon) for pages shown with `events`: off, the daemon
+  refuses the page's events ("the user turned this page's events off") until the user turns
+  them on or the agent shows the preview again (`preview.set_events {session, preview, on}`,
+  the record's `paused`; `list` shows `events_paused`; audit `preview.set_events`).
 - Files come from the server (`preview.file {session, preview, path}` -> `WidgetFile {mime,
   data}`): `path` empty = the page (Markdown rendered); else a file relative to the shown file's
   folder (`file`) or to the session folder (`html` / `markdown`), never outside the session
@@ -161,6 +164,7 @@ A renderer may list `tools` in `renderer.json`: `meninx_*` tool names and the ho
 |---|---|
 | `preview.file` | `{session, preview, path}` -> `WidgetFile {mime, data, csp?}` (renderer previews: the renderer's files; `csp` for renderers with tools) |
 | `preview.call` (31) | `{session, preview, name, args}` -> `AgentResult` (waits while the user is asked) |
+| `preview.set_events` (31) | `{session, preview, on}` -> `Unit` (the header's events switch) |
 | `preview.content` (31) | `{session, preview}` -> `WidgetFile {mime, data}`: a renderer preview's content |
 | `preview.event` (31) | `{session, preview, kind, data}` (`kind`: the event type, `data`: JSON text) -> `AgentResult` (`{seq, delivery}`, or an error text the page gets) |
 

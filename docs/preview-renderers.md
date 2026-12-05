@@ -1,8 +1,8 @@
 # 미리보기 렌더러와 응답 통로 (설계)
 
 상태: 1단계(응답 통로), 2단계(렌더러 패키지), 3단계(새로고침 없는 갱신), 4단계(렌더러 도구와 승인), 5단계(프로필 페이지,
-예제 렌더러) 구현됨 (protocol 31, `docs/previews.md` "Events", "Renderers", "Renderer tools"). 남은 것은 탭 헤더의 이벤트
-끄기 토글(`preview.set_events`)이다. 먼저 `docs/previews.md`, `docs/widgets.md`, `docs/profile-editing.md`를 읽으세요.
+예제 렌더러), 탭 헤더의 이벤트 끄기 토글(`preview.set_events`) 구현됨 (protocol 31, `docs/previews.md` "Events",
+"Renderers", "Renderer tools"). 먼저 `docs/previews.md`, `docs/widgets.md`, `docs/profile-editing.md`를 읽으세요.
 
 5단계에서 설계와 달라진 점:
 - Meninx는 렌더러를 내장하지 않는다. 예제는 저장소의 `docs/examples/renderers/`(A2UI, React)에 두고, 프로필에 복사해서 쓴다

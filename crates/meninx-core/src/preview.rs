@@ -91,6 +91,10 @@ pub struct Preview {
     /// (`docs/preview-renderers.md`); only HTML pages ([`Preview::takes_events`]).
     #[serde(default, skip_serializing_if = "Events::is_off")]
     pub events: Events,
+    /// The user turned its events off from its tab (`preview.set_events`); showing the preview
+    /// again turns them back on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
     pub updated: u64,
 }
 
@@ -152,6 +156,15 @@ pub fn set_events(paths: &Paths, session: &str, p: &mut Preview, events: Events)
     }
     if p.events != events {
         p.events = events;
+        save(paths, session, p)?;
+    }
+    Ok(())
+}
+
+/// Keep that the user turned a shown preview's events off (`paused`) or back on.
+pub fn set_paused(paths: &Paths, session: &str, p: &mut Preview, paused: bool) -> Result<(), PreviewError> {
+    if p.paused != paused {
+        p.paused = paused;
         save(paths, session, p)?;
     }
     Ok(())
@@ -222,6 +235,7 @@ pub fn put_renderer(
         url: None,
         renderer: Some(renderer.to_owned()),
         events: Events::Off,
+        paused: false,
         updated: now_unix(),
     };
     save(paths, session, &p)?;
@@ -287,6 +301,7 @@ pub fn put_content(
         url: None,
         renderer: None,
         events: Events::Off,
+        paused: false,
         updated: now_unix(),
     };
     save(paths, session, &p)?;
@@ -364,6 +379,7 @@ pub fn put_file(
         url: None,
         renderer: None,
         events: Events::Off,
+        paused: false,
         updated: now_unix(),
     };
     save(paths, session, &p)?;
@@ -390,6 +406,7 @@ pub fn put_url(paths: &Paths, session: &str, id: &str, title: &str, url: &str) -
         url: Some(url.to_owned()),
         renderer: None,
         events: Events::Off,
+        paused: false,
         updated: now_unix(),
     };
     save(paths, session, &p)?;

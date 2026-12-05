@@ -1526,6 +1526,13 @@ pub enum Request {
         kind: String,
         data: String,
     },
+    /// The user turns a preview page's events off (`on: false`) or back on, from its tab's
+    /// header (protocol 31) -> `Unit`. Showing the preview again turns them on.
+    PreviewSetEvents {
+        session: String,
+        preview: String,
+        on: bool,
+    },
     /// What the agent sent to a renderer preview (`meninx.preview.content()`) -> `WidgetFile`
     /// (`application/json` for renderers that take JSON, else text).
     PreviewContent {
@@ -1697,6 +1704,7 @@ impl Request {
             Request::WidgetSetBlocked { .. } => "widget.set_blocked",
             Request::PreviewFile { .. } => "preview.file",
             Request::PreviewEvent { .. } => "preview.event",
+            Request::PreviewSetEvents { .. } => "preview.set_events",
             Request::PreviewContent { .. } => "preview.content",
             Request::PreviewCall { .. } => "preview.call",
         }

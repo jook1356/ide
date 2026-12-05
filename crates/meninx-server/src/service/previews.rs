@@ -280,6 +280,23 @@ impl UserCtx {
         lines.join("\n")
     }
 
+    /// `preview.set_events`: the user turns a page's events off (`on: false`) or back on.
+    pub(crate) fn preview_set_events(&self, session: &str, id: &str, on: bool) -> Result<Response, ProtoError> {
+        let s = self.resolve_session(session)?;
+        let sid = s.id.as_str();
+        let bad = |e: String| ProtoError::new("preview").arg("detail", e);
+        let mut p = preview::load(&self.paths, sid, id).map_err(|e| bad(e.to_string()))?;
+        if p.events.is_off() || !p.takes_events() {
+            return Err(bad("this preview does not send events".into()));
+        }
+        if p.paused == !on {
+            return Ok(Response::Unit);
+        }
+        preview::set_paused(&self.paths, sid, &mut p, !on).map_err(|e| bad(e.to_string()))?;
+        self.audit("preview.set_events", &format!("{sid} {id} {}", if on { "on" } else { "off" }));
+        Ok(Response::Unit)
+    }
+
     /// `preview.content`.
     pub(crate) fn preview_content(&self, session: &str, id: &str) -> Result<Response, ProtoError> {
         let s = self.resolve_session(session)?;
@@ -333,6 +350,9 @@ impl UserCtx {
         };
         if p.events.is_off() || !p.takes_events() {
             return err("this preview does not send events (its agent showed it without `events`)");
+        }
+        if p.paused {
+            return err("the user turned this page's events off (the switch in its tab's header)");
         }
         if !valid_kind(kind) {
             return err("event type: 1-64 of letters, digits and . _ - :");
@@ -553,6 +573,8 @@ impl UserCtx {
                             "file": p.file,
                             "url": p.url,
                             "events": p.events.as_str(),
+                            // The user turned them off in the tab.
+                            "events_paused": p.paused,
                         })
                     })
                     .collect();
