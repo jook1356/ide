@@ -361,11 +361,11 @@ where
                     conn.reply(id, r.map(Response::AgentResult));
                 });
             }
-            Request::PreviewCall { session, preview, name, args } => {
+            Request::CanvasCall { session, canvas, name, args } => {
                 // Async: the user may be asked, `exec` may run for minutes.
                 let conn = conn.clone();
                 tokio::spawn(async move {
-                    let r = conn.ctx.preview_call(&session, &preview, &name, &args).await;
+                    let r = conn.ctx.canvas_call(&session, &canvas, &name, &args).await;
                     conn.reply(id, Ok(Response::AgentResult(r)));
                 });
             }

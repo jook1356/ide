@@ -446,7 +446,7 @@ tab-place-note = 탭 영역에서 직접 연 탭은 그 영역에 열려요. 아
 tab-place-beside = 연 탭과 같은 영역에 열기
 tab-place-beside-note = 페이지의 새 창, 위젯의 openBrowser처럼 탭이 연 탭은 그 탭이 있는 영역에 열려요. 끄면 아래 설정을 따라요.
 tab-place-browser = 브라우저
-tab-place-preview = 미리보기
+tab-place-canvas = 캔버스
 tab-place-widget = 위젯
 tab-place-terminal = 터미널
 tab-place-changes = 변경 사항/히스토리
@@ -768,8 +768,8 @@ configuration-skills = 스킬
 skills-count = { $total }개 중 { $on }개 사용 중
 skills-none = 아직 스킬이 없어요.
 skills-note = 바꾼 내용은 바로 저장되고 새 세션부터 적용돼요. 스킬마다 SKILL.md가 있는 폴더로 프로필에 보관돼요.
-profile-renderers = 미리보기 렌더러
-profile-renderers-note = 에이전트가 meninx_preview에 렌더러 이름을 kind로 보내면 그 내용을 그려 주는 페이지예요. 프로필의 renderers/<이름>/에 있고, 에이전트가 meninx_profile_edit로 추가해요. 바꾸면 실행 중인 세션에도 바로 적용돼요.
+profile-renderers = 캔버스 렌더러
+profile-renderers-note = 에이전트가 meninx_canvas에 렌더러 이름을 kind로 보내면 그 내용을 그려 주는 페이지예요. 프로필의 renderers/<이름>/에 있고, 에이전트가 meninx_profile_edit로 추가해요. 바꾸면 실행 중인 세션에도 바로 적용돼요.
 profile-renderers-none = 렌더러가 없어요. 예제(A2UI, React)는 Meninx 저장소의 docs/examples/renderers에 있어요.
 renderer-kind = kind: { $kind }
 renderer-content = 내용: { $content }
@@ -1626,11 +1626,11 @@ auto-answer-trust-workspace-note = 새 폴더에서 세션을 시작할 때 에�
 auto-answer-trust-added-dir = 세션에 추가된 폴더 신뢰
 auto-answer-trust-added-dir-note = 레포지토리의 git 폴더처럼 세션에 추가된 폴더를 쓰기 전에 에이전트가 물어요.
 
-## Previews (docs/previews.md)
-preview-tip = 세션의 에이전트가 보여 주는 미리보기예요
-preview-events-on-tip = 이벤트 켜짐: 이 페이지에서 한 일이 에이전트에게 가요. 누르면 멈춰요.
-preview-events-off-tip = 이벤트 꺼짐: 페이지의 이벤트가 에이전트에게 가지 않아요. 누르면 다시 보내요.
-err-preview = 미리보기: { $detail }
+## Canvases (docs/canvas.md)
+canvas-tip = 세션의 에이전트가 보여 주는 캔버스예요
+canvas-events-on-tip = 이벤트 켜짐: 이 페이지에서 한 일이 에이전트에게 가요. 누르면 멈춰요.
+canvas-events-off-tip = 이벤트 꺼짐: 페이지의 이벤트가 에이전트에게 가지 않아요. 누르면 다시 보내요.
+err-canvas = 캔버스: { $detail }
 
 ## Terminals (agent terminal tools: approvals_ui.rs)
 approval-terminal-input = “{ $who }” 세션의 에이전트가 “{ $whom }” 터미널에 입력하려고 해요.
@@ -1643,7 +1643,7 @@ approval-cap-browser-act = 브라우저에서 사이트 조작
 approval-cap-browser-read = 브라우저에서 사이트 읽기
 approval-group = “{ $who }” 세션의 에이전트가 “{ $whom }” 세션을 새 부모 세션 아래로 묶으려고 해요.
 approval-cap-group = 새 부모 세션으로 묶기
-approval-renderer-tools = “{ $who }” 세션의 미리보기를 그리는 렌더러 { $whom }에서 선언한 Meninx 도구(아래)를 쓰려고 해요. 지금 버전의 파일을 허용할까요? (파일이 바뀌면 다시 물어요.)
+approval-renderer-tools = “{ $who }” 세션의 캔버스를 그리는 렌더러 { $whom }에서 선언한 Meninx 도구(아래)를 쓰려고 해요. 지금 버전의 파일을 허용할까요? (파일이 바뀌면 다시 물어요.)
 approval-cap-renderer-tools = 렌더러가 선언한 도구 쓰기
 
 ## SSH 질문 (askpass: docs/ssh-askpass.md)

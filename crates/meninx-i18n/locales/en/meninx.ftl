@@ -495,7 +495,7 @@ tab-place-note = Tabs you open from a tab area open in that area. These settings
 tab-place-beside = Open in the area of the tab that opened it
 tab-place-beside-note = A page's new window or a widget's openBrowser opens where that tab is. Off: the settings below.
 tab-place-browser = Browser
-tab-place-preview = Preview
+tab-place-canvas = Canvas
 tab-place-widget = Widget
 tab-place-terminal = Terminal
 tab-place-changes = Changes / History
@@ -877,8 +877,8 @@ skills-count = { $total ->
 }, { NUMBER($on) } on
 skills-none = No skills yet.
 skills-note = Changes apply right away, to new sessions. Each skill is a folder with a SKILL.md, kept with the profile.
-profile-renderers = Preview renderers
-profile-renderers-note = Pages that draw what the agent sends to meninx_preview under their name (the profile's renderers/<name>/; agents add them with meninx_profile_edit). Changes apply at once, also in running sessions.
+profile-renderers = Canvas renderers
+profile-renderers-note = Pages that draw what the agent sends to meninx_canvas under their name (the profile's renderers/<name>/; agents add them with meninx_profile_edit). Changes apply at once, also in running sessions.
 profile-renderers-none = No renderers. Examples (A2UI, React) are in docs/examples/renderers of the Meninx repository.
 renderer-kind = kind: { $kind }
 renderer-content = content: { $content }
@@ -1901,11 +1901,11 @@ auto-answer-trust-workspace-note = The agent asks whether to trust the folder wh
 auto-answer-trust-added-dir = Trust the session's added folders
 auto-answer-trust-added-dir-note = The agent asks before it uses a folder added to the session, e.g. a repository's git folder.
 
-## Previews (docs/previews.md)
-preview-tip = A preview from the session's agent
-preview-events-on-tip = Events on: what you do in this page goes to the agent. Click to stop it.
-preview-events-off-tip = Events off: the page's events do not reach the agent. Click to send them again.
-err-preview = Preview: { $detail }
+## Canvases (docs/canvas.md)
+canvas-tip = A canvas from the session's agent
+canvas-events-on-tip = Events on: what you do in this page goes to the agent. Click to stop it.
+canvas-events-off-tip = Events off: the page's events do not reach the agent. Click to send them again.
+err-canvas = Canvas: { $detail }
 
 ## Terminals (agent terminal tools: approvals_ui.rs)
 approval-terminal-input = The agent of “{ $who }” wants to type into the terminal “{ $whom }”.
@@ -1918,7 +1918,7 @@ approval-cap-browser-act = use the site in the browser
 approval-cap-browser-read = read the site in the browser
 approval-group = The agent of “{ $who }” wants to put “{ $whom }” under a new parent session.
 approval-cap-group = group under a new parent
-approval-renderer-tools = A preview of “{ $who }” is drawn by the renderer { $whom }, which wants to call the Meninx tools it lists (below). Allow this version of its files? (A changed renderer asks again.)
+approval-renderer-tools = A canvas of “{ $who }” is drawn by the renderer { $whom }, which wants to call the Meninx tools it lists (below). Allow this version of its files? (A changed renderer asks again.)
 approval-cap-renderer-tools = renderer calls the tools it lists
 
 ## SSH questions (askpass: docs/ssh-askpass.md)

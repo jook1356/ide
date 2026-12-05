@@ -1,7 +1,7 @@
 # 에이전트 기능 로드맵 (브리지 위에 올릴 것)
 
 상태: 다섯 기능 모두 구현됨: 터미널 조회·입력(1, `docs/terminals.md`), 브라우저 조작(2, `docs/browser-control.md`),
-대화 읽기 + 프롬프트 전달(3, `docs/session-family.md`), 미리보기(4, `docs/previews.md`), 위젯(5, `docs/widgets.md`).
+대화 읽기 + 프롬프트 전달(3, `docs/session-family.md`), 캔버스(4, `docs/canvas.md`), 위젯(5, `docs/widgets.md`).
 승인 체계는 공통(`docs/approvals.md`): 새 기능은 위험 등급과 capability만 정하면 돼요. 기반(에이전트 브리지, 훅, 화면 판독,
 세션 가족)은 끝났으니, 이 문서의 방향대로 하나씩 올리면 돼요. 먼저 `docs/agent-bridge.md`와
 `docs/session-family.md`를 읽으세요.
@@ -89,24 +89,24 @@ Desk: `read_session`(관련 세션의 저장된 대화), `send_to_session`(`queu
     provider caps로 표시). 대기열 확인·취소 도구 `meninx_sent_messages`(Desk의 `sent_messages`).
   - 앱 표시: 대기 중인 메시지 수를 세션 행에 작게(선택).
 
-## 4. 미리보기 (도구 방식) — 구현됨 (HTML·마크다운·파일·URL; React/TSX 런타임은 남음)
+## 4. 캔버스 (도구 방식) — 구현됨 (HTML·마크다운·파일·URL; React/TSX 런타임은 남음)
 
-`docs/previews.md`. 아래는 처음 계획이고, 구현은 이렇게 했어요: 안내서는 세션 폴더 파일 대신
-`meninx_preview {action: guide}`(위젯처럼 필요할 때 받아 감), 탭은 `Browser.preview`가 붙은 브라우저 탭,
-페이지와 그 상대 경로 파일은 `preview.file`로 서버가 세션 폴더 안에서만 줘요. 열린 미리보기 탭은
+`docs/canvas.md`. 아래는 처음 계획이고, 구현은 이렇게 했어요: 안내서는 세션 폴더 파일 대신
+`meninx_canvas {action: guide}`(위젯처럼 필요할 때 받아 감), 탭은 `Browser.canvas`가 붙은 브라우저 탭,
+페이지와 그 상대 경로 파일은 `canvas.file`로 서버가 세션 폴더 안에서만 줘요. 열린 캔버스 탭은
 재시작 후 복원하지 않아요.
 
 Desk: 채팅 답변 속 ` ```tsx preview ` 블록을 렌더러 샌드박스에서 그려요(`previewGuide.ts`의
 `PREVIEW_GUIDE`, 세션 폴더 `.hermes-desk/preview-guide.md`). Meninx 세션은 채팅이 아니라 터미널 TUI라
 블록을 읽을 곳이 없어서 **도구로** 해요.
 
-- **도구** (앱이 답함): `meninx_preview {title, kind: html|markdown|url|file, content?, path?, id?}`.
-  - 데몬이 `content`를 `<data>/sessions/<id>/previews/<preview id>.html`에 쓰고(같은 `id`면 덮어써서
-    갱신), 앱이 상세 영역에 미리보기 탭을 열거나 새로고침.
+- **도구** (앱이 답함): `meninx_canvas {title, kind: html|markdown|url|file, content?, path?, id?}`.
+  - 데몬이 `content`를 `<data>/sessions/<id>/canvases/<canvas id>.html`에 쓰고(같은 `id`면 덮어써서
+    갱신), 앱이 상세 영역에 캔버스 탭을 열거나 새로고침.
   - `file`은 세션 워크트리 안의 파일(HTML/이미지/마크다운)을 그대로 보여주기(`RootJail`로 범위 제한).
   - React/TSX: 앱에 작은 런타임 페이지(번들된 React + 트랜스파일러)를 두고 `content`를 넣어 그리는
     방식이 Desk에 가장 가까워요. 처음엔 HTML만으로 시작해도 충분.
-- **보안**: 미리보기는 별도 origin(커스텀 스킴, 예: `meninx-preview://`)에서, 앱 내부 API 접근 없이.
+- **보안**: 캔버스는 별도 origin(커스텀 스킴, 예: `meninx-canvas://`)에서, 앱 내부 API 접근 없이.
 - **지침**: Desk처럼 긴 안내서를 세션 폴더 `.meninx/preview-guide.md`에 두고 기본 지침에는 한 줄만.
 
 ## 5. 위젯 (Desk의 mods) — 구현됨
@@ -121,6 +121,6 @@ data와 탭 배치를 정해요. "모드"는 CLI의 plan mode 등과, "mod"는 C
 1. ~~대화 읽기 + 프롬프트 전달 확장~~ — 구현됨(승인 체계와 함께). 세션 가족을 실제로 쓰려면 가장 먼저 필요하고, 훅이 이미
    `transcript_path`를 주니 작업이 작아요.
 2. ~~터미널 조회·입력~~ — 구현됨(`docs/terminals.md`).
-3. ~~미리보기~~ — 구현됨(HTML·마크다운·파일·URL).
+3. ~~캔버스~~ — 구현됨(HTML·마크다운·파일·URL).
 4. ~~브라우저 조작~~ — 구현됨(`docs/browser-control.md`).
-5. ~~모드~~ 위젯 — 구현됨. 미리보기·브라우저가 이 스킴(`meninx_web::set_scheme_handler`)을 재사용.
+5. ~~모드~~ 위젯 — 구현됨. 캔버스·브라우저가 이 스킴(`meninx_web::set_scheme_handler`)을 재사용.

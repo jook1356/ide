@@ -219,7 +219,7 @@ fn inject_bridge(html: &str) -> String {
 }
 
 /// `<script src="{src}">` at the start of the page's `<head>` (or of the page), so it runs
-/// before the page's own scripts (widget pages, preview pages that send events).
+/// before the page's own scripts (widget pages, canvas pages that send events).
 pub(crate) fn inject_script(html: &str, src: &str) -> String {
     let tag = format!("<script src=\"{src}\"></script>");
     let lower = html.to_ascii_lowercase();

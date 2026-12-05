@@ -1144,42 +1144,42 @@ impl Client {
         }
     }
 
-    /// `preview.file`: a file of a session's preview (`path` empty = its page): media type, bytes.
-    pub async fn preview_file(&self, session: &str, preview: &str, path: &str) -> Result<(String, Vec<u8>), ProtoError> {
-        self.preview_page(session, preview, path).await.map(|(mime, data, _)| (mime, data))
+    /// `canvas.file`: a file of a session's canvas (`path` empty = its page): media type, bytes.
+    pub async fn canvas_file(&self, session: &str, canvas: &str, path: &str) -> Result<(String, Vec<u8>), ProtoError> {
+        self.canvas_page(session, canvas, path).await.map(|(mime, data, _)| (mime, data))
     }
 
-    /// [`Client::preview_file`] with the Content-Security-Policy the file must be served with
+    /// [`Client::canvas_file`] with the Content-Security-Policy the file must be served with
     /// (renderers that call tools).
-    pub async fn preview_page(
+    pub async fn canvas_page(
         &self,
         session: &str,
-        preview: &str,
+        canvas: &str,
         path: &str,
     ) -> Result<(String, Vec<u8>, Option<String>), ProtoError> {
-        let req = Request::PreviewFile {
+        let req = Request::CanvasFile {
             session: session.into(),
-            preview: preview.into(),
+            canvas: canvas.into(),
             path: path.into(),
         };
         match self.call(req).await? {
             Response::WidgetFile { mime, data, csp } => Ok((mime, data, csp)),
-            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a preview file")),
+            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a canvas file")),
         }
     }
 
-    /// `preview.call`: a renderer preview page calls a Meninx tool or host method its renderer
+    /// `canvas.call`: a renderer canvas page calls a Meninx tool or host method its renderer
     /// lists (`args`: JSON text). Waits while the user is asked.
-    pub async fn preview_call(
+    pub async fn canvas_call(
         &self,
         session: &str,
-        preview: &str,
+        canvas: &str,
         name: &str,
         args: &str,
     ) -> Result<meninx_proto::AgentToolResult, ProtoError> {
-        let req = Request::PreviewCall {
+        let req = Request::CanvasCall {
             session: session.into(),
-            preview: preview.into(),
+            canvas: canvas.into(),
             name: name.into(),
             args: args.into(),
         };
@@ -1189,45 +1189,45 @@ impl Client {
         }
     }
 
-    /// `preview.content`: what the agent sent to a renderer preview: media type, bytes.
-    pub async fn preview_content(&self, session: &str, preview: &str) -> Result<(String, Vec<u8>), ProtoError> {
-        let req = Request::PreviewContent {
+    /// `canvas.content`: what the agent sent to a renderer canvas: media type, bytes.
+    pub async fn canvas_content(&self, session: &str, canvas: &str) -> Result<(String, Vec<u8>), ProtoError> {
+        let req = Request::CanvasContent {
             session: session.into(),
-            preview: preview.into(),
+            canvas: canvas.into(),
         };
         match self.call(req).await? {
             Response::WidgetFile { mime, data, .. } => Ok((mime, data)),
-            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a preview's content")),
+            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a canvas's content")),
         }
     }
 
-    /// `preview.event`: a preview page sends an event (`kind`, `data` as JSON text) to its
+    /// `canvas.event`: a canvas page sends an event (`kind`, `data` as JSON text) to its
     /// session's agent.
-    pub async fn preview_event(
+    pub async fn canvas_event(
         &self,
         session: &str,
-        preview: &str,
+        canvas: &str,
         kind: &str,
         data: &str,
     ) -> Result<meninx_proto::AgentToolResult, ProtoError> {
-        let req = Request::PreviewEvent {
+        let req = Request::CanvasEvent {
             session: session.into(),
-            preview: preview.into(),
+            canvas: canvas.into(),
             kind: kind.into(),
             data: data.into(),
         };
         match self.call(req).await? {
             Response::AgentResult(r) => Ok(r),
-            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a preview event result")),
+            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a canvas event result")),
         }
     }
 
-    /// `preview.set_events`: the user turns a preview page's events off or back on.
-    pub async fn preview_set_events(&self, session: &str, preview: &str, on: bool) -> Result<(), ProtoError> {
+    /// `canvas.set_events`: the user turns a canvas page's events off or back on.
+    pub async fn canvas_set_events(&self, session: &str, canvas: &str, on: bool) -> Result<(), ProtoError> {
         expect_unit(
-            self.call(Request::PreviewSetEvents {
+            self.call(Request::CanvasSetEvents {
                 session: session.into(),
-                preview: preview.into(),
+                canvas: canvas.into(),
                 on,
             })
             .await,

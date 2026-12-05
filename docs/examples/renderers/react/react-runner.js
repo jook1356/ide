@@ -1,5 +1,5 @@
-// React renderer for Meninx previews: the content is a TSX / JSX module; its default export (or
-// `App`) is drawn with React 18. Showing the same preview id again runs the new code without a
+// React renderer for Meninx canvases: the content is a TSX / JSX module; its default export (or
+// `App`) is drawn with React 18. Showing the same canvas id again runs the new code without a
 // reload.
 'use strict';
 (() => {
@@ -42,7 +42,7 @@
 
   function load(code) {
     const out = Babel.transform(String(code), {
-      filename: 'preview.tsx',
+      filename: 'canvas.tsx',
       presets: [
         ['typescript', { isTSX: true, allExtensions: true }],
         ['react', { runtime: 'classic' }],
@@ -82,13 +82,13 @@
       return;
     }
     const m = window.meninx;
-    if (!m || !m.preview) {
-      fail('Open this page as a Meninx preview (kind "react").');
+    if (!m || !m.canvas) {
+      fail('Open this page as a Meninx canvas (kind "react").');
       return;
     }
-    m.preview.onUpdate(draw);
+    m.canvas.onUpdate(draw);
     try {
-      draw(await m.preview.content());
+      draw(await m.canvas.content());
     } catch (e) {
       fail(e);
     }

@@ -54,9 +54,9 @@ mod detail_window_steps;
 /// Widget steps (`script_widgets.rs`).
 #[path = "script_widgets.rs"]
 mod widget_steps;
-/// Preview steps (`script_previews.rs`).
-#[path = "script_previews.rs"]
-mod preview_steps;
+/// Canvas steps (`script_canvas.rs`).
+#[path = "script_canvas.rs"]
+mod canvas_steps;
 /// Browser control steps (`script_browser.rs`).
 #[path = "script_browser.rs"]
 mod browser_steps;
@@ -434,7 +434,7 @@ enum Step {
     /// Detail window steps.
     Pop(detail_window_steps::PStep),
     Widget(widget_steps::WStep),
-    Preview(preview_steps::PStep),
+    Canvas(canvas_steps::PStep),
     Browser(browser_steps::BStep),
     Osc52(osc52_steps::OStep),
     RBrowser(rbrowser_steps::RStep),
@@ -574,8 +574,8 @@ impl Script {
         let only_pop = only == "pop";
         // `MENINX_APP_SCRIPT_ONLY=widget`: startup, the widget checks and the server stop.
         let only_widget = only == "widget";
-        // `MENINX_APP_SCRIPT_ONLY=preview`: startup, the preview checks and the server stop.
-        let only_preview = only == "preview";
+        // `MENINX_APP_SCRIPT_ONLY=canvas`: startup, the canvas checks and the server stop.
+        let only_canvas = only == "canvas";
         // `MENINX_APP_SCRIPT_ONLY=browser`: startup, the browser control checks and the server stop.
         let only_browser = only == "browser";
         // `MENINX_APP_SCRIPT_ONLY=newrepos`: startup, the new-session dialog checks with many repos
@@ -668,8 +668,8 @@ impl Script {
                     steps_bots_only()
                 } else if only_new_repos {
                     new_repos_steps::steps_only()
-                } else if only_preview {
-                    preview_steps::steps_only()
+                } else if only_canvas {
+                    canvas_steps::steps_only()
                 } else if only_browser {
                     browser_steps::steps_only()
                 } else if only_widget {
@@ -681,12 +681,12 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_preview && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots && !only_windowed_trial && !only_composite {
+                if !only_pop && !only_widget && !only_canvas && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots && !only_windowed_trial && !only_composite {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
                     widget_steps::splice(&mut s);
-                    preview_steps::splice(&mut s);
+                    canvas_steps::splice(&mut s);
                     browser_steps::splice(&mut s);
                 }
                 s
@@ -4697,8 +4697,8 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 next = n;
                 tasks.push(t);
             }
-            Step::Preview(x) => {
-                let (n, t) = preview_steps::run(pc, sc, app, x, el);
+            Step::Canvas(x) => {
+                let (n, t) = canvas_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }

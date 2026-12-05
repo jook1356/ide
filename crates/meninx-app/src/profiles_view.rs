@@ -452,8 +452,8 @@ impl ServerApp {
         vec![basic, instructions, skills, renderers, mcp, secrets, repos, history]
     }
 
-    /// 미리보기 렌더러: each renderer of the profile (`renderers/<id>/`), what it takes, and the
-    /// tools it lists with 차단 / 허용 (`docs/previews.md` "Renderer tools").
+    /// 캔버스 렌더러: each renderer of the profile (`renderers/<id>/`), what it takes, and the
+    /// tools it lists with 차단 / 허용 (`docs/canvas.md` "Renderer tools").
     fn renderers_view(&self, slug: &str, online: bool) -> El<'static> {
         let list = self
             .configs

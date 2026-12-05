@@ -1,8 +1,8 @@
-# 미리보기 렌더러와 응답 통로 (설계)
+# 캔버스 렌더러와 응답 통로 (설계)
 
 상태: 1단계(응답 통로), 2단계(렌더러 패키지), 3단계(새로고침 없는 갱신), 4단계(렌더러 도구와 승인), 5단계(프로필 페이지,
-예제 렌더러), 탭 헤더의 이벤트 끄기 토글(`preview.set_events`) 구현됨 (protocol 31, `docs/previews.md` "Events",
-"Renderers", "Renderer tools"). 먼저 `docs/previews.md`, `docs/widgets.md`, `docs/profile-editing.md`를 읽으세요.
+예제 렌더러), 탭 헤더의 이벤트 끄기 토글(`canvas.set_events`) 구현됨 (protocol 31, `docs/canvas.md` "Events",
+"Renderers", "Renderer tools"). 먼저 `docs/canvas.md`, `docs/widgets.md`, `docs/profile-editing.md`를 읽으세요.
 
 5단계에서 설계와 달라진 점:
 - Meninx는 렌더러를 내장하지 않는다. 예제는 저장소의 `docs/examples/renderers/`(A2UI, React)에 두고, 프로필에 복사해서 쓴다
@@ -12,7 +12,7 @@
   인라인 스크립트가 없어서 `tools`를 선언해도(엄격한 CSP) 그대로 돈다.
 - React 예제는 unpkg에서 React 18과 Babel standalone을 버전 고정 + SRI로 불러 TSX를 페이지에서 변환한다(256 KiB 제한 때문).
   CDN과 `eval`을 쓰므로 `tools`를 선언할 수 없다. 앱 스크립트에서 이 예제는 `MENINX_APP_SCRIPT_NET=1`일 때만 확인한다.
-- 프로필 페이지의 "미리보기 렌더러" 칸은 `configuration.list`의 `ConfigurationInfo.renderers`(서버가 채움)를 보여 준다:
+- 프로필 페이지의 "캔버스 렌더러" 칸은 `configuration.list`의 `ConfigurationInfo.renderers`(서버가 채움)를 보여 준다:
   이름, kind, 내용 형식, 이벤트, 안내서 유무, 쓸 수 없는 이유, 선언한 도구마다 차단 / 허용(`widget.set_blocked`,
   키 `renderer:<프로필>/<렌더러>`; 바꾸면 `ConfigurationsChanged`). 승인 취소는 설정 -> 권한(기존 승인 목록)에서 한다.
 
@@ -31,45 +31,45 @@
   허용하고, 인라인 스크립트·이벤트 핸들러·다른 사이트 연결은 막는다. 내용에 섞인 HTML(XSS)이나 바뀐 CDN이 승인된 도구를
   쓰지 못하게 하려는 것이다.
 - 호스트 기능(`exec`, `fs`, `terminal`, `sessions`)도 선언하고 승인받으면 쓸 수 있다. `fs`는 세션 폴더 안만 쓴다.
-- 위젯 코드를 일반화하지 않고 `preview.call` 하나를 새로 두었다. `meninx_*`면 에이전트 도구로, 아니면 위젯의 호스트
+- 위젯 코드를 일반화하지 않고 `canvas.call` 하나를 새로 두었다. `meninx_*`면 에이전트 도구로, 아니면 위젯의 호스트
   기능(`host_call`)으로 실행한다.
 - 차단 목록은 위젯의 `policy.json`을 `renderer:<프로필>/<렌더러>` 키로 같이 쓴다(`widget.set_blocked`). 화면은 프로필 페이지(5단계).
 - `tools`에 `*`는 쓸 수 없다.
 
 3단계에서 설계와 달라진 점:
-- 갱신은 렌더러 미리보기에만 한다(같은 id, 같은 렌더러). `html` 미리보기는 내용이 곧 페이지라 지금처럼 새로고침한다.
+- 갱신은 렌더러 캔버스에만 한다(같은 id, 같은 렌더러). `html` 캔버스는 내용이 곧 페이지라 지금처럼 새로고침한다.
 - 갱신했을 때 에이전트가 받는 `tab`은 `reloaded`가 아니라 `updated`다.
 
 2단계에서 설계와 달라진 점:
 - `renderer.json`의 `tools`는 비어 있어야 한다. 무엇이든 적으면 거절한다(4단계의 승인이 생길 때까지).
 - `entry`는 `.html` 페이지여야 하고, 렌더러 이름에는 `renderer`도 쓸 수 없다(내장 kind 이름과 함께).
 - 기본 지침의 한 줄은 프로필에 쓸 수 있는 렌더러가 있을 때만, 세션이 시작될 때 붙는다.
-- `meninx.preview.info()`는 아직 `{id, session}`만 준다.
+- `meninx.canvas.info()`는 아직 `{id, session}`만 준다.
 
 1단계에서 설계와 달라진 점:
 - `html` / `file` 페이지는 `interactive: true` 대신 `events: "prompt" | "queue"`로 통로를 연다(기본 `off`).
 - `type`은 `[A-Za-z0-9._:-]` 1-64자다(A2UI 이름 같은 camelCase, `a2ui:action` 같은 구분자를 받으려고).
 - `send`의 답은 `{seq, delivery}`다. `info()`는 `{id, session}`만 준다(title, kind, renderer는 2단계에서).
-- 속도 제한은 "초당 1개 prompt" 대신 "10초에 20개"이고, 대기 중인 prompt 메시지는 미리보기마다 하나로 합친다.
+- 속도 제한은 "초당 1개 prompt" 대신 "10초에 20개"이고, 대기 중인 prompt 메시지는 캔버스마다 하나로 합친다.
 - `events` 동작의 결과에서 prompt로 배달된 이벤트는 `delivered`가 아니라 `prompted: true`로 표시한다.
-- 탭 머리줄의 끄기 토글과 `preview.set_events`는 아직 없다(나중에).
+- 탭 머리줄의 끄기 토글과 `canvas.set_events`는 아직 없다(나중에).
 
 ## 목표
 
-1. **응답 통로**: 미리보기 페이지에서 사용자가 한 일(버튼, 폼 제출, 선택)을 그 세션의 에이전트에게 돌려준다.
-   지금은 미리보기가 읽기 전용이고(`previews_ui.rs` `serve_preview`의 405), 위젯도 자기 세션의 에이전트에게는
+1. **응답 통로**: 캔버스 페이지에서 사용자가 한 일(버튼, 폼 제출, 선택)을 그 세션의 에이전트에게 돌려준다.
+   지금은 캔버스가 읽기 전용이고(`canvas_ui.rs` `serve_canvas`의 405), 위젯도 자기 세션의 에이전트에게는
    보낼 길이 없다(`meninx_send_to_session`은 다른 관련 세션만).
 2. **사용자 렌더러**: A2UI, React, Vue처럼 "데이터나 코드를 받아 화면을 그리는 페이지"를 Meninx 코드 변경 없이
-   사용자가 프로필에 추가하고, 에이전트는 `meninx_preview {kind: "<렌더러>", content}`로 내용만 보낸다.
+   사용자가 프로필에 추가하고, 에이전트는 `meninx_canvas {kind: "<렌더러>", content}`로 내용만 보낸다.
 
 둘을 합치면: 프로필에 A2UI 렌더러 + (선택) A2UI를 만드는 MCP나 스킬을 넣으면, 그 프로필의 세션은 규격화된 UI로
 에이전트와 주고받을 수 있다.
 
 ## 하지 않는 것
 
-- 미리보기를 위젯으로 만들지 않는다. 렌더러의 기본 권한은 "내용 받기 + 이벤트 보내기"뿐이다. 도구, 파일, 터미널은
+- 캔버스를 위젯으로 만들지 않는다. 렌더러의 기본 권한은 "내용 받기 + 이벤트 보내기"뿐이다. 도구, 파일, 터미널은
   위젯의 영역이고, 렌더러가 원하면 아래 "추가 권한"처럼 위젯과 같은 승인을 거친다.
-- 마크다운 미리보기는 그대로 둔다. 스크립트를 막는 CSP(`preview.rs` `MARKDOWN_CSP`)는 남의 README 같은 내용 때문이라
+- 마크다운 캔버스는 그대로 둔다. 스크립트를 막는 CSP(`canvas.rs` `MARKDOWN_CSP`)는 남의 README 같은 내용 때문이라
   유지한다.
 - 빌드 단계는 두지 않는다. 렌더러는 위젯처럼 완성된 HTML/JS/CSS다.
 
@@ -77,43 +77,43 @@
 
 ### 페이지 쪽 API
 
-응답 통로를 켠 미리보기 페이지(렌더러 페이지, 또는 `interactive: true`인 `html` / `file` HTML)에는 위젯처럼
-`<script src="/__meninx/preview.js">`를 `<head>` 맨 앞에 넣는다(`widgets_ui.rs` `inject_bridge` 재사용). 위젯의
-`window.meninx`와 이름이 겹치지 않게 `window.meninx.preview`만 둔다.
+응답 통로를 켠 캔버스 페이지(렌더러 페이지, 또는 `interactive: true`인 `html` / `file` HTML)에는 위젯처럼
+`<script src="/__meninx/canvas.js">`를 `<head>` 맨 앞에 넣는다(`widgets_ui.rs` `inject_bridge` 재사용). 위젯의
+`window.meninx`와 이름이 겹치지 않게 `window.meninx.canvas`만 둔다.
 
 ```js
-meninx.preview.info()                 // {id, session, title, kind, renderer?}
-await meninx.preview.content()        // 렌더러: 에이전트가 보낸 content (JSON이면 파싱해서)
-meninx.preview.onUpdate(cb)           // 같은 id로 다시 show 했을 때 (새로고침 없이)
-await meninx.preview.send(type, data) // 이벤트 하나를 에이전트에게: {queued, delivery}
+meninx.canvas.info()                 // {id, session, title, kind, renderer?}
+await meninx.canvas.content()        // 렌더러: 에이전트가 보낸 content (JSON이면 파싱해서)
+meninx.canvas.onUpdate(cb)           // 같은 id로 다시 show 했을 때 (새로고침 없이)
+await meninx.canvas.send(type, data) // 이벤트 하나를 에이전트에게: {queued, delivery}
 ```
 
 - `send`는 `POST /__meninx/event`, 본문 `{type, data}`다. `type`은 1-64자 `[a-z0-9._-]`, `data`는 JSON이고 64 KiB까지다.
-- 위젯의 `/__meninx/*`처럼 미리보기 자신의 최상위 프레임 출처에서 온 POST만 받는다(`SchemeRequest::requester_origin`).
+- 위젯의 `/__meninx/*`처럼 캔버스 자신의 최상위 프레임 출처에서 온 POST만 받는다(`SchemeRequest::requester_origin`).
   페이지가 넣은 iframe에서 온 것은 403.
 - 그 밖의 POST는 지금처럼 405다.
 
 ### 서버 쪽 흐름
 
 ```text
-페이지 send ─▶ 앱 serve_preview (/__meninx/event, 출처 검사)
-           ─▶ 서버 preview.event {session, preview, type, data}
-           ─▶ 미리보기 이벤트 대기열 (미리보기마다 최근 100개, 메모리)
+페이지 send ─▶ 앱 serve_canvas (/__meninx/event, 출처 검사)
+           ─▶ 서버 canvas.event {session, canvas, type, data}
+           ─▶ 캔버스 이벤트 대기열 (캔버스마다 최근 100개, 메모리)
            ─▶ 배달 방식에 따라
                 prompt: bridge.enqueue(세션, …) → deliver_pending (에이전트가 쉬고 있을 때 입력됨)
-                queue : 에이전트가 meninx_preview {action: events}로 가져갈 때까지 보관
+                queue : 에이전트가 meninx_canvas {action: events}로 가져갈 때까지 보관
 ```
 
 에이전트에게 입력되는 글(prompt 방식)은 사용자가 친 글이 아님을 분명히 한다.
 
 ```text
-[Meninx] Event from preview "주문 폼" (order-form), sent by the page, not typed by the user:
+[Meninx] Event from canvas "주문 폼" (order-form), sent by the page, not typed by the user:
 {"type": "submit", "data": {"size": "L", "qty": 2}}
 ```
 
 ### 에이전트 쪽
 
-- `meninx_preview show`에 `events: "prompt" | "queue" | "off"`를 추가한다.
+- `meninx_canvas show`에 `events: "prompt" | "queue" | "off"`를 추가한다.
   - 렌더러의 기본값은 `renderer.json`의 `events`다(아래).
   - `html` / `file`은 `interactive: true`일 때만 통로를 열고, 기본값은 `prompt`다.
 - 새 동작 `events {id?, wait_ms?}`: 대기열의 이벤트를 꺼낸다. `wait_ms`(최대 10분)가 있으면 올 때까지 기다린다.
@@ -122,11 +122,11 @@ await meninx.preview.send(type, data) // 이벤트 하나를 에이전트에게:
 
 ### 남용 막기
 
-- **속도.** 미리보기마다 prompt 배달은 초당 1개, 대기 중인 prompt 메시지는 1개로 제한한다. 에이전트가 일하는 동안 들어온
+- **속도.** 캔버스마다 prompt 배달은 초당 1개, 대기 중인 prompt 메시지는 1개로 제한한다. 에이전트가 일하는 동안 들어온
   이벤트는 하나의 메시지로 합친다("이벤트 3개: …").
 - **크기.** 이벤트 64 KiB, prompt로 입력되는 글 16 KiB까지다. 넘으면 잘라서 넣고, 나머지는 `events`로 보라고 적는다.
-- **감사 로그.** `preview.event <session> <id> <type>`을 남긴다.
-- **멈추기.** 미리보기 탭 머리줄에 "에이전트에게 보내기 끔" 토글을 둔다(`events: off`와 같음).
+- **감사 로그.** `canvas.event <session> <id> <type>`을 남긴다.
+- **멈추기.** 캔버스 탭 머리줄에 "에이전트에게 보내기 끔" 토글을 둔다(`events: off`와 같음).
 - **우려.** 페이지는 CDN 스크립트나 외부 fetch를 쓸 수 있으니, 외부 내용이 이벤트로 에이전트에게 들어갈 수 있다. 그래서
   위 표시문("sent by the page, not typed by the user")으로 에이전트가 사용자 지시로 착각하지 않게 하고,
   `type` / `data`만 넘긴다(자유 텍스트 프롬프트 필드 없음).
@@ -168,31 +168,31 @@ configurations/<slug>/renderers/<name>/
 
 ### 서빙
 
-- 출처는 지금과 같이 미리보기마다 `meninx-preview://<id>.<session>/`다. 렌더러가 같아도 미리보기끼리는 서로 못 읽는다.
+- 출처는 지금과 같이 캔버스마다 `meninx-canvas://<id>.<session>/`다. 렌더러가 같아도 캔버스끼리는 서로 못 읽는다.
 - `/`와 상대 경로는 렌더러 폴더의 파일이다(세션이 시작한 프로필의 것: `SessionInfo.configuration`). 서버는 세션이 시작될 때가
-  아니라 요청할 때의 파일을 준다. 렌더러를 고치고 미리보기를 다시 열면 바로 반영된다.
-- 세션 폴더의 파일은 렌더러 페이지에 내주지 않는다. `html` 미리보기와 다른 점이다. 렌더러는 남이 만든 것일 수 있어서다.
+  아니라 요청할 때의 파일을 준다. 렌더러를 고치고 캔버스를 다시 열면 바로 반영된다.
+- 세션 폴더의 파일은 렌더러 페이지에 내주지 않는다. `html` 캔버스와 다른 점이다. 렌더러는 남이 만든 것일 수 있어서다.
   필요하면 `tools`에 `fs`를 선언하고 승인을 받는다.
-- `/__meninx/preview.js`, `/__meninx/content`(GET), `/__meninx/event`(POST)는 앱이 답한다.
+- `/__meninx/canvas.js`, `/__meninx/content`(GET), `/__meninx/event`(POST)는 앱이 답한다.
 - **새로고침 없이 갱신.** 같은 id로 다시 show 하면 앱은 탭을 다시 불러오지 않고
   `view.execute_js("window.dispatchEvent(new Event('meninx:update'))")`를 부른다(`meninx-web` `execute_js`는 이미 있음).
-  `preview.js`가 그 이벤트를 받아 `content`를 다시 가져와 `onUpdate` 콜백에 넘긴다. 렌더러가 `onUpdate`를 등록하지
-  않았으면 지금처럼 새로고침한다(`preview.js`가 등록 여부를 앱에 알릴 필요 없이 이벤트 처리기에서 `location.reload()`).
+  `canvas.js`가 그 이벤트를 받아 `content`를 다시 가져와 `onUpdate` 콜백에 넘긴다. 렌더러가 `onUpdate`를 등록하지
+  않았으면 지금처럼 새로고침한다(`canvas.js`가 등록 여부를 앱에 알릴 필요 없이 이벤트 처리기에서 `location.reload()`).
 
 ### 에이전트 쪽
 
-- `meninx_preview`의 `kind`는 고정 목록에서 문자열로 바뀐다. 내장 4개, 또는 이 세션 프로필의 렌더러 이름이다.
+- `meninx_canvas`의 `kind`는 고정 목록에서 문자열로 바뀐다. 내장 4개, 또는 이 세션 프로필의 렌더러 이름이다.
 - 새 동작:
   - `renderers`: 쓸 수 있는 렌더러 목록(이름, 설명, content 형식, events, GUIDE.md 유무).
   - `guide {renderer}`: 그 렌더러의 `GUIDE.md`.
-- 기본 지침의 미리보기 한 문장 뒤에 "이 프로필의 렌더러: a2ui, react"를 붙인다(있을 때만, 서버가 세션 시작 때 만듦).
+- 기본 지침의 캔버스 한 문장 뒤에 "이 프로필의 렌더러: a2ui, react"를 붙인다(있을 때만, 서버가 세션 시작 때 만듦).
   에이전트가 따로 찾지 않아도 알게 하려는 것이다.
 
 ### 권한
 
 | 렌더러가 선언한 것 | 승인 | 이유 |
 |---|---|---|
-| `tools: []` (기본) | 없음 | 내용 받기 + 이벤트뿐이다. 지금의 `html` 미리보기보다 할 수 있는 게 적다(세션 파일도 못 읽음) |
+| `tools: []` (기본) | 없음 | 내용 받기 + 이벤트뿐이다. 지금의 `html` 캔버스보다 할 수 있는 게 적다(세션 파일도 못 읽음) |
 | `tools`에 무엇이든 | 렌더러를 처음 쓸 때, 그리고 목록이 바뀔 때 위젯 등록과 같은 질문 | 위젯 `widget.call` / `widget.host`와 같은 일을 하게 되므로 |
 
 - 승인은 프로필 단위(`renderers/<name>` + tools 목록의 해시)로 `<data>/renderers/approved.json`에 기억한다.
@@ -203,19 +203,19 @@ configurations/<slug>/renderers/<name>/
 
 1. 사용자가 프로필에 `renderers/a2ui/`를 넣는다. 예제 렌더러를 문서와 함께 제공한다(`docs/examples/renderers/a2ui/`).
    선택적으로 A2UI를 만드는 MCP나 스킬도 넣는다.
-2. 에이전트: `meninx_preview {kind: "a2ui", id: "order", title: "주문", content: <A2UI 메시지 배열>}`.
-3. 렌더러는 `content()`로 받아 Lit 렌더러에 넣고, A2UI의 `userAction`을 `meninx.preview.send("a2ui.action", action)`으로
+2. 에이전트: `meninx_canvas {kind: "a2ui", id: "order", title: "주문", content: <A2UI 메시지 배열>}`.
+3. 렌더러는 `content()`로 받아 Lit 렌더러에 넣고, A2UI의 `userAction`을 `meninx.canvas.send("a2ui.action", action)`으로
    넘긴다.
-4. 에이전트는 다음 입력으로 `[Meninx] Event from preview "주문" …`을 받는다. 그리고 같은 id로 `dataModelUpdate`를
+4. 에이전트는 다음 입력으로 `[Meninx] Event from canvas "주문" …`을 받는다. 그리고 같은 id로 `dataModelUpdate`를
    보내 화면을 갱신하거나 작업을 이어간다.
 
 ## 4. 구현 순서
 
 | 단계 | 내용 | 주요 파일 |
 |---|---|---|
-| 1 | 응답 통로: `html` / `file`의 `interactive`, `preview.js`, `/__meninx/event`, `preview.event`, `events` 동작, prompt 배달과 속도 제한, 탭의 끄기 토글 | `previews_ui.rs`, `widgets_ui.rs`(`inject_bridge` 공용으로), `service/previews.rs`, `bridge.rs`(스키마), `meninx-core/src/preview.rs`(레코드에 `events`), `meninx-proto` |
-| 2 | 렌더러 패키지: `profile_files.rs`에 `renderers/` 추가, `renderer.json` 검사, 서빙, `kind` 문자열화, `renderers` / `guide {renderer}`, 기본 지침 한 줄 | `meninx-core`(새 `renderer.rs`), `profile_files.rs`, `configuration.rs`, `previews_ui.rs` |
-| 3 | 새로고침 없는 갱신(`meninx:update`, `onUpdate`) | `previews_ui.rs`, `preview.js` |
+| 1 | 응답 통로: `html` / `file`의 `interactive`, `canvas.js`, `/__meninx/event`, `canvas.event`, `events` 동작, prompt 배달과 속도 제한, 탭의 끄기 토글 | `canvas_ui.rs`, `widgets_ui.rs`(`inject_bridge` 공용으로), `service/canvases.rs`, `bridge.rs`(스키마), `meninx-core/src/canvas.rs`(레코드에 `events`), `meninx-proto` |
+| 2 | 렌더러 패키지: `profile_files.rs`에 `renderers/` 추가, `renderer.json` 검사, 서빙, `kind` 문자열화, `renderers` / `guide {renderer}`, 기본 지침 한 줄 | `meninx-core`(새 `renderer.rs`), `profile_files.rs`, `configuration.rs`, `canvas_ui.rs` |
+| 3 | 새로고침 없는 갱신(`meninx:update`, `onUpdate`) | `canvas_ui.rs`, `canvas.js` |
 | 4 | 렌더러 추가 권한: 승인 질문, `approved.json`, 위젯 권한 코드 일반화 | `service/widgets.rs`, `widget_host.rs`, 앱 승인 대화상자 |
 | 5 | 프로필 페이지에 렌더러 목록, 예제 렌더러(A2UI, React), 문서 | `profiles_view.rs`, `docs/` |
 
@@ -223,20 +223,20 @@ configurations/<slug>/renderers/<name>/
 
 테스트:
 - `meninx-core`: `renderer.json` 검사, 경로 제한.
-- `previews_e2e.rs`: `events` 대기, prompt 배달 합치기와 속도 제한. 실제 CLI에는 보내지 않고 대기열만 확인한다.
-- 앱 스크립트 `MENINX_APP_SCRIPT_ONLY=preview`: 렌더러 페이지, `send`, iframe에서 온 POST 403, 렌더러 페이지의 세션 파일 404,
+- `canvas_e2e.rs`: `events` 대기, prompt 배달 합치기와 속도 제한. 실제 CLI에는 보내지 않고 대기열만 확인한다.
+- 앱 스크립트 `MENINX_APP_SCRIPT_ONLY=canvas`: 렌더러 페이지, `send`, iframe에서 온 POST 403, 렌더러 페이지의 세션 파일 404,
   `meninx:update`.
 
 ## 5. 프로토콜 추가 (안)
 
 | 요청 | 내용 |
 |---|---|
-| `preview.event` | `{session, preview, type, data}` → `{queued, delivery: prompt \| queue \| off}` |
-| `preview.content` | `{session, preview}` → `{mime, data}` (렌더러 페이지의 `/__meninx/content`) |
-| `preview.file` | 렌더러 미리보기면 렌더러 폴더에서 (요청 모양은 그대로) |
-| `preview.set_events` | `{session, preview, events}` (탭의 끄기 토글) |
+| `canvas.event` | `{session, canvas, type, data}` → `{queued, delivery: prompt \| queue \| off}` |
+| `canvas.content` | `{session, canvas}` → `{mime, data}` (렌더러 페이지의 `/__meninx/content`) |
+| `canvas.file` | 렌더러 캔버스면 렌더러 폴더에서 (요청 모양은 그대로) |
+| `canvas.set_events` | `{session, canvas, events}` (탭의 끄기 토글) |
 
-오류 id: `preview-events-off`, `preview-event-too-large`, `renderer {detail}`, `renderer-not-allowed {tool}`.
+오류 id: `canvas-events-off`, `canvas-event-too-large`, `renderer {detail}`, `renderer-not-allowed {tool}`.
 
 ## 6. 열린 질문
 
@@ -244,5 +244,5 @@ configurations/<slug>/renderers/<name>/
   둔다면 프로필에는 이름만 적고 실물은 등록소에 둔다.
 - **prompt 배달 시점.** 에이전트가 일하는 중이면 기다렸다 넣는다(지금 `deliver_pending` 규칙). "steer"처럼 끼어들기도
   허용할지? 기본은 허용하지 않음.
-- **여러 세션 공유.** 공용(global) 미리보기는 지금 없다. 렌더러 미리보기도 세션 하나에 속한다.
+- **여러 세션 공유.** 공용(global) 캔버스는 지금 없다. 렌더러 캔버스도 세션 하나에 속한다.
 - **위젯의 자기 에이전트 통로.** 같은 `prompt` 배달을 위젯에도 열지(`meninx.notifyAgent`)? 이 설계의 1단계 코드를 그대로 쓸 수 있다.

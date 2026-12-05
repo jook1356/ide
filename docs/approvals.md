@@ -2,7 +2,7 @@
 
 Status: implemented (protocol 18; the wait and ended questions: protocol 20). One approval system for the Meninx-specific things agents (and
 later widgets) ask Meninx to do: typing into another session, interrupting it, and next terminals,
-browsers, previews (`docs/agent-features-roadmap.md`). Code: `meninx-core/src/approval.rs`
+browsers, canvases (`docs/agent-features-roadmap.md`). Code: `meninx-core/src/approval.rs`
 (grants), server `meninx-server/src/service/approvals.rs` (`UserCtx::approve`, `approval.*`), app
 `meninx-app/src/approvals_ui.rs` (the question, the settings list).
 
@@ -32,7 +32,7 @@ asking for its own tools (shell, edits) as before.
 | Act on another session's running turn, or outside Meninx | `meninx_send_to_session` `steer` / `interrupt`; `meninx_group_sessions` for sessions other than the caller (`session.group`, target = each such session); `meninx_terminal_input` (`terminal.input`, `docs/terminals.md`) | **asked** |
 | Use a site in Meninx's browser | `meninx_browser_open` / `read` / `act` / `screenshot` (`browser.act` / `browser.read`, target = the site's origin; an act grant also allows reading): `docs/browser-control.md` | **asked** |
 | Write outside the session (another checkout, another branch, another folder) | file edits and shell commands caught by the CLI's tool hook (`docs/write-guard.md`) | **asked**, per folder and kind of write (`folder.write`, action `file` / `git <subcommand>`) |
-| A renderer preview page calls the tools it lists | `meninx.call` / `meninx.host` of a renderer with `tools` (`renderer.tools`, asked per version of the renderer's files, kept per profile and renderer: `docs/previews.md` "Renderer tools") | **asked** |
+| A renderer canvas page calls the tools it lists | `meninx.call` / `meninx.host` of a renderer with `tools` (`renderer.tools`, asked per version of the renderer's files, kept per profile and renderer: `docs/canvas.md` "Renderer tools") | **asked** |
 
 Adding a feature means picking its tier and, for asked ones, a capability name and the target
 key.

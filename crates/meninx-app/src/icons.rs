@@ -63,7 +63,7 @@ pub enum Icon {
     Checks,
     // Widgets (widgets_ui.rs, widgets_page.rs).
     Puzzle,
-    // Agent previews (previews_ui.rs).
+    // Agent canvases (canvas_ui.rs).
     Eye,
     // User terminals opened as administrator (uterm.rs).
     Shield,
@@ -99,7 +99,7 @@ pub enum Icon {
     // Session sort criteria order (view.rs `sort_control`), the folder picker's parent folder.
     ChevronUp,
     CornerLeftUp,
-    // A preview page's events switch (previews_ui.rs): on, off.
+    // A canvas page's events switch (canvas_ui.rs): on, off.
     Broadcast,
     BroadcastOff,
 }

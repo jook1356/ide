@@ -75,7 +75,7 @@ impl Pc {
             text(tr::tab_place_note()).size(12).color(style::DIM),
             check(p.beside_source, tr::tab_place_beside(), tr::tab_place_beside_note(), TabPlaceSet::BesideSource),
             rule(PlaceKind::Browser, tr::tab_place_browser()),
-            rule(PlaceKind::Preview, tr::tab_place_preview()),
+            rule(PlaceKind::Canvas, tr::tab_place_canvas()),
             rule(PlaceKind::Terminal, tr::tab_place_terminal()),
             rule(PlaceKind::Changes, tr::tab_place_changes()),
             rule(PlaceKind::Widget, tr::tab_place_widget()),

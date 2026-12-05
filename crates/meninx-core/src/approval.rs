@@ -237,7 +237,7 @@ impl Grants {
     }
 
     /// The grants of `(capability, requester, target)` for other actions than `action` go (a
-    /// renderer's tools are allowed for one version of its files, `docs/preview-renderers.md`).
+    /// renderer's tools are allowed for one version of its files, `docs/canvas-renderers.md`).
     pub fn forget_other_actions(
         &mut self,
         paths: &Paths,

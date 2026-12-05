@@ -37,7 +37,7 @@ mod terminals;
 mod widget_host;
 mod widgets;
 mod write_guard;
-mod previews;
+mod canvases;
 mod handoff;
 mod integrations;
 mod profile;
@@ -340,8 +340,8 @@ pub struct UserCtx {
     at_input: Mutex<HashMap<String, std::time::Instant>>,
     /// Session handoffs in progress, by session id (`docs/session-handoff.md`).
     handoffs: Mutex<HashMap<String, handoff::Handoff>>,
-    /// Events preview pages sent to their session's agent (`docs/preview-renderers.md`).
-    preview_events: previews::PreviewEvents,
+    /// Events canvas pages sent to their session's agent (`docs/canvas-renderers.md`).
+    canvas_events: canvases::CanvasEvents,
     /// This context itself (set once by [`Server::authorize`]), for tasks that outlive a call.
     this: std::sync::OnceLock<std::sync::Weak<UserCtx>>,
     /// Sessions whose pending worktrees a background job is creating
@@ -426,7 +426,7 @@ impl UserCtx {
             answered: Mutex::new(HashMap::new()),
             at_input: Mutex::new(HashMap::new()),
             handoffs: Mutex::new(HashMap::new()),
-            preview_events: Default::default(),
+            canvas_events: Default::default(),
             this:std::sync::OnceLock::new(),
             preparing: Mutex::new(HashSet::new()),
             branch_badges,
@@ -1092,9 +1092,9 @@ impl UserCtx {
         if tool == crate::bridge::TOOL_WAIT {
             return self.wait_tool(session, args).await;
         }
-        if tool == crate::bridge::TOOL_PREVIEW {
+        if tool == crate::bridge::TOOL_CANVAS {
             return match serde_json::from_str::<serde_json::Value>(if args.trim().is_empty() { "{}" } else { args }) {
-                Ok(v) => self.preview_tool(session, &v).await,
+                Ok(v) => self.canvas_tool(session, &v).await,
                 Err(e) => meninx_proto::AgentToolResult {
                     text: format!("invalid arguments: {e}"),
                     is_error: true,
@@ -2787,7 +2787,7 @@ impl UserCtx {
     }
 
     /// The renderers of profile `slug` as the profile page shows them, with the tools the user
-    /// blocked (`docs/previews.md` "Renderer tools").
+    /// blocked (`docs/canvas.md` "Renderer tools").
     fn renderer_infos(&self, slug: &str) -> Vec<meninx_proto::RendererInfo> {
         use meninx_core::renderer;
         let policy = meninx_core::widget::Policy::load(&self.paths);
@@ -3143,12 +3143,12 @@ impl UserCtx {
             Request::WidgetData { session, widget, op } => self.widget_data(&session, &widget, op),
             Request::WidgetSetBlocked { widget, name, blocked } => self.widget_set_blocked(&widget, &name, blocked),
             Request::ProviderSetAutoAnswer { provider, answer, enabled } => self.set_auto_answer(&provider, &answer, enabled),
-            Request::PreviewFile { session, preview, path } => self.preview_file(&session, &preview, &path),
-            Request::PreviewEvent { session, preview, kind, data } => {
-                Ok(Response::AgentResult(self.preview_event(&session, &preview, &kind, &data)))
+            Request::CanvasFile { session, canvas, path } => self.canvas_file(&session, &canvas, &path),
+            Request::CanvasEvent { session, canvas, kind, data } => {
+                Ok(Response::AgentResult(self.canvas_event(&session, &canvas, &kind, &data)))
             }
-            Request::PreviewContent { session, preview } => self.preview_content(&session, &preview),
-            Request::PreviewSetEvents { session, preview, on } => self.preview_set_events(&session, &preview, on),
+            Request::CanvasContent { session, canvas } => self.canvas_content(&session, &canvas),
+            Request::CanvasSetEvents { session, canvas, on } => self.canvas_set_events(&session, &canvas, on),
             Request::ApprovalList => Ok(self.approval_list()),
             Request::ApprovalRevoke { id } => self.approval_revoke(&id),
             Request::ApprovalWait => Ok(Response::ApprovalWait(self.grants.lock().unwrap().wait())),
@@ -4139,7 +4139,7 @@ impl UserCtx {
             guidance,
         )
         .with_bridge(self.bridge.for_session(s.id.as_str()).map(|mut b| {
-            // The agent learns its profile's preview renderers without asking.
+            // The agent learns its profile's canvas renderers without asking.
             if let Some(note) = self.renderers_note(&s.configuration) {
                 b.instructions.push_str("\n\n");
                 b.instructions.push_str(&note);

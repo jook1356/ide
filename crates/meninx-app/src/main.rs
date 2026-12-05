@@ -51,7 +51,7 @@ mod auto_answers_ui;
 mod widgets_page;
 mod agents_page;
 mod widgets_ui;
-mod previews_ui;
+mod canvas_ui;
 mod item_menu;
 mod notice_view;
 mod notices;
@@ -141,7 +141,7 @@ fn main() -> anyhow::Result<()> {
     web.paint_when_covered = (windowed || flag("MENINX_APP_SCRIPT")) && !flag("MENINX_BROWSER_OCCLUSION");
     let runtime = match meninx_web::initialize(web) {
         Ok(runtime) => runtime,
-        // macOS: run without web views (browser tabs, widgets, previews fail to open with this
+        // macOS: run without web views (browser tabs, widgets, canvases fail to open with this
         // reason) so the rest can be used and tested before CEF works there (docs/platforms.md).
         #[cfg(target_os = "macos")]
         Err(e) => {

@@ -1,4 +1,4 @@
-//! 개발자 도구 of a browser tab (also a widget's or a preview's): `{ }` / F12 open and close
+//! 개발자 도구 of a browser tab (also a widget's or a canvas's): `{ }` / F12 open and close
 //! them where they were last used, the `▾` menu and the strip above docked ones move them:
 //! below the page, right of it, or a window of the app of their own. In every place they are
 //! one view (`meninx_web::WebView::open_dev_tools_view`: with windowed pages CEF's own DevTools

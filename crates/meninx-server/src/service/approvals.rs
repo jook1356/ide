@@ -13,7 +13,7 @@ use super::UserCtx;
 pub(crate) const CAP_STEER: &str = "session.steer";
 pub(crate) const CAP_INTERRUPT: &str = "session.interrupt";
 pub(crate) const CAP_GROUP: &str = "session.group";
-/// A renderer's pages call the tools it lists (`docs/preview-renderers.md`).
+/// A renderer's pages call the tools it lists (`docs/canvas-renderers.md`).
 pub(crate) const CAP_RENDERER: &str = "renderer.tools";
 
 impl UserCtx {
@@ -125,7 +125,7 @@ impl UserCtx {
     /// May the pages of renderer `r` of profile `profile` (shown in `session`) call the tools
     /// it lists, as its files are now (`fp`)? One grant per renderer, for that version of its
     /// files: `(renderer.tools, profile:<profile>, <renderer>, <short fingerprint>)`, whichever
-    /// session shows it (`docs/preview-renderers.md`). `detail`: what the user is shown.
+    /// session shows it (`docs/canvas-renderers.md`). `detail`: what the user is shown.
     pub(crate) async fn approve_renderer(
         self: &Arc<Self>,
         session: &str,

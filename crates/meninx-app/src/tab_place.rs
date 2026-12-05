@@ -1,5 +1,5 @@
 //! Where a new tab that the person did not open goes (Settings -> 이 PC -> 새 탭 위치,
-//! `docs/detail-window.md`): a browser tab, preview or widget that a session's agent opened,
+//! `docs/detail-window.md`): a browser tab, canvas or widget that a session's agent opened,
 //! or a tab opened from another tab (a page's new window, a widget's `openBrowser`).
 //!
 //! - A tab opened from another tab goes into that tab's area (`beside_source`).
@@ -96,8 +96,8 @@ impl ServerApp {
         let b = self.browser_by_id(*id)?;
         Some(if b.widget.is_some() {
             PlaceKind::Widget
-        } else if b.preview.is_some() {
-            PlaceKind::Preview
+        } else if b.canvas.is_some() {
+            PlaceKind::Canvas
         } else {
             PlaceKind::Browser
         })

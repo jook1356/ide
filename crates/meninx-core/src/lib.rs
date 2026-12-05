@@ -51,7 +51,7 @@ pub mod memory;
 pub mod migrate;
 pub mod ops;
 pub mod paths;
-pub mod preview;
+pub mod canvas;
 pub mod profile_files;
 pub mod profile_history;
 pub mod prompts;

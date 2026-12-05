@@ -40,7 +40,7 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
   (`detail-window-closed-others`). A window dragged onto another window takes every tab with
   it (`Pc::frame_merges`, `fold_frame` in every server) and closes.
 - **A window asleep** (`Frame::dormant`): a window that has had no tab since the start (its
-  tabs were browser, preview or widget tabs, which a restart does not bring back) is not closed
+  tabs were browser, canvas or widget tabs, which a restart does not bring back) is not closed
   but kept asleep: not shown, not listed, its number, place and pin kept. A tab that remembers
   it wakes it at its place: a restored widget tab in its widget's last window
   (`restore_widget_tabs`), a widget's 마지막 위치 기억, a kind's last focused area (below).
@@ -62,7 +62,7 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
   already in a window shows it there and focuses that window. Menus and dialogs draw in
   `ui_host`'s window.
 - **Tabs not opened from a tab area** (`tab_place.rs`, Settings -> 이 PC -> 새 탭 위치,
-  `PcPrefs::tab_place`; kinds: browser, preview, widget, terminal, 변경 사항/히스토리 = diffs and
+  `PcPrefs::tab_place`; kinds: browser, canvas, widget, terminal, 변경 사항/히스토리 = diffs and
   commits):
   - Opened by the person from the side panel (`Opener::Panel`: a diff of 변경 사항, a commit of
     히스토리 via `open_from_panel`, a 스크립트 run's terminal): the kind's rule; it shows and
@@ -71,9 +71,9 @@ state), `crates/meninx-views/src/drop_zone.rs` (where drop targets are drawn),
     `term.open`; `uterms_opening` is 0): the terminal rule, like an agent's tab.
   - Opened from another tab (a page's new window, a link in its DevTools, a widget's
     `openBrowser`): into that tab's area (연 탭과 같은 영역에 열기, on by default).
-  - Opened by the session's agent (`meninx_browser_open`, `meninx_preview`, `meninx_widget
+  - Opened by the session's agent (`meninx_browser_open`, `meninx_canvas`, `meninx_widget
     open`) or by a program in its terminal (`$BROWSER`): the kind's rule, among the areas of that
-    session (the app pane, its windows): 같은 종류의 탭이 최근에 포커스된 영역 (browser / preview
+    session (the app pane, its windows): 같은 종류의 탭이 최근에 포커스된 영역 (browser / canvas
     default), 최근에 포커스된 영역, and for widgets 마지막 위치 기억 (default: its window or the app
     pane, kept per widget in `ui.json` `widget_places`; a window that goes takes its entries) or
     위젯 설정값을 따름 (`widget.json` `placement.area`: `window` = a new window, `right` /

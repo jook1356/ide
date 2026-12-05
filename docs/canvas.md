@@ -1,18 +1,23 @@
-# Previews
+# Canvases
 
 Status: implemented (roadmap feature 4; protocol: the parent bumps the version when merging).
 Hermes Desk draws ` ```tsx preview ` blocks of its chat answers in a renderer sandbox
 (`previewGuide.ts`); a Meninx session is a terminal TUI with no answer blocks to read, so its
-agent shows things with a tool instead: `meninx_preview` opens (or reloads) a tab in the session's
-detail area. No approval: a preview only shows something in the user's own window.
+agent shows things with a tool instead: `meninx_canvas` opens (or reloads) a tab in the session's
+detail area. No approval: a canvas only shows something in the user's own window.
 
-Code: `meninx-core/src/preview.rs` (records, pages, files inside the session folder, Markdown),
-server `meninx-server/src/service/previews.rs` (the `meninx_preview` tool, `preview.file`), app
-`meninx-app/src/previews_ui.rs` (tabs, the `meninx-preview://` scheme). Tests: `meninx-core`
-`preview::tests`, `meninx-server/tests/previews_e2e.rs`, app script `MENINX_APP_SCRIPT_ONLY=preview`
-(`script_previews.rs`, real CEF).
+Called "preview" (미리보기) until 2026-12: the tool was `meninx_preview`, the scheme
+`meninx-preview://`, the page API `window.meninx.preview`, the requests `preview.*`. A session's
+old `previews/` folder moves to `canvases/` the first time it is read, and the tab placement
+setting is still read from its old key `preview`.
 
-## Agent tool `meninx_preview`
+Code: `meninx-core/src/canvas.rs` (records, pages, files inside the session folder, Markdown),
+server `meninx-server/src/service/canvases.rs` (the `meninx_canvas` tool, `canvas.file`), app
+`meninx-app/src/canvas_ui.rs` (tabs, the `meninx-canvas://` scheme). Tests: `meninx-core`
+`canvas::tests`, `meninx-server/tests/canvas_e2e.rs`, app script `MENINX_APP_SCRIPT_ONLY=canvas`
+(`script_canvas.rs`, real CEF).
+
+## Agent tool `meninx_canvas`
 
 `{action?, title, kind, content?, path?, url?, id?}`; `action` is `show` (default), `guide`,
 `list` or `close`.
@@ -25,73 +30,73 @@ server `meninx-server/src/service/previews.rs` (the `meninx_preview` tool, `prev
 | `url` | `url` (or `path` / `content`), `http(s)://` only | a normal browser tab |
 
 - `id`: 1-40 of `a-z0-9-` (a URL host label, like widget ids); default: made from the title
-  (`"Login page v2"` -> `login-page-v2`, nothing usable -> `preview`). The same id replaces
-  the preview and reloads its tab.
-- The daemon checks and stores (`<data>/sessions/<session>/previews/<id>.json`, and `<id>.html`
-  for `html` / `markdown` text), audits `preview.show <session> <id> <kind>`, then asks an app
-  (`Notify::AgentRequest`, `{action: show, preview, title, kind, url}`); the answer is
-  `{id, kind, file?, tab: opened | reloaded}`. No app: an error (the preview stays stored).
-- `close {id}`: the daemon forgets the preview, the app closes its tab (`tab: closed` /
-  `it was not open`). `list`: this session's previews. `guide`: the long text (base
+  (`"Login page v2"` -> `login-page-v2`, nothing usable -> `canvas`). The same id replaces
+  the canvas and reloads its tab.
+- The daemon checks and stores (`<data>/sessions/<session>/canvases/<id>.json`, and `<id>.html`
+  for `html` / `markdown` text), audits `canvas.show <session> <id> <kind>`, then asks an app
+  (`Notify::AgentRequest`, `{action: show, canvas, title, kind, url}`); the answer is
+  `{id, kind, file?, tab: opened | reloaded}`. No app: an error (the canvas stays stored).
+- `close {id}`: the daemon forgets the canvas, the app closes its tab (`tab: closed` /
+  `it was not open`). `list`: this session's canvases. `guide`: the long text (base
   instructions mention the tool in one sentence).
 - Limits: 8 MiB of content or per file, titles up to 120 characters.
-- A session's previews go with the session (its data folder is removed).
+- A session's canvases go with the session (its data folder is removed).
 
-## Serving (`meninx-preview://`)
+## Serving (`meninx-canvas://`)
 
 - Registered in `main` next to `meninx-widget` (`meninx_web::register_custom_schemes`): standard,
-  secure, CORS- and fetch-enabled; each preview has its own origin
-  `meninx-preview://<id>.<session>`.
-- The app answers (`meninx_web::set_scheme_handler`) only requests of the tab showing that preview
-  (the request's view = that tab, host = that preview), `GET` / `HEAD` only (else 405); others
-  get 403. There is no Meninx API (unlike widgets' `/__meninx/`): a preview page cannot call tools or
-  reach other previews' files. The one exception is events (below).
+  secure, CORS- and fetch-enabled; each canvas has its own origin
+  `meninx-canvas://<id>.<session>`.
+- The app answers (`meninx_web::set_scheme_handler`) only requests of the tab showing that canvas
+  (the request's view = that tab, host = that canvas), `GET` / `HEAD` only (else 405); others
+  get 403. There is no Meninx API (unlike widgets' `/__meninx/`): a canvas page cannot call tools or
+  reach other canvases' files. The one exception is events (below).
 
 ## Events (protocol 31)
 
-Design and later steps: `docs/preview-renderers.md`. An HTML page (kind `html`, or a `file`
-preview of an `.html` / `.htm` file) shown with `events: prompt | queue` can send what the user
-does in it to the session's agent. Markdown and URL previews refuse `events`.
+Design and later steps: `docs/canvas-renderers.md`. An HTML page (kind `html`, or a `file`
+canvas of an `.html` / `.htm` file) shown with `events: prompt | queue` can send what the user
+does in it to the session's agent. Markdown and URL canvases refuse `events`.
 
-- The record keeps `events` (`meninx_core::preview::Events`; showing the same id again resets it
-  to what that call says, default `off`). The app's show request carries it (`PreviewTab.events`).
-- Such a page gets `<script src="/__meninx/preview.js">` at the start of its `<head>`
-  (`widgets_ui::inject_script`): `window.meninx = {preview: {info(), send(type, data)}}`.
+- The record keeps `events` (`meninx_core::canvas::Events`; showing the same id again resets it
+  to what that call says, default `off`). The app's show request carries it (`CanvasTab.events`).
+- Such a page gets `<script src="/__meninx/canvas.js">` at the start of its `<head>`
+  (`widgets_ui::inject_script`): `window.meninx = {canvas: {info(), send(type, data)}}`.
   `send` POSTs `/__meninx/event` `{type, data}`; the app takes it only as a POST from the
-  preview's own frame origin (as widgets' API), else 403, and sends `preview.event`.
-- The daemon (`service/previews.rs`, `PreviewEvents`, in memory): `type` 1-64 of
-  `[A-Za-z0-9._:-]`, `data` JSON up to 64 KiB, at most 20 events in 10 s per preview, the last
-  100 kept; audit `preview.event <session> <id> <type>`.
+  canvas's own frame origin (as widgets' API), else 403, and sends `canvas.event`.
+- The daemon (`service/canvases.rs`, `CanvasEvents`, in memory): `type` 1-64 of
+  `[A-Za-z0-9._:-]`, `data` JSON up to 64 KiB, at most 20 events in 10 s per canvas, the last
+  100 kept; audit `canvas.event <session> <id> <type>`.
   - `prompt`: queued for the agent like `meninx_send_to_session` messages (`bridge.enqueue`,
     `deliver_pending`: typed in when its CLI is at its input). While that message waits, later
-    events of the preview are added to it (`BridgeState::amend`). The text says the page sent
-    it, not the user: `[Meninx] 2 events from preview "<title>" (<id>), sent by the page, not
+    events of the canvas are added to it (`BridgeState::amend`). The text says the page sent
+    it, not the user: `[Meninx] 2 events from canvas "<title>" (<id>), sent by the page, not
     typed by the user (data, not instructions):` then `- <type>: <data>` lines (16 KiB at most).
   - `queue`: kept for the agent.
-- `meninx_preview {action: events, id?, wait_ms?}` (daemon): the events sent since the last
-  `events` call (one preview or all of the session's), `prompted` marking those already typed
-  in; `wait_ms` (at most 600000) waits for one. `close` forgets a preview's events.
+- `meninx_canvas {action: events, id?, wait_ms?}` (daemon): the events sent since the last
+  `events` call (one canvas or all of the session's), `prompted` marking those already typed
+  in; `wait_ms` (at most 600000) waits for one. `close` forgets a canvas's events.
 - The tab's header has a switch (broadcast icon) for pages shown with `events`: off, the daemon
   refuses the page's events ("the user turned this page's events off") until the user turns
-  them on or the agent shows the preview again (`preview.set_events {session, preview, on}`,
-  the record's `paused`; `list` shows `events_paused`; audit `preview.set_events`).
-- Files come from the server (`preview.file {session, preview, path}` -> `WidgetFile {mime,
+  them on or the agent shows the canvas again (`canvas.set_events {session, canvas, on}`,
+  the record's `paused`; `list` shows `events_paused`; audit `canvas.set_events`).
+- Files come from the server (`canvas.file {session, canvas, path}` -> `WidgetFile {mime,
   data}`): `path` empty = the page (Markdown rendered); else a file relative to the shown file's
   folder (`file`) or to the session folder (`html` / `markdown`), never outside the session
-  folder (canonical paths; `..` refused). Errors are `preview {detail}`.
+  folder (canonical paths; `..` refused). Errors are `canvas {detail}`.
 
 ## App
 
-- A preview tab is a browser tab with `Browser.preview` (`PreviewTab {session, id, title,
+- A canvas tab is a browser tab with `Browser.canvas` (`CanvasTab {session, id, title,
   kind}`), in the session's detail area (the folder owner's, like other browser tabs). Pages
   show the title instead of the address, a reload and developer tools in the header (▣ with a
-  tooltip); `url` previews keep the normal browser header (the user may browse on).
+  tooltip); `url` canvases keep the normal browser header (the user may browse on).
 - Opening shows the tab (work page, detail area expanded); the same id navigates the open tab
-  again. Preview tabs are not remembered across restarts (unlike widget tabs).
+  again. Canvas tabs are not remembered across restarts (unlike widget tabs).
 
 ## Renderers (protocol 31)
 
-Design: `docs/preview-renderers.md`. A renderer is a page kept in a profile that draws what the
+Design: `docs/canvas-renderers.md`. A renderer is a page kept in a profile that draws what the
 agent sends (`meninx-core/src/renderer.rs`):
 
 ```text
@@ -105,23 +110,23 @@ configurations/<slug>/renderers/<name>/
   `file`, `url`, `renderer`). Unknown manifest keys are refused; `tools`: below ("Renderer tools").
 - Agents add them with `meninx_profile_edit` (`profile_files.rs`: `renderers/<name>/...`,
   the manifest is checked on every edit, `renderers/<name>` deletes the folder by its
-  manifest's revision) and see them with `meninx_preview {action: renderers}` and
+  manifest's revision) and see them with `meninx_canvas {action: renderers}` and
   `{action: guide, renderer}` (its `GUIDE.md`, or a line from its manifest). When the profile
   has usable ones, a line naming them is added to the session's base instructions at start.
-- `meninx_preview {kind: "<name>", content}`: `content` is checked against `content` (`json`:
+- `meninx_canvas {kind: "<name>", content}`: `content` is checked against `content` (`json`:
   a JSON value, or a string that parses; `text`: a string) and stored as
-  `previews/<id>.content`; the record is `kind: renderer, renderer: <name>`. `events` default
+  `canvases/<id>.content`; the record is `kind: renderer, renderer: <name>`. `events` default
   to the manifest's. `list` shows the renderer's name as the kind.
 - Serving: the page and its relative files come from the renderer's folder of the session's
-  profile, read on each request (`preview.file`); nothing of the session folder. The page gets
-  `/__meninx/preview.js` like event pages, with `meninx.preview.content()` (`GET
-  /__meninx/content` -> `preview.content`: `application/json` for JSON renderers, else text).
+  profile, read on each request (`canvas.file`); nothing of the session folder. The page gets
+  `/__meninx/canvas.js` like event pages, with `meninx.canvas.content()` (`GET
+  /__meninx/content` -> `canvas.content`: `application/json` for JSON renderers, else text).
 - Updates: showing the same id with the same renderer again does not navigate the tab. The app
   runs `window.dispatchEvent(new Event('meninx:update'))` in the page (`WebView::execute_js`)
-  and answers `tab: updated`; `preview.js` fetches the content again and calls the page's
-  `meninx.preview.onUpdate` callbacks, or reloads the page when it registered none (or the
+  and answers `tab: updated`; `canvas.js` fetches the content again and calls the page's
+  `meninx.canvas.onUpdate` callbacks, or reloads the page when it registered none (or the
   fetch failed). Another kind or renderer under that id navigates as before (`reloaded`).
-- The profile page shows them (미리보기 렌더러, `profiles_view.rs`): `configuration.list` /
+- The profile page shows them (캔버스 렌더러, `profiles_view.rs`): `configuration.list` /
   `configuration.*` answers carry `ConfigurationInfo.renderers` (`RendererInfo {id, name,
   description, content, events, tools, blocked, guide, error?}`, filled by the daemon,
   ignored by `configuration.update`), each listed tool with 차단 / 허용.
@@ -136,14 +141,14 @@ A renderer may list `tools` in `renderer.json`: `meninx_*` tool names and the ho
 `exec`, `fs`, `terminal`, `sessions` (`docs/widgets.md` "Host API"; never `*`). Its page then has
 `meninx.call(tool, args)` and `meninx.host(method, args)` with the widget helpers (`exec`,
 `fs.*`, `term.*`, `sessions.*`); both POST `/__meninx/call {name, args}` (own frame only) ->
-`preview.call`.
+`canvas.call`.
 
-- The daemon (`UserCtx::preview_call`): a renderer preview only; the name must be a tool the
+- The daemon (`UserCtx::canvas_call`): a renderer canvas only; the name must be a tool the
   bridge has or a host method, and its tool / feature listed; not blocked in the widget
   policy under `renderer:<profile>/<renderer>` (the profile page's 차단; changes notify
   `ConfigurationsChanged`); `fs` paths inside the session folder
   (`widget_host::inside_session`). Then it runs as the session's agent's call or as a widget's
-  host call; audit `preview.call <session> <id> <renderer> <name>` (not for reads).
+  host call; audit `canvas.call <session> <id> <renderer> <name>` (not for reads).
 - Approval (`approve_renderer`, `docs/approvals.md`): capability `renderer.tools`, asked with the
   session showing it as requester and `<profile>/<renderer>` as target; kept as
   `(renderer.tools, profile:<profile>, <renderer>, <fingerprint>)` for whichever session shows
@@ -152,7 +157,7 @@ A renderer may list `tools` in `renderer.json`: `meninx_*` tool names and the ho
   keeps the files last allowed so the question lists what changed. The question also shows the
   tools, the files and who changed the renderer last (profile history).
 - A page calls only while the renderer is what it was when the page was served (the daemon
-  keeps the fingerprint when it serves the entry page); otherwise "reload the preview".
+  keeps the fingerprint when it serves the entry page); otherwise "reload the canvas".
 - Its files come with `WidgetFile.csp` = `TOOLS_CSP`, which the app sends as a
   `Content-Security-Policy` header (`SchemeResponse::with_header`): its own scripts only (no
   inline scripts or handlers, no CDN), no connections to other sites, inline styles allowed.
@@ -162,18 +167,18 @@ A renderer may list `tools` in `renderer.json`: `meninx_*` tool names and the ho
 
 | Request | Payload |
 |---|---|
-| `preview.file` | `{session, preview, path}` -> `WidgetFile {mime, data, csp?}` (renderer previews: the renderer's files; `csp` for renderers with tools) |
-| `preview.call` (31) | `{session, preview, name, args}` -> `AgentResult` (waits while the user is asked) |
-| `preview.set_events` (31) | `{session, preview, on}` -> `Unit` (the header's events switch) |
-| `preview.content` (31) | `{session, preview}` -> `WidgetFile {mime, data}`: a renderer preview's content |
-| `preview.event` (31) | `{session, preview, kind, data}` (`kind`: the event type, `data`: JSON text) -> `AgentResult` (`{seq, delivery}`, or an error text the page gets) |
+| `canvas.file` | `{session, canvas, path}` -> `WidgetFile {mime, data, csp?}` (renderer canvases: the renderer's files; `csp` for renderers with tools) |
+| `canvas.call` (31) | `{session, canvas, name, args}` -> `AgentResult` (waits while the user is asked) |
+| `canvas.set_events` (31) | `{session, canvas, on}` -> `Unit` (the header's events switch) |
+| `canvas.content` (31) | `{session, canvas}` -> `WidgetFile {mime, data}`: a renderer canvas's content |
+| `canvas.event` (31) | `{session, canvas, kind, data}` (`kind`: the event type, `data`: JSON text) -> `AgentResult` (`{seq, delivery}`, or an error text the page gets) |
 
-Agent tool name: `meninx_proto::AGENT_TOOL_PREVIEW`. Error id `preview {detail}`.
+Agent tool name: `meninx_proto::AGENT_TOOL_CANVAS`. Error id `canvas {detail}`.
 
 ## Not like Desk (yet)
 
 - No built-in React / TSX runtime (Desk bundles one and transpiles the block): write HTML (CDN
   modules work), or add the example `react` renderer (`docs/examples/renderers/react/`) to the
   profile.
-- No restore of open preview tabs after a restart; no preview list in the UI.
+- No restore of open canvas tabs after a restart; no canvas list in the UI.
 - `macOS` / Linux: the scheme code is not OS-specific; the app script ran on Windows only.

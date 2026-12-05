@@ -1,6 +1,6 @@
-//! Preview renderers (`docs/preview-renderers.md`): pages kept in a profile
+//! Canvas renderers (`docs/canvas-renderers.md`): pages kept in a profile
 //! (`configurations/<slug>/renderers/<id>/`) that draw what an agent sends, so the agent's
-//! `meninx_preview {kind: "<id>", content}` sends only data (A2UI JSON, a component, ...). A
+//! `meninx_canvas {kind: "<id>", content}` sends only data (A2UI JSON, a component, ...). A
 //! renderer is plain HTML / JS / CSS (no build step) with a `renderer.json`:
 //!
 //! ```json
@@ -9,7 +9,7 @@
 //! ```
 //!
 //! and optionally a `GUIDE.md` for agents (the content format, the events it sends). Its page
-//! gets the content and sends events through `window.meninx.preview`; it gets no files of the
+//! gets the content and sends events through `window.meninx.canvas`; it gets no files of the
 //! session (it may be someone else's code). A renderer that lists `tools` (Meninx tools, host
 //! features) may call them once the user allowed this version of its files ([`fingerprint`]);
 //! its pages then run only their own scripts ([`TOOLS_CSP`]).
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::preview::{Events, MAX_SIZE};
+use crate::canvas::{Events, MAX_SIZE};
 use crate::widget::safe_relative;
 
 /// `renderers`: one folder per renderer in a profile.
@@ -30,7 +30,7 @@ pub const MANIFEST: &str = "renderer.json";
 /// Its guide for agents (optional).
 pub const GUIDE: &str = "GUIDE.md";
 
-/// The `kind`s of previews Meninx has itself: no renderer may take these names.
+/// The `kind`s of canvases Meninx has itself: no renderer may take these names.
 const BUILT_IN: &[&str] = &["html", "markdown", "md", "file", "url", "renderer"];
 
 /// What content a renderer takes.
@@ -93,7 +93,7 @@ pub struct Renderer {
 
 /// A renderer folder name: lowercase a-z, 0-9 and `-` (like skills), not a built-in kind.
 pub fn valid_id(id: &str) -> bool {
-    crate::skill::valid_name(id) && id.len() <= crate::preview::MAX_ID && !BUILT_IN.contains(&id)
+    crate::skill::valid_name(id) && id.len() <= crate::canvas::MAX_ID && !BUILT_IN.contains(&id)
 }
 
 /// `<profile dir>/renderers`.

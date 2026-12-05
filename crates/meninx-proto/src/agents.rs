@@ -227,7 +227,7 @@ pub struct SkillInfo {
     pub enabled: bool,
 }
 
-/// A preview renderer of a profile (`renderers/<id>/`).
+/// A canvas renderer of a profile (`renderers/<id>/`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RendererInfo {
     /// Folder name: the `kind` agents show it with.
@@ -326,7 +326,7 @@ pub struct ConfigurationInfo {
     /// A bot profile's settings; `None` = an ordinary profile (fixed at creation).
     #[serde(default)]
     pub bot: Option<BotInfo>,
-    /// Its preview renderers (`docs/previews.md` "Renderers"; protocol 31): filled by the
+    /// Its canvas renderers (`docs/canvas.md` "Renderers"; protocol 31): filled by the
     /// daemon, ignored by `configuration.update`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub renderers: Vec<RendererInfo>,

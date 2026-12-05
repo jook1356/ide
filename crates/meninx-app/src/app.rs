@@ -841,8 +841,8 @@ pub enum Message {
     ProfileAdding(bool),
     ProfileCreated(Result<ConfigurationInfo, ProtoError>),
     ProfileDeleteArm(bool),
-    /// Profiles page, 미리보기 렌더러: block / allow a tool for a renderer (profile, renderer,
-    /// tool, blocked), and its answer (`docs/previews.md` "Renderer tools").
+    /// Profiles page, 캔버스 렌더러: block / allow a tool for a renderer (profile, renderer,
+    /// tool, blocked), and its answer (`docs/canvas.md` "Renderer tools").
     RendererBlock(String, String, String, bool),
     RendererBlocked(Result<(), ProtoError>),
     SettingsDone(SettingsOp, Result<(), ProtoError>),
@@ -1095,7 +1095,7 @@ pub enum Message {
     /// Browser tabs and 즐겨찾기 (`browser.rs`).
     Browser(crate::browser::BrowserMsg),
     Widget(crate::widgets_ui::WidgetMsg),
-    Preview(crate::previews_ui::PreviewMsg),
+    Canvas(crate::canvas_ui::CanvasMsg),
     /// 개발자 도구 of browser tabs (`devtools_ui.rs`).
     DevTools(crate::devtools_ui::DevToolsMsg),
     Approval(crate::approvals_ui::ApprovalMsg),
@@ -4359,7 +4359,7 @@ impl ServerApp {
                 Task::none()
             }
             Message::Widget(m) => self.on_widget(pc, m),
-            Message::Preview(m) => self.on_preview(m),
+            Message::Canvas(m) => self.on_canvas(m),
             Message::DevTools(m) => self.on_devtools(pc, m),
             Message::Approval(m) => self.on_approval(m),
             Message::AutoAnswer(m) => self.on_auto_answer(m),
@@ -4815,7 +4815,7 @@ impl ServerApp {
 
     /// This server's subscriptions: its connection, footer and update polls and the test
     /// script always; window, keyboard and pointer events only while it is shown
-    /// (`foreground`). Web view events and widget / preview requests come through the shell,
+    /// (`foreground`). Web view events and widget / canvas requests come through the shell,
     /// which subscribes to them once (`shell.rs`).
     pub fn subscription(&self, pc: &Pc, foreground: bool) -> Subscription<Message> {
         let mut background = vec![self.footer_subscription()];

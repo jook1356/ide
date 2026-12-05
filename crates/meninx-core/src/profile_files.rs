@@ -6,7 +6,7 @@
 //! mcp/<name>.json        one MCP server: {"command": "...", "args": [...], "env": [["K", "v"]]}
 //! skills/<name>/...      one skill: SKILL.md and the files it refers to
 //! memory/<name>.md       one memory topic: front matter `name`, `description`, then facts (`memory.rs`)
-//! renderers/<name>/...   one preview renderer: renderer.json, its page and files (`renderer.rs`)
+//! renderers/<name>/...   one canvas renderer: renderer.json, its page and files (`renderer.rs`)
 //! ```
 //!
 //! (`profile.json`, the name and switches, is not offered.) Edits are checked against what is

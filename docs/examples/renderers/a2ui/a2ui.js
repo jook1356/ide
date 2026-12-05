@@ -1,9 +1,9 @@
-// A2UI v1.0 renderer for Meninx previews (basic catalog). No dependencies, no inline script.
+// A2UI v1.0 renderer for Meninx canvases (basic catalog). No dependencies, no inline script.
 //
-// The agent sends the whole list of A2UI messages as the preview's content
-// (`meninx_preview {kind: "a2ui", content: [...]}`); showing the same id again replaces it, and
-// this page redraws without a reload (`meninx.preview.onUpdate`). Buttons send their action
-// with `meninx.preview.send("a2ui.action", {version: "1.0", action: {...}})`.
+// The agent sends the whole list of A2UI messages as the canvas's content
+// (`meninx_canvas {kind: "a2ui", content: [...]}`); showing the same id again replaces it, and
+// this page redraws without a reload (`meninx.canvas.onUpdate`). Buttons send their action
+// with `meninx.canvas.send("a2ui.action", {version: "1.0", action: {...}})`.
 //
 // Spec: https://github.com/a2ui-project/a2ui/tree/main/specification/v1_0
 'use strict';
@@ -729,7 +729,7 @@
     if (ctx.s.sendDataModel) msg.dataModel = ctx.s.data;
     status(T.sending);
     try {
-      await window.meninx.preview.send('a2ui.action', msg);
+      await window.meninx.canvas.send('a2ui.action', msg);
       status(T.sent);
     } catch (e) {
       status(T.failed + e.message, true);
@@ -766,13 +766,13 @@
 
   async function start() {
     const m = window.meninx;
-    if (!m || !m.preview) {
-      root.replaceChildren(el('div', 'problem', 'Open this page as a Meninx preview (kind "a2ui").'));
+    if (!m || !m.canvas) {
+      root.replaceChildren(el('div', 'problem', 'Open this page as a Meninx canvas (kind "a2ui").'));
       return;
     }
-    m.preview.onUpdate(draw);
+    m.canvas.onUpdate(draw);
     try {
-      draw(await m.preview.content());
+      draw(await m.canvas.content());
     } catch (e) {
       root.replaceChildren(el('div', 'problem', e.message));
     }

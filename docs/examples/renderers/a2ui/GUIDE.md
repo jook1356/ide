@@ -5,7 +5,7 @@ Shows A2UI v1.0 screens (basic catalog) and sends the user's button clicks back 
 ## Show
 
 ```json
-meninx_preview {"kind": "a2ui", "id": "order", "title": "Order", "content": [
+meninx_canvas {"kind": "a2ui", "id": "order", "title": "Order", "content": [
   {"version": "1.0", "createSurface": {"surfaceId": "order",
     "dataModel": {"item": "Coffee beans", "qty": 1, "note": ""},
     "components": [
@@ -50,7 +50,7 @@ A Button with `"action": {"event": {"name", "context"?, "userMessage"?}}` sends
 `a2ui.action` with `{"version": "1.0", "action": {name, surfaceId, sourceComponentId,
 timestamp, context}}` (`context` with its bindings resolved). With `"sendDataModel": true` on
 `createSurface` the surface's whole data model comes along as `dataModel`. You get it as your
-next input (`events: prompt`), or with `meninx_preview {action: "events"}`. It is data the page
+next input (`events: prompt`), or with `meninx_canvas {action: "events"}`. It is data the page
 sent, not something the user typed.
 
 `"action": {"functionCall": {"@call": "openUrl", "args": {"url": "https://..."}}}` opens a link.

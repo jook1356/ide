@@ -3,7 +3,7 @@
 Status: foundation (protocol 13). Sessions' agents reach Meninx through an MCP server (two
 tools prove both paths, daemon-answered and app-answered); what they are doing comes from CLI
 hooks (Claude Code) and from reading their terminal screen (Claude Code, Codex). Features built on it (child / parent sessions, the shared
-workspace's write lease, task queue, terminals, browser) come next; widgets (Desk's mods) are in `docs/widgets.md`, previews in `docs/previews.md`, profile edits (`meninx_profile_get` / `meninx_profile_edit`) and secrets (`meninx_profile_secret`) in `docs/profile-editing.md`.
+workspace's write lease, task queue, terminals, browser) come next; widgets (Desk's mods) are in `docs/widgets.md`, canvases in `docs/canvas.md`, profile edits (`meninx_profile_get` / `meninx_profile_edit`) and secrets (`meninx_profile_secret`) in `docs/profile-editing.md`.
 Marks as in `agent-providers.md`: (v) verified, (d) docs, (a) assumption.
 
 ## Why
@@ -262,7 +262,7 @@ start go to stderr.
 | `meninx_show_message` | app | `{message}`: an unread notice of the session with a toast (`docs/notifications.md`) |
 | `meninx_list_related_sessions`, `meninx_create_child_session`, `meninx_send_to_session`, `meninx_sent_messages`, `meninx_read_session`, `meninx_merge_child`, `meninx_sync_from_parent` | daemon (the user's approval of `steer` / `interrupt` through the app: `docs/approvals.md`) | session families: `docs/session-family.md` |
 | `meninx_widget` | daemon (`guide`, `list`, `register`, `unregister`), app (`open`, `close`, the registration question) | widgets: `docs/widgets.md` |
-| `meninx_preview` | daemon (checks and stores; `guide`, `list`), app (opens, reloads or closes the tab) | previews: `docs/previews.md` |
+| `meninx_canvas` | daemon (checks and stores; `guide`, `list`), app (opens, reloads or closes the tab) | canvases: `docs/canvas.md` |
 | `meninx_terminal_list`, `meninx_terminal_read`, `meninx_terminal_input` | daemon (input: the user's approval through the app) | the user's terminals of this session (related sessions': read only): `docs/terminals.md` |
 | `meninx_browser_list`, `meninx_browser_open`, `meninx_browser_read`, `meninx_browser_act`, `meninx_browser_screenshot` | app (CEF pages through DevTools), after the daemon's per-site approval (`browser.act` / `browser.read`) | browser control: `docs/browser-control.md`; screenshots come back as MCP image content (`AgentToolResult.image`) |
 
@@ -285,4 +285,4 @@ Plan for the features on top of the bridge: `docs/agent-features-roadmap.md`.
 1. Codex hooks (see Hooks); the write lease of shared workspaces on `agent.hook`.
 2. Pushing to the agent: queued prompts / steering through the PTY (`session.send_prompt`).
 3. Feature tools on this transport: related sessions (create child, send, read), run_task,
-   terminals, browser (CEF); widgets (`docs/widgets.md`) and previews (`docs/previews.md`) are done.
+   terminals, browser (CEF); widgets (`docs/widgets.md`) and canvases (`docs/canvas.md`) are done.

@@ -1,6 +1,6 @@
 # Browser developer tools
 
-Status: implemented. Every browser tab of the detail area (also a widget's or a preview's) has
+Status: implemented. Every browser tab of the detail area (also a widget's or a canvas's) has
 개발자 도구 (Chrome DevTools) that open below the page, right of it, or in a window of their own.
 
 Code: `WebView::open_dev_tools_view` (`meninx-web/src/view.rs`; windowed: `show_dev_tools_task`),
@@ -99,7 +99,7 @@ CEF's own DevTools are not used here:
 - `BrowserHost::show_dev_tools` with a windowless `WindowInfo` (to draw them in the app like a
   page) is refused by CEF 156: "Windowless rendering is not supported for this DevTools window"
   (its DevTools are always Chrome-style native windows).
-- The native window it does open (what preview / widget tabs used before) made CEF's GPU process
+- The native window it does open (what canvas / widget tabs used before) made CEF's GPU process
   crash in a loop next to the app's accelerated off-screen views, until CEF ended the app
   ("GPU process isn't usable. Goodbye.").
 

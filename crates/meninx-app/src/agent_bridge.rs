@@ -5,7 +5,7 @@
 
 use crate::pc::Pc;
 use iced::Task;
-use meninx_client::{AGENT_TOOL_PREVIEW, AGENT_TOOL_SHOW_MESSAGE, AGENT_TOOL_WIDGET, APPROVAL_REQUEST};
+use meninx_client::{AGENT_TOOL_CANVAS, AGENT_TOOL_SHOW_MESSAGE, AGENT_TOOL_WIDGET, APPROVAL_REQUEST};
 
 use crate::app::{ServerApp, Message};
 
@@ -31,9 +31,9 @@ impl ServerApp {
             // Answered when done (after fetching the widget's info).
             return self.agent_widget(pc, request, session, &args);
         }
-        if tool == AGENT_TOOL_PREVIEW {
-            // Opens or reloads the preview tab (`previews_ui.rs`).
-            return self.agent_preview(pc, request, session, &args);
+        if tool == AGENT_TOOL_CANVAS {
+            // Opens or reloads the canvas tab (`canvas_ui.rs`).
+            return self.agent_canvas(pc, request, session, &args);
         }
         let result: Result<String, String> = match tool.as_str() {
             meninx_proto::browser::OPEN_URL => {

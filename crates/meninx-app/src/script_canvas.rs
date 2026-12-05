@@ -1,31 +1,31 @@
-//! App script steps for previews (`previews_ui.rs`, `docs/previews.md`): previews the server
-//! stored (written here as the daemon writes them: `<data>/sessions/<id>/previews/`) open as
-//! tabs when the agent's `meninx_preview` arrives as the server hands it over; the HTML page (real
-//! CEF, served through `meninx-preview://`) has no `window.meninx`, loads files of the session folder,
+//! App script steps for canvases (`canvas_ui.rs`, `docs/canvas.md`): canvases the server
+//! stored (written here as the daemon writes them: `<data>/sessions/<id>/canvases/`) open as
+//! tabs when the agent's `meninx_canvas` arrives as the server hands it over; the HTML page (real
+//! CEF, served through `meninx-canvas://`) has no `window.meninx`, loads files of the session folder,
 //! is refused files outside it, other origins and writes; the same id reloads the tab; a
-//! Markdown file is rendered and its script blocked; a page shown with `events` gets `meninx.preview.send` and its
-//! events reach the server (`docs/preview-renderers.md`); `close` closes the tab. Screenshots `preview_*` (Korean
-//! `ko_preview_*`). A child module of `script.rs`: it uses the script's helpers.
+//! Markdown file is rendered and its script blocked; a page shown with `events` gets `meninx.canvas.send` and its
+//! events reach the server (`docs/canvas-renderers.md`); `close` closes the tab. Screenshots `canvas_*` (Korean
+//! `ko_canvas_*`). A child module of `script.rs`: it uses the script's helpers.
 
 use crate::pc::Pc;
 use super::*;
-use crate::previews_ui::console_lines;
+use crate::canvas_ui::console_lines;
 
 #[derive(Debug, Clone)]
 pub(super) enum PStep {
-    /// Write the previews (records and pages) and the session folder's files.
+    /// Write the canvases (records and pages) and the session folder's files.
     WriteFixture,
-    /// The agent's `meninx_preview` (`show` of a fixture preview / `close`) as the server hands it over.
+    /// The agent's `meninx_canvas` (`show` of a fixture canvas / `close`) as the server hands it over.
     Agent(&'static str, &'static str),
-    /// This many preview tabs of the P2 session are open, one of them showing this id (or none).
+    /// This many canvas tabs of the P2 session are open, one of them showing this id (or none).
     WaitTabs(usize, Option<&'static str>, u64),
-    /// The HTML page logged `PREVIEW DONE`; then its lines are checked.
+    /// The HTML page logged `CANVAS DONE`; then its lines are checked.
     WaitPage(u64),
     /// The page with events logged `FORM DONE`; then its lines are checked.
     WaitForm(u64),
     /// The renderer page logged `DRAW DONE`; then its lines are checked.
     WaitDrawn(u64),
-    /// The daemon stored new content for the renderer preview (as `meninx_preview` does).
+    /// The daemon stored new content for the renderer canvas (as `meninx_canvas` does).
     NewContent,
     /// The renderer page got the new content without a reload.
     WaitUpdated(u64),
@@ -39,13 +39,13 @@ pub(super) enum PStep {
     NewToolContent,
     /// The renderer with tools got it without a reload (its CSP lets Meninx's update through).
     WaitToolUpdated(u64),
-    /// The header's events switch of preview `id`'s tab, and the tab showing that state.
+    /// The header's events switch of canvas `id`'s tab, and the tab showing that state.
     Switch(&'static str, bool),
     WaitSwitched(&'static str, bool, u64),
     /// The form page sends an event; it logs `FORM switch sent` or `FORM switch refused`.
     ProbeFormSend,
     WaitFormSend(&'static str, u64),
-    /// Run `A2UI_PROBE` in the A2UI preview's page.
+    /// Run `A2UI_PROBE` in the A2UI canvas's page.
     ProbeA2ui,
     /// The probe logged `A2UI DONE`; then its lines are checked.
     WaitA2ui(u64),
@@ -53,7 +53,7 @@ pub(super) enum PStep {
     NewA2uiContent,
     ProbeA2uiUpdated,
     WaitA2uiUpdated(u64),
-    /// Run `REACT_PROBE` in the React preview's page, then check what it logged.
+    /// Run `REACT_PROBE` in the React canvas's page, then check what it logged.
     ProbeReact,
     WaitReact(u64),
     /// The profile page lists the renderers of `default` (the runner's `sessions` blocked or not).
@@ -63,32 +63,32 @@ pub(super) enum PStep {
 }
 
 fn p(x: PStep) -> Step {
-    Step::Preview(x)
+    Step::Canvas(x)
 }
 
 const PAGE: &str = r#"<!doctype html>
-<html><head><meta charset="utf-8"><title>page</title><link rel="stylesheet" href="preview-assets/a.css"></head>
-<body><h1>Preview page</h1><ul id="out"></ul>
+<html><head><meta charset="utf-8"><title>page</title><link rel="stylesheet" href="canvas-assets/a.css"></head>
+<body><h1>Canvas page</h1><ul id="out"></ul>
 <script type="module">
 const out = (t) => {
   const li = document.createElement('li');
   li.textContent = t;
   document.getElementById('out').append(li);
-  console.log('PREVIEW ' + t);
+  console.log('CANVAS ' + t);
 };
 try {
   out('Meninx ' + typeof window.meninx);
-  out('css ' + (await fetch('preview-assets/a.css').then((r) => r.text())).length);
+  out('css ' + (await fetch('canvas-assets/a.css').then((r) => r.text())).length);
   out('outside ' + (await fetch('/..%5C..%5Csecret.txt').then((r) => r.status)));
-  out('post ' + (await fetch('preview-assets/a.css', { method: 'POST', body: 'x' }).then((r) => r.status)));
+  out('post ' + (await fetch('canvas-assets/a.css', { method: 'POST', body: 'x' }).then((r) => r.status)));
   const session = location.hostname.slice(location.hostname.indexOf('.') + 1);
-  out('other ' + (await fetch('meninx-preview://other.' + session + '/').then((r) => r.status, () => 'blocked')));
+  out('other ' + (await fetch('meninx-canvas://other.' + session + '/').then((r) => r.status, () => 'blocked')));
   out('DONE');
 } catch (e) { out('FAIL ' + e.message); }
 </script></body></html>
 "#;
 
-/// A page shown with `events: queue`: `window.meninx.preview` is there before its scripts.
+/// A page shown with `events: queue`: `window.meninx.canvas` is there before its scripts.
 const FORM: &str = r#"<!doctype html>
 <html><head><meta charset="utf-8"><title>form</title></head>
 <body><h1>Order form</h1><ul id="out"></ul>
@@ -100,12 +100,12 @@ const out = (t) => {
   console.log('FORM ' + t);
 };
 try {
-  out('send ' + typeof window.meninx?.preview?.send);
-  out('id ' + meninx.preview.info().id);
-  const r = await meninx.preview.send('submit', { size: 'L' });
+  out('send ' + typeof window.meninx?.canvas?.send);
+  out('id ' + meninx.canvas.info().id);
+  const r = await meninx.canvas.send('submit', { size: 'L' });
   out('sent ' + r.delivery);
   out('get ' + (await fetch('/__meninx/event').then((r) => r.status)));
-  out('bad ' + (await meninx.preview.send('Bad type!', 1).then(() => 'sent', () => 'refused')));
+  out('bad ' + (await meninx.canvas.send('Bad type!', 1).then(() => 'sent', () => 'refused')));
   out('DONE');
 } catch (e) { out('FAIL ' + e.message); }
 </script></body></html>
@@ -125,12 +125,12 @@ const out = (t) => {
   console.log('DRAW ' + t);
 };
 try {
-  const c = await meninx.preview.content();
+  const c = await meninx.canvas.content();
   out('content ' + c.items.join(','));
   out('own ' + window.cardsLoaded);
-  out('session ' + (await fetch('/preview-assets/a.css').then((r) => r.status)));
-  out('sent ' + (await meninx.preview.send('pick', c.items[0])).delivery);
-  meninx.preview.onUpdate((n) => out('update ' + n.items.join(',')));
+  out('session ' + (await fetch('/canvas-assets/a.css').then((r) => r.status)));
+  out('sent ' + (await meninx.canvas.send('pick', c.items[0])).delivery);
+  meninx.canvas.onUpdate((n) => out('update ' + n.items.join(',')));
   out('DONE');
 } catch (e) { out('FAIL ' + e.message); }
 </script></body></html>
@@ -153,12 +153,12 @@ const RUNNER_JS: &str = r#"const out = (t) => {
 };
 (async () => {
   try {
-    out('content ' + (await meninx.preview.content()));
+    out('content ' + (await meninx.canvas.content()));
     const s = await meninx.sessions.get();
-    out('session ' + (s.id === meninx.preview.info().session ? 'mine' : 'other'));
+    out('session ' + (s.id === meninx.canvas.info().session ? 'mine' : 'other'));
     out('exec ' + (await meninx.exec({ command: 'echo hi' }).then(() => 'ran', () => 'refused')));
     out('net ' + (await fetch('https://example.com/').then(() => 'reached', () => 'blocked')));
-    meninx.preview.onUpdate((c) => out('update ' + c));
+    meninx.canvas.onUpdate((c) => out('update ' + c));
     out('DONE');
   } catch (e) { out('FAIL ' + e.message); }
 })();
@@ -235,7 +235,7 @@ const REACT_FILES: &[(&str, &str)] = &[
 
 /// A TSX module with state, a typed prop and an event.
 const REACT_CONTENT: &str = r#"import { useState } from 'react';
-import { preview } from 'meninx';
+import { canvas } from 'meninx';
 
 type Props = { start?: number };
 
@@ -244,7 +244,7 @@ export default function App({ start = 2 }: Props) {
   return (
     <div style={{ display: 'flex', gap: 12 }}>
       <button id="inc" onClick={() => setN(n + 1)}>Clicked {n} times</button>
-      <button id="done" onClick={() => preview.send('counter.done', { n })}>Done</button>
+      <button id="done" onClick={() => canvas.send('counter.done', { n })}>Done</button>
     </div>
   );
 }
@@ -272,9 +272,9 @@ const REACT_PROBE: &str = r#"(async () => {
 
 const CSS: &str = "body { background: #1e1f22; color: #d4d6db; font: 14px sans-serif; }\n";
 
-const MARKDOWN: &str = "# Release notes\n\n| Item | State |\n|---|---|\n| Previews | done |\n\n- [x] html\n- [x] markdown\n- [ ] more\n\n```rust\nfn main() {}\n```\n\n<script>console.log('PREVIEW MD ' + document.querySelector('h1').textContent)</script>\n";
+const MARKDOWN: &str = "# Release notes\n\n| Item | State |\n|---|---|\n| Canvases | done |\n\n- [x] html\n- [x] markdown\n- [ ] more\n\n```rust\nfn main() {}\n```\n\n<script>console.log('CANVAS MD ' + document.querySelector('h1').textContent)</script>\n";
 
-/// Run the preview steps after the widget steps (before the server stop).
+/// Run the canvas steps after the widget steps (before the server stop).
 pub(super) fn splice(steps: &mut Vec<Step>) {
     let at = steps.iter().position(
         |s| matches!(s, Step::Log(t) if t.starts_with("--- stop the server from the settings page")),
@@ -284,11 +284,11 @@ pub(super) fn splice(steps: &mut Vec<Step>) {
     }
 }
 
-/// `MENINX_APP_SCRIPT_ONLY=preview`: startup, these steps and the server stop.
+/// `MENINX_APP_SCRIPT_ONLY=canvas`: startup, these steps and the server stop.
 pub(super) fn steps_only() -> Vec<Step> {
     use Step::*;
     let mut s = vec![
-        Log("--- startup (previews only)"),
+        Log("--- startup (canvases only)"),
         SetLang(LanguagePref::Fixed(Lang::En)),
         WaitReady(30_000),
         MarkDaemon,
@@ -313,11 +313,11 @@ pub(super) fn steps_only() -> Vec<Step> {
 fn steps() -> Vec<Step> {
     use Step::{FillNew, GoPage, Log, MarkP2, Pause, SetLang, Shot, SnapTo, Submit, Wait, WaitCreated, WaitText};
     let mut s = vec![
-        Log("--- previews: html page, reload, markdown file, close"),
+        Log("--- canvases: html page, reload, markdown file, close"),
         FillNew {
             repo: Repo::Test,
             provider: "shell",
-            title: "previews",
+            title: "canvases",
         },
         Submit,
         WaitCreated(30_000),
@@ -329,7 +329,7 @@ fn steps() -> Vec<Step> {
         p(PStep::WaitTabs(1, Some("page"), 10_000)),
         p(PStep::WaitPage(30_000)),
         Wait(500),
-        Shot("preview_01_page"),
+        Shot("canvas_01_page"),
         // The same id: the tab reloads, no second tab.
         p(PStep::ClearConsole),
         p(PStep::Agent("show", "page")),
@@ -340,11 +340,11 @@ fn steps() -> Vec<Step> {
         p(PStep::WaitTabs(2, Some("notes"), 10_000)),
         p(PStep::WaitMarkdown(30_000)),
         Wait(500),
-        Shot("preview_02_markdown"),
+        Shot("canvas_02_markdown"),
         SetLang(LanguagePref::Fixed(Lang::Ko)),
         Wait(300),
-        Shot("ko_preview_02_markdown"),
-        Pause("ko_preview_02_markdown"),
+        Shot("ko_canvas_02_markdown"),
+        Pause("ko_canvas_02_markdown"),
         SetLang(LanguagePref::Fixed(Lang::En)),
         // A page that sends events to the agent.
         p(PStep::ClearConsole),
@@ -352,17 +352,17 @@ fn steps() -> Vec<Step> {
         p(PStep::WaitTabs(3, Some("form"), 10_000)),
         p(PStep::WaitForm(30_000)),
         Wait(500),
-        Shot("preview_03_events"),
+        Shot("canvas_03_events"),
         // The header's switch turns the page's events off: its sends are refused, then on again.
         p(PStep::Switch("form", false)),
         p(PStep::WaitSwitched("form", false, 5_000)),
         p(PStep::ProbeFormSend),
         p(PStep::WaitFormSend("refused", 10_000)),
         Wait(300),
-        Shot("preview_03b_events_off"),
+        Shot("canvas_03b_events_off"),
         SetLang(LanguagePref::Fixed(Lang::Ko)),
         Wait(300),
-        Shot("ko_preview_03b_events_off"),
+        Shot("ko_canvas_03b_events_off"),
         SetLang(LanguagePref::Fixed(Lang::En)),
         p(PStep::Switch("form", true)),
         p(PStep::WaitSwitched("form", true, 5_000)),
@@ -376,7 +376,7 @@ fn steps() -> Vec<Step> {
         p(PStep::WaitTabs(3, Some("drawn"), 10_000)),
         p(PStep::WaitDrawn(30_000)),
         Wait(500),
-        Shot("preview_04_renderer"),
+        Shot("canvas_04_renderer"),
         // Shown again: new content, no reload.
         p(PStep::NewContent),
         p(PStep::Agent("show", "drawn")),
@@ -392,11 +392,11 @@ fn steps() -> Vec<Step> {
         p(PStep::WaitAsked(30_000)),
         SetLang(LanguagePref::Fixed(Lang::Ko)),
         Wait(300),
-        Shot("ko_preview_05_renderer_tools"),
-        Pause("ko_preview_05_renderer_tools"),
+        Shot("ko_canvas_05_renderer_tools"),
+        Pause("ko_canvas_05_renderer_tools"),
         SetLang(LanguagePref::Fixed(Lang::En)),
         Wait(200),
-        Shot("preview_05_renderer_tools"),
+        Shot("canvas_05_renderer_tools"),
         Step::App(Message::Approval(crate::approvals_ui::ApprovalMsg::Answer("session"))),
         p(PStep::WaitTooled(30_000)),
         p(PStep::NewToolContent),
@@ -411,7 +411,7 @@ fn steps() -> Vec<Step> {
         Wait(1500),
         p(PStep::ProbeA2ui),
         p(PStep::WaitA2ui(30_000)),
-        Shot("preview_06_a2ui"),
+        Shot("canvas_06_a2ui"),
         p(PStep::NewA2uiContent),
         p(PStep::Agent("show", "ui")),
         p(PStep::ProbeA2uiUpdated),
@@ -428,7 +428,7 @@ fn steps() -> Vec<Step> {
             Wait(3000),
             p(PStep::ProbeReact),
             p(PStep::WaitReact(30_000)),
-            Shot("preview_08_react"),
+            Shot("canvas_08_react"),
             p(PStep::Agent("close", "rx")),
             p(PStep::WaitTabs(2, None, 5_000)),
         ]);
@@ -445,10 +445,10 @@ fn steps() -> Vec<Step> {
         p(PStep::WaitRenderers(true, 10_000)),
         SnapTo(crate::app::PROFILE_PAGE_ID, 0.3),
         Wait(400),
-        Shot("preview_07_profile_renderers"),
+        Shot("canvas_07_profile_renderers"),
         SetLang(LanguagePref::Fixed(Lang::Ko)),
         Wait(400),
-        Shot("ko_preview_07_profile_renderers"),
+        Shot("ko_canvas_07_profile_renderers"),
         SetLang(LanguagePref::Fixed(Lang::En)),
         Step::App(Message::RendererBlock("default".into(), "runner".into(), "sessions".into(), false)),
         p(PStep::WaitRenderers(false, 10_000)),
@@ -457,27 +457,27 @@ fn steps() -> Vec<Step> {
     s
 }
 
-/// Run `js` in the page of preview `id` of the session.
+/// Run `js` in the page of canvas `id` of the session.
 fn run_js(sc: &mut Script, app: &ServerApp, sid: &str, id: &str, js: &str) {
     let view = app
         .sessions
         .iter()
         .flat_map(|l| l.browsers.iter())
-        .find(|b| b.preview.as_ref().is_some_and(|p| p.session == sid && p.id == id))
+        .find(|b| b.canvas.as_ref().is_some_and(|p| p.session == sid && p.id == id))
         .and_then(|b| b.view.as_ref());
-    sc.check(view.is_some(), &format!("the preview {id} has a page"));
+    sc.check(view.is_some(), &format!("the canvas {id} has a page"));
     if let Some(v) = view {
         v.execute_js(js);
     }
 }
 
-/// Open preview tabs of the session and whether one shows `id`.
+/// Open canvas tabs of the session and whether one shows `id`.
 fn tabs(app: &ServerApp, sid: &str, id: Option<&str>) -> (usize, bool) {
-    let all: Vec<&crate::previews_ui::PreviewTab> = app
+    let all: Vec<&crate::canvas_ui::CanvasTab> = app
         .sessions
         .iter()
         .flat_map(|l| l.browsers.iter())
-        .filter_map(|b| b.preview.as_ref())
+        .filter_map(|b| b.canvas.as_ref())
         .filter(|p| p.session == sid)
         .collect();
     (all.len(), id.is_none_or(|id| all.iter().any(|p| p.id == id)))
@@ -503,18 +503,18 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
     let next = match st {
         PStep::WriteFixture => {
             let root = app.live(&sid).map(|l| PathBuf::from(&l.info.root)).unwrap_or_default();
-            let dir = pc.data_dir.join("sessions").join(&sid).join("previews");
-            let notes = root.join("PREVIEW-notes.md");
+            let dir = pc.data_dir.join("sessions").join(&sid).join("canvases");
+            let notes = root.join("CANVAS-notes.md");
             let r = (|| -> std::io::Result<()> {
-                std::fs::create_dir_all(root.join("preview-assets"))?;
+                std::fs::create_dir_all(root.join("canvas-assets"))?;
                 std::fs::create_dir_all(&dir)?;
-                std::fs::write(root.join("preview-assets").join("a.css"), CSS)?;
+                std::fs::write(root.join("canvas-assets").join("a.css"), CSS)?;
                 std::fs::write(&notes, MARKDOWN)?;
-                // What the daemon writes for `meninx_preview` (`meninx_core::preview`).
+                // What the daemon writes for `meninx_canvas` (`meninx_core::canvas`).
                 std::fs::write(dir.join("page.html"), PAGE)?;
                 std::fs::write(dir.join("form.html"), FORM)?;
                 let rec = |v: serde_json::Value| serde_json::to_vec_pretty(&v).expect("json");
-                // A renderer of the session's profile and a preview drawn with it.
+                // A renderer of the session's profile and a canvas drawn with it.
                 let cards = pc.data_dir.join("configurations").join("default").join("renderers").join("cards");
                 std::fs::create_dir_all(cards.join("lib"))?;
                 std::fs::write(cards.join("renderer.json"), CARDS_MANIFEST)?;
@@ -561,7 +561,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
                 )?;
                 std::fs::write(
                     dir.join("page.json"),
-                    rec(serde_json::json!({"id": "page", "title": "Preview page", "kind": "html", "updated": 1})),
+                    rec(serde_json::json!({"id": "page", "title": "Canvas page", "kind": "html", "updated": 1})),
                 )?;
                 let file = std::fs::canonicalize(&notes)?;
                 std::fs::write(
@@ -570,12 +570,12 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
                 )?;
                 Ok(())
             })();
-            sc.check(r.is_ok(), &format!("previews written to {} ({r:?})", dir.display()));
+            sc.check(r.is_ok(), &format!("canvases written to {} ({r:?})", dir.display()));
             true
         }
         PStep::Agent(action, id) => {
             let (title, kind, events) = match id {
-                "page" => ("Preview page", "html", "off"),
+                "page" => ("Canvas page", "html", "off"),
                 "form" => ("Order form", "html", "queue"),
                 "drawn" => ("Cards", "renderer", "queue"),
                 "tooled" => ("Runner", "renderer", "off"),
@@ -592,15 +592,15 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             };
             let args = serde_json::json!({
                 "action": action,
-                "preview": id,
+                "canvas": id,
                 "title": title,
                 "kind": kind,
-                "url": crate::previews_ui::preview_url(&sid, id),
+                "url": crate::canvas_ui::canvas_url(&sid, id),
                 "events": events,
                 "renderer": renderer,
             });
             // As the server hands it over (the reply goes to an unknown request: ignored).
-            task = app.on_agent_request(pc, u64::MAX, sid.clone(), "meninx_preview".into(), args.to_string());
+            task = app.on_agent_request(pc, u64::MAX, sid.clone(), "meninx_canvas".into(), args.to_string());
             true
         }
         PStep::WaitTabs(n, id, ms) => {
@@ -608,27 +608,27 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             wait!(
                 got == n && shows,
                 ms,
-                format!("preview tabs: {got} (want {n}), showing {id:?}: {shows}")
+                format!("canvas tabs: {got} (want {n}), showing {id:?}: {shows}")
             )
         }
         PStep::WaitPage(ms) => {
             let lines = console_lines();
-            let done = lines.iter().any(|l| l == "PREVIEW DONE" || l.starts_with("PREVIEW FAIL"));
+            let done = lines.iter().any(|l| l == "CANVAS DONE" || l.starts_with("CANVAS FAIL"));
             if done {
                 let has = |t: &str| lines.iter().any(|l| l == t);
-                let css = lines.iter().any(|l| l.starts_with("PREVIEW css ") && l != "PREVIEW css 0");
-                sc.check(has("PREVIEW Meninx undefined"), "a preview page gets no window.meninx");
+                let css = lines.iter().any(|l| l.starts_with("CANVAS css ") && l != "CANVAS css 0");
+                sc.check(has("CANVAS Meninx undefined"), "a canvas page gets no window.meninx");
                 sc.check(css, "files of the session folder are served");
-                sc.check(has("PREVIEW outside 404"), "files outside the session folder are not served");
-                sc.check(has("PREVIEW post 405"), "a preview is read only");
+                sc.check(has("CANVAS outside 404"), "files outside the session folder are not served");
+                sc.check(has("CANVAS post 405"), "a canvas is read only");
                 sc.check(
-                    lines.iter().any(|l| l == "PREVIEW other blocked" || l == "PREVIEW other 403"),
-                    "another preview's origin is not reachable",
+                    lines.iter().any(|l| l == "CANVAS other blocked" || l == "CANVAS other 403"),
+                    "another canvas's origin is not reachable",
                 );
-                sc.check(has("PREVIEW DONE"), &format!("the page finished: {lines:?}"));
+                sc.check(has("CANVAS DONE"), &format!("the page finished: {lines:?}"));
                 true
             } else {
-                wait!(false, ms, format!("the preview page never finished: {lines:?}"))
+                wait!(false, ms, format!("the canvas page never finished: {lines:?}"))
             }
         }
         PStep::WaitForm(ms) => {
@@ -636,8 +636,8 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             let done = lines.iter().any(|l| l == "FORM DONE" || l.starts_with("FORM FAIL"));
             if done {
                 let has = |t: &str| lines.iter().any(|l| l == t);
-                sc.check(has("FORM send function"), "a page shown with events gets meninx.preview.send");
-                sc.check(has("FORM id form"), "meninx.preview.info() names the preview");
+                sc.check(has("FORM send function"), "a page shown with events gets meninx.canvas.send");
+                sc.check(has("FORM id form"), "meninx.canvas.info() names the canvas");
                 sc.check(has("FORM sent queue"), "its event reached the server (queue delivery: the session runs a shell, not an agent)");
                 sc.check(has("FORM get 403"), "the event endpoint takes POST only");
                 sc.check(has("FORM bad refused"), "a bad event type is refused");
@@ -663,7 +663,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             }
         }
         PStep::NewContent => {
-            let file = pc.data_dir.join("sessions").join(&sid).join("previews").join("drawn.content");
+            let file = pc.data_dir.join("sessions").join(&sid).join("canvases").join("drawn.content");
             let r = std::fs::write(&file, r#"{"items": ["gamma"]}"#);
             sc.check(r.is_ok(), &format!("new content written to {} ({r:?})", file.display()));
             true
@@ -674,18 +674,18 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             if updated {
                 let loads = lines.iter().filter(|l| l.starts_with("DRAW content")).count();
                 sc.check(loads == 1, &format!("the renderer page was not reloaded: {lines:?}"));
-                sc.check(true, "a renderer page gets new content with meninx.preview.onUpdate");
+                sc.check(true, "a renderer page gets new content with meninx.canvas.onUpdate");
                 true
             } else {
                 wait!(false, ms, format!("the renderer page never got the new content: {lines:?}"))
             }
         }
         PStep::WaitMarkdown(ms) => {
-            // Rendered Markdown runs no scripts (`meninx_core::preview::MARKDOWN_CSP`): the page
+            // Rendered Markdown runs no scripts (`meninx_core::canvas::MARKDOWN_CSP`): the page
             // loaded and CEF refused its inline script.
             let lines = console_lines();
             let blocked = lines.iter().any(|l| l.contains("violates the following Content Security Policy"));
-            let ran = lines.iter().any(|l| l.starts_with("PREVIEW MD"));
+            let ran = lines.iter().any(|l| l.starts_with("CANVAS MD"));
             wait!(
                 blocked || ran,
                 ms,
@@ -726,7 +726,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             }
         }
         PStep::NewToolContent => {
-            let file = pc.data_dir.join("sessions").join(&sid).join("previews").join("tooled.content");
+            let file = pc.data_dir.join("sessions").join(&sid).join("canvases").join("tooled.content");
             let r = std::fs::write(&file, "bye");
             sc.check(r.is_ok(), &format!("new content written to {} ({r:?})", file.display()));
             true
@@ -760,10 +760,10 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             true
         }
         PStep::Switch(id, on) => {
-            let tab = app.preview_tab_id(&sid, id);
-            sc.check(tab.is_some(), &format!("preview {id} has a tab"));
+            let tab = app.canvas_tab_id(&sid, id);
+            sc.check(tab.is_some(), &format!("canvas {id} has a tab"));
             if let Some(tab) = tab {
-                task = app.update(pc, Message::Preview(crate::previews_ui::PreviewMsg::SetEvents(tab, on)));
+                task = app.update(pc, Message::Canvas(crate::canvas_ui::CanvasMsg::SetEvents(tab, on)));
             }
             true
         }
@@ -772,19 +772,19 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
                 .sessions
                 .iter()
                 .flat_map(|l| l.browsers.iter())
-                .filter_map(|b| b.preview.as_ref())
+                .filter_map(|b| b.canvas.as_ref())
                 .find(|p| p.session == sid && p.id == id)
                 .map(|p| p.paused);
             wait!(paused == Some(!on), ms, format!("the tab of {id} shows its events on: {on} (paused {paused:?})"))
         }
         PStep::ProbeFormSend => {
-            crate::previews_ui::clear_console();
+            crate::canvas_ui::clear_console();
             run_js(
                 sc,
                 app,
                 &sid,
                 "form",
-                "meninx.preview.send('switch', 1).then(() => console.log('FORM switch sent'), (e) => console.log('FORM switch refused ' + e.message));",
+                "meninx.canvas.send('switch', 1).then(() => console.log('FORM switch sent'), (e) => console.log('FORM switch refused ' + e.message));",
             );
             true
         }
@@ -847,7 +847,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             }
         }
         PStep::NewA2uiContent => {
-            let file = pc.data_dir.join("sessions").join(&sid).join("previews").join("ui.content");
+            let file = pc.data_dir.join("sessions").join(&sid).join("canvases").join("ui.content");
             let mut v: Vec<serde_json::Value> = serde_json::from_str(A2UI_CONTENT).expect("A2UI content");
             v.push(serde_json::json!({"version": "1.0", "updateDataModel": {"surfaceId": "order", "path": "/item", "value": "Tea"}}));
             let r = std::fs::write(&file, serde_json::to_vec(&v).expect("json"));
@@ -877,7 +877,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             )
         }
         PStep::ClearConsole => {
-            crate::previews_ui::clear_console();
+            crate::canvas_ui::clear_console();
             true
         }
     };

@@ -108,7 +108,7 @@ Done in phase 1: `meninx_web::BrowserContext` (`meninx-web/src/context.rs`),
   proxy, so the loopback-only policy cannot live in Chromium.
 - `BrowserContext::set_proxy` when the proxy's port changes (reconnect): applied at once and
   open connections dropped, no browser restart.
-- Custom schemes (`meninx-widget://`, `meninx-preview://`): the global factories do not cover
+- Custom schemes (`meninx-widget://`, `meninx-canvas://`): the global factories do not cover
   another context; `install_factories_on` registers them on it when it is initialised.
 - DevTools and the agent's CDP tools are per browser and keep working.
 
@@ -204,7 +204,7 @@ Done 2026-12-01. CLIs open URLs with `$BROWSER` (gh, Python's `webbrowser`, many
 - **Daemon** (`bridge.rs::open_url`): `http(s)` only, at most 8 KiB, then
   `Notify::AgentRequest` to one app at a time (at most 12 s in all), the one the user typed in
   last first, until one opens it (`docs/browser-control.md`, "Several windows"). No approval (it only
-  shows a page in the user's own window, like previews); audited as `agent.call`.
+  shows a page in the user's own window, like canvases); audited as `agent.call`.
 - **App** (`remote_browser.rs::open_url_from_terminal`): a remote server's window with its
   browser proxy opens a tab of the session (a 공용 tab for `""` or a session it does not show;
   without a selected session the tab is added without switching to it) and answers; a window on
@@ -252,5 +252,5 @@ Done 2026-12-01. CLIs open URLs with `$BROWSER` (gh, Python's `webbrowser`, many
 - `ssh -L` / `ssh -D`: SSH only, and per-port forwards collide with this PC's ports.
 - Rewriting `localhost:<p>` URLs to a forwarded local port: the login callback's host:port must
   match the registered `redirect_uri`, and it breaks pages that build absolute URLs.
-- Serving `localhost` requests through a resource handler (like `meninx-preview://`): no
+- Serving `localhost` requests through a resource handler (like `meninx-canvas://`): no
   WebSockets.

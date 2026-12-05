@@ -66,10 +66,10 @@ pub const AGENT_TOOL_SHOW_MESSAGE: &str = "meninx_show_message";
 /// registrations without a question are answered by the daemon; `open` / `close` and the
 /// registration question are carried out by an app (`Notify::AgentRequest`).
 pub const AGENT_TOOL_WIDGET: &str = "meninx_widget";
-/// Agent bridge tool for previews (`docs/previews.md`): the daemon checks and stores what to
-/// show (`guide` it answers itself); an app opens, reloads or closes the preview tab
+/// Agent bridge tool for canvases (`docs/canvas.md`): the daemon checks and stores what to
+/// show (`guide` it answers itself); an app opens, reloads or closes the canvas tab
 /// (`Notify::AgentRequest`).
-pub const AGENT_TOOL_PREVIEW: &str = "meninx_preview";
+pub const AGENT_TOOL_CANVAS: &str = "meninx_canvas";
 /// Not an agent tool: the daemon asks the apps for an approval (`docs/approvals.md`) as an
 /// `Notify::AgentRequest` with this name; the answer is `once` / `session` / `always`, or an error
 /// (refused).
@@ -1510,41 +1510,41 @@ pub enum Request {
         name: String,
         blocked: bool,
     },
-    /// A file of a session's preview (`docs/previews.md`; `path` empty = the preview's page)
+    /// A file of a session's canvas (`docs/canvas.md`; `path` empty = the canvas's page)
     /// -> `WidgetFile`.
-    PreviewFile {
+    CanvasFile {
         session: String,
-        preview: String,
+        canvas: String,
         path: String,
     },
-    /// A preview page sends an event to its session's agent (`meninx.preview.send`,
-    /// `docs/preview-renderers.md`): `kind` its type, `data` JSON text -> `AgentResult`
+    /// A canvas page sends an event to its session's agent (`meninx.canvas.send`,
+    /// `docs/canvas-renderers.md`): `kind` its type, `data` JSON text -> `AgentResult`
     /// (`{seq, delivery}` as JSON text, or an error the page sees).
-    PreviewEvent {
+    CanvasEvent {
         session: String,
-        preview: String,
+        canvas: String,
         kind: String,
         data: String,
     },
-    /// The user turns a preview page's events off (`on: false`) or back on, from its tab's
-    /// header (protocol 31) -> `Unit`. Showing the preview again turns them on.
-    PreviewSetEvents {
+    /// The user turns a canvas page's events off (`on: false`) or back on, from its tab's
+    /// header (protocol 31) -> `Unit`. Showing the canvas again turns them on.
+    CanvasSetEvents {
         session: String,
-        preview: String,
+        canvas: String,
         on: bool,
     },
-    /// What the agent sent to a renderer preview (`meninx.preview.content()`) -> `WidgetFile`
+    /// What the agent sent to a renderer canvas (`meninx.canvas.content()`) -> `WidgetFile`
     /// (`application/json` for renderers that take JSON, else text).
-    PreviewContent {
+    CanvasContent {
         session: String,
-        preview: String,
+        canvas: String,
     },
-    /// A renderer preview page calls a Meninx tool (`meninx_*`) or a host method (`exec`,
+    /// A renderer canvas page calls a Meninx tool (`meninx_*`) or a host method (`exec`,
     /// `fs.*`, `term.*`, `sessions.*`) its renderer lists, once the user allowed this version of
-    /// the renderer (protocol 31, `docs/preview-renderers.md`) -> `AgentResult`.
-    PreviewCall {
+    /// the renderer (protocol 31, `docs/canvas-renderers.md`) -> `AgentResult`.
+    CanvasCall {
         session: String,
-        preview: String,
+        canvas: String,
         name: String,
         args: String,
     },
@@ -1702,11 +1702,11 @@ impl Request {
             Request::WidgetData { .. } => "widget.data",
             Request::WidgetHost { .. } => "widget.host",
             Request::WidgetSetBlocked { .. } => "widget.set_blocked",
-            Request::PreviewFile { .. } => "preview.file",
-            Request::PreviewEvent { .. } => "preview.event",
-            Request::PreviewSetEvents { .. } => "preview.set_events",
-            Request::PreviewContent { .. } => "preview.content",
-            Request::PreviewCall { .. } => "preview.call",
+            Request::CanvasFile { .. } => "canvas.file",
+            Request::CanvasEvent { .. } => "canvas.event",
+            Request::CanvasSetEvents { .. } => "canvas.set_events",
+            Request::CanvasContent { .. } => "canvas.content",
+            Request::CanvasCall { .. } => "canvas.call",
         }
     }
 }
@@ -1850,7 +1850,7 @@ pub enum Response {
         #[serde(with = "crate::bin")]
         data: Vec<u8>,
         /// A Content-Security-Policy the page must be served with (protocol 31: a renderer
-        /// preview that calls tools, `docs/preview-renderers.md`).
+        /// canvas that calls tools, `docs/canvas-renderers.md`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         csp: Option<String>,
     },

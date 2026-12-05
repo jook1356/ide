@@ -60,7 +60,7 @@ fn resolve(session: &Session, p: &str) -> PathBuf {
 
 /// Is `p` (as [`resolve`] reads it) inside the session folder, links followed? A path that
 /// does not exist yet counts by its nearest existing folder, and may not climb with `..`.
-/// Renderer pages' `fs` stays there (`docs/preview-renderers.md`).
+/// Renderer pages' `fs` stays there (`docs/canvas-renderers.md`).
 pub(super) fn inside_session(session: &Session, p: &str) -> bool {
     let Ok(root) = std::fs::canonicalize(&session.root) else {
         return false;

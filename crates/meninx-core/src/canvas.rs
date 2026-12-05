@@ -1,9 +1,9 @@
-//! Previews (`docs/previews.md`): what a session's agent shows the user in a tab of the detail
-//! area with the `meninx_preview` tool. HTML or Markdown text is written to
-//! `<data>/sessions/<session>/previews/<id>.html` (Markdown rendered to a page); a file
-//! preview points at a file inside the session folder (HTML, Markdown, an image); a URL preview
-//! is an ordinary web page. `<id>.json` keeps what a preview shows, so the app's
-//! `meninx-preview://<id>.<session>/` requests can be answered (the entry page and, for pages,
+//! Canvases (`docs/canvas.md`): what a session's agent shows the user in a tab of the detail
+//! area with the `meninx_canvas` tool. HTML or Markdown text is written to
+//! `<data>/sessions/<session>/canvases/<id>.html` (Markdown rendered to a page); a file
+//! canvas points at a file inside the session folder (HTML, Markdown, an image); a URL canvas
+//! is an ordinary web page. `<id>.json` keeps what a canvas shows, so the app's
+//! `meninx-canvas://<id>.<session>/` requests can be answered (the entry page and, for pages,
 //! the files they load, only from inside the session folder).
 
 use std::path::{Path, PathBuf};
@@ -13,19 +13,19 @@ use serde::{Deserialize, Serialize};
 use crate::paths::{Paths, now_unix, read_json, write_json};
 use crate::widget::safe_relative;
 
-/// Longest preview id (it is a URL host label, like a widget id).
+/// Longest canvas id (it is a URL host label, like a widget id).
 pub const MAX_ID: usize = 40;
-/// Largest content of an HTML / Markdown preview and largest file a preview serves.
+/// Largest content of an HTML / Markdown canvas and largest file a canvas serves.
 pub const MAX_SIZE: u64 = 8 * 1024 * 1024;
 /// Longest title.
 pub const MAX_TITLE: usize = 120;
 
-/// Why a preview request failed (the agent reads the text).
+/// Why a canvas request failed (the agent reads the text).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum PreviewError {
-    #[error("no preview `{0}` in this session")]
+pub enum CanvasError {
+    #[error("no canvas `{0}` in this session")]
     NotFound(String),
-    #[error("preview id `{0}` is not valid: 1-40 of a-z, 0-9 and -, not starting or ending with -")]
+    #[error("canvas id `{0}` is not valid: 1-40 of a-z, 0-9 and -, not starting or ending with -")]
     BadId(String),
     #[error("{0}")]
     Invalid(String),
@@ -37,7 +37,7 @@ pub enum PreviewError {
     Io(String),
 }
 
-/// What a preview shows.
+/// What a canvas shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -72,9 +72,9 @@ impl Kind {
     }
 }
 
-/// A preview of a session (`<id>.json`).
+/// A canvas of a session (`<id>.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Preview {
+pub struct Canvas {
     pub id: String,
     pub title: String,
     pub kind: Kind,
@@ -88,17 +88,17 @@ pub struct Preview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renderer: Option<String>,
     /// Whether the page may send events to the session's agent, and how they reach it
-    /// (`docs/preview-renderers.md`); only HTML pages ([`Preview::takes_events`]).
+    /// (`docs/canvas-renderers.md`); only HTML pages ([`Canvas::takes_events`]).
     #[serde(default, skip_serializing_if = "Events::is_off")]
     pub events: Events,
-    /// The user turned its events off from its tab (`preview.set_events`); showing the preview
+    /// The user turned its events off from its tab (`canvas.set_events`); showing the canvas
     /// again turns them back on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paused: bool,
     pub updated: u64,
 }
 
-/// How events a preview page sends (`meninx.preview.send`) reach the session's agent.
+/// How events a canvas page sends (`meninx.canvas.send`) reach the session's agent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Events {
@@ -108,7 +108,7 @@ pub enum Events {
     /// Typed into the agent's input as a message when it is free (several waiting events
     /// become one message).
     Prompt,
-    /// Kept until the agent reads them (`meninx_preview {action: events}`).
+    /// Kept until the agent reads them (`meninx_canvas {action: events}`).
     Queue,
 }
 
@@ -135,7 +135,7 @@ impl Events {
     }
 }
 
-impl Preview {
+impl Canvas {
     /// The page can send events: an HTML page (text or an `.html` / `.htm` file). Rendered
     /// Markdown runs no scripts ([`MARKDOWN_CSP`]), images and web addresses have no Meninx page.
     pub fn takes_events(&self) -> bool {
@@ -147,11 +147,11 @@ impl Preview {
     }
 }
 
-/// Set how a shown preview's events reach the agent (refused for pages that cannot send any).
-pub fn set_events(paths: &Paths, session: &str, p: &mut Preview, events: Events) -> Result<(), PreviewError> {
+/// Set how a shown canvas's events reach the agent (refused for pages that cannot send any).
+pub fn set_events(paths: &Paths, session: &str, p: &mut Canvas, events: Events) -> Result<(), CanvasError> {
     if !events.is_off() && !p.takes_events() {
-        return Err(PreviewError::Invalid(
-            "`events` needs an HTML page (kind html, or a file preview of an .html / .htm file)".into(),
+        return Err(CanvasError::Invalid(
+            "`events` needs an HTML page (kind html, or a file canvas of an .html / .htm file)".into(),
         ));
     }
     if p.events != events {
@@ -161,8 +161,8 @@ pub fn set_events(paths: &Paths, session: &str, p: &mut Preview, events: Events)
     Ok(())
 }
 
-/// Keep that the user turned a shown preview's events off (`paused`) or back on.
-pub fn set_paused(paths: &Paths, session: &str, p: &mut Preview, paused: bool) -> Result<(), PreviewError> {
+/// Keep that the user turned a shown canvas's events off (`paused`) or back on.
+pub fn set_paused(paths: &Paths, session: &str, p: &mut Canvas, paused: bool) -> Result<(), CanvasError> {
     if p.paused != paused {
         p.paused = paused;
         save(paths, session, p)?;
@@ -170,12 +170,12 @@ pub fn set_paused(paths: &Paths, session: &str, p: &mut Preview, paused: bool) -
     Ok(())
 }
 
-/// A preview id: 1-40 of `[a-z0-9-]`, not starting or ending with `-`.
+/// A canvas id: 1-40 of `[a-z0-9-]`, not starting or ending with `-`.
 pub fn valid_id(id: &str) -> bool {
     crate::widget::valid_id(id)
 }
 
-/// An id made from a title (`"Login page v2"` -> `login-page-v2`; nothing usable: `preview`).
+/// An id made from a title (`"Login page v2"` -> `login-page-v2`; nothing usable: `canvas`).
 pub fn id_from_title(title: &str) -> String {
     let mut out = String::new();
     for c in title.chars() {
@@ -189,24 +189,35 @@ pub fn id_from_title(title: &str) -> String {
         }
     }
     let out = out.trim_matches('-').to_owned();
-    if out.is_empty() { "preview".into() } else { out }
+    if out.is_empty() { "canvas".into() } else { out }
 }
 
-/// `<data>/sessions/<session>/previews`.
-pub fn previews_dir(paths: &Paths, session: &str) -> PathBuf {
-    paths.session_dir(session).join("previews")
+/// `<data>/sessions/<session>/canvases`. A session's folder from before the rename (`previews`)
+/// moves there the first time it is asked for.
+pub fn canvases_dir(paths: &Paths, session: &str) -> PathBuf {
+    let dir = paths.session_dir(session).join("canvases");
+    if !dir.exists() {
+        let old = paths.session_dir(session).join(LEGACY_DIR);
+        if old.is_dir() {
+            let _ = std::fs::rename(&old, &dir);
+        }
+    }
+    dir
 }
+
+/// The folder's name before canvases were called that.
+const LEGACY_DIR: &str = "previews";
 
 fn record_file(paths: &Paths, session: &str, id: &str) -> PathBuf {
-    previews_dir(paths, session).join(format!("{id}.json"))
+    canvases_dir(paths, session).join(format!("{id}.json"))
 }
 
 fn page_file(paths: &Paths, session: &str, id: &str) -> PathBuf {
-    previews_dir(paths, session).join(format!("{id}.html"))
+    canvases_dir(paths, session).join(format!("{id}.html"))
 }
 
 fn content_file(paths: &Paths, session: &str, id: &str) -> PathBuf {
-    previews_dir(paths, session).join(format!("{id}.content"))
+    canvases_dir(paths, session).join(format!("{id}.content"))
 }
 
 /// Show `content` (already checked against what the renderer takes) with renderer `renderer`
@@ -218,16 +229,16 @@ pub fn put_renderer(
     title: &str,
     renderer: &str,
     content: &str,
-) -> Result<Preview, PreviewError> {
+) -> Result<Canvas, CanvasError> {
     let title = check(id, title)?;
     if content.len() as u64 > MAX_SIZE {
-        return Err(PreviewError::TooLarge("content".into()));
+        return Err(CanvasError::TooLarge("content".into()));
     }
     let file = content_file(paths, session, id);
-    crate::paths::ensure_dir(file.parent().expect("previews dir")).map_err(io)?;
+    crate::paths::ensure_dir(file.parent().expect("canvases dir")).map_err(io)?;
     std::fs::write(&file, content).map_err(io)?;
     let _ = std::fs::remove_file(page_file(paths, session, id));
-    let p = Preview {
+    let p = Canvas {
         id: id.to_owned(),
         title,
         kind: Kind::Renderer,
@@ -242,35 +253,35 @@ pub fn put_renderer(
     Ok(p)
 }
 
-/// The content a renderer preview shows (what the agent sent).
-pub fn content(paths: &Paths, session: &str, id: &str) -> Result<Vec<u8>, PreviewError> {
+/// The content a renderer canvas shows (what the agent sent).
+pub fn content(paths: &Paths, session: &str, id: &str) -> Result<Vec<u8>, CanvasError> {
     let p = load(paths, session, id)?;
     if p.kind != Kind::Renderer {
-        return Err(PreviewError::Invalid(format!("preview `{id}` has no renderer content")));
+        return Err(CanvasError::Invalid(format!("canvas `{id}` has no renderer content")));
     }
-    std::fs::read(content_file(paths, session, id)).map_err(|_| PreviewError::NotFound(id.to_owned()))
+    std::fs::read(content_file(paths, session, id)).map_err(|_| CanvasError::NotFound(id.to_owned()))
 }
 
-fn io(e: impl std::fmt::Display) -> PreviewError {
-    PreviewError::Io(e.to_string())
+fn io(e: impl std::fmt::Display) -> CanvasError {
+    CanvasError::Io(e.to_string())
 }
 
-fn check(id: &str, title: &str) -> Result<String, PreviewError> {
+fn check(id: &str, title: &str) -> Result<String, CanvasError> {
     if !valid_id(id) {
-        return Err(PreviewError::BadId(id.to_owned()));
+        return Err(CanvasError::BadId(id.to_owned()));
     }
     let title = title.trim();
     if title.is_empty() {
-        return Err(PreviewError::Invalid("`title` is required".into()));
+        return Err(CanvasError::Invalid("`title` is required".into()));
     }
     Ok(title.chars().take(MAX_TITLE).collect())
 }
 
-fn save(paths: &Paths, session: &str, p: &Preview) -> Result<(), PreviewError> {
+fn save(paths: &Paths, session: &str, p: &Canvas) -> Result<(), CanvasError> {
     write_json(&record_file(paths, session, &p.id), p).map_err(io)
 }
 
-/// Show HTML or Markdown text (`kind` `Html` / `Markdown`): written as the preview's page
+/// Show HTML or Markdown text (`kind` `Html` / `Markdown`): written as the canvas's page
 /// (the same id replaces it).
 pub fn put_content(
     paths: &Paths,
@@ -279,21 +290,21 @@ pub fn put_content(
     title: &str,
     kind: Kind,
     content: &str,
-) -> Result<Preview, PreviewError> {
+) -> Result<Canvas, CanvasError> {
     let title = check(id, title)?;
     if content.len() as u64 > MAX_SIZE {
-        return Err(PreviewError::TooLarge("content".into()));
+        return Err(CanvasError::TooLarge("content".into()));
     }
     let html = match kind {
         Kind::Html => content.to_owned(),
         Kind::Markdown => markdown_page(&title, content),
-        _ => return Err(PreviewError::Invalid("content previews are html or markdown".into())),
+        _ => return Err(CanvasError::Invalid("content canvases are html or markdown".into())),
     };
     let page = page_file(paths, session, id);
-    crate::paths::ensure_dir(page.parent().expect("previews dir")).map_err(io)?;
+    crate::paths::ensure_dir(page.parent().expect("canvases dir")).map_err(io)?;
     std::fs::write(&page, html).map_err(io)?;
     let _ = std::fs::remove_file(content_file(paths, session, id));
-    let p = Preview {
+    let p = Canvas {
         id: id.to_owned(),
         title,
         kind,
@@ -308,7 +319,7 @@ pub fn put_content(
     Ok(p)
 }
 
-/// The file kinds a file preview shows.
+/// The file kinds a file canvas shows.
 fn showable(path: &Path) -> bool {
     let ext = ext(path);
     matches!(
@@ -329,8 +340,8 @@ fn is_markdown(path: &Path) -> bool {
 
 /// `path` (relative to the first of `roots`, or absolute) as a canonical file inside one of
 /// `roots` (the session folder, then the session's repositories outside it).
-fn inside(roots: &[PathBuf], path: &Path, shown: &str) -> Result<PathBuf, PreviewError> {
-    let no = || PreviewError::NoFile(shown.to_owned());
+fn inside(roots: &[PathBuf], path: &Path, shown: &str) -> Result<PathBuf, CanvasError> {
+    let no = || CanvasError::NoFile(shown.to_owned());
     let root = roots.first().ok_or_else(no)?;
     let full = if path.is_absolute() { path.to_owned() } else { root.join(path) };
     let real = std::fs::canonicalize(&full).map_err(|_| no())?;
@@ -343,7 +354,7 @@ fn inside(roots: &[PathBuf], path: &Path, shown: &str) -> Result<PathBuf, Previe
     }
     let len = std::fs::metadata(&real).map_err(|_| no())?.len();
     if len > MAX_SIZE {
-        return Err(PreviewError::TooLarge(shown.to_owned()));
+        return Err(CanvasError::TooLarge(shown.to_owned()));
     }
     Ok(real)
 }
@@ -357,21 +368,21 @@ pub fn put_file(
     id: &str,
     title: &str,
     path: &str,
-) -> Result<Preview, PreviewError> {
+) -> Result<Canvas, CanvasError> {
     let title = check(id, title)?;
     let path = path.trim();
     if path.is_empty() {
-        return Err(PreviewError::Invalid("`path` is required for a file preview".into()));
+        return Err(CanvasError::Invalid("`path` is required for a file canvas".into()));
     }
     let real = inside(roots, Path::new(path), path)?;
     if !showable(&real) {
-        return Err(PreviewError::Invalid(format!(
-            "`{path}`: a file preview shows HTML, Markdown, text or an image (png, jpg, gif, webp, svg, ico, bmp)"
+        return Err(CanvasError::Invalid(format!(
+            "`{path}`: a file canvas shows HTML, Markdown, text or an image (png, jpg, gif, webp, svg, ico, bmp)"
         )));
     }
     let _ = std::fs::remove_file(page_file(paths, session, id));
     let _ = std::fs::remove_file(content_file(paths, session, id));
-    let p = Preview {
+    let p = Canvas {
         id: id.to_owned(),
         title,
         kind: Kind::File,
@@ -387,18 +398,18 @@ pub fn put_file(
 }
 
 /// Show a web page (`http(s)://` only).
-pub fn put_url(paths: &Paths, session: &str, id: &str, title: &str, url: &str) -> Result<Preview, PreviewError> {
+pub fn put_url(paths: &Paths, session: &str, id: &str, title: &str, url: &str) -> Result<Canvas, CanvasError> {
     let title = check(id, title)?;
     let url = url.trim();
     let lower = url.to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://")) || url.len() <= "https://".len() {
-        return Err(PreviewError::Invalid(
-            "a url preview needs an http:// or https:// address in `path` (or `content`)".into(),
+        return Err(CanvasError::Invalid(
+            "a url canvas needs an http:// or https:// address in `path` (or `content`)".into(),
         ));
     }
     let _ = std::fs::remove_file(page_file(paths, session, id));
     let _ = std::fs::remove_file(content_file(paths, session, id));
-    let p = Preview {
+    let p = Canvas {
         id: id.to_owned(),
         title,
         kind: Kind::Url,
@@ -413,32 +424,32 @@ pub fn put_url(paths: &Paths, session: &str, id: &str, title: &str, url: &str) -
     Ok(p)
 }
 
-/// A preview of the session.
-pub fn load(paths: &Paths, session: &str, id: &str) -> Result<Preview, PreviewError> {
+/// A canvas of the session.
+pub fn load(paths: &Paths, session: &str, id: &str) -> Result<Canvas, CanvasError> {
     if !valid_id(id) {
-        return Err(PreviewError::BadId(id.to_owned()));
+        return Err(CanvasError::BadId(id.to_owned()));
     }
     read_json(&record_file(paths, session, id))
         .ok()
         .flatten()
-        .ok_or_else(|| PreviewError::NotFound(id.to_owned()))
+        .ok_or_else(|| CanvasError::NotFound(id.to_owned()))
 }
 
-/// The session's previews (newest first).
-pub fn list(paths: &Paths, session: &str) -> Vec<Preview> {
-    let Ok(rd) = std::fs::read_dir(previews_dir(paths, session)) else {
+/// The session's canvases (newest first).
+pub fn list(paths: &Paths, session: &str) -> Vec<Canvas> {
+    let Ok(rd) = std::fs::read_dir(canvases_dir(paths, session)) else {
         return Vec::new();
     };
-    let mut out: Vec<Preview> = rd
+    let mut out: Vec<Canvas> = rd
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| read_json::<Preview>(&e.path()).ok().flatten())
+        .filter_map(|e| read_json::<Canvas>(&e.path()).ok().flatten())
         .collect();
     out.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
     out
 }
 
-/// Forget a preview (its page and record).
+/// Forget a canvas (its page and record).
 pub fn remove(paths: &Paths, session: &str, id: &str) -> bool {
     if !valid_id(id) {
         return false;
@@ -449,9 +460,9 @@ pub fn remove(paths: &Paths, session: &str, id: &str) -> bool {
     a
 }
 
-/// A file of preview `id` of `session`, whose area is `roots` (as for [`put_file`]): `rel`
-/// empty = the preview's page (Markdown rendered); else a file the page loads, relative to the
-/// shown file's folder (file previews) or to the session folder (HTML / Markdown text), never
+/// A file of canvas `id` of `session`, whose area is `roots` (as for [`put_file`]): `rel`
+/// empty = the canvas's page (Markdown rendered); else a file the page loads, relative to the
+/// shown file's folder (file canvases) or to the session folder (HTML / Markdown text), never
 /// outside that area. Bytes and media type.
 pub fn read(
     paths: &Paths,
@@ -459,7 +470,7 @@ pub fn read(
     roots: &[PathBuf],
     id: &str,
     rel: &str,
-) -> Result<(Vec<u8>, &'static str), PreviewError> {
+) -> Result<(Vec<u8>, &'static str), CanvasError> {
     let p = load(paths, session, id)?;
     let rel = rel.trim_start_matches(['/', '\\']);
     const HTML: &str = "text/html; charset=utf-8";
@@ -467,10 +478,10 @@ pub fn read(
         return match p.kind {
             Kind::Html | Kind::Markdown => {
                 let page = page_file(paths, session, id);
-                Ok((std::fs::read(&page).map_err(|_| PreviewError::NotFound(id.to_owned()))?, HTML))
+                Ok((std::fs::read(&page).map_err(|_| CanvasError::NotFound(id.to_owned()))?, HTML))
             }
             Kind::File => {
-                let file = p.file.as_deref().ok_or_else(|| PreviewError::NotFound(id.to_owned()))?;
+                let file = p.file.as_deref().ok_or_else(|| CanvasError::NotFound(id.to_owned()))?;
                 // Checked again: the file may have moved or grown since.
                 let real = inside(roots, file, &file.display().to_string())?;
                 let bytes = std::fs::read(&real).map_err(io)?;
@@ -482,7 +493,7 @@ pub fn read(
                 }
             }
             // Served from the renderer of the session's profile (`crate::renderer::file`).
-            Kind::Url | Kind::Renderer => Err(PreviewError::NoFile(String::new())),
+            Kind::Url | Kind::Renderer => Err(CanvasError::NoFile(String::new())),
         };
     }
     let base = match p.kind {
@@ -491,14 +502,14 @@ pub fn read(
             .as_deref()
             .and_then(Path::parent)
             .map(Path::to_owned)
-            .ok_or_else(|| PreviewError::NoFile(rel.to_owned()))?,
+            .ok_or_else(|| CanvasError::NoFile(rel.to_owned()))?,
         Kind::Html | Kind::Markdown => roots
             .first()
             .cloned()
-            .ok_or_else(|| PreviewError::NoFile(rel.to_owned()))?,
-        Kind::Url | Kind::Renderer => return Err(PreviewError::NoFile(rel.to_owned())),
+            .ok_or_else(|| CanvasError::NoFile(rel.to_owned()))?,
+        Kind::Url | Kind::Renderer => return Err(CanvasError::NoFile(rel.to_owned())),
     };
-    let sub = safe_relative(rel).ok_or_else(|| PreviewError::NoFile(rel.to_owned()))?;
+    let sub = safe_relative(rel).ok_or_else(|| CanvasError::NoFile(rel.to_owned()))?;
     let real = inside(roots, &base.join(sub), rel)?;
     let bytes = std::fs::read(&real).map_err(io)?;
     Ok((bytes, crate::widget::mime(&real)))
@@ -509,7 +520,7 @@ fn escape(s: &str) -> String {
 }
 
 /// No scripts in rendered Markdown: a file from a repository (e.g. a third party's README) may
-/// carry raw HTML, and a script there could read the session's files through the preview's
+/// carry raw HTML, and a script there could read the session's files through the canvas's
 /// origin. Styles inline, images from anywhere.
 const MARKDOWN_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src * data:; font-src *";
 
@@ -564,7 +575,7 @@ mod tests {
     fn ids_from_titles() {
         assert_eq!(id_from_title("Login page v2"), "login-page-v2");
         assert_eq!(id_from_title("  --Chart: Q3!! "), "chart-q3");
-        assert_eq!(id_from_title("미리보기"), "preview");
+        assert_eq!(id_from_title("캔버스"), "canvas");
         assert_eq!(id_from_title(&"a".repeat(80)).len(), MAX_ID);
         assert!(valid_id(&id_from_title(&"ab-".repeat(30))));
         assert!(!valid_id("Bad"));
@@ -573,8 +584,20 @@ mod tests {
     }
 
     #[test]
-    fn content_previews_replace_and_serve() {
-        let t = tmp("preview-content");
+    fn legacy_folder_moves() {
+        let t = tmp("canvas-legacy");
+        let paths = Paths::new(t.0.join("data"));
+        put_content(&paths, "s1", "old", "Old", Kind::Html, "<p>old</p>").unwrap();
+        let dir = paths.session_dir("s1");
+        std::fs::rename(dir.join("canvases"), dir.join(LEGACY_DIR)).unwrap();
+        assert_eq!(list(&paths, "s1").len(), 1);
+        assert!(dir.join("canvases/old.json").is_file());
+        assert!(!dir.join(LEGACY_DIR).exists());
+    }
+
+    #[test]
+    fn content_canvases_replace_and_serve() {
+        let t = tmp("canvas-content");
         let paths = Paths::new(t.0.join("data"));
         let root = t.0.join("ws");
         std::fs::create_dir_all(root.join("img")).unwrap();
@@ -590,14 +613,14 @@ mod tests {
         let md = markdown_page("t", "# Hi\n<script>alert(1)</script>");
         assert!(md.contains("Content-Security-Policy") && md.contains("default-src 'none'"));
         assert!(!md.contains("script-src"), "no script source is allowed");
-        assert!(previews_dir(&paths, "s1").join("page.html").is_file());
+        assert!(canvases_dir(&paths, "s1").join("page.html").is_file());
         // Relative files come from the session folder, never from outside it.
         let (img, mime) = read(&paths, "s1", std::slice::from_ref(&root), "page", "/img/a.png").unwrap();
         assert_eq!((img.as_slice(), mime), (&b"PNG"[..], "image/png"));
-        assert!(matches!(read(&paths, "s1", std::slice::from_ref(&root), "page", "/../data/x"), Err(PreviewError::NoFile(_))));
-        assert!(matches!(read(&paths, "s1", std::slice::from_ref(&root), "page", "/nope.css"), Err(PreviewError::NoFile(_))));
+        assert!(matches!(read(&paths, "s1", std::slice::from_ref(&root), "page", "/../data/x"), Err(CanvasError::NoFile(_))));
+        assert!(matches!(read(&paths, "s1", std::slice::from_ref(&root), "page", "/nope.css"), Err(CanvasError::NoFile(_))));
         // Another session does not see it.
-        assert!(matches!(read(&paths, "s2", std::slice::from_ref(&root), "page", ""), Err(PreviewError::NotFound(_))));
+        assert!(matches!(read(&paths, "s2", std::slice::from_ref(&root), "page", ""), Err(CanvasError::NotFound(_))));
 
         let md = put_content(&paths, "s1", "notes", "Notes <1>", Kind::Markdown, "# Hi\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- [x] done\n").unwrap();
         assert_eq!(md.kind, Kind::Markdown);
@@ -610,19 +633,19 @@ mod tests {
         assert_eq!(list(&paths, "s1").len(), 2);
         assert!(matches!(
             put_content(&paths, "s1", "Bad id", "x", Kind::Html, ""),
-            Err(PreviewError::BadId(_))
+            Err(CanvasError::BadId(_))
         ));
         assert!(matches!(
             put_content(&paths, "s1", "x", "  ", Kind::Html, ""),
-            Err(PreviewError::Invalid(_))
+            Err(CanvasError::Invalid(_))
         ));
         assert!(remove(&paths, "s1", "page"));
-        assert!(matches!(load(&paths, "s1", "page"), Err(PreviewError::NotFound(_))));
+        assert!(matches!(load(&paths, "s1", "page"), Err(CanvasError::NotFound(_))));
     }
 
     #[test]
-    fn file_previews_stay_in_the_session_folder() {
-        let t = tmp("preview-file");
+    fn file_canvases_stay_in_the_session_folder() {
+        let t = tmp("canvas-file");
         let paths = Paths::new(t.0.join("data"));
         let root = t.0.join("ws");
         std::fs::create_dir_all(root.join("site/css")).unwrap();
@@ -646,22 +669,22 @@ mod tests {
         let html = String::from_utf8(read(&paths, "s1", std::slice::from_ref(&root), "readme", "").unwrap().0).unwrap();
         assert!(html.contains("<h1>Readme</h1>"));
 
-        // Outside the folder, missing, or not something a preview shows.
+        // Outside the folder, missing, or not something a canvas shows.
         let out = t.0.join("secret.html").display().to_string();
-        assert!(matches!(put_file(&paths, "s1", std::slice::from_ref(&root), "x", "X", &out), Err(PreviewError::NoFile(_))));
-        assert!(matches!(put_file(&paths, "s1", std::slice::from_ref(&root), "x", "X", "../secret.html"), Err(PreviewError::NoFile(_))));
-        assert!(matches!(put_file(&paths, "s1", std::slice::from_ref(&root), "x", "X", "nope.html"), Err(PreviewError::NoFile(_))));
-        assert!(matches!(put_file(&paths, "s1", std::slice::from_ref(&root), "x", "X", "main.rs"), Err(PreviewError::Invalid(_))));
-        assert!(matches!(put_file(&paths, "s1", std::slice::from_ref(&root), "x", "X", ""), Err(PreviewError::Invalid(_))));
+        assert!(matches!(put_file(&paths, "s1", std::slice::from_ref(&root), "x", "X", &out), Err(CanvasError::NoFile(_))));
+        assert!(matches!(put_file(&paths, "s1", std::slice::from_ref(&root), "x", "X", "../secret.html"), Err(CanvasError::NoFile(_))));
+        assert!(matches!(put_file(&paths, "s1", std::slice::from_ref(&root), "x", "X", "nope.html"), Err(CanvasError::NoFile(_))));
+        assert!(matches!(put_file(&paths, "s1", std::slice::from_ref(&root), "x", "X", "main.rs"), Err(CanvasError::Invalid(_))));
+        assert!(matches!(put_file(&paths, "s1", std::slice::from_ref(&root), "x", "X", ""), Err(CanvasError::Invalid(_))));
 
         // A file that went away later.
         std::fs::remove_file(root.join("README.md")).unwrap();
-        assert!(matches!(read(&paths, "s1", std::slice::from_ref(&root), "readme", ""), Err(PreviewError::NoFile(_))));
+        assert!(matches!(read(&paths, "s1", std::slice::from_ref(&root), "readme", ""), Err(CanvasError::NoFile(_))));
     }
 
     #[test]
-    fn url_previews() {
-        let t = tmp("preview-url");
+    fn url_canvases() {
+        let t = tmp("canvas-url");
         let paths = Paths::new(t.0.join("data"));
         let p = put_url(&paths, "s1", "docs", "Docs", " https://example.com/a ").unwrap();
         assert_eq!(p.url.as_deref(), Some("https://example.com/a"));
@@ -672,8 +695,8 @@ mod tests {
     }
 
     #[test]
-    fn renderer_previews_keep_their_content() {
-        let t = tmp("preview-renderer");
+    fn renderer_canvases_keep_their_content() {
+        let t = tmp("canvas-renderer");
         let paths = Paths::new(t.0.join("data"));
         let mut p = put_renderer(&paths, "s1", "order", "Order", "a2ui", r#"{"a":1}"#).unwrap();
         assert_eq!((p.kind, p.renderer.as_deref()), (Kind::Renderer, Some("a2ui")));
@@ -684,15 +707,15 @@ mod tests {
         // Shown as HTML again: no content any more.
         put_content(&paths, "s1", "order", "Order", Kind::Html, "<p>").unwrap();
         assert!(content(&paths, "s1", "order").is_err());
-        assert!(!previews_dir(&paths, "s1").join("order.content").exists());
+        assert!(!canvases_dir(&paths, "s1").join("order.content").exists());
         put_renderer(&paths, "s1", "order", "Order", "a2ui", "[]").unwrap();
         assert!(remove(&paths, "s1", "order"));
-        assert!(!previews_dir(&paths, "s1").join("order.content").exists());
+        assert!(!canvases_dir(&paths, "s1").join("order.content").exists());
     }
 
     #[test]
     fn events_only_for_html_pages() {
-        let t = tmp("preview-events");
+        let t = tmp("canvas-events");
         let paths = Paths::new(t.0.join("data"));
         let root = t.0.join("ws");
         std::fs::create_dir_all(&root).unwrap();
@@ -716,7 +739,7 @@ mod tests {
             put_file(&paths, "s1", std::slice::from_ref(&root), "notes", "Notes", "notes.md").unwrap(),
             put_url(&paths, "s1", "web", "Web", "https://example.com").unwrap(),
         ] {
-            assert!(matches!(set_events(&paths, "s1", &mut p, Events::Prompt), Err(PreviewError::Invalid(_))), "{}", p.id);
+            assert!(matches!(set_events(&paths, "s1", &mut p, Events::Prompt), Err(CanvasError::Invalid(_))), "{}", p.id);
             set_events(&paths, "s1", &mut p, Events::Off).unwrap();
         }
     }

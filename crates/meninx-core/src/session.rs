@@ -432,7 +432,7 @@ impl Session {
     }
 
     /// The folders the session works in: its root, then attached repositories outside it (an
-    /// original-repo session's checkouts) and a 지정 경로 session's work folders. Previews may
+    /// original-repo session's checkouts) and a 지정 경로 session's work folders. Canvases may
     /// show files from any of them.
     pub fn area(&self) -> Vec<PathBuf> {
         let mut out = vec![self.root.clone()];
