@@ -431,6 +431,19 @@ impl Session {
         }
     }
 
+    /// A 지정 경로 session's folder when it is the root of a git work tree (it has a `.git`):
+    /// Changes and History are shown for it and it is watched, like a repository. Never a
+    /// drive of 이 PC.
+    pub fn git_work_dir(&self) -> Option<PathBuf> {
+        if !self.is_path() {
+            return None;
+        }
+        match &self.work_path {
+            Some(WorkPath::Dir(d)) if d.join(".git").exists() => Some(d.clone()),
+            _ => None,
+        }
+    }
+
     /// The folders the session works in: its root, then attached repositories outside it (an
     /// original-repo session's checkouts) and a 지정 경로 session's work folders. Canvases may
     /// show files from any of them.

@@ -1008,8 +1008,9 @@ impl ServerApp {
         // refreshed (no tree, Changes or History: the side panel shows the selected session).
         for sid in windowed {
             let Some(live) = self.live(&sid) else { continue };
-            // A 지정 경로 session's work folders can be whole drives: never watched.
-            let watch = live.info.mode != meninx_client::SessionMode::Path;
+            // A 지정 경로 session's work folders can be whole drives: never watched (unless
+            // its folder is a git root).
+            let watch = !live.info.plain_path();
             let repos: Vec<String> = live.info.repos.iter().map(|r| r.repo.clone()).collect();
             let d = self.detail_mut(&sid).expect("session");
             for r in repos.into_iter().filter(|_| watch) {
@@ -1038,8 +1039,9 @@ impl ServerApp {
             return Task::batch(tasks);
         };
         // A 지정 경로 session: its work folders (no git, never watched: they can be whole
-        // drives; the tree refreshes when a folder is opened again).
-        let git = live.info.mode != meninx_client::SessionMode::Path;
+        // drives; the tree refreshes when a folder is opened again). One whose folder is a git
+        // root is shown like a repository.
+        let git = !live.info.plain_path();
         let repos: Vec<String> = live.info.repos.iter().map(|r| r.repo.clone()).collect();
         let d = self.detail_mut(&sid).expect("session");
         d.cache.retain(&repos);

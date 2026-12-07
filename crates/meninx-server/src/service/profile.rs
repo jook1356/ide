@@ -131,7 +131,7 @@ impl UserCtx {
         };
         let store = self.configs.lock().unwrap();
         let Some(c) = store.get(&s.configuration) else {
-            return err(format!("this session's profile `{}` no longer exists", s.configuration));
+            return err(profile_missing(&s.configuration));
         };
         let dir = match store.folder(&c.slug) {
             Ok(d) => d,
@@ -206,7 +206,7 @@ impl UserCtx {
         let (changed, name) = {
             let mut store = self.configs.lock().unwrap();
             let Some(name) = store.get(&s.configuration).map(|c| c.name.clone()) else {
-                return err(format!("this session's profile `{}` no longer exists", s.configuration));
+                return err(profile_missing(&s.configuration));
             };
             match store.edit_files(&s.configuration, &ops, &note) {
                 Ok(Ok(changed)) => (changed, name),
@@ -248,6 +248,10 @@ impl UserCtx {
 
     /// The secrets of profile `slug` for a session's environment (none when unreadable: logged).
     pub(crate) fn profile_secrets(&self, slug: &str) -> Vec<(String, String)> {
+        // A session without a profile has none.
+        if slug.is_empty() {
+            return Vec::new();
+        }
         let file = self.paths.configuration_secrets_file(slug);
         meninx_core::secrets::load(&file).unwrap_or_else(|e| {
             tracing::warn!("profile {slug}: secrets not read: {e}");
@@ -318,6 +322,9 @@ impl UserCtx {
             Err(e) => return err(format!("session not available: {e}")),
         };
         let slug = s.configuration.clone();
+        if slug.is_empty() {
+            return err(profile_missing(&slug));
+        }
         let change = match str_arg(args, "action").unwrap_or("list") {
             "list" => {
                 return match self.secret_names(&slug) {
@@ -431,6 +438,18 @@ fn secret_error(e: &meninx_core::secrets::SecretError) -> ProtoError {
             .arg("file", file.clone()),
         E::NotFound(n) => ProtoError::new("secret-not-found").arg("name", n.clone()),
         E::Io(d) => ProtoError::new("secret-io").arg("detail", d.clone()),
+    }
+}
+
+/// What the profile tools answer when the session's profile cannot be used: it was started
+/// without one (프로필 없음, an empty slug), or the profile was deleted since.
+fn profile_missing(slug: &str) -> String {
+    if slug.is_empty() {
+        "this session was started without a profile: there is no profile to read or change. \
+         Ask the user to start a session with a profile for that"
+            .to_owned()
+    } else {
+        format!("this session's profile `{slug}` no longer exists")
     }
 }
 

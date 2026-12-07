@@ -313,11 +313,72 @@ async fn claude_and_codex_specs_from_a_configuration() {
         assert_eq!(names, ["a.txt", "notes"]);
         assert!(c.fs_list_plain(&s.id, &repo_id, "", true).await.is_err());
         assert!(c.fs_watch(&s.id, &key).await.is_err());
+        assert!(!s.repos[0].git && s.plain_path());
         assert_eq!(files(&repo), ["README.md"]);
+        // The work folder becomes a git root: Changes and History work on it like on a
+        // repository (status, log, watching).
+        init_repo(&work);
+        std::fs::write(work.join("new.txt"), "n").unwrap();
+        let listed = c.sessions().await.unwrap();
+        let again = listed.iter().find(|x| x.id == s.id).unwrap();
+        assert!(again.repos[0].git && !again.plain_path());
+        let st = c.git_status(&s.id, &key, None).await.unwrap();
+        assert_eq!(st.branch.as_deref(), Some("main"));
+        assert!(st.untracked.contains(&"new.txt".to_owned()), "{:?}", st.untracked);
+        assert!(c.git_log(&s.id, &key, 0, 10).await.is_ok());
+        c.fs_watch(&s.id, &key).await.unwrap();
+        c.fs_unwatch(&s.id, &key).await.unwrap();
         c.delete_session(&s.id, true).await.unwrap();
         assert!(!root.exists(), "the session folder removed with the session");
         assert!(work.join("a.txt").is_file() && work.join("notes").is_dir(), "the work folder is kept");
-        std::fs::remove_dir_all(&work).unwrap();
+        // Windows keeps git's object files read-only: best effort.
+        let _ = std::fs::remove_dir_all(&work);
+
+        // 프로필 없음 (an empty configuration): the session starts without a profile's skills,
+        // MCP servers and instructions; an unknown profile is still refused.
+        let (s, _) = c
+            .create_session(NewSession {
+                provider: provider.into(),
+                account: Some(acct.slug.clone()),
+                configuration: String::new(),
+                repos: vec![repo_id.clone()],
+                original: true,
+                work_path: None,
+                refresh_base: false,
+                background: false,
+                bases: Default::default(),
+                title: String::new(),
+                start: false,
+                cols: 80,
+                rows: 24,
+            })
+            .await
+            .unwrap();
+        assert_eq!(s.configuration, "");
+        let ctx = server.authorize(server.user()).unwrap();
+        let session = ctx.resolve_session(&s.id).unwrap();
+        let spec = ctx.launch_spec(&session).unwrap();
+        let root = PathBuf::from(&s.root);
+        assert!(!root.join(skills_dir).join("skills").join("review").exists());
+        let all = format!("{:?} {:?}", spec.args, spec.env);
+        assert!(!all.contains("docs.js") && !all.contains("Review only."), "{all}");
+        c.delete_session(&s.id, true).await.unwrap();
+        let unknown = NewSession {
+            provider: provider.into(),
+            account: Some(acct.slug.clone()),
+            configuration: "no-such-profile".into(),
+            repos: vec![repo_id.clone()],
+            original: true,
+            work_path: None,
+            refresh_base: false,
+            background: false,
+            bases: Default::default(),
+            title: String::new(),
+            start: false,
+            cols: 80,
+            rows: 24,
+        };
+        assert!(c.create_session(unknown).await.is_err());
 
         // Workspace mode: skills + guidance materialized in the session folder (never in the
         // worktree); the repo's git dir is passed with --add-dir.

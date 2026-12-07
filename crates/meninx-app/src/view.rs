@@ -636,8 +636,11 @@ impl ServerApp {
             .unwrap_or(usize::MAX)
     }
 
-    /// A profile's name (its slug when it is gone).
+    /// A profile's name (its slug when it is gone; 프로필 없음 for a session without one).
     fn configuration_name(&self, slug: &str) -> String {
+        if slug.is_empty() {
+            return tr::configuration_none();
+        }
         self.configs
             .iter()
             .find(|c| c.slug == slug)
@@ -2763,6 +2766,17 @@ impl ServerApp {
             .collect()
     }
 
+    /// The profiles a session can be started with: 프로필 없음 (an empty slug: nothing of a
+    /// profile is layered on the agent), then [`Self::config_choices`].
+    pub(crate) fn session_config_choices(&self) -> Vec<Choice> {
+        let mut v = vec![Choice {
+            key: String::new(),
+            label: tr::configuration_none(),
+        }];
+        v.extend(self.config_choices());
+        v
+    }
+
     fn modal_view<'a>(&'a self, modal: &'a Modal) -> El<'a> {
         let card = match modal {
             Modal::NewSession(f) => {
@@ -2782,8 +2796,13 @@ impl ServerApp {
                         )
                     },
                 );
-                let configs = self.config_choices();
+                let configs = self.session_config_choices();
                 let config_sel = configs.iter().find(|c| c.key == f.configuration).cloned();
+                let config_note: El<'_> = if f.configuration.is_empty() {
+                    text(tr::configuration_none_note()).size(11).color(style::DIM).boxed()
+                } else {
+                    space().height(0).boxed()
+                };
                 let with_accounts = self.provider(&f.provider).is_some_and(|p| p.caps.accounts);
                 let accounts: Vec<Choice> = std::iter::once(Choice {
                     key: String::new(),
@@ -2827,6 +2846,7 @@ impl ServerApp {
                         .text_size(13)
                         .padding([5, 8])
                         .width(Fill),
+                    config_note,
                     label(tr::title_label()),
                     text_input(tr::title_placeholder(), &f.title)
                         .id(NEW_TITLE_ID)

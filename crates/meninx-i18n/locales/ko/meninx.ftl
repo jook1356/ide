@@ -722,6 +722,8 @@ err-def-not-found = 정의를 찾지 못했어요: { $name }
 ## 계정과 구성 (설정, 새 세션 대화상자)
 
 configuration-label = 프로필
+configuration-none = 프로필 없음
+configuration-none-note = 프로필의 스킬·MCP 서버·지침·메모리·시크릿 없이 CLI 자체 설정으로 시작해요.
 account-label = 계정
 account-default = 기본 로그인 (CLI 자체 설정)
 accounts-note = 이 에이전트의 로그인을 여러 개 나눠 쓸 때 추가하세요. 계정마다 CLI 로그인과 설정 폴더를 따로 써요. 추가하면 터미널에서 로그인을 열어요.
@@ -1744,7 +1746,7 @@ work-path-browse = 찾아보기…
 work-path-reset = 이 PC로 되돌리기
 work-path-type-tip = 눌러서 폴더 경로 입력
 work-path-warning-pc = Meninx의 쓰기 승인 없이 이 PC의 파일을 바로 고칩니다. 변경 사항·히스토리 탭과 스크립트는 표시되지 않아요.
-work-path-warning-dir = Meninx의 쓰기 승인 없이 { $path } 아래 파일을 바로 고칩니다. 변경 사항·히스토리 탭과 스크립트는 표시되지 않아요.
+work-path-warning-dir = Meninx의 쓰기 승인 없이 { $path } 아래 파일을 바로 고칩니다. 변경 사항·히스토리 탭과 스크립트는 이 폴더가 git 저장소의 루트일 때만 표시돼요.
 pick-work-path-title = 작업 경로 선택
 configuration-default-work = 기본 작업 방식
 configuration-default-work-note = 새 세션 팝업에서 처음 선택되는 작업 방식과 레포·경로입니다. 세션마다 바꿀 수 있습니다.
