@@ -659,9 +659,9 @@ impl ServerApp {
         let d = &live.detail;
         let sid = live.info.id.clone();
         // A 지정 경로 session has no repository: only 탐색기, over its work folders. One whose
-        // folder is a git root also gets 변경 사항, 히스토리 and the commit footer (`path_git`).
+        // folder is a git root is shown like a repository (변경 사항, 히스토리, the commit footer,
+        // 스크립트).
         let path = live.info.plain_path();
-        let path_git = !path && live.info.mode == meninx_client::SessionMode::Path;
         let side = if path { SideTab::Explore } else { d.side };
         // `badge`: the count badge's text and its tooltip.
         let tab = |t: SideTab, label: String, badge: Option<(String, Option<String>)>| -> El<'a> {
@@ -772,8 +772,9 @@ impl ServerApp {
         };
         // Commit / sync / PR footer under Changes and History (`footer_view.rs`), then (Desk) the
         // 스크립트 section at the very bottom under every tab.
-        // Neither for a 지정 경로 session (no repository: no commit, no scripts to find).
-        let scripts: El<'a> = if live.info.repos.is_empty() || path || path_git {
+        // Neither for a 지정 경로 session (no repository: no commit, no scripts to find), unless
+        // its folder is a git root.
+        let scripts: El<'a> = if live.info.repos.is_empty() || path {
             space().height(0).boxed()
         } else {
             self.scripts_section(pc, live)
