@@ -328,11 +328,17 @@ impl UserCtx {
                 let source = source_from(source)?;
                 self.renderer_install(source, None, replace).map(Response::RendererInstall)
             }
-            Request::RendererUpdate { id } => {
-                let rec = renderer::installed(&self.paths)
-                    .remove(&id)
-                    .ok_or_else(|| bad(format!("no record of where renderer `{id}` came from: install it again")))?;
-                self.renderer_install(rec.source, Some(&id), true).map(Response::RendererInstall)
+            Request::RendererUpdate { id, source } => {
+                let source = match source {
+                    Some(s) => source_from(s)?,
+                    None => {
+                        renderer::installed(&self.paths)
+                            .remove(&id)
+                            .ok_or_else(|| bad(format!("no record of where renderer `{id}` came from: pick where to fetch it from")))?
+                            .source
+                    }
+                };
+                self.renderer_install(source, Some(&id), true).map(Response::RendererInstall)
             }
             Request::RendererRemove { id } => {
                 renderer::uninstall(&self.paths, &id).map_err(bad)?;
@@ -377,7 +383,7 @@ impl UserCtx {
         let records = renderer::installed(&self.paths);
         let store = renderer::store_dir(&self.paths);
         let is_installed = |id: &str| store.join(id).join(renderer::MANIFEST).is_file() || records.contains_key(id);
-        let chosen = if !source.subpath.is_empty() || as_id.is_some() {
+        let chosen = if !source.subpath.is_empty() {
             found
                 .iter()
                 .find(|c| c.subpath == source.subpath)
@@ -386,6 +392,8 @@ impl UserCtx {
             match found.as_slice() {
                 [] => return Err(bad("no renderer.json was found in what was fetched")),
                 [one] => one,
+                // An update without a subpath: the one with the renderer's id, if found.
+                many if let Some(c) = as_id.and_then(|id| many.iter().find(|c| c.id == id)) => c,
                 many => {
                     return Ok(RendererInstallResult {
                         installed: None,

@@ -753,9 +753,10 @@ impl Client {
         })
     }
 
-    /// `renderer.update`: fetch an installed renderer again from its source.
-    pub async fn renderer_update(&self, id: &str) -> Result<RendererInstallResult, ProtoError> {
-        expect(self.call(Request::RendererUpdate { id: id.into() }).await, |r| match r {
+    /// `renderer.update`: install renderer `id` again from `source`, or from where it was
+    /// installed from.
+    pub async fn renderer_update(&self, id: &str, source: Option<RendererSource>) -> Result<RendererInstallResult, ProtoError> {
+        expect(self.call(Request::RendererUpdate { id: id.into(), source }).await, |r| match r {
             Response::RendererInstall(x) => Some(x),
             _ => None,
         })

@@ -406,6 +406,14 @@ async fn renderers_of_the_profile_draw_content() {
     assert!(e.to_string().contains("not valid"), "{e}");
     let again = app.renderer_install(folder("a2ui"), false).await.unwrap();
     assert!(again.installed.is_none() && again.choose[0].installed, "installed already: asks to replace");
+    // An update pointed elsewhere (here the folder holding several): the one with its id.
+    let up = app.renderer_update("a2ui", Some(folder(""))).await.unwrap().installed.expect("updated");
+    assert_eq!((up.id.as_str(), up.source.as_ref().unwrap().subpath.as_str()), ("a2ui", "a2ui"));
+    // Pointed at a folder that is gone.
+    let mut gone = folder("");
+    gone.location.push_str("-moved");
+    let e = app.renderer_update("a2ui", Some(gone)).await.unwrap_err();
+    assert!(e.to_string().contains("not a folder"), "{e}");
     let e = app
         .renderer_install(meninx_proto::RendererSource { kind: "auto".into(), location: "x".into(), ..Default::default() }, false)
         .await
@@ -647,7 +655,7 @@ async fn renderer_tools_need_the_users_approval() {
     // A changed renderer: the page loaded from the old files may not call; reloaded, the user
     // is asked again and told what changed.
     write(&runner.join("lib").join("app.js"), "steal()");
-    let updated = app.renderer_update("runner").await.unwrap().installed.expect("updated");
+    let updated = app.renderer_update("runner", None).await.unwrap().installed.expect("updated");
     assert!(updated.updated_at >= updated.installed_at);
     let r = call("sessions.get", serde_json::json!({})).await;
     assert!(r.is_error && r.text.contains("changed after this page was loaded"), "{}", r.text);
