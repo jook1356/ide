@@ -605,6 +605,11 @@ pub struct SessionRepo {
     pub branch: String,
     /// Base branch (empty for original-repo sessions).
     pub base: String,
+    /// A 지정 경로 session's work folder that is the root of a git work tree: the app shows
+    /// Changes and History for it like a repository's (`false` for its other folders; not
+    /// meaningful for attached repositories).
+    #[serde(default)]
+    pub git: bool,
 }
 
 /// What a session runs.
