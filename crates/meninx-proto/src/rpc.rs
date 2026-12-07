@@ -764,9 +764,13 @@ pub enum Request {
         #[serde(default)]
         replace: bool,
     },
-    /// Fetch an installed renderer again from where it was installed from -> `RendererInstall`.
+    /// Install renderer `id` again, under the same id -> `RendererInstall`: from `source` (the
+    /// user may point it elsewhere; with no `subpath` and several found, the one named `id`)
+    /// or, without one, from where it was installed from.
     RendererUpdate {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<crate::agents::RendererSource>,
     },
     /// Remove an installed renderer (and turn it off in every profile) -> `Unit`.
     RendererRemove {

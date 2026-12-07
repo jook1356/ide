@@ -2274,8 +2274,8 @@ impl ServerApp {
                         Some(pc.settings_tabs()),
                         Some(card(self.connection_status())),
                         self.auto_answers_section().map(card),
-                        Some(card(self.approvals_section())),
                         Some(card(self.renderers_settings_section())),
+                        Some(card(self.approvals_section())),
                     ]
                     .into_iter()
                     .flatten()
