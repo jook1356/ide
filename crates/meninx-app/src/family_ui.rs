@@ -13,6 +13,7 @@ use iced::{Alignment, Element, Fill, Task, Widget as _};
 use meninx_client::{MergeResult, ProtoError, RepoMerge};
 
 use crate::app::{ServerApp, Choice, Live, Message, Modal};
+use crate::group_pick;
 use crate::i18n::{self, tr};
 use crate::style;
 
@@ -50,6 +51,8 @@ pub struct GroupForm {
     pub provider: String,
     pub account: Option<String>,
     pub configuration: String,
+    /// The search box's text (shown with many sessions).
+    pub filter: String,
     pub error: Option<String>,
     pub busy: bool,
 }
@@ -63,6 +66,8 @@ pub enum FamilyMsg {
     /// Check / uncheck a session in it.
     GroupPick(String, bool),
     GroupTitle(String),
+    /// The search box of its session list.
+    GroupFilter(String),
     GroupSubmit,
     Grouped(Box<Result<meninx_client::SessionInfo, ProtoError>>),
     Title(String),
@@ -150,7 +155,7 @@ impl ServerApp {
 
     /// What the 부모 세션으로 묶기 dialog offers: groupable sessions that are not archived, and
     /// any already checked.
-    fn group_choices(&self, f: &GroupForm) -> Vec<&Live> {
+    pub(crate) fn group_choices(&self, f: &GroupForm) -> Vec<&Live> {
         self.sessions
             .iter()
             .filter(|l| self.can_group(&l.info.id) && (!l.info.archived || f.ids.contains(&l.info.id)))
@@ -274,9 +279,16 @@ impl ServerApp {
                     provider,
                     account,
                     configuration,
+                    filter: String::new(),
                     error: None,
                     busy: false,
                 }));
+                Task::none()
+            }
+            FamilyMsg::GroupFilter(q) => {
+                if let Some(Modal::Group(f)) = &mut self.modal {
+                    f.filter = q;
+                }
                 Task::none()
             }
             FamilyMsg::GroupPick(id, on) => {
@@ -551,7 +563,7 @@ impl ServerApp {
 
     /// The 부모 세션으로 묶기 dialog.
     pub(crate) fn group_card<'a>(&'a self, f: &'a GroupForm) -> El<'a> {
-        let mut c = Column::<El<'a>>::new()
+        let c = Column::<El<'a>>::new()
             .spacing(10)
             .push(
                 column![
@@ -580,24 +592,7 @@ impl ServerApp {
                 .push(text(tr::group_agent_hint()).size(11).color(style::DIM).boxed())
                 .boxed(),
             )
-            .push(text(tr::group_sessions_label()).size(12).font(style::bold()).boxed());
-        for l in self.group_choices(f) {
-            let id = l.info.id.clone();
-            let repos = l.info.repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ");
-            let label = if repos.is_empty() {
-                l.info.title.clone()
-            } else {
-                format!("{}  ·  {repos}", l.info.title)
-            };
-            c = c.push(
-                checkbox(f.ids.contains(&l.info.id))
-                    .label(label)
-                    .on_toggle(move |v| fm(FamilyMsg::GroupPick(id.clone(), v)))
-                    .size(15)
-                    .text_size(12)
-                    .boxed(),
-            );
-        }
+            .push(self.group_sessions_section(f));
         let mut c = column![
             text(tr::group_dialog_title()).size(18).font(style::bold()),
             text(tr::group_dialog_body()).size(12).color(style::DIM),
@@ -625,6 +620,118 @@ impl ServerApp {
             .boxed(),
         );
         c.width(520).boxed()
+    }
+
+    /// The dialog's sessions, in a card like the new-session dialog's repositories: a checkbox
+    /// per offered session with its repositories' base branches; the list scrolls past
+    /// `REPO_LIST_MAX_H`, and from `SEARCH_MIN_SESSIONS` sessions on there is a search box, the
+    /// checked sessions as chips and their count. A session that has a repository on another
+    /// base branch than a checked one cannot be checked (the server would refuse the group).
+    fn group_sessions_section<'a>(&'a self, f: &'a GroupForm) -> El<'a> {
+        use crate::icons::{self, Icon};
+        use crate::view::tip;
+        let choices = self.group_choices(f);
+        let picked = || f.ids.iter().filter_map(|id| self.live(id)).map(|l| &l.info);
+        let many = choices.len() >= group_pick::SEARCH_MIN_SESSIONS;
+        let mut head = row![text(tr::group_sessions_label()).size(12).font(style::bold())]
+            .spacing(8)
+            .align_y(Alignment::Center);
+        if many {
+            head = head.push(space().width(Fill).boxed()).push(
+                text(tr::new_repos_selected(f.ids.len() as i64))
+                    .size(11)
+                    .color(style::DIM)
+                    .boxed(),
+            );
+        }
+        let mut c = Column::<El<'a>>::new().spacing(6).push(head.boxed());
+        if many && !f.ids.is_empty() {
+            let mut chips = row![].spacing(4);
+            for s in picked() {
+                let chip = button(
+                    row![text(s.title.as_str()).size(12), icons::icon(Icon::X, 12.0, style::DIM)]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                )
+                .padding([2, 8])
+                .style(style::choice(true))
+                .on_press_maybe((!f.busy).then(|| fm(FamilyMsg::GroupPick(s.id.clone(), false))));
+                chips = chips.push(tip(chip.boxed(), tr::new_repo_chip_remove()));
+            }
+            c = c.push(chips.wrap().vertical_spacing(4).boxed());
+        }
+        if many {
+            c = c.push(
+                text_input(tr::group_sessions_search(), &f.filter)
+                    .on_input(|v| fm(FamilyMsg::GroupFilter(v)))
+                    .size(12)
+                    .padding([5, 8])
+                    .style(style::input)
+                    .boxed(),
+            );
+        }
+        let mut list: Column<El<'a>> = Column::new().spacing(3);
+        let mut any = false;
+        // The filter is the search box's: none is shown, so none applies, with few sessions.
+        for l in choices.iter().filter(|l| !many || group_pick::matches(&f.filter, &l.info)) {
+            any = true;
+            let s = &l.info;
+            let id = s.id.clone();
+            let checked = f.ids.contains(&s.id);
+            let clash = (!checked).then(|| group_pick::base_clash(picked(), s)).flatten();
+            let repos = s.repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ");
+            let label = if repos.is_empty() {
+                s.title.clone()
+            } else {
+                format!("{}  ·  {repos}", s.title)
+            };
+            let mut bases: Vec<&str> = Vec::new();
+            for r in &s.repos {
+                if !r.base.is_empty() && !bases.contains(&r.base.as_str()) {
+                    bases.push(&r.base);
+                }
+            }
+            let mut line = row![
+                checkbox(checked)
+                    .label(label)
+                    .on_toggle_maybe(
+                        (!f.busy && clash.is_none())
+                            .then_some(move |v| fm(FamilyMsg::GroupPick(id.clone(), v)))
+                    )
+                    .size(15)
+                    .text_size(12)
+                    .width(Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if !bases.is_empty() {
+                // The session settings dialog's "← base".
+                line = line.push(
+                    text(format!("← {}", bases.join(", ")))
+                        .size(11)
+                        .font(style::mono())
+                        .color(if clash.is_some() { style::AMBER } else { style::DIM })
+                        .boxed(),
+                );
+            }
+            list = list.push(match clash {
+                Some(x) => tip(line.boxed(), tr::group_base_clash(x.name, x.base, x.picked)),
+                None => line.boxed(),
+            });
+        }
+        if !any {
+            list = list.push(text(tr::group_sessions_search_none()).size(12).color(style::DIM).boxed());
+        }
+        c = c
+            .push(
+                scroll(list)
+                    .width(Fill)
+                    .height(iced::Length::Fit.max(crate::view::REPO_LIST_MAX_H))
+                    .spacing(6)
+                    .boxed(),
+            )
+            .push(text(tr::group_sessions_note()).size(11).color(style::DIM).boxed());
+        iced::widget::container(c).padding(10).width(Fill).style(style::card).boxed()
     }
 
     /// The child's agent, account and configuration.

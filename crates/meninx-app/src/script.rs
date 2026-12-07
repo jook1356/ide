@@ -63,6 +63,9 @@ mod browser_steps;
 /// New-session dialog with many repos (`script_new_repos.rs`).
 #[path = "script_new_repos.rs"]
 mod new_repos_steps;
+/// 부모 세션으로 묶기 dialog with many sessions (`script_group.rs`).
+#[path = "script_group.rs"]
+mod group_steps;
 /// Terminal OSC 52 copy steps (`script_osc52.rs`).
 #[path = "script_osc52.rs"]
 mod osc52_steps;
@@ -443,6 +446,7 @@ enum Step {
     Scroll(scroll_steps::SStep),
     Overlays(overlay_steps::OStep),
     NewRepos(new_repos_steps::NStep),
+    Group(group_steps::GStep),
     BrowserMode(browser_mode_steps::MStep),
     Trial(trial_steps::TStep),
 }
@@ -581,6 +585,9 @@ impl Script {
         // `MENINX_APP_SCRIPT_ONLY=newrepos`: startup, the new-session dialog checks with many repos
         // and the server stop.
         let only_new_repos = only == "newrepos";
+        // `MENINX_APP_SCRIPT_ONLY=group`: startup, the 부모 세션으로 묶기 dialog checks with many
+        // sessions and the server stop.
+        let only_group = only == "group";
         // `MENINX_APP_SCRIPT_ONLY=servers`: startup, the server list checks and the server stop.
         let only_servers = only == "servers";
         // `MENINX_APP_SCRIPT_ONLY=secrets`: startup, the profile secrets section and the server stop.
@@ -668,6 +675,8 @@ impl Script {
                     steps_bots_only()
                 } else if only_new_repos {
                     new_repos_steps::steps_only()
+                } else if only_group {
+                    group_steps::steps_only()
                 } else if only_canvas {
                     canvas_steps::steps_only()
                 } else if only_browser {
@@ -681,7 +690,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_canvas && !only_browser && !only_new_repos && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots && !only_windowed_trial && !only_composite {
+                if !only_pop && !only_widget && !only_canvas && !only_browser && !only_new_repos && !only_group && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots && !only_windowed_trial && !only_composite {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -4739,6 +4748,11 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             }
             Step::NewRepos(x) => {
                 let (n, t) = new_repos_steps::run(pc, sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
+            Step::Group(x) => {
+                let (n, t) = group_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }
