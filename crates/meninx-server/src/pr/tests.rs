@@ -565,6 +565,49 @@ fn status_finds_a_pr_pushed_under_another_name() {
     assert_eq!(refused.calls().len(), 2);
 }
 
+/// HEAD made on the branch: a commit, a merge of the base into it (also one with a resolved
+/// conflict); not a commit it was created at or fast-forwarded to.
+#[test]
+fn own_work_includes_merging_the_base_in() {
+    let fx = fixture("own-merge");
+    let w = &fx.work;
+    let own = |b: &str| head_is_own_work(w, b, &git(w, &["rev-parse", "HEAD"]));
+    assert!(own("feature"), "a commit");
+    git(w, &["checkout", "-q", "-b", "base", "main"]);
+    commit(w, "m.txt", "m\n", "base moves");
+    git(w, &["checkout", "-q", "feature"]);
+    git(w, &["merge", "-q", "--no-ff", "--no-edit", "base"]);
+    assert!(own("feature"), "the base merged in");
+    // A conflict resolved by hand (`commit (merge)`).
+    commit(w, "c.txt", "feature\n", "feature side");
+    git(w, &["checkout", "-q", "base"]);
+    commit(w, "c.txt", "base\n", "base side");
+    git(w, &["checkout", "-q", "feature"]);
+    let conflict = Command::new("git").arg("-C").arg(w).args(["merge", "-q", "--no-edit", "base"]).output().unwrap();
+    assert!(!conflict.status.success(), "the merge stops on the conflict");
+    std::fs::write(w.join("c.txt"), "both\n").unwrap();
+    git(w, &["add", "c.txt"]);
+    git(w, &["commit", "-q", "--no-edit"]);
+    assert!(own("feature"), "a resolved merge");
+    // Created at another branch's head, or fast-forwarded to one: not its own.
+    git(w, &["checkout", "-q", "-b", "fresh", "base"]);
+    assert!(!own("fresh"));
+    git(w, &["checkout", "-q", "-b", "ff", "main"]);
+    git(w, &["merge", "-q", "--ff-only", "feature"]);
+    assert!(!own("ff"), "fast-forwarded to a merge commit made elsewhere");
+    // A child's one-commit PR fast-forwarded into its parent (that commit's parent is the
+    // parent's tip), or reset to it: still the child's, not the parent's.
+    git(w, &["checkout", "-q", "-b", "parent", "main"]);
+    git(w, &["checkout", "-q", "-b", "child"]);
+    commit(w, "k.txt", "k\n", "child work");
+    git(w, &["checkout", "-q", "parent"]);
+    git(w, &["merge", "-q", "--ff-only", "child"]);
+    assert!(!own("parent"), "fast-forwarded to the child's commit");
+    git(w, &["reset", "-q", "--hard", "HEAD~1"]);
+    git(w, &["reset", "-q", "--hard", "child"]);
+    assert!(!own("parent"), "reset to the child's commit");
+}
+
 // ---- create -------------------------------------------------------------------------------
 
 fn request<'a>(base: &'a str, pr_file: &'a Path) -> CreateRequest<'a> {

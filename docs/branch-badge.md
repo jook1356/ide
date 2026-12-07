@@ -61,7 +61,9 @@ where copied files came from).
 - **Which PR** (`pr.rs::status`, also the footer's): the PR of the branch's name; else of its
   upstream's name on origin; else the PR (from this repository) whose head is exactly HEAD
   (`commits/<HEAD>/pulls`), only when HEAD was made on the branch (its reflog has it from a
-  commit, amend, cherry-pick, revert, `am` or rebase): a PR pushed under another name
+  commit, amend, cherry-pick, revert, `am` or rebase, or HEAD is a merge commit whose first
+  parent is where the branch was just before, e.g. the base merged in before the push; not a
+  fast-forward or reset to another branch's commit): a PR pushed under another name
   (`git push origin HEAD:<other>`, no upstream) still shows as PR 머지됨, while a branch only
   created at another branch's PR head does not take that PR.
 
