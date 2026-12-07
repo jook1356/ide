@@ -76,6 +76,11 @@ impl UserCtx {
             "target_title": self.target_title(capability, target, action),
             "detail": detail,
         });
+        self.signal_push(
+            requester,
+            meninx_core::signal::Event::ApprovalAsked,
+            format!("{capability} on {}", self.target_title(capability, target, action)),
+        );
         let answer = self
             .ask_approval(requester, args, &format!("{capability} {requester} -> {target} {action}"))
             .await?;
@@ -91,6 +96,8 @@ impl UserCtx {
     /// question it is) and audit the answer (`what`: the line for the audit). `Err`: why not,
     /// for the caller.
     async fn ask_approval(self: &Arc<Self>, session: &str, args: serde_json::Value, what: &str) -> Result<Answer, String> {
+        // A bot that watches the asking session hears that the user is needed.
+        self.signal_asking(session, true);
         let r = crate::bridge::ask_app_within(
             &self.bridge,
             session,
@@ -101,6 +108,7 @@ impl UserCtx {
             self.ask_wait(),
         )
         .await;
+        self.signal_asking(session, false);
         let answer = if r.is_error { None } else { Answer::parse(&r.text) };
         // Why not: the user refused, nobody answered in time, no window (the audit tells them
         // apart).
@@ -147,6 +155,11 @@ impl UserCtx {
             "target_title": format!("{} ({key})", r.manifest.name),
             "detail": detail,
         });
+        self.signal_push(
+            session,
+            meninx_core::signal::Event::ApprovalAsked,
+            format!("{CAP_RENDERER} on {} ({key})", r.manifest.name),
+        );
         let answer = self
             .ask_approval(session, args, &format!("{CAP_RENDERER} {session} -> {key} {}", fp.short()))
             .await?;

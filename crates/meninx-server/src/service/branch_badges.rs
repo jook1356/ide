@@ -456,6 +456,8 @@ mod tests {
             mergeable_state: "dirty".into(),
             approved: false,
             changes_requested: false,
+            updated_at: String::new(),
+            comments: 0,
         };
         // Not known until both the edits and the commits are.
         assert!(repo_state(&Parts::default()).is_none());

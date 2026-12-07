@@ -357,6 +357,115 @@ pub struct BotInfo {
     pub write_policy: BotWritePolicy,
     /// Its session (the one in `SessionMode::Bot` with this profile), if it was started.
     pub session: Option<String>,
+    /// What wakes it by itself (protocol 31).
+    #[serde(default)]
+    pub signals: BotSignalsInfo,
+    /// Its signal hook (protocol 32).
+    #[serde(default)]
+    pub hook: Box<BotHookInfo>,
+}
+
+/// A bot's signal hook (`docs/bots.md`, "Hook"): the user's own command that decides which
+/// signals the bot is told and in which words. `command` and `tick` are the profile's
+/// settings; the rest is what the server says of it and is ignored when sent to it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BotHookInfo {
+    /// The command line, run in the profile's `hooks/` folder (empty: no hook).
+    #[serde(default)]
+    pub command: String,
+    /// Run it every minute as well, with no events.
+    #[serde(default)]
+    pub tick: bool,
+    #[serde(default)]
+    pub state: BotHookState,
+    /// What `state` is about: pass it to `bot.hook_trust` to allow exactly this.
+    #[serde(default)]
+    pub token: String,
+    /// The command is not the allowed one.
+    #[serde(default)]
+    pub command_changed: bool,
+    /// The files of the hooks folder that are not as allowed.
+    #[serde(default)]
+    pub changes: Vec<BotHookChange>,
+    /// The hooks folder on the server's computer.
+    #[serde(default)]
+    pub dir: String,
+    /// Its last run failed with this (empty: it did not, or it never ran).
+    #[serde(default)]
+    pub error: String,
+    /// When it last ran (Unix seconds; 0: never since the server started).
+    #[serde(default)]
+    pub ran_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BotHookState {
+    /// No command.
+    #[default]
+    None,
+    /// The command and the files are as the user allowed them: it runs.
+    Trusted,
+    /// Something changed since (or nothing was allowed yet): it does not run, and the bot is
+    /// told every signal.
+    Untrusted,
+    /// The hooks folder cannot be read (`error` says why): it does not run.
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotHookChange {
+    /// Inside the hooks folder, with `/`.
+    pub path: String,
+    pub kind: BotHookChangeKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BotHookChangeKind {
+    Changed,
+    Added,
+    Removed,
+}
+
+/// What wakes a bot by itself (`docs/bots.md`, "Signals"): told to it as one message when it
+/// can take one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BotSignalsInfo {
+    /// A watched session finished its turn.
+    #[serde(default)]
+    pub answer_done: bool,
+    /// A watched session waits for the user.
+    #[serde(default)]
+    pub needs_input: bool,
+    /// A watched session's process ended by itself.
+    #[serde(default)]
+    pub exited: bool,
+    /// A watched session's pull request was opened, merged or closed, or conflicts.
+    #[serde(default)]
+    pub pr: bool,
+    /// A watched session was created or deleted, or its worktrees are ready.
+    #[serde(default)]
+    pub lifecycle: bool,
+    /// A watched session's commits were pushed or landed on a target, or a merge in it stopped
+    /// at conflicts.
+    #[serde(default)]
+    pub git: bool,
+    /// A terminal of a watched session ended by itself.
+    #[serde(default)]
+    pub terminals: bool,
+    /// A watched session has been in one turn for this long (minutes; 0: never told).
+    #[serde(default)]
+    pub stuck_minutes: u32,
+    /// Watch every agent session, not only the bot's workers and their children.
+    #[serde(default)]
+    pub all_sessions: bool,
+    /// Wake it this often (minutes; 0: never).
+    #[serde(default)]
+    pub every_minutes: u32,
+    /// Wake it every day at this minute of the day in UTC (`None`: never).
+    #[serde(default)]
+    pub daily_at: Option<u16>,
 }
 
 /// A configuration: skills, MCP servers, instructions.

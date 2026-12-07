@@ -42,6 +42,8 @@ mod renderer_install;
 mod handoff;
 mod integrations;
 mod profile;
+mod signal_hook;
+mod signals;
 mod wait;
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -353,6 +355,8 @@ pub struct UserCtx {
     /// Detected base branches of repos without a configured one, by repo folder, with when
     /// they were detected ([`BASE_CACHE_TTL`]): `repo.list` follows every `ReposChanged`.
     detected_bases: Mutex<HashMap<PathBuf, (std::time::Instant, String)>>,
+    /// What the bots' signals are made from (`signals.rs`).
+    signals: Mutex<signals::Watch>,
 }
 
 /// How long a detected base branch is reused by `repo.list` (detection runs several git
@@ -432,6 +436,7 @@ impl UserCtx {
             preparing: Mutex::new(HashSet::new()),
             branch_badges,
             detected_bases: Mutex::new(HashMap::new()),
+            signals: Mutex::new(signals::Watch::default()),
         })
     }
 
@@ -1365,6 +1370,7 @@ impl UserCtx {
             }
         }
         self.handoff_tick();
+        self.signal_tick();
     }
 
     /// One session's part of [`Self::screen_tick`].
@@ -2353,7 +2359,14 @@ impl UserCtx {
                 let result = match meninx_core::family::merge_branch(&dir, &branch, squash, message) {
                     MergeOutcome::Merged => MergeResult::Merged,
                     MergeOutcome::UpToDate => MergeResult::UpToDate,
-                    MergeOutcome::Conflicts(files) => MergeResult::Conflicts { files },
+                    MergeOutcome::Conflicts(files) => {
+                        self.signal_push(
+                            notify_session,
+                            meninx_core::signal::Event::MergeConflicts,
+                            format!("{} ({message}): {}", dir.display(), files.join(", ")),
+                        );
+                        MergeResult::Conflicts { files }
+                    }
                     MergeOutcome::Failed(error) => MergeResult::Failed { error },
                 };
                 self.notify(Notify::GitChanged {
@@ -2798,6 +2811,8 @@ impl UserCtx {
     fn with_bot_session(&self, mut c: ConfigurationInfo) -> ConfigurationInfo {
         if let Some(b) = c.bot.as_mut() {
             b.session = self.bot_session_of(&c.slug).map(|s| s.id.to_string());
+            let hook = meninx_core::BotHook { command: std::mem::take(&mut b.hook.command), tick: b.hook.tick };
+            *b.hook = self.hook_info(&c.slug, &hook);
         }
         c.renderers = self.renderer_infos(&c.slug);
         c
@@ -3105,6 +3120,9 @@ impl UserCtx {
                 cols,
                 rows,
             } => self.bot_start(&configuration, (cols, rows)),
+            Request::BotHookTrust { configuration, token } => {
+                self.hook_trust(&configuration, &token).map(|()| Response::Unit)
+            }
             Request::SessionCreateChild {
                 parent,
                 shared,
@@ -4078,6 +4096,14 @@ impl UserCtx {
         if let Some(s) = self.sessions.lock().unwrap().get(id).cloned() {
             let _ = meninx_core::write_pending_marker(&s);
         }
+        let failed = match failures.len() {
+            0 => String::new(),
+            n => format!(
+                "{n} of its repositories failed ({})",
+                failures.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")
+            ),
+        };
+        self.signal_push(id.as_str(), meninx_core::signal::Event::Prepared, failed);
         self.notify(Notify::SessionPrepared {
             session: id.to_string(),
             failures,
@@ -5344,6 +5370,25 @@ fn bot_info(b: &meninx_core::BotSettings) -> meninx_proto::BotInfo {
             meninx_core::BotWritePolicy::Allow => meninx_proto::BotWritePolicy::Allow,
         },
         session: None,
+        signals: meninx_proto::BotSignalsInfo {
+            answer_done: b.signals.answer_done,
+            needs_input: b.signals.needs_input,
+            exited: b.signals.exited,
+            pr: b.signals.pr,
+            lifecycle: b.signals.lifecycle,
+            git: b.signals.git,
+            terminals: b.signals.terminals,
+            stuck_minutes: b.signals.stuck_minutes,
+            all_sessions: b.signals.all_sessions,
+            every_minutes: b.signals.every_minutes,
+            daily_at: b.signals.daily_at,
+        },
+        // The rest of it: `UserCtx::with_bot_session`.
+        hook: Box::new(meninx_proto::BotHookInfo {
+            command: b.hook.command.clone(),
+            tick: b.hook.tick,
+            ..Default::default()
+        }),
     }
 }
 
@@ -5360,6 +5405,23 @@ fn bot_from_info(b: meninx_proto::BotInfo) -> meninx_core::BotSettings {
             meninx_proto::BotWritePolicy::Ask => meninx_core::BotWritePolicy::Ask,
             meninx_proto::BotWritePolicy::ReadOnly => meninx_core::BotWritePolicy::ReadOnly,
             meninx_proto::BotWritePolicy::Allow => meninx_core::BotWritePolicy::Allow,
+        },
+        signals: meninx_core::BotSignals {
+            answer_done: b.signals.answer_done,
+            needs_input: b.signals.needs_input,
+            exited: b.signals.exited,
+            pr: b.signals.pr,
+            lifecycle: b.signals.lifecycle,
+            git: b.signals.git,
+            terminals: b.signals.terminals,
+            stuck_minutes: b.signals.stuck_minutes.min(meninx_core::signal::MAX_EVERY_MINUTES),
+            all_sessions: b.signals.all_sessions,
+            every_minutes: b.signals.every_minutes.min(meninx_core::signal::MAX_EVERY_MINUTES),
+            daily_at: b.signals.daily_at.map(|m| m % 1440),
+        },
+        hook: meninx_core::BotHook {
+            command: b.hook.command.trim().chars().filter(|c| !c.is_control()).take(1000).collect(),
+            tick: b.hook.tick,
         },
     }
 }

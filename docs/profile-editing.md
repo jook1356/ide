@@ -15,6 +15,7 @@ configurations/<slug>/              one folder per profile, a git repository of 
   mcp/<name>.json                   one MCP server: {"command": "...", "args": [...], "env": [["K", "v"]]}
   skills/<name>/SKILL.md ...        one skill (`skill.rs`)
   memory/<name>.md                  one memory topic (`memory.rs`, see "Memory")
+  hooks/<file...>                   a bot profile's signal hook: what its command runs (`docs/bots.md`, "Hook")
 secrets/<slug>.env                  the profile's secrets (`secrets.rs`, see "Secrets"): not in its folder
 ```
 
@@ -55,7 +56,7 @@ Both act on the session's own profile (`Session::configuration`).
   | `write` | `path`, `content`, `rev?` | no `rev`: the file does not exist (create); `rev`: the file's revision is `rev` |
   | `delete` | `path`, `rev` | the file's revision is `rev`; `skills/<name>` deletes the whole skill (`rev` of its `SKILL.md`) |
 
-  Paths: `instructions.md`, `mcp/<name>.json`, `skills/<name>/<file...>`, `memory/<name>.md`
+  Paths: `instructions.md`, `mcp/<name>.json`, `skills/<name>/<file...>`, `memory/<name>.md`, `hooks/<file...>` (at most four parts; a changed hook does not run until the user allows it again)
   (lowercase skill and memory names, no hidden or `..` parts). One operation per file per call;
   at most 50 operations; files up to 256 KiB. The end state must be valid: an MCP file parses
   and has a command, a skill folder that keeps files has a `SKILL.md`, a memory file has front

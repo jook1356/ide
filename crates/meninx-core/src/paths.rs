@@ -99,6 +99,18 @@ impl Paths {
         self.root.join("secrets").join(format!("{slug}.env"))
     }
 
+    /// `hook-trust.json`: what the user allowed each bot profile's signal hook to run
+    /// (`signal_hook.rs`), outside the profiles' folders, which agents can edit.
+    pub fn hook_trust_file(&self) -> PathBuf {
+        self.root.join("hook-trust.json")
+    }
+
+    /// `hook-state/<slug>`: where a bot profile's signal hook keeps files of its own (its
+    /// `hooks/` folder must stay as the user allowed it).
+    pub fn hook_state_dir(&self, slug: &str) -> PathBuf {
+        self.root.join("hook-state").join(slug)
+    }
+
     /// `accounts/<provider>/<slug>`: the config home of a new account.
     pub fn account_dir(&self, provider: &str, slug: &str) -> PathBuf {
         self.root.join("accounts").join(provider).join(slug)

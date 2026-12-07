@@ -233,6 +233,9 @@ pub struct BridgeState {
     activity: Mutex<HashMap<String, AgentActivity>>,
     /// Sessions whose CLI reported through hooks since its process started.
     hooked: Mutex<std::collections::HashSet<String>>,
+    /// What each session waiting for the user waits for, when its CLI's hook said: a
+    /// permission (`true`) or a question. Forgotten when it no longer waits.
+    needs: Mutex<HashMap<String, bool>>,
     /// Each screen-led session's turn as its screen shows it ([`BridgeState::screen_says`]).
     screens: Mutex<HashMap<String, ScreenTurn>>,
     /// Work of each session's agent that can outlive its turn (hooks' `Background*`).
@@ -467,11 +470,18 @@ impl BridgeState {
             .unwrap_or_default()
     }
 
+    /// What `session` waits for the user with, as its CLI's hook said: a permission (`true`)
+    /// or a question (`None`: not said, or it does not wait).
+    pub fn needs(&self, session: &str) -> Option<bool> {
+        self.needs.lock().unwrap().get(session).copied()
+    }
+
     /// A new process of `session`: nothing reported yet.
     pub fn reset(&self, session: &str) {
         self.activity.lock().unwrap().remove(session);
         self.expecting.lock().unwrap().remove(session);
         self.hooked.lock().unwrap().remove(session);
+        self.needs.lock().unwrap().remove(session);
         self.background.lock().unwrap().remove(session);
         self.screens.lock().unwrap().remove(session);
         self.transcripts.lock().unwrap().remove(session);
@@ -494,6 +504,9 @@ impl BridgeState {
                 Some(p) => t.insert(session.to_owned(), PathBuf::from(p)),
                 None => t.remove(session),
             };
+        }
+        if let AgentHookEvent::NeedsInput { permission } = event {
+            self.needs.lock().unwrap().insert(session.to_owned(), *permission);
         }
         let hooks_say = self.count_background(session, event);
         if !screen_led {
@@ -866,6 +879,11 @@ impl BridgeState {
     pub fn set_activity(&self, session: &str, a: AgentActivity) -> bool {
         if a == AgentActivity::Working {
             self.expecting.lock().unwrap().remove(session);
+        }
+        // Idle or working again: what it waited for is over. (Unknown: nothing was read; a
+        // hook may say what it waits for before its screen shows the dialog.)
+        if matches!(a, AgentActivity::Working | AgentActivity::Idle) {
+            self.needs.lock().unwrap().remove(session);
         }
         let mut m = self.activity.lock().unwrap();
         let old = m.insert(session.to_owned(), a).unwrap_or_default();
@@ -1260,7 +1278,10 @@ fn core_tools() -> Vec<AgentTool> {
                           `env`); skills/<name>/SKILL.md (front matter `name` and `description`, \
                           then instructions) and files it refers to; memory/<topic>.md (front \
                           matter `name` and a one-line `description`, then the facts; at most 16 \
-                          KiB; never a secret's value). A token or password of an MCP server \
+                          KiB; never a secret's value); hooks/<file> (a bot profile's signal \
+                          hook: the scripts its hook command runs; after a change the hook does \
+                          not run until the user allows it again on the bot's profile page, so \
+                          say so). A token or password of an MCP server \
                           goes in as `${secret:NAME}` in `args` or an `env` value (e.g. `env` \
                           [[\"AUTH\", \"Bearer ${secret:API_TOKEN}\"]]): a profile secret (see \
                           meninx_profile_secret) Meninx fills in at launch, so the profile's \

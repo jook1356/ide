@@ -231,6 +231,16 @@ impl BranchBadges {
         }
     }
 
+    /// Every listed repo whose pull request is known: (session, repo id, its folder, the pull
+    /// request or `None` for none). For the bots' signals (`signals.rs`).
+    pub(in crate::service) fn prs(&self) -> Vec<(String, String, PathBuf, Option<PrStatus>)> {
+        let work = self.work.lock().unwrap();
+        work.entries
+            .values()
+            .filter_map(|e| Some((e.session.clone(), e.repo.clone(), e.root.clone(), e.parts.pr.clone()?)))
+            .collect()
+    }
+
     /// The app read a repo's PR (`pr.status`): keep its answer instead of asking again.
     pub(in crate::service) fn observe_pr(&self, session: &str, repo: &str, pr: &Option<PrStatus>) {
         let mut work = self.work.lock().unwrap();
@@ -609,7 +619,7 @@ impl UserCtx {
             let read: Result<PrRead, ProtoError> = match &j.open {
                 Some((number, etag)) => crate::pr::poll(&j.root, gh.clone(), *number, etag.as_deref()).map(|p| match p {
                     PrPoll::Unchanged => None,
-                    PrPoll::Changed { status, etag } => Some((Some(status), etag)),
+                    PrPoll::Changed { status, etag } => Some((Some(*status), etag)),
                 }),
                 None => crate::pr::status(&j.root, gh.clone()).map(|s| Some((s, None))),
             };
