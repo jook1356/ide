@@ -1,4 +1,4 @@
-//! File operations of a session worktree (`fs.*`) and repository browsing (`browse.*`).
+//! Fil&& files.iter().any(|f| f == "*" || p.extension().is_some_and(|e| e.eq_ignore_ascii_case(f.as_str()))) operations of a session worktree (`fs.*`) and repository browsing (`browse.*`).
 //! Every session path goes through the [`RootJail`]; mutations are audited by the
 //! caller.
 
@@ -722,7 +722,7 @@ pub const PICK_MAX_ENTRIES: usize = 2000;
 /// repository to register. Not jailed: the server runs as the user, so the OS permissions decide what
 /// can be listed (and nothing is read or written besides directory entries). `None` / `""` =
 /// the start list (drives or `/`, plus `home`). `files`: also the files with these extensions
-/// (after the folders).
+/// (`*`: every file), after the folders.
 pub fn pick_list(abs_dir: Option<&str>, home: Option<&Path>, files: &[String]) -> Result<BrowseListing, ProtoError> {
     pick_list_capped(abs_dir, home, files, PICK_MAX_ENTRIES)
 }
@@ -772,7 +772,7 @@ fn pick_list_capped(
             found.push((false, name, p));
         } else if !files.is_empty()
             && ft.is_file()
-            && p.extension().is_some_and(|e| files.iter().any(|f| e.eq_ignore_ascii_case(f.as_str())))
+            && files.iter().any(|f| f == "*" || p.extension().is_some_and(|e| e.eq_ignore_ascii_case(f.as_str())))
         {
             found.push((true, name, p));
         }
@@ -836,6 +836,7 @@ fn pick_start(home: Option<&Path>) -> BrowseListing {
         name: "/".into(),
         path: "/".into(),
         is_git_repo: false,
+        is_file: false,
     });
     BrowseListing {
         path: String::new(),
@@ -1193,6 +1194,11 @@ mod tests {
         let z = pick_list(Some(&shown), None, &["zip".into()]).unwrap();
         let last = z.entries.last().unwrap();
         assert_eq!((z.entries.len(), last.name.as_str(), last.is_file), (5, "R.ZIP", true));
+        // `*`: every file.
+        let all = pick_list(Some(&shown), None, &["*".into()]).unwrap();
+        let files: Vec<_> = all.entries.iter().filter(|e| e.is_file).map(|e| e.name.as_str()).collect();
+        assert_eq!(files, ["file.txt", "R.ZIP"]);
+        assert!(all.entries.iter().all(|e| !(e.is_file && e.is_git_repo)));
         let repo = pick_list(Some(&l.entries[3].path), None, &[]).unwrap();
         assert!(repo.is_git_repo && repo.entries.is_empty());
         // Cap: sorted first, then cut.

@@ -211,6 +211,8 @@ pub enum PickPurpose {
     ProfileWorkPath,
     /// A canvas renderer to install (`renderers_ui.rs`): its folder, or (`true`) its `.zip`.
     Renderer(bool),
+    /// A file to copy into the hooks folder of bot profile `.0`.
+    HookFile(String),
 }
 
 impl PickPurpose {
@@ -219,10 +221,12 @@ impl PickPurpose {
         matches!(self, PickPurpose::NewWorkPath | PickPurpose::ProfileWorkPath)
     }
 
-    /// Files with these extensions are listed (and only such a file may be picked).
+    /// Files with these extensions are listed (and only such a file may be picked); `*`:
+    /// every file.
     pub fn files(&self) -> Vec<String> {
         match self {
             PickPurpose::Renderer(true) => vec!["zip".into()],
+            PickPurpose::HookFile(_) => vec!["*".into()],
             _ => Vec::new(),
         }
     }
@@ -3547,6 +3551,10 @@ impl ServerApp {
                     };
                     self.modal = back.map(|b| *b);
                     return self.on_renderer(crate::renderers_ui::RendererMsg::Picked(path));
+                }
+                if let PickPurpose::HookFile(slug) = purpose {
+                    self.modal = None;
+                    return self.on_bot(pc, crate::bot_profile_ui::BotMsg::HookPicked(slug, path));
                 }
                 crate::script::log(&format!("pick: register {path:?}"));
                 self.modal = None;

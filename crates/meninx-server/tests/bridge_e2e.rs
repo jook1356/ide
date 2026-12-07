@@ -1401,6 +1401,30 @@ async fn signals_wake_a_bot() {
         [meninx_proto::BotHookChange { path: "extra.py".into(), kind: meninx_proto::BotHookChangeKind::Added }]
     );
 
+    // A file of the server added from the profile page: copied into the hooks folder (one of
+    // that name is replaced), never allowed by that.
+    let src = dir.join("picked");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("on_signal.py"), "print('{}')").unwrap();
+    let listed = app.browse_pick(Some(&src.display().to_string()), &["*".to_string()]).await.unwrap();
+    assert_eq!(listed.entries.iter().map(|e| (e.name.as_str(), e.is_file)).collect::<Vec<_>>(), [("on_signal.py", true)]);
+    let c = app.import_bot_hook(&profile.slug, &listed.entries[0].path).await.unwrap();
+    let hook = c.bot.unwrap().hook;
+    assert_eq!(hook.files, ["extra.py", "on_signal.py"]);
+    assert_eq!(hook.state, meninx_proto::BotHookState::Untrusted);
+    // The profile has a command already: it stays.
+    assert_eq!(hook.command, command);
+    assert_eq!(std::fs::read_to_string(std::path::Path::new(&hook.dir).join("on_signal.py")).unwrap(), "print('{}')");
+    std::fs::write(src.join("on_signal.py"), "print('{\"deliver\": true}')").unwrap();
+    app.import_bot_hook(&profile.slug, &listed.entries[0].path).await.unwrap();
+    assert!(std::fs::read_to_string(std::path::Path::new(&hook.dir).join("on_signal.py")).unwrap().contains("deliver"));
+    assert_eq!(app.import_bot_hook(&profile.slug, "relative.py").await.unwrap_err().id, "hook-import");
+    // A profile without a command gets one that runs its first file.
+    let fresh = app.create_configuration_kind("Fresh", true).await.unwrap();
+    let c = app.import_bot_hook(&fresh.slug, &listed.entries[0].path).await.unwrap();
+    assert_eq!(c.bot.unwrap().hook.command, "python on_signal.py");
+    app.delete_configuration(&fresh.slug).await.unwrap();
+
     app.delete_configuration(&profile.slug).await.unwrap();
     app.delete_session(&w.id, true).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);

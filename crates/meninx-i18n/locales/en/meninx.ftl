@@ -84,6 +84,8 @@ bot-daily-label = Wake every day at
 bot-hook-label = Hook command
 bot-hook-note = A command of your own picks what the bot is told: it reads the signals as JSON on standard input and answers on standard output. It runs in the profile's hooks folder.
 bot-hook-placeholder = python on_signal.py
+bot-hook-add = Add file
+bot-hook-files = Files: { $files }
 bot-hook-tick = Also run it every minute
 bot-hook-save-first = Save to see whether it is allowed.
 bot-hook-dir = Hooks folder: { $path }
@@ -330,6 +332,9 @@ uterm-admin-setup = Needs gsudo or Windows sudo (Inline) to open as administrato
 uterm-admin = Admin
 pick-term-title = Terminal start folder
 pick-skill-title = Import a skill folder
+pick-hook-title = Add a hook file
+pick-hook-note = Files on the server. Double-click a folder to open it, a file to pick it. The file is copied into the profile's hooks folder.
+pick-hook-select = Add this file
 new-running-servers = { $count ->
     [one] Running server · 1
    *[other] Running servers · { $count }
@@ -611,6 +616,7 @@ err-provider-no-login = The agent “{ $provider }” has no accounts or login c
 err-invalid-mcp-name = MCP server “{ $name }”: use a unique name of letters, digits, - and _, and a command.
 err-invalid-secret-name = “{ $name }” cannot be a secret's name: start with a letter or _, then letters, digits and _ (e.g. SERVER_249_PASSWORD).
 err-reserved-secret-name = “{ $name }” is used by Meninx or the agent itself: pick another name.
+err-hook-import = The hook file was not added: { $detail }
 err-hook-changed = The hook changed meanwhile. Check it again.
 err-invalid-secret-value = The value of “{ $name }” must be one line and not empty.
 err-too-many-secrets = A profile has at most { $max } secrets.

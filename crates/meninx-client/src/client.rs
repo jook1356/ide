@@ -853,6 +853,22 @@ impl Client {
         )
     }
 
+    /// `bot.hook_import`: copy the server's file `path` into the hooks folder of the bot
+    /// profile `configuration`.
+    pub async fn import_bot_hook(&self, configuration: &str, path: &str) -> Result<ConfigurationInfo, ProtoError> {
+        expect(
+            self.call(Request::BotHookImport {
+                configuration: configuration.into(),
+                path: path.into(),
+            })
+            .await,
+            |r| match r {
+                Response::Configuration(c) => Some(c),
+                _ => None,
+            },
+        )
+    }
+
     /// `session.attach_repo`: give a workspace session a worktree of a registered repo.
     pub async fn attach_repo(&self, id: &str, repo: &str) -> Result<SessionInfo, ProtoError> {
         self.attach_repo_base(id, repo, None).await
