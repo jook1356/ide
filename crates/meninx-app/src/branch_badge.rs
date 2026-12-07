@@ -3,7 +3,7 @@
 //! push, its PR, where its commits are by git's ancestry), aggregates them and keeps the
 //! result across restarts (`meninx-server` `service/branch_badges.rs`, `docs/branch-badge.md`);
 //! this shows the most pressing state: PR 열림 / PR 충돌, 커밋 필요, 푸시 필요 / 게시 필요,
-//! 커밋 보유, PR 머지됨, 부모에 머지됨, 머지됨, else 변경 없음 (확인 중 before the first
+//! 기준 삭제됨, 커밋 보유, PR 머지됨, 부모에 머지됨, 머지됨, else 변경 없음 (확인 중 before the first
 //! check, 조회 실패 when it failed).
 
 use iced::widget::{column, container, row, text};
@@ -24,6 +24,7 @@ enum Kind {
     Publish,
     Pr,
     PrConflict,
+    BaseGone,
     Unlanded,
     PrMerged,
     InParent,
@@ -40,6 +41,9 @@ fn kind(b: &BranchState) -> Option<Kind> {
     }
     if b.ahead > 0 {
         return Some(if b.unpublished { Kind::Publish } else { Kind::Ahead });
+    }
+    if b.base_gone.is_some() {
+        return Some(Kind::BaseGone);
     }
     if b.unlanded > 0 {
         return Some(Kind::Unlanded);
@@ -65,6 +69,8 @@ fn repo_kinds(b: &BranchState) -> Vec<Kind> {
     }
     if b.open_pr == Some(true) {
         out.push(if b.pr_conflict { Kind::PrConflict } else { Kind::Pr });
+    } else if b.base_gone.is_some() {
+        out.push(Kind::BaseGone);
     } else if b.pr_merged {
         out.push(Kind::PrMerged);
     } else if b.unlanded > 0 {
@@ -86,6 +92,7 @@ fn label_color(k: Kind) -> (String, Color) {
         Kind::Publish => (tr::badge_publish(), style::ACCENT),
         Kind::Pr => (tr::badge_pr(), style::GREEN),
         Kind::PrConflict => (tr::badge_pr_conflict(), style::ORANGE),
+        Kind::BaseGone => (tr::badge_base_gone(), style::RED),
         Kind::Unlanded => (tr::badge_unmerged(), style::CYAN),
         Kind::PrMerged => (tr::badge_pr_merged(), style::PURPLE),
         Kind::InParent => (tr::badge_in_parent(), style::PURPLE),
@@ -97,6 +104,7 @@ fn label_color(k: Kind) -> (String, Color) {
 fn detail(k: Kind, b: &BranchState) -> Option<String> {
     Some(match k {
         Kind::Unlanded => tr::badge_unmerged_tip(i64::from(b.unlanded)),
+        Kind::BaseGone => tr::badge_base_gone_tip(b.base_gone.as_deref().unwrap_or_default()),
         Kind::Ahead | Kind::Publish => tr::badge_ahead_tip(i64::from(b.ahead)),
         Kind::PrMerged => tr::badge_pr_merged_tip(),
         Kind::InParent => tr::badge_in_parent_tip(),
@@ -111,6 +119,13 @@ fn detail(k: Kind, b: &BranchState) -> Option<String> {
 fn short_detail(k: Kind, b: &BranchState) -> Option<String> {
     Some(match k {
         Kind::Unlanded => tr::badge_repo_unmerged(i64::from(b.unlanded)),
+        Kind::BaseGone => {
+            let base = b.base_gone.as_deref().unwrap_or_default();
+            match b.base_gone_in.as_deref() {
+                Some(d) => tr::badge_repo_base_gone_in(base, d),
+                None => tr::badge_repo_base_gone(base),
+            }
+        }
         Kind::Ahead => tr::badge_repo_ahead(i64::from(b.ahead)),
         Kind::Publish => tr::badge_repo_publish(i64::from(b.ahead)),
         Kind::PrMerged => tr::badge_repo_pr_merged(),
@@ -223,6 +238,11 @@ mod tests {
         assert_eq!(kind(&b(|x| x.landed = Some(Landed::Base))), Some(Kind::Merged));
         // New edits after a merge show.
         assert_eq!(kind(&b(|x| { x.landed = Some(Landed::Base); x.dirty = Some(true) })), Some(Kind::Dirty));
+        // A base deleted on the remote: after the things to do now, before commits and merges.
+        let gone = |x: &mut BranchState| x.base_gone = Some("release/1".into());
+        assert_eq!(kind(&b(|x| { gone(x); x.pr_merged = true; x.landed = Some(Landed::Base) })), Some(Kind::BaseGone));
+        assert_eq!(kind(&b(|x| { gone(x); x.ahead = 1 })), Some(Kind::Ahead));
+        assert_eq!(kind(&b(|x| { gone(x); x.open_pr = Some(true) })), Some(Kind::Pr));
     }
 
     #[test]
@@ -238,6 +258,10 @@ mod tests {
             [Kind::PrConflict]
         );
         assert_eq!(repo_kinds(&b(|x| { x.pr_merged = true; x.unlanded = 2 })), [Kind::PrMerged]);
+        assert_eq!(
+            repo_kinds(&b(|x| { x.dirty = Some(true); x.base_gone = Some("release/1".into()) })),
+            [Kind::Dirty, Kind::BaseGone]
+        );
         assert_eq!(repo_kinds(&b(|x| x.landed = Some(Landed::Parent))), [Kind::InParent]);
         assert_eq!(
             repo_kinds(&b(|x| { x.dirty = Some(true); x.landed = Some(Landed::Base) })),

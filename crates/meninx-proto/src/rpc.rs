@@ -480,6 +480,15 @@ pub struct BranchState {
     /// in a target (a squash or rebase merge, or not fetched yet).
     #[serde(default)]
     pub pr_merged: bool,
+    /// The session's base (this name) is not on `origin` any more (deleted there, e.g. a release
+    /// branch replaced by the next): the branch's commits cannot be compared with it, so
+    /// `unlanded` and `landed` are not reported. On the aggregate: the first such repo's base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_gone: Option<String>,
+    /// With `base_gone`: the repo's current default base (this name, its rule's pick) on
+    /// `origin` already has every commit of the branch (a hint for the new base).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_gone_in: Option<String>,
     /// Each repo's own state, in the session's repo order, for the badge's tooltip (only on
     /// the aggregate; empty in a repo's own state and from servers before this field).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
