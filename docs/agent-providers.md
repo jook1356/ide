@@ -240,7 +240,8 @@ running when the server went away (`Session::autostart`).
   tells the app, which sends `session.start` when the user opens such a session (selects it,
   or it is the shown session when the list loads; once per session until it runs,
   `ServerApp::resume_on_open`). A failed `session.start` of a marked session clears the mark.
-  `meninx_send_to_session` to a marked session wakes it the same way (`docs/session-family.md`).
+  `meninx_send_to_session` to a marked session (or any other stopped agent session) wakes it
+  the same way (`docs/session-family.md`).
 - Claude: `resume_conversation` checks for the transcript first: `--resume` with an unknown id
   ends the CLI. Ids from hooks are used only if they are UUIDs.
 - Codex (v 0.172.0) takes no id up front and writes its rollout

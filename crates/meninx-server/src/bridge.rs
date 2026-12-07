@@ -111,8 +111,11 @@ Meninx: `meninx_session` describes this session (folder, repositories, branches,
 (`meninx_create_child_session`) take parallel work and any work that needs its own checkout \
 (another branch or base, a second pull request, a clean checkout to verify on): never create \
 extra worktrees, clones or copies of a repository yourself (`git worktree add`, ...): Meninx \
-does not track them. Talk to related sessions with \
-`meninx_send_to_session`. When the user asks to see something (a preview / 미리보기, a UI \
+does not track them. Talk to other Meninx sessions and bots only with \
+`meninx_send_to_session` (find them with `meninx_list_related_sessions`), never with the agent \
+CLI's own messaging between sessions (e.g. Claude Code's `SendMessage` / `ListAgents`): that \
+reaches only sessions whose CLI runs right now, while `meninx_send_to_session` starts a stopped \
+session or bot and queues the message until it is ready. When the user asks to see something (a preview / 미리보기, a UI \
 mock-up, a screen or layout draft, design options, a chart, a diagram, a report), show it in a \
 Meninx canvas tab with `meninx_canvas`: an HTML page or Markdown you write, a file of this \
 session, an image or a site (action `guide` explains it). Do not draw it as ASCII art or text in \
@@ -1108,8 +1111,11 @@ fn core_tools() -> Vec<AgentTool> {
                           idle, else when its current turn ends; `steer` types it in now, \
                           also during its turn (its agent sees it while working); `interrupt` \
                           stops its current turn first, then types it in. `steer` and \
-                          `interrupt` ask the user for approval first. Check or cancel \
-                          waiting messages with meninx_sent_messages."
+                          `interrupt` ask the user for approval first. A session that is not \
+                          running (a bot too) is started by the message (`woken` in the \
+                          result): it resumes its conversation and gets the message when it \
+                          is ready, so send it even when the session shows as stopped. Check \
+                          or cancel waiting messages with meninx_sent_messages."
                 .into(),
             input_schema: r#"{"type":"object","properties":{"session":{"type":"string","description":"The session id."},"message":{"type":"string"},"mode":{"type":"string","enum":["queue","steer","interrupt"],"description":"Default queue."}},"required":["session","message"],"additionalProperties":false}"#
                 .into(),
