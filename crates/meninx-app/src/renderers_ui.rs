@@ -37,6 +37,15 @@ impl SourceKind {
         }
     }
 
+    fn from_key(k: &str) -> Self {
+        match k {
+            "zip" => Self::Zip,
+            "url" => Self::Url,
+            "git" => Self::Git,
+            _ => Self::Folder,
+        }
+    }
+
     fn label(self) -> String {
         match self {
             Self::Folder => tr::renderer_kind_folder(),
@@ -66,8 +75,8 @@ pub enum RendererMsg {
     Installed(Box<Result<RendererInstallResult, ProtoError>>),
     /// Profile page: turn renderer `id` on or off for profile `slug`.
     Toggle(String, String, bool),
+    /// Open the dialog to install renderer `id` again: its source filled in, to keep or change.
     Update(String),
-    Updated(String, Box<Result<RendererInstallResult, ProtoError>>),
     /// Remove: arm the inline confirm (`None` = cancel), then confirm.
     RemoveArm(Option<String>),
     Remove(String),
@@ -88,6 +97,10 @@ pub struct RenderersState {
 /// The 렌더러 설치 dialog.
 #[derive(Debug, Clone, Default)]
 pub struct InstallForm {
+    /// Updating this installed renderer (else installing a new one).
+    pub update: Option<String>,
+    /// The folder of the renderer in the source, kept from the record until the source changes.
+    pub subpath: String,
     pub kind: SourceKind,
     pub location: String,
     pub reference: String,
@@ -108,7 +121,7 @@ impl InstallForm {
             location: self.location.trim().to_owned(),
             reference: (self.kind == SourceKind::Git).then(|| opt(&self.reference)).flatten(),
             sha256: (self.kind == SourceKind::Url).then(|| opt(&self.sha256)).flatten(),
-            subpath: subpath.to_owned(),
+            subpath: if subpath.is_empty() { self.subpath.clone() } else { subpath.to_owned() },
         }
     }
 }
@@ -164,6 +177,7 @@ impl ServerApp {
                 if let Some(f) = self.install_form().filter(|f| !f.busy) {
                     if f.kind != k {
                         f.location.clear();
+                        f.subpath.clear();
                     }
                     f.kind = k;
                     f.choose.clear();
@@ -171,7 +185,10 @@ impl ServerApp {
                 }
                 Task::none()
             }
-            RendererMsg::Location(v) => self.with_install(|f| f.location = v),
+            RendererMsg::Location(v) => self.with_install(|f| {
+                f.location = v;
+                f.subpath.clear();
+            }),
             RendererMsg::Reference(v) => self.with_install(|f| f.reference = v),
             RendererMsg::Sha(v) => self.with_install(|f| f.sha256 = v),
             RendererMsg::Browse => {
@@ -196,6 +213,7 @@ impl ServerApp {
             }
             RendererMsg::Picked(path) => self.with_install(|f| {
                 f.location = path;
+                f.subpath.clear();
                 f.choose.clear();
                 f.error = None;
             }),
@@ -212,10 +230,21 @@ impl ServerApp {
                 f.busy = true;
                 f.error = None;
                 let source = f.source(&subpath);
-                crate::script::log(&format!("renderer: install {} {} {subpath:?} replace={replace}", source.kind, source.location));
-                Task::perform(async move { c.renderer_install(source, replace).await }, |r| {
-                    Message::Renderer(RendererMsg::Installed(Box::new(r)))
-                })
+                crate::script::log(&format!(
+                    "renderer: {} {} {} {:?} replace={replace}",
+                    f.update.as_deref().map_or("install".to_owned(), |id| format!("update {id} from")),
+                    source.kind,
+                    source.location,
+                    source.subpath
+                ));
+                match f.update.clone() {
+                    Some(id) => Task::perform(async move { c.renderer_update(&id, Some(source)).await }, |r| {
+                        Message::Renderer(RendererMsg::Installed(Box::new(r)))
+                    }),
+                    None => Task::perform(async move { c.renderer_install(source, replace).await }, |r| {
+                        Message::Renderer(RendererMsg::Installed(Box::new(r)))
+                    }),
+                }
             }
             RendererMsg::Installed(r) => {
                 let Some(f) = self.install_form() else {
@@ -262,26 +291,17 @@ impl ServerApp {
                 Task::none()
             }
             RendererMsg::Update(id) => {
-                let Some(c) = self.online() else {
-                    return Task::none();
-                };
-                let s = &mut self.settings.renderers;
-                if s.busy.is_some() {
-                    return Task::none();
+                let source = self.installed_renderers().into_iter().find(|(r, _)| r.id == id).and_then(|(r, _)| r.source.clone());
+                let mut f = InstallForm { update: Some(id), ..Default::default() };
+                if let Some(s) = source {
+                    f.kind = SourceKind::from_key(&s.kind);
+                    f.location = s.location;
+                    f.reference = s.reference.unwrap_or_default();
+                    f.sha256 = s.sha256.unwrap_or_default();
+                    f.subpath = s.subpath;
                 }
-                s.busy = Some(id.clone());
-                s.error = None;
-                Task::perform(async move { (id.clone(), c.renderer_update(&id).await) }, |(id, r)| {
-                    Message::Renderer(RendererMsg::Updated(id, Box::new(r)))
-                })
-            }
-            RendererMsg::Updated(id, r) => {
-                let s = &mut self.settings.renderers;
-                s.busy = None;
-                match *r {
-                    Ok(_) => crate::script::log(&format!("renderer: updated {id}")),
-                    Err(e) => s.error = Some(i18n::proto_error(&e)),
-                }
+                self.settings.renderers.error = None;
+                self.modal = Some(Modal::RendererInstall(Box::new(f)));
                 Task::none()
             }
             RendererMsg::RemoveArm(id) => {
@@ -421,15 +441,13 @@ impl ServerApp {
                         .on_press(Message::Renderer(RendererMsg::RemoveArm(None))).boxed()
                 );
             } else {
-                if r.source.is_some() {
-                    foot = foot.push(
-                        button(text(tr::renderer_update()).size(11))
-                            .padding([2, 8])
-                            .style(style::secondary)
-                            .on_press_maybe(idle.then(|| Message::Renderer(RendererMsg::Update(r.id.clone())))).boxed()
-                    );
-                }
-                if r.source.is_some() || r.error.is_none() {
+                foot = foot.push(
+                    button(text(tr::renderer_update()).size(11))
+                        .padding([2, 8])
+                        .style(style::secondary)
+                        .on_press_maybe(idle.then(|| Message::Renderer(RendererMsg::Update(r.id.clone())))).boxed()
+                );
+                {
                     foot = foot.push(
                         button(text(tr::renderer_remove()).size(11))
                             .padding([2, 8])
@@ -544,15 +562,26 @@ impl ServerApp {
         let can = online && !f.busy;
         let msg = |m: RendererMsg| Message::Renderer(m);
         let mut c: Column<El<'a>> = column![
-            text(tr::renderer_install_title()).size(18).font(style::bold()),
-            text(tr::renderer_install_note()).size(12).color(style::DIM),
+            text(match &f.update {
+                Some(id) => tr::renderer_update_title(id),
+                None => tr::renderer_install_title(),
+            })
+            .size(18)
+            .font(style::bold()),
+            text(if f.update.is_some() { tr::renderer_update_note() } else { tr::renderer_install_note() })
+                .size(12)
+                .color(style::DIM),
         ]
         .spacing(10);
 
         if let Some(info) = &f.done {
             let name = if info.name.is_empty() { info.id.clone() } else { info.name.clone() };
-            c = c.push(text(tr::renderer_installed_done(&name, &info.id)).size(13).color(style::GREEN).boxed());
-            c = c.push(text(tr::renderer_turn_on_hint()).size(12).color(style::DIM).boxed());
+            if f.update.is_some() {
+                c = c.push(text(tr::renderer_updated_done(&name, &info.id)).size(13).color(style::GREEN).boxed());
+            } else {
+                c = c.push(text(tr::renderer_installed_done(&name, &info.id)).size(13).color(style::GREEN).boxed());
+                c = c.push(text(tr::renderer_turn_on_hint()).size(12).color(style::DIM).boxed());
+            }
             c = c.push(
                 row![
                     space().width(Fill),
@@ -661,10 +690,10 @@ impl ServerApp {
                         line = line.push(text(tr::renderer_candidate_installed()).size(11).color(style::DIM).boxed());
                     }
                     line = line.push(
-                        button(text(if k.installed { tr::renderer_replace() } else { tr::renderer_install_go() }).size(11))
+                        button(text(if f.update.is_some() { tr::renderer_update() } else if k.installed { tr::renderer_replace() } else { tr::renderer_install_go() }).size(11))
                             .padding([2, 10])
                             .style(if k.installed { style::secondary } else { style::primary })
-                            .on_press_maybe(can.then(|| msg(RendererMsg::Install(k.subpath.clone(), k.installed)))).boxed()
+                            .on_press_maybe(can.then(|| msg(RendererMsg::Install(k.subpath.clone(), k.installed || f.update.is_some())))).boxed()
                     );
                 }
                 list = list.push(container(line).padding([4, 8]).width(Fill).style(style::card).boxed());
@@ -686,7 +715,7 @@ impl ServerApp {
                     .padding([6, 14])
                     .style(style::secondary)
                     .on_press_maybe((!f.busy).then_some(Message::CloseModal)),
-                button(text(tr::renderer_install_go()).size(13))
+                button(text(if f.update.is_some() { tr::renderer_update() } else { tr::renderer_install_go() }).size(13))
                     .padding([6, 14])
                     .style(style::primary)
                     .on_press_maybe(

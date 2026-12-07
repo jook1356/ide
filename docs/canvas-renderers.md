@@ -285,7 +285,9 @@ configurations/<slug>/renderers/<name>/
 
 ### 업데이트와 삭제
 
-- 업데이트: 기록된 출처에서 다시 받는다(폴더·zip은 같은 경로, URL은 같은 주소, git은 같은 브랜치/태그).
+- 업데이트: 설치 대화상자가 기록된 출처를 채워서 열린다. 그대로 두면 같은 곳에서 다시 받고(폴더·zip은 같은 경로, URL은
+  같은 주소, git은 같은 브랜치/태그), 폴더가 옮겨졌거나 사라졌으면 가져올 곳을 다시 고른다. id는 그대로다(여럿이 나오면
+  같은 id인 것을 고른다).
 - 삭제: 설치소에서 지우고, 켜 둔 프로필의 목록에서도 뺀다. 열려 있는 캔버스는 다음 요청부터 "렌더러 없음".
 
 ### 화면
@@ -307,7 +309,7 @@ configurations/<slug>/renderers/<name>/
 | 요청 | 내용 |
 |---|---|
 | `renderer.install` | `{source, replace}` → `{installed?, choose}` (여럿이거나 이미 있으면 `choose`; `source.subpath`로 다시) |
-| `renderer.update` | `{id}` → 같은 모양 |
+| `renderer.update` | `{id, source?}` → 같은 모양 (`source`가 없으면 기록된 출처) |
 | `renderer.remove` | `{id}` |
 | `renderer.enable` | `{configuration, id, enabled}` → 프로필 |
 | `files.browse` | 확장자 필터를 주면 그 파일도 목록에 넣는다(zip 선택) |

@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 34;
+pub const PROTO_VERSION: u32 = 35;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -764,9 +764,13 @@ pub enum Request {
         #[serde(default)]
         replace: bool,
     },
-    /// Fetch an installed renderer again from where it was installed from -> `RendererInstall`.
+    /// Install renderer `id` again, under the same id -> `RendererInstall`: from `source` (the
+    /// user may point it elsewhere; with no `subpath` and several found, the one named `id`)
+    /// or, without one, from where it was installed from. `source`: protocol 35.
     RendererUpdate {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<crate::agents::RendererSource>,
     },
     /// Remove an installed renderer (and turn it off in every profile) -> `Unit`.
     RendererRemove {

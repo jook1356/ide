@@ -384,6 +384,18 @@ fn steps() -> Vec<Step> {
     s.extend([
         // Settings lists them, on in no profile; the profile page turns them on.
         p(PStep::WaitSettingsRenderers(4, 0, 10_000)),
+        // 업데이트: the dialog with the recorded source; pointed again at the folder holding
+        // all four, the one with its id is taken.
+        Step::App(Message::Renderer(crate::renderers_ui::RendererMsg::Update("a2ui".into()))),
+        p(PStep::WaitInstallLocation("renderer-src", 5_000)),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        Wait(400),
+        Shot("ko_canvas_00e_update"),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+        p(PStep::InstallFolder),
+        Step::App(Message::Renderer(crate::renderers_ui::RendererMsg::Install(String::new(), true))),
+        p(PStep::WaitInstalled("a2ui", 15_000)),
+        Step::App(Message::CloseModal),
         SnapTo(crate::app::PAGE_SCROLL_ID, 1.0),
         Wait(400),
         Shot("canvas_00d_settings_renderers"),
