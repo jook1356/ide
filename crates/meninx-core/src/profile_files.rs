@@ -224,7 +224,7 @@ fn classify(path: &str) -> Result<Kind, EditError> {
         }
         [RENDERERS_DIR, ..] => Err(bad(
             path,
-            "canvas renderers are not profile files: the user installs them (profile page, canvas renderers) and turns them on per profile",
+            "canvas renderers are not profile files: the user installs them (settings, canvas renderers) and turns them on per profile (profile page)",
         )),
         [HOOKS_DIR, rest @ ..] if !rest.is_empty() && rest.len() <= 4 => Ok(Kind::Hook),
         _ => Err(bad(path, WHERE)),
@@ -303,9 +303,8 @@ pub fn list(dir: &Path) -> Vec<FileInfo> {
 /// A file's text and revision.
 pub fn read(dir: &Path, path: &str) -> Result<(String, String), EditError> {
     let path = normalize(path);
-    match classify(&path)? {
-        Kind::Skill(_) => return Err(bad(&path, "a skill is a folder: read skills/<name>/SKILL.md")),
-        _ => {}
+    if let Kind::Skill(_) = classify(&path)? {
+        return Err(bad(&path, "a skill is a folder: read skills/<name>/SKILL.md"));
     }
     let bytes = read_disk(dir, &path)?.ok_or_else(|| EditError::NotFound { path: path.clone() })?;
     let r = rev(&bytes);

@@ -1,8 +1,9 @@
-//! Canvas renderers on the profile page (`docs/canvas-renderers.md` "7. 렌더러 설치"): the
-//! installed renderers with this profile's on/off switch, where each came from, 업데이트 /
-//! 삭제 and the tools the user blocked; and the 렌더러 설치 dialog, where the user picks what to
-//! install from (폴더 / zip 파일 / URL / Git; nothing is guessed from what was typed), a folder
-//! or `.zip` with the server's file picker, and one of several renderers found.
+//! Canvas renderers (`docs/canvas-renderers.md` "7. 렌더러 설치"). Settings -> 서버 -> 캔버스
+//! 렌더러 keeps the server's installed renderers: where each came from, the profiles that turned
+//! it on, 업데이트 / 삭제, and the 렌더러 설치 dialog, where the user picks what to install from
+//! (폴더 / zip 파일 / URL / Git; nothing is guessed from what was typed), a folder or `.zip` with
+//! the server's file picker, and one of several renderers found. A profile's page only turns
+//! each on or off and blocks its tools for that profile.
 
 use iced::widget::{Column, button, column, container, row, space, text, text_input};
 use iced::{Alignment, Element, Fill, Task, Widget as _};
@@ -48,8 +49,10 @@ impl SourceKind {
 
 #[derive(Debug, Clone)]
 pub enum RendererMsg {
-    /// Open the install dialog from profile `slug`'s page.
-    Open(String),
+    /// Open the install dialog (settings).
+    Open,
+    /// Profile page: show settings -> 서버, where renderers are installed.
+    Manage,
     Kind(SourceKind),
     Location(String),
     Reference(String),
@@ -61,8 +64,6 @@ pub enum RendererMsg {
     /// Install (`subpath` of one found, `replace` an installed one).
     Install(String, bool),
     Installed(Box<Result<RendererInstallResult, ProtoError>>),
-    /// Turn the installed renderer on in the profile the dialog came from.
-    EnableHere,
     /// Profile page: turn renderer `id` on or off for profile `slug`.
     Toggle(String, String, bool),
     Update(String),
@@ -75,7 +76,7 @@ pub enum RendererMsg {
     Done(Box<Result<ConfigurationInfo, ProtoError>>),
 }
 
-/// The profile page's renderer section state.
+/// The renderer sections' state (settings and profile page).
 #[derive(Debug, Default)]
 pub struct RenderersState {
     /// The renderer being updated or removed.
@@ -87,8 +88,6 @@ pub struct RenderersState {
 /// The 렌더러 설치 dialog.
 #[derive(Debug, Clone, Default)]
 pub struct InstallForm {
-    /// The profile whose page opened it.
-    pub profile: String,
     pub kind: SourceKind,
     pub location: String,
     pub reference: String,
@@ -97,8 +96,8 @@ pub struct InstallForm {
     pub error: Option<String>,
     /// Several found, or one installed already: the user picks.
     pub choose: Vec<meninx_client::RendererCandidate>,
-    /// The renderer installed, and whether it was turned on here.
-    pub done: Option<(meninx_client::RendererInfo, bool)>,
+    /// The renderer installed.
+    pub done: Option<meninx_client::RendererInfo>,
 }
 
 impl InstallForm {
@@ -122,22 +121,45 @@ impl ServerApp {
         }
     }
 
-    fn profile_name(&self, slug: &str) -> String {
-        self.configs
-            .iter()
-            .find(|c| c.slug == slug)
-            .map_or_else(|| slug.to_owned(), |c| c.name.clone())
+    /// The installed renderers (each profile lists them all, with its own switch), and the
+    /// names of the profiles that turned each on. A renderer a profile turned on that is not
+    /// installed is left out unless another profile lists it as installed but off.
+    pub(crate) fn installed_renderers(&self) -> Vec<(&meninx_client::RendererInfo, Vec<String>)> {
+        let mut out: Vec<(&meninx_client::RendererInfo, Vec<String>)> = Vec::new();
+        for c in &self.configs {
+            for r in &c.renderers {
+                let i = match out.iter().position(|(x, _)| x.id == r.id) {
+                    Some(i) => i,
+                    None => {
+                        out.push((r, Vec::new()));
+                        out.len() - 1
+                    }
+                };
+                // Prefer an entry that is the installed one (not "turned on, not installed").
+                let missing = |x: &meninx_client::RendererInfo| x.enabled && x.error.is_some() && x.source.is_none();
+                if missing(out[i].0) && !missing(r) {
+                    out[i].0 = r;
+                }
+                if r.enabled {
+                    out[i].1.push(if c.name.is_empty() { c.slug.clone() } else { c.name.clone() });
+                }
+            }
+        }
+        out.retain(|(r, _)| !(r.enabled && r.error.is_some() && r.source.is_none()));
+        out.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+        out
     }
 
     pub(crate) fn on_renderer(&mut self, m: RendererMsg) -> Task<Message> {
         match m {
-            RendererMsg::Open(profile) => {
-                self.modal = Some(Modal::RendererInstall(Box::new(InstallForm {
-                    profile,
-                    ..Default::default()
-                })));
+            RendererMsg::Open => {
+                self.modal = Some(Modal::RendererInstall(Box::default()));
                 Task::none()
             }
+            RendererMsg::Manage => Task::batch([
+                Task::done(Message::Page(crate::ui_state::Page::Settings)),
+                Task::done(Message::SettingsTab(crate::ui_state::SettingsTab::Server)),
+            ]),
             RendererMsg::Kind(k) => {
                 if let Some(f) = self.install_form().filter(|f| !f.busy) {
                     if f.kind != k {
@@ -204,7 +226,7 @@ impl ServerApp {
                     Ok(RendererInstallResult { installed: Some(info), .. }) => {
                         crate::script::log(&format!("renderer: installed {}", info.id));
                         f.choose.clear();
-                        f.done = Some((info, false));
+                        f.done = Some(info);
                     }
                     Ok(RendererInstallResult { choose, .. }) => {
                         crate::script::log(&format!("renderer: choose {}", choose.len()));
@@ -217,22 +239,6 @@ impl ServerApp {
                 }
                 Task::none()
             }
-            RendererMsg::EnableHere => {
-                let Some(c) = self.online() else {
-                    return Task::none();
-                };
-                let Some(f) = self.install_form() else {
-                    return Task::none();
-                };
-                let Some((info, false)) = &f.done else {
-                    return Task::none();
-                };
-                let (slug, id) = (f.profile.clone(), info.id.clone());
-                f.busy = true;
-                Task::perform(async move { c.renderer_enable(&slug, &id, true).await }, |r| {
-                    Message::Renderer(RendererMsg::Done(Box::new(r)))
-                })
-            }
             RendererMsg::Toggle(slug, id, on) => {
                 let Some(c) = self.online() else {
                     return Task::none();
@@ -244,17 +250,7 @@ impl ServerApp {
                 })
             }
             RendererMsg::Done(r) => {
-                if let Some(f) = self.install_form() {
-                    f.busy = false;
-                    match &*r {
-                        Ok(_) => {
-                            if let Some((_, on)) = f.done.as_mut() {
-                                *on = true;
-                            }
-                        }
-                        Err(e) => f.error = Some(i18n::proto_error(e)),
-                    }
-                } else if let Err(e) = &*r {
+                if let Err(e) = &*r {
                     self.settings.renderers.error = Some(i18n::proto_error(e));
                 }
                 // The profile with its renderers as they are now.
@@ -321,67 +317,66 @@ impl ServerApp {
         Task::none()
     }
 
-    /// The section's "렌더러 설치" button.
-    pub(crate) fn renderer_install_button(&self, slug: &str, online: bool) -> El<'static> {
-        button(text(tr::renderer_install()).size(11))
+    /// The profile section's "설정에서 관리" button (installing is in settings).
+    pub(crate) fn renderer_manage_button(&self) -> El<'static> {
+        button(text(tr::renderer_manage()).size(11))
             .padding([3, 10])
             .style(style::secondary)
-            .on_press_maybe(online.then(|| Message::Renderer(RendererMsg::Open(slug.to_owned()))))
+            .on_press(Message::Renderer(RendererMsg::Manage))
             .boxed()
     }
 
-    /// The installed renderers as profile `slug` sees them.
-    pub(crate) fn renderers_view(&self, slug: &str, online: bool) -> El<'static> {
-        let list = self
-            .configs
-            .iter()
-            .find(|c| c.slug == slug)
-            .map(|c| c.renderers.as_slice())
-            .unwrap_or_default();
+    /// Settings -> 서버 -> 캔버스 렌더러: the installed renderers, the profiles that turned each
+    /// on, where each came from, 업데이트 / 삭제 and 렌더러 설치.
+    pub(crate) fn renderers_settings_section(&self) -> El<'static> {
+        let online = self.connected();
         let s = &self.settings.renderers;
+        let idle = online && s.busy.is_none();
         let mut col: Column<El<'static>> = Column::new().spacing(8);
+        col = col.push(
+            row![
+                text(tr::profile_renderers()).size(11).color(style::DIM),
+                space().width(Fill),
+                button(text(tr::renderer_install()).size(11))
+                    .padding([3, 10])
+                    .style(style::secondary)
+                    .on_press_maybe(online.then_some(Message::Renderer(RendererMsg::Open))),
+            ]
+            .align_y(Alignment::Center)
+            .boxed(),
+        );
+        col = col.push(text(tr::renderers_settings_note()).size(12).color(style::DIM).boxed());
         if let Some(e) = &s.error {
             col = col.push(text(e.clone()).size(11).color(style::RED).boxed());
         }
+        let list = self.installed_renderers();
         if list.is_empty() {
-            return col.push(text(tr::profile_renderers_none()).size(11).color(style::FAINT).boxed()).boxed();
+            return col.push(text(tr::renderers_settings_none()).size(11).color(style::FAINT).boxed()).boxed();
         }
-        let idle = online && s.busy.is_none();
-        for r in list {
+        for (r, on_in) in list {
             let name = if r.name.is_empty() { r.id.clone() } else { r.name.clone() };
-            let toggle = iced::widget::toggler(r.enabled)
-                .label(tr::renderer_use())
-                .text_size(11)
-                .size(14)
-                .on_toggle_maybe((idle && (r.error.is_none() || r.enabled)).then(|| {
-                    let (slug, id) = (slug.to_owned(), r.id.clone());
-                    move |on| Message::Renderer(RendererMsg::Toggle(slug.clone(), id.clone(), on))
-                }));
-            let mut head: iced::widget::Row<El<'static>> = row![
-                text(name).size(13).font(style::bold()),
-                text(tr::renderer_kind(&r.id)).size(11).font(style::mono()).color(style::DIM),
-                space().width(Fill),
-                toggle,
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-            let armed = s.remove_armed.as_deref() == Some(r.id.as_str());
             let mut c: Column<El<'static>> = Column::new().spacing(4);
+            c = c.push(
+                row![
+                    text(name).size(13).font(style::bold()),
+                    text(tr::renderer_kind(&r.id)).size(11).font(style::mono()).color(style::DIM),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .boxed(),
+            );
             if let Some(why) = &r.error {
-                c = c.push(head.boxed());
                 c = c.push(text(tr::renderer_broken(why)).size(11).color(style::RED).boxed());
-            } else {
-                let facts = [tr::renderer_content(&r.content), tr::renderer_events(&r.events)]
-                    .into_iter()
-                    .chain(r.guide.then(tr::renderer_guide))
-                    .collect::<Vec<_>>()
-                    .join("  ·  ");
-                head = head.push(text(facts).size(11).color(style::FAINT).boxed());
-                c = c.push(head.boxed());
-                if !r.description.is_empty() {
-                    c = c.push(text(r.description.clone()).size(12).color(style::TEXT).boxed());
-                }
+            } else if !r.description.is_empty() {
+                c = c.push(text(r.description.clone()).size(12).color(style::TEXT).boxed());
             }
+            c = c.push(
+                text(if on_in.is_empty() { tr::renderer_on_nowhere() } else { tr::renderer_on_in(&on_in.join(", ")) })
+                    .size(11)
+                    .color(if on_in.is_empty() { style::FAINT } else { style::DIM })
+                    .boxed(),
+            );
+            let armed = s.remove_armed.as_deref() == Some(r.id.as_str());
             // Where it came from, 업데이트 / 삭제.
             let mut foot: iced::widget::Row<El<'static>> = iced::widget::Row::new().spacing(6).align_y(Alignment::Center);
             if let Some(src) = &r.source {
@@ -444,6 +439,62 @@ impl ServerApp {
                 }
             }
             c = c.push(foot.boxed());
+            col = col.push(container(c).padding([8, 10]).width(Fill).style(style::card).boxed());
+        }
+        col.boxed()
+    }
+
+    /// The installed renderers as profile `slug` sees them.
+    pub(crate) fn renderers_view(&self, slug: &str, online: bool) -> El<'static> {
+        let list = self
+            .configs
+            .iter()
+            .find(|c| c.slug == slug)
+            .map(|c| c.renderers.as_slice())
+            .unwrap_or_default();
+        let s = &self.settings.renderers;
+        let mut col: Column<El<'static>> = Column::new().spacing(8);
+        if let Some(e) = &s.error {
+            col = col.push(text(e.clone()).size(11).color(style::RED).boxed());
+        }
+        if list.is_empty() {
+            return col.push(text(tr::profile_renderers_none()).size(11).color(style::FAINT).boxed()).boxed();
+        }
+        let idle = online;
+        for r in list {
+            let name = if r.name.is_empty() { r.id.clone() } else { r.name.clone() };
+            let toggle = iced::widget::toggler(r.enabled)
+                .label(tr::renderer_use())
+                .text_size(11)
+                .size(14)
+                .on_toggle_maybe((idle && (r.error.is_none() || r.enabled)).then(|| {
+                    let (slug, id) = (slug.to_owned(), r.id.clone());
+                    move |on| Message::Renderer(RendererMsg::Toggle(slug.clone(), id.clone(), on))
+                }));
+            let mut head: iced::widget::Row<El<'static>> = row![
+                text(name).size(13).font(style::bold()),
+                text(tr::renderer_kind(&r.id)).size(11).font(style::mono()).color(style::DIM),
+                space().width(Fill),
+                toggle,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            let mut c: Column<El<'static>> = Column::new().spacing(4);
+            if let Some(why) = &r.error {
+                c = c.push(head.boxed());
+                c = c.push(text(tr::renderer_broken(why)).size(11).color(style::RED).boxed());
+            } else {
+                let facts = [tr::renderer_content(&r.content), tr::renderer_events(&r.events)]
+                    .into_iter()
+                    .chain(r.guide.then(tr::renderer_guide))
+                    .collect::<Vec<_>>()
+                    .join("  ·  ");
+                head = head.push(text(facts).size(11).color(style::FAINT).boxed());
+                c = c.push(head.boxed());
+                if !r.description.is_empty() {
+                    c = c.push(text(r.description.clone()).size(12).color(style::TEXT).boxed());
+                }
+            }
             if r.error.is_none() {
                 c = c.push(self.renderer_tools(slug, r, online).boxed());
             }
@@ -498,32 +549,22 @@ impl ServerApp {
         ]
         .spacing(10);
 
-        if let Some((info, on)) = &f.done {
+        if let Some(info) = &f.done {
             let name = if info.name.is_empty() { info.id.clone() } else { info.name.clone() };
             c = c.push(text(tr::renderer_installed_done(&name, &info.id)).size(13).color(style::GREEN).boxed());
-            let profile = self.profile_name(&f.profile);
-            if *on {
-                c = c.push(text(tr::renderer_enabled_here(&profile)).size(12).color(style::DIM).boxed());
-            }
-            if let Some(e) = &f.error {
-                c = c.push(error_box(e).boxed());
-            }
-            let mut buttons = row![space().width(Fill)].spacing(8).align_y(Alignment::Center);
-            if !*on {
-                buttons = buttons.push(
-                    button(text(tr::renderer_enable_here(&profile)).size(13))
+            c = c.push(text(tr::renderer_turn_on_hint()).size(12).color(style::DIM).boxed());
+            c = c.push(
+                row![
+                    space().width(Fill),
+                    button(text(tr::close()).size(13))
                         .padding([6, 14])
                         .style(style::primary)
-                        .on_press_maybe(can.then(|| msg(RendererMsg::EnableHere))).boxed()
-                );
-            }
-            buttons = buttons.push(
-                button(text(tr::close()).size(13))
-                    .padding([6, 14])
-                    .style(style::secondary)
-                    .on_press_maybe((!f.busy).then_some(Message::CloseModal)).boxed()
+                        .on_press(Message::CloseModal),
+                ]
+                .align_y(Alignment::Center)
+                .boxed(),
             );
-            return c.push(buttons.boxed()).width(560).boxed();
+            return c.width(560).boxed();
         }
 
         // What to install from: the user's choice.

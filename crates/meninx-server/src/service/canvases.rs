@@ -564,7 +564,7 @@ impl UserCtx {
                     "profile": s.configuration,
                     "renderers": list,
                     "note": if list.is_empty() {
-                        "no renderers: the user installs them and turns them on per profile (profile page, canvas renderers); you cannot install one"
+                        "no renderers: the user installs them (settings, canvas renderers) and turns them on per profile (profile page); you cannot install one"
                     } else {
                         "show one with {\"kind\": \"<kind>\", \"content\": ...}; {\"action\": \"guide\", \"renderer\": \"<kind>\"} explains it"
                     },
