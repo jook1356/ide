@@ -2079,6 +2079,7 @@ impl ServerApp {
             );
         }
         let target = f.target();
+        let hook = matches!(f.purpose, crate::app::PickPurpose::HookFile(_));
         let mut c = column![
             text(if f.purpose == crate::app::PickPurpose::Terminal {
                 tr::pick_term_title()
@@ -2088,6 +2089,8 @@ impl ServerApp {
                 tr::renderer_pick_zip_title()
             } else if f.purpose == crate::app::PickPurpose::Renderer(false) {
                 tr::renderer_pick_folder_title()
+            } else if hook {
+                tr::pick_hook_title()
             } else if f.purpose.takes_roots() {
                 tr::pick_work_path_title()
             } else {
@@ -2095,7 +2098,9 @@ impl ServerApp {
             })
             .size(18)
             .font(style::bold()),
-            text(if f.purpose.files().is_empty() { tr::pick_root_note() } else { tr::pick_file_note() }).size(12).color(style::DIM),
+            text(if hook { tr::pick_hook_note() } else if f.purpose.files().is_empty() { tr::pick_root_note() } else { tr::pick_file_note() })
+                .size(12)
+                .color(style::DIM),
             text_input(tr::pick_path_placeholder(), &f.path)
                 .id(PICK_PATH_ID)
                 .on_input(Message::PickPath)
@@ -2124,7 +2129,16 @@ impl ServerApp {
                     .padding([6, 14])
                     .style(style::secondary)
                     .on_press(Message::CloseModal),
-                button(text(if f.purpose.files().is_empty() { tr::pick_select() } else { tr::pick_select_file() }).size(13))
+                button(
+                    text(if hook {
+                        tr::pick_hook_select()
+                    } else if f.purpose.files().is_empty() {
+                        tr::pick_select()
+                    } else {
+                        tr::pick_select_file()
+                    })
+                    .size(13),
+                )
                     .padding([6, 14])
                     .style(style::primary)
                     .on_press_maybe(
