@@ -21,12 +21,14 @@ use std::time::{Duration, Instant};
 use meninx_core::signal::{
     self, BotSignals, Event, GitSeen, Inbox, Phase, PrFacts, PrKnown, PrSeen, Signal, Target, Timer,
 };
+use meninx_core::signal_hook::{self, BotHook};
 use meninx_core::{Session, SessionKind};
 use meninx_proto::{
     AgentActivity, BranchBadge, Landed, PrCheckState, PrState, PrStatus, ProtoError, SessionState,
 };
 
 use super::UserCtx;
+use super::signal_hook::{HookLast, HookOutcome, HookRun};
 use super::wait::{Settle, WaitState};
 
 /// The most reported events kept between two ticks.
@@ -68,6 +70,19 @@ pub(super) struct Watch {
     git: HashMap<String, GitSeen>,
     /// Whether each user terminal ran at the last look.
     terms: HashMap<String, bool>,
+    /// How each bot profile's hook last ran, by profile.
+    hook_last: HashMap<String, HookLast>,
+}
+
+impl Watch {
+    pub(super) fn hook_last(&self, slug: &str) -> Option<HookLast> {
+        self.hook_last.get(slug).cloned()
+    }
+
+    /// The hook of profile `slug` was allowed anew: what its last run said is over.
+    pub(super) fn hook_forget(&mut self, slug: &str) {
+        self.hook_last.remove(slug);
+    }
 }
 
 /// An event reported by the code that did it.
@@ -89,14 +104,31 @@ struct BotBox {
     /// while the bot could not be told.
     daily_seen: u64,
     daily_due: bool,
+    /// What its hook has not decided about yet, whether the hook runs now, and the minute
+    /// (of the clock) of its last tick.
+    hook_queue: Vec<Signal>,
+    hook_running: bool,
+    hook_ticked: u64,
 }
 
 impl BotBox {
+    /// A signal for the bot: to its hook first when it has one.
+    fn put(&mut self, sig: Signal, hooked: bool) {
+        if !hooked {
+            self.inbox.push(sig);
+        } else if self.hook_queue.len() < PUSHED_MAX {
+            self.hook_queue.push(sig);
+        }
+    }
+
     fn new(now: Instant) -> Self {
         BotBox {
             inbox: Inbox::default(),
             scheduled: now,
             stuck: HashSet::new(),
+            hook_queue: Vec::new(),
+            hook_running: false,
+            hook_ticked: meninx_core::now_unix() / 60,
             daily_seen: meninx_core::now_unix(),
             daily_due: false,
         }
@@ -180,22 +212,35 @@ impl UserCtx {
     /// One look at the sessions (called on every screen watch tick).
     pub(crate) fn signal_tick(&self) {
         let all: Vec<Session> = self.sessions.lock().unwrap().list().to_vec();
+        // The bots with a hook: their profile and the hook.
+        let mut hooks: HashMap<String, (String, BotHook)> = HashMap::new();
         let bots: Vec<(&Session, BotSignals)> = all
             .iter()
             .filter(|s| s.is_bot())
-            .filter_map(|s| Some((s, self.bot_settings(s)?.signals)))
-            .filter(|(_, g)| g.active())
+            .filter_map(|s| {
+                let b = self.bot_settings(s)?;
+                (b.signals.active() || b.hook.wakes()).then(|| {
+                    if b.hook.command().is_some() {
+                        hooks.insert(s.id.to_string(), (s.configuration.clone(), b.hook));
+                    }
+                    (s, b.signals)
+                })
+            })
             .collect();
         let watched = |s: &&Session| !s.is_bot() && s.kind == SessionKind::Agent;
         let mut wakes: Vec<(String, String, usize)> = Vec::new();
         let mut reads: Vec<PrRead> = Vec::new();
+        let mut hook_runs: Vec<HookRun> = Vec::new();
+        let running = |id: &str| self.existing_host(id).is_some_and(|h| h.state() == SessionState::Running);
         {
             let mut watch = self.signals.lock().unwrap();
             if bots.is_empty() {
                 *watch = Watch::default();
                 return;
             }
-            let Watch { active, seen, settle, bots: boxes, pushed, asking, known, busy, prs, git, terms } = &mut *watch;
+            let Watch { active, seen, settle, bots: boxes, pushed, asking, known, busy, prs, git, terms, hook_last } =
+                &mut *watch;
+            hook_last.retain(|slug, _| hooks.values().any(|(s, _)| s == slug));
             *active = true;
             let now = Instant::now();
             boxes.retain(|id, _| bots.iter().any(|(b, _)| b.id.as_str() == id));
@@ -206,7 +251,10 @@ impl UserCtx {
                         let mut sig = Signal::new(event, s.id.as_str(), &s.title);
                         sig.subject = subject.to_owned();
                         sig.detail = detail.to_owned();
-                        boxes.entry(bot.id.to_string()).or_insert_with(|| BotBox::new(now)).inbox.push(sig);
+                        boxes
+                            .entry(bot.id.to_string())
+                            .or_insert_with(|| BotBox::new(now))
+                            .put(sig, hooks.contains_key(bot.id.as_str()));
                     }
                 }
             };
@@ -381,17 +429,64 @@ impl UserCtx {
                     };
                     if signal::in_scope(&all, bot, s, g) {
                         bx.stuck.insert(id.clone());
-                        bx.inbox.push(Signal::new(Event::Stuck(g.stuck_minutes), id, &s.title));
+                        bx.put(
+                            Signal::new(Event::Stuck(g.stuck_minutes), id, &s.title),
+                            hooks.contains_key(bot.id.as_str()),
+                        );
                     }
                 }
             }
 
-            // What each bot can be told now.
             let unix = meninx_core::now_unix();
+            // What each bot's hook decides about next: one run at a time.
             for (bot, g) in &bots {
                 let id = bot.id.as_str();
                 let bx = boxes.entry(id.to_owned()).or_insert_with(|| BotBox::new(now));
-                if !self.existing_host(id).is_some_and(|h| h.state() == SessionState::Running) {
+                let Some((slug, hook)) = hooks.get(id) else {
+                    // The hook is gone: what waited for it is told as it is.
+                    for s in bx.hook_queue.drain(..) {
+                        bx.inbox.push(s);
+                    }
+                    continue;
+                };
+                if !running(id) {
+                    bx.hook_queue.clear();
+                    bx.hook_ticked = unix / 60;
+                    continue;
+                }
+                let tick = hook.tick && unix / 60 != bx.hook_ticked;
+                if bx.hook_running || (bx.hook_queue.is_empty() && !tick) {
+                    continue;
+                }
+                bx.hook_ticked = unix / 60;
+                bx.hook_running = true;
+                let mut events = std::mem::take(&mut bx.hook_queue);
+                for s in &mut events {
+                    if s.event == Event::NeedsInput {
+                        s.detail = self.signal_needs(&s.session);
+                    }
+                }
+                let sessions: Vec<(&Session, Option<Phase>)> = all
+                    .iter()
+                    .filter(watched)
+                    .filter(|s| signal::in_scope(&all, bot, s, g))
+                    .map(|s| (s, seen.get(s.id.as_str()).copied()))
+                    .collect();
+                let input = signal_hook::input(bot, slug, &sessions, &events, events.is_empty(), unix).to_string();
+                hook_runs.push(HookRun {
+                    bot: id.to_owned(),
+                    slug: slug.clone(),
+                    command: hook.command().unwrap_or_default().to_owned(),
+                    events,
+                    input,
+                });
+            }
+
+            // What each bot can be told now.
+            for (bot, g) in &bots {
+                let id = bot.id.as_str();
+                let bx = boxes.entry(id.to_owned()).or_insert_with(|| BotBox::new(now));
+                if !running(id) {
                     bx.inbox.clear();
                     bx.stuck.clear();
                     bx.scheduled = now;
@@ -426,11 +521,7 @@ impl UserCtx {
                 });
                 for s in &mut signals {
                     if s.event == Event::NeedsInput {
-                        s.detail = match self.bridge.needs(&s.session) {
-                            Some(true) => "a permission".to_owned(),
-                            Some(false) => "a question".to_owned(),
-                            None => String::new(),
-                        };
+                        s.detail = self.signal_needs(&s.session);
                     }
                 }
                 let mut timers = Vec::new();
@@ -449,10 +540,56 @@ impl UserCtx {
         for r in reads {
             self.signal_pr_read(r);
         }
+        for r in hook_runs {
+            self.signal_hook_run(r);
+        }
         for (bot, text, n) in wakes {
             self.bridge.enqueue(&bot, None, text);
             self.audit("bot.signal", &format!("{bot} signals={n}"));
             self.deliver_pending(&bot);
+        }
+    }
+
+    /// What session `id` waits for, in words for a bot (empty: not known).
+    fn signal_needs(&self, id: &str) -> String {
+        match self.bridge.needs(id) {
+            Some(true) => "a permission".to_owned(),
+            Some(false) => "a question".to_owned(),
+            None => String::new(),
+        }
+    }
+
+    /// A bot's hook answered (or did not) about the `run`'s events: what it picked waits for
+    /// the bot now. A hook that failed or is not allowed decides nothing: the bot is told
+    /// every event, so that a broken hook does not hide what happened.
+    pub(super) fn signal_hook_done(&self, run: HookRun, outcome: HookOutcome) {
+        let (told, error) = match outcome {
+            HookOutcome::Answered(out) => match signal_hook::decide(&run.events, &out) {
+                Ok(told) => (told, String::new()),
+                Err(e) => (run.events, e),
+            },
+            HookOutcome::Untrusted => (run.events, "it is not as you allowed it: it was not run".to_owned()),
+            HookOutcome::Failed(e) => (run.events, e),
+        };
+        if !error.is_empty() {
+            tracing::warn!("signal hook of {}: {error}", run.slug);
+        }
+        let changed = {
+            let mut watch = self.signals.lock().unwrap();
+            if let Some(bx) = watch.bots.get_mut(&run.bot) {
+                bx.hook_running = false;
+                for s in told {
+                    bx.inbox.push(s);
+                }
+            }
+            let was = watch.hook_last.get(&run.slug).map(|l| l.error.clone());
+            let changed = was.as_deref() != Some(error.as_str());
+            watch.hook_last.insert(run.slug.clone(), HookLast { error, ran_at: meninx_core::now_unix() });
+            changed
+        };
+        // The profiles page shows how the hook does.
+        if changed {
+            self.notify(meninx_proto::Notify::ConfigurationsChanged);
         }
     }
 

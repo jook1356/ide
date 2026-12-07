@@ -278,6 +278,72 @@ pub struct BotInfo {
     /// What wakes it by itself (protocol 31).
     #[serde(default)]
     pub signals: BotSignalsInfo,
+    /// Its signal hook (protocol 32).
+    #[serde(default)]
+    pub hook: Box<BotHookInfo>,
+}
+
+/// A bot's signal hook (`docs/bots.md`, "Hook"): the user's own command that decides which
+/// signals the bot is told and in which words. `command` and `tick` are the profile's
+/// settings; the rest is what the server says of it and is ignored when sent to it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BotHookInfo {
+    /// The command line, run in the profile's `hooks/` folder (empty: no hook).
+    #[serde(default)]
+    pub command: String,
+    /// Run it every minute as well, with no events.
+    #[serde(default)]
+    pub tick: bool,
+    #[serde(default)]
+    pub state: BotHookState,
+    /// What `state` is about: pass it to `bot.hook_trust` to allow exactly this.
+    #[serde(default)]
+    pub token: String,
+    /// The command is not the allowed one.
+    #[serde(default)]
+    pub command_changed: bool,
+    /// The files of the hooks folder that are not as allowed.
+    #[serde(default)]
+    pub changes: Vec<BotHookChange>,
+    /// The hooks folder on the server's computer.
+    #[serde(default)]
+    pub dir: String,
+    /// Its last run failed with this (empty: it did not, or it never ran).
+    #[serde(default)]
+    pub error: String,
+    /// When it last ran (Unix seconds; 0: never since the server started).
+    #[serde(default)]
+    pub ran_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BotHookState {
+    /// No command.
+    #[default]
+    None,
+    /// The command and the files are as the user allowed them: it runs.
+    Trusted,
+    /// Something changed since (or nothing was allowed yet): it does not run, and the bot is
+    /// told every signal.
+    Untrusted,
+    /// The hooks folder cannot be read (`error` says why): it does not run.
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotHookChange {
+    /// Inside the hooks folder, with `/`.
+    pub path: String,
+    pub kind: BotHookChangeKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BotHookChangeKind {
+    Changed,
+    Added,
+    Removed,
 }
 
 /// What wakes a bot by itself (`docs/bots.md`, "Signals"): told to it as one message when it

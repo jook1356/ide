@@ -808,6 +808,18 @@ impl Client {
         )
     }
 
+    /// `bot.hook_trust`: allow the signal hook of the bot profile `configuration` as `token`
+    /// (`BotHookInfo::token`) describes it.
+    pub async fn trust_bot_hook(&self, configuration: &str, token: &str) -> Result<(), ProtoError> {
+        expect_unit(
+            self.call(Request::BotHookTrust {
+                configuration: configuration.into(),
+                token: token.into(),
+            })
+            .await,
+        )
+    }
+
     /// `session.attach_repo`: give a workspace session a worktree of a registered repo.
     pub async fn attach_repo(&self, id: &str, repo: &str) -> Result<SessionInfo, ProtoError> {
         self.attach_repo_base(id, repo, None).await

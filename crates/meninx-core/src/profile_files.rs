@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 use crate::configuration::{McpFile, validate_mcp_server};
 use crate::memory::MEMORY_DIR;
+use crate::signal_hook::HOOKS_DIR;
 use crate::skill::{self, SKILL_FILE};
 
 /// `instructions.md`.
@@ -163,6 +164,8 @@ enum Kind {
     Skill(String),
     /// `memory/<name>.md`.
     Memory,
+    /// `hooks/<file...>`: a file of the bot's signal hook (`signal_hook.rs`).
+    Hook,
 }
 
 fn bad(path: &str, why: &str) -> EditError {
@@ -180,7 +183,7 @@ fn normalize(path: &str) -> String {
 
 fn classify(path: &str) -> Result<Kind, EditError> {
     const WHERE: &str =
-        "a profile has instructions.md, mcp/<name>.json, skills/<name>/... and memory/<name>.md";
+        "a profile has instructions.md, mcp/<name>.json, skills/<name>/..., memory/<name>.md and hooks/<file>";
     let parts: Vec<&str> = path.split('/').collect();
     if parts
         .iter()
@@ -217,6 +220,7 @@ fn classify(path: &str) -> Result<Kind, EditError> {
             }
             Ok(Kind::Memory)
         }
+        [HOOKS_DIR, rest @ ..] if !rest.is_empty() && rest.len() <= 4 => Ok(Kind::Hook),
         _ => Err(bad(path, WHERE)),
     }
 }
@@ -273,6 +277,7 @@ pub fn list(dir: &Path) -> Vec<FileInfo> {
     walk(dir, MCP_DIR, &mut paths);
     walk(dir, SKILLS_DIR, &mut paths);
     walk(dir, MEMORY_DIR, &mut paths);
+    walk(dir, HOOKS_DIR, &mut paths);
     let mut out: Vec<FileInfo> = paths
         .into_iter()
         .filter(|p| classify(p).is_ok())

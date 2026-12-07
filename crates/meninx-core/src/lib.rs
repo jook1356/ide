@@ -60,6 +60,7 @@ pub mod repo;
 pub mod secrets;
 pub mod session;
 pub mod signal;
+pub mod signal_hook;
 pub mod skill;
 pub mod slug;
 pub mod widget;
@@ -80,6 +81,7 @@ pub use launch::{
 pub use migrate::{MigrationReport, migrate_profiles};
 pub use ops::{create_login_session, remove_session_dir};
 pub use signal::BotSignals;
+pub use signal_hook::BotHook;
 pub use bot::{BotSettings, BotWritePolicy, NewBot, bot_guidance, bot_home, bots_root, create_bot};
 pub use base::{BasePlan, BaseBranchRule, BaseRuleResult, repo_default_base, short_branch};
 pub use registry::{BaseBranch, RegisteredRepo, RepoId, RepoStore, detect_base};

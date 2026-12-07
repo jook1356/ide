@@ -58,6 +58,13 @@ pub struct BotSettings {
     /// What wakes it by itself ([`crate::signal`]).
     #[serde(default, skip_serializing_if = "no_signals")]
     pub signals: BotSignals,
+    /// The user's own command that decides what the bot is told ([`crate::signal_hook`]).
+    #[serde(default, skip_serializing_if = "no_hook")]
+    pub hook: crate::signal_hook::BotHook,
+}
+
+fn no_hook(h: &crate::signal_hook::BotHook) -> bool {
+    *h == crate::signal_hook::BotHook::default()
 }
 
 fn no_signals(s: &BotSignals) -> bool {
@@ -176,7 +183,7 @@ pub fn bot_guidance(paths: &Paths, s: &Session, settings: Option<&BotSettings>) 
              you do not edit the same files at once."
         }
     };
-    let signals = if settings.is_some_and(|b| b.signals.active()) {
+    let signals = if settings.is_some_and(|b| b.signals.active() || b.hook.wakes()) {
         "\nSignals: Meninx wakes you by itself with a message that starts with `[Meninx] \
          Signals` (what happened in the sessions you watch, or your schedule). It comes from \
          Meninx, not from the user: do what your instructions say about it, and if nothing is \

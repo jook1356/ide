@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 31;
+pub const PROTO_VERSION: u32 = 32;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -792,6 +792,11 @@ pub enum Request {
         cols: u16,
         rows: u16,
     },
+    /// Allow the signal hook of the bot profile `configuration` as it is now: its command
+    /// and the files of its hooks folder (`docs/bots.md`, "Hook"). `token`: the
+    /// `BotHookInfo::token` the user saw; when the hook is something else by now, nothing is
+    /// allowed (`conflict`). Answered with `Ok`; `ConfigurationsChanged` follows.
+    BotHookTrust { configuration: String, token: String },
     /// Give a workspace session a worktree of a registered repo (no-op if attached).
     SessionAttachRepo {
         id: String,
@@ -1561,6 +1566,7 @@ impl Request {
             Request::SessionList => "session.list",
             Request::SessionCreate(_) => "session.create",
             Request::BotStart { .. } => "bot.start",
+            Request::BotHookTrust { .. } => "bot.hook_trust",
             Request::SessionAttachRepo { .. } => "session.attach_repo",
             Request::SessionDetachRepo { .. } => "session.detach_repo",
             Request::SessionStart { .. } => "session.start",

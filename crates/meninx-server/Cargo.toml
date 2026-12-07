@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 # Explore's 삭제: to the recycle bin / trash (Hermes Desk), not gone for good.
 trash = "5"
+sha2 = "0.10"
 meninx-core.workspace = true
 meninx-agents.workspace = true
 meninx-proto.workspace = true

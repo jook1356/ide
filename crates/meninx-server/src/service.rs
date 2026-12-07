@@ -41,6 +41,7 @@ mod previews;
 mod handoff;
 mod integrations;
 mod profile;
+mod signal_hook;
 mod signals;
 mod wait;
 
@@ -2790,6 +2791,8 @@ impl UserCtx {
     fn with_bot_session(&self, mut c: ConfigurationInfo) -> ConfigurationInfo {
         if let Some(b) = c.bot.as_mut() {
             b.session = self.bot_session_of(&c.slug).map(|s| s.id.to_string());
+            let hook = meninx_core::BotHook { command: std::mem::take(&mut b.hook.command), tick: b.hook.tick };
+            *b.hook = self.hook_info(&c.slug, &hook);
         }
         c
     }
@@ -3076,6 +3079,9 @@ impl UserCtx {
                 cols,
                 rows,
             } => self.bot_start(&configuration, (cols, rows)),
+            Request::BotHookTrust { configuration, token } => {
+                self.hook_trust(&configuration, &token).map(|()| Response::Unit)
+            }
             Request::SessionCreateChild {
                 parent,
                 shared,
@@ -5320,6 +5326,12 @@ fn bot_info(b: &meninx_core::BotSettings) -> meninx_proto::BotInfo {
             every_minutes: b.signals.every_minutes,
             daily_at: b.signals.daily_at,
         },
+        // The rest of it: `UserCtx::with_bot_session`.
+        hook: Box::new(meninx_proto::BotHookInfo {
+            command: b.hook.command.clone(),
+            tick: b.hook.tick,
+            ..Default::default()
+        }),
     }
 }
 
@@ -5349,6 +5361,10 @@ fn bot_from_info(b: meninx_proto::BotInfo) -> meninx_core::BotSettings {
             all_sessions: b.signals.all_sessions,
             every_minutes: b.signals.every_minutes.min(meninx_core::signal::MAX_EVERY_MINUTES),
             daily_at: b.signals.daily_at.map(|m| m % 1440),
+        },
+        hook: meninx_core::BotHook {
+            command: b.hook.command.trim().chars().filter(|c| !c.is_control()).take(1000).collect(),
+            tick: b.hook.tick,
         },
     }
 }

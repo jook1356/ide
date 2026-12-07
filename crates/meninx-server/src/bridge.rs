@@ -1261,7 +1261,10 @@ fn core_tools() -> Vec<AgentTool> {
                           `env`); skills/<name>/SKILL.md (front matter `name` and `description`, \
                           then instructions) and files it refers to; memory/<topic>.md (front \
                           matter `name` and a one-line `description`, then the facts; at most 16 \
-                          KiB; never a secret's value). A token or password of an MCP server \
+                          KiB; never a secret's value); hooks/<file> (a bot profile's signal \
+                          hook: the scripts its hook command runs; after a change the hook does \
+                          not run until the user allows it again on the bot's profile page, so \
+                          say so). A token or password of an MCP server \
                           goes in as `${secret:NAME}` in `args` or an `env` value (e.g. `env` \
                           [[\"AUTH\", \"Bearer ${secret:API_TOKEN}\"]]): a profile secret (see \
                           meninx_profile_secret) Meninx fills in at launch, so the profile's \

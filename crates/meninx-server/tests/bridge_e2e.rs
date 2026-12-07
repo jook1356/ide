@@ -1348,6 +1348,59 @@ async fn signals_wake_a_bot() {
         ctx.term_host(&bot.id).unwrap().screen_text()
     );
 
+    // A hook: the user's own command decides what the bot is told, once the user allowed it.
+    let config = async || app.configurations().await.unwrap().into_iter().find(|c| c.slug == profile.slug).unwrap();
+    let c = config().await;
+    let b = c.bot.clone().unwrap();
+    let answer = r#"{"deliver":[{"event":0,"text":"hook says hi"},"a line of its own"]}"#;
+    let command = if cfg!(windows) { format!("echo {answer}") } else { format!("echo '{answer}'") };
+    app.update_configuration(ConfigurationInfo {
+        bot: Some(meninx_proto::BotInfo {
+            signals: BotSignalsInfo { lifecycle: true, all_sessions: true, ..Default::default() },
+            hook: Box::new(meninx_proto::BotHookInfo { command: command.clone(), ..Default::default() }),
+            ..b
+        }),
+        ..c
+    })
+    .await
+    .unwrap();
+    let hook = config().await.bot.unwrap().hook;
+    assert_eq!((hook.command.as_str(), hook.state), (command.as_str(), meninx_proto::BotHookState::Untrusted));
+    assert!(hook.command_changed && hook.changes.is_empty() && !hook.token.is_empty(), "{hook:?}");
+    run(300).await;
+    // Not allowed yet: it is not run, and the bot is told as without it.
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    let mut ns = new_session("shell", None, Vec::new());
+    ns.title = "Hooked".into();
+    let (h, _) = app.create_session(ns).await.unwrap();
+    run(1500).await;
+    assert_eq!(told(&format!("\"Hooked\" ({}) was created", h.id)), 1);
+    assert_eq!(told("hook says hi"), 0);
+    assert!(config().await.bot.unwrap().hook.error.contains("not as you allowed"));
+    // Allowed as the user saw it (and only so): now it decides.
+    assert_eq!(app.trust_bot_hook(&profile.slug, "something else").await.unwrap_err().id, "hook-changed");
+    app.trust_bot_hook(&profile.slug, &hook.token).await.unwrap();
+    let hook = config().await.bot.unwrap().hook;
+    assert_eq!((hook.state, hook.command_changed, hook.error.as_str()), (meninx_proto::BotHookState::Trusted, false, ""));
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    app.delete_session(&h.id, true).await.unwrap();
+    run(2500).await;
+    let screen = ctx.term_host(&bot.id).unwrap().screen_text();
+    assert_eq!(told("- hook says hi"), 1, "{screen:?}");
+    assert_eq!(told("- a line of its own"), 1, "{screen:?}");
+    assert_eq!(told(&format!("\"Hooked\" ({}) was deleted", h.id)), 0, "{screen:?}");
+    let hook = config().await.bot.unwrap().hook;
+    assert!(hook.error.is_empty() && hook.ran_at > 0, "{hook:?}");
+    // A file in its folder that the user has not seen: not allowed any more.
+    std::fs::create_dir_all(&hook.dir).unwrap();
+    std::fs::write(std::path::Path::new(&hook.dir).join("extra.py"), "print(1)").unwrap();
+    let hook = config().await.bot.unwrap().hook;
+    assert_eq!(hook.state, meninx_proto::BotHookState::Untrusted);
+    assert_eq!(
+        hook.changes,
+        [meninx_proto::BotHookChange { path: "extra.py".into(), kind: meninx_proto::BotHookChangeKind::Added }]
+    );
+
     app.delete_configuration(&profile.slug).await.unwrap();
     app.delete_session(&w.id, true).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);

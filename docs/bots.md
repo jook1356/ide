@@ -178,6 +178,101 @@ test: `bridge_e2e.rs` `signals_wake_a_bot`.
   not report them and a screen text match would guess); a command's end inside a shell that
   keeps running (only the terminal's own process is known).
 
+## Hook
+
+A bot profile can have a signal hook: a command of the user's own, in any language, that
+decides which signals the bot is told and in which words (`meninx_core::signal_hook`,
+`service/signal_hook.rs`). Meninx offers only the format below; what the command does with
+it (files, the network, a database) is its own business. Without a hook the bot is told
+every signal its profile asks for, as before.
+
+- Settings (`profile.json` `bot.hook`; `BotInfo.hook`, protocol 32): `command`, a command line
+  the system's shell runs (`cmd /D /S /C` on Windows, `sh -c` elsewhere) in the profile's
+  `hooks/` folder, e.g. `python on_signal.py` or `node hook.js`; `tick`: run it every minute
+  as well, with no events, for schedules of its own (which weekday, which hour).
+- The signals' checkboxes still say what is watched (a profile without `pr` asks GitHub
+  nothing); the hook decides about what they let through. The interval and the daily time
+  wake the bot without the hook.
+- Runs: on the signal watch's tick the events for a bot with a hook wait for it
+  (`BotBox::hook_queue`) instead of going to the bot's inbox. One run at a time per bot takes
+  all that wait, in a thread of its own; while it runs, new events wait for the next run. It
+  has 10 seconds; then it is stopped (on Windows with what it started).
+- Input, one JSON object on standard input (UTF-8):
+
+  ```json
+  {
+    "version": 1,
+    "time": 1765432100,
+    "tick": false,
+    "bot": {"session": "0mx…", "title": "Watcher", "profile": "watcher"},
+    "sessions": [
+      {"id": "0my…", "title": "API", "parent": null, "worker": true, "state": "idle",
+       "folder": "…", "repos": [{"name": "api", "path": "…", "branch": "meninx/0my…", "base": "main"}]}
+    ],
+    "events": [
+      {"index": 0, "type": "checks_failed", "session": "0my…", "title": "API",
+       "subject": "#12 in api", "detail": "test, lint", "code": null, "minutes": null,
+       "target": null, "text": "session \"API\" (0my…) has failed checks on pull request #12 in api: test, lint"}
+    ]
+  }
+  ```
+
+  `sessions`: the sessions the bot may hear of (its scope), `state` as the watch last saw
+  their turn (`busy`, `idle`, `needs_input`, `exited`, `off`, `unknown`). `events[].type`:
+  `answer_done`, `needs_input`, `exited`, `approval_asked`, `pr_opened`, `pr_merged`,
+  `pr_closed`, `pr_conflict`, `pr_approved`, `pr_changes_requested`, `pr_comments`,
+  `checks_passed`, `checks_failed`, `created`, `deleted`, `prepared`, `stuck`, `pushed`,
+  `landed`, `merge_conflicts`, `terminal_exited` (`Event::name`). `code`: the exit code of
+  `exited` and `terminal_exited`; `minutes`: of `stuck`; `target`: of `landed` (`parent`,
+  `local_base`, `base`); `text`: what the bot is told when the hook words nothing. New fields
+  may be added; `version` changes only when one is removed or means something else.
+- Output, one JSON object on standard output (UTF-8), exit code 0:
+
+  ```json
+  {"deliver": [0, {"event": 2, "text": "API's checks failed: look at lint first"}, "a line of my own"]}
+  ```
+
+  A number or `{"event": n}` tells that event in Meninx's words, with `text` in the hook's; a
+  string or `{"text": …}` alone adds a line about no event. `"deliver": true` (or `"all"`)
+  tells every event; no output, or no `deliver`, tells nothing. Texts: at most 4000
+  characters, control characters removed (they would be key presses in the bot's terminal);
+  at most 20 lines of its own per run. The lines still go through the bot's inbox: they wait
+  while the bot is in a turn, and an event that no longer holds then is dropped as always.
+- Environment: `MENINX_HOOK_STATE` (a folder for the hook's own files, `hook-state/<slug>`
+  beside the profiles: counters, logs, what it has seen), `MENINX_BOT_SESSION`,
+  `MENINX_PROFILE`, the profile's secrets (as its sessions get them: a webhook URL, a token),
+  the login shell's `PATH`, and for Python `PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8` and
+  `PYTHONDONTWRITEBYTECODE=1`.
+- Failing open: a hook that exits with another code (its last error lines are kept), takes
+  too long, writes something that is no such JSON, or is not allowed (below) decides
+  nothing, and the bot is told every event of that run in Meninx's words. A broken hook
+  shows as too many wake-ups and as an error on the profile page (`BotHookInfo.error`,
+  `ran_at`; `ConfigurationsChanged` when it changes), never as silence.
+- **Allowed by the user.** A hook runs outside every agent's permissions and approvals, and
+  an agent can write a profile's files (`meninx_profile_edit` takes `hooks/<file>`, so a bot
+  can be asked to write its own hook). So it runs only as the user allowed it: the command
+  and the SHA-256 of every file of the `hooks/` folder (hidden ones too) are compared with
+  `hook-trust.json` before every run. Any difference (also: never allowed) and it is not run;
+  the profile page shows 승인 필요 with what differs (`BotHookInfo.command_changed`,
+  `changes`: changed, added, removed files) and **승인** sends `bot.hook_trust
+  {configuration, token}`. `token` is a hash of what the page showed; when the hook is
+  something else by then, nothing is allowed (`hook-changed`) and the page shows the new
+  state. `hook-trust.json` is beside the profiles, not in a profile's folder, so editing a
+  profile cannot allow anything; restoring an older version of a profile needs a new
+  approval unless the hook's files are the allowed ones again.
+- What the approval covers: the `hooks/` folder (at most 500 files, 16 MiB, 8 levels: data
+  belongs in `MENINX_HOOK_STATE`, and a file the hook writes into its own folder ends its
+  approval) and the command line. Not what the command loads from elsewhere: the
+  interpreter, installed packages, a module path outside the folder. An agent runs as the
+  same OS user as the server, so this is the same protection as Meninx's other approvals:
+  it closes the quiet way (code that runs later, outside the agent's turn and its CLI's
+  permission questions), not an agent that already writes any file unasked.
+- Where it runs: on the server's computer (a remote server: there), so the interpreter must
+  be installed there. `dir` in `BotHookInfo` is the folder on that computer.
+- Limits: a hook is started once per batch, so it costs a process start (tens to hundreds
+  of milliseconds, in the background); what a stopped hook started may live on outside
+  Windows; a `tick` comes at most once a minute and not while a run is going.
+
 ## App
 
 - 프로필 추가: the dialog asks only for the kind (일반 with the profile icon, 봇 with the robot icon) and the name; the new profile

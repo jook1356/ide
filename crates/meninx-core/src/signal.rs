@@ -28,6 +28,8 @@ pub enum SignalKind {
     Git,
     /// A terminal the user (or the agent) opened in a session ended by itself.
     Terminal,
+    /// A line the bot's own hook wrote ([`crate::signal_hook`]).
+    Hook,
 }
 
 /// The signals part of a bot profile (`profile.json` `bot.signals`). Nothing is on by default:
@@ -81,6 +83,7 @@ impl BotSignals {
             SignalKind::Stuck => self.stuck_minutes > 0,
             SignalKind::Git => self.git,
             SignalKind::Terminal => self.terminals,
+            SignalKind::Hook => true,
         }
     }
 
@@ -238,6 +241,8 @@ pub enum Event {
     MergeConflicts,
     /// One of its terminals (the subject names it) ended by itself.
     TerminalExited(Option<u32>),
+    /// A line of the bot's hook that is about no event ([`Signal::text`]).
+    Note,
 }
 
 /// Where a session's work can land, nearest first.
@@ -290,6 +295,35 @@ impl Event {
             Event::Stuck(_) => SignalKind::Stuck,
             Event::Pushed | Event::Landed(_) | Event::MergeConflicts => SignalKind::Git,
             Event::TerminalExited(_) => SignalKind::Terminal,
+            Event::Note => SignalKind::Hook,
+        }
+    }
+
+    /// The event's name for a hook (`docs/bots.md`, "Hook").
+    pub fn name(self) -> &'static str {
+        match self {
+            Event::AnswerDone => "answer_done",
+            Event::NeedsInput => "needs_input",
+            Event::Exited(_) => "exited",
+            Event::ApprovalAsked => "approval_asked",
+            Event::PrOpened => "pr_opened",
+            Event::PrMerged => "pr_merged",
+            Event::PrClosed => "pr_closed",
+            Event::PrConflict => "pr_conflict",
+            Event::PrApproved => "pr_approved",
+            Event::PrChangesRequested => "pr_changes_requested",
+            Event::PrComments => "pr_comments",
+            Event::ChecksPassed => "checks_passed",
+            Event::ChecksFailed => "checks_failed",
+            Event::Created => "created",
+            Event::Deleted => "deleted",
+            Event::Prepared => "prepared",
+            Event::Stuck(_) => "stuck",
+            Event::Pushed => "pushed",
+            Event::Landed(_) => "landed",
+            Event::MergeConflicts => "merge_conflicts",
+            Event::TerminalExited(_) => "terminal_exited",
+            Event::Note => "note",
         }
     }
 
@@ -304,7 +338,7 @@ impl Event {
     /// one that no longer waits needs nobody.
     pub fn holds(self, phase: Option<Phase>) -> bool {
         match (self, phase) {
-            (Event::Deleted, _) => true,
+            (Event::Deleted | Event::Note, _) => true,
             (_, None) => false,
             (Event::AnswerDone, Some(p)) => p != Phase::Busy,
             (Event::NeedsInput, Some(p)) => p == Phase::NeedsInput,
@@ -397,6 +431,8 @@ pub struct Signal {
     pub subject: String,
     /// More about it, in words for the bot (empty: nothing).
     pub detail: String,
+    /// The line as the bot's hook worded it (empty: Meninx's own words).
+    pub text: String,
 }
 
 impl Signal {
@@ -407,7 +443,18 @@ impl Signal {
             title: title.to_owned(),
             subject: String::new(),
             detail: String::new(),
+            text: String::new(),
         }
+    }
+
+    /// A line of a hook that is about no event.
+    pub fn note(text: &str) -> Self {
+        Signal { text: text.to_owned(), ..Signal::new(Event::Note, "", "") }
+    }
+
+    /// The line a bot reads for this signal.
+    pub fn line(&self) -> String {
+        line(self)
     }
 }
 
@@ -428,6 +475,8 @@ impl Inbox {
                 || match s.event {
                     // Nothing else about a session that is gone.
                     Event::Deleted => false,
+                    // A hook's own lines are all kept.
+                    Event::Note => true,
                     e if e.of_turn() => !x.event.of_turn(),
                     e => {
                         std::mem::discriminant(&x.event) != std::mem::discriminant(&e) || x.subject != s.subject
@@ -457,6 +506,10 @@ impl Inbox {
 }
 
 fn line(s: &Signal) -> String {
+    if !s.text.trim().is_empty() {
+        // The hook's words, kept in the list's shape: further lines are indented.
+        return format!("- {}", s.text.trim().replace('\n', "\n  "));
+    }
     let detail = one_line(&s.detail);
     let pr = match one_line(&s.subject) {
         p if p.is_empty() => "its pull request".to_owned(),
@@ -496,6 +549,8 @@ fn line(s: &Signal) -> String {
             one_line(&s.subject),
             code.map(|c| format!(" (exit code {c})")).unwrap_or_default()
         ),
+        // Without words there is nothing to say (a hook's note always has some).
+        Event::Note => return String::from("- (an empty note of your hook)"),
     };
     format!("- session \"{}\" ({}) {what}", one_line(&s.title), s.session)
 }
