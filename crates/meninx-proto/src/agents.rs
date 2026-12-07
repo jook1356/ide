@@ -305,9 +305,11 @@ pub struct BotHookInfo {
     /// The files of the hooks folder that are not as allowed.
     #[serde(default)]
     pub changes: Vec<BotHookChange>,
-    /// The hooks folder on the server's computer.
+    /// The hooks folder on the server's computer, and its files (with `/`; protocol 33).
     #[serde(default)]
     pub dir: String,
+    #[serde(default)]
+    pub files: Vec<String>,
     /// Its last run failed with this (empty: it did not, or it never ran).
     #[serde(default)]
     pub error: String,

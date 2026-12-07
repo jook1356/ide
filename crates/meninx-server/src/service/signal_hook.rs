@@ -18,7 +18,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use meninx_core::signal::Signal;
-use meninx_core::signal_hook::{BotHook, ChangeKind, HOOKS_DIR, Trust};
+use meninx_core::signal_hook::{self, BotHook, ChangeKind, HOOKS_DIR, Trust};
 use meninx_proto::{BotHookChange, BotHookChangeKind, BotHookInfo, BotHookState, Notify, ProtoError};
 use sha2::{Digest, Sha256};
 
@@ -149,6 +149,8 @@ impl UserCtx {
             ..Default::default()
         };
         let Some(command) = hook.command() else {
+            // No command yet: the files that wait for one are shown all the same.
+            info.files = scan(&dir).map(|f| f.into_keys().collect()).unwrap_or_default();
             return info;
         };
         if let Some(last) = self.signals.lock().unwrap().hook_last(slug) {
@@ -163,6 +165,7 @@ impl UserCtx {
                 return info;
             }
         };
+        info.files = files.keys().cloned().collect();
         info.token = token(command, &files);
         let trust = load_trust(&self.paths.hook_trust_file()).remove(slug).unwrap_or_default();
         let (command_changed, changes) = trust.changes(command, &files);
@@ -214,6 +217,55 @@ impl UserCtx {
         self.signals.lock().unwrap().hook_forget(slug);
         self.audit("bot.hook_trust", &format!("{slug} {}", &seen[..seen.len().min(12)]));
         self.notify(Notify::ConfigurationsChanged);
+        Ok(())
+    }
+
+    /// `bot.hook_import`: copy the text file `path` into the hooks folder of bot profile
+    /// `slug` (a change of the profile like any other, kept in its history), replacing one of
+    /// that name. A profile without a hook command gets one that runs the file. Nothing is
+    /// allowed by this: the hook waits for the user's approval as after every change.
+    pub(crate) fn hook_import(&self, slug: &str, path: &str) -> Result<(), ProtoError> {
+        use meninx_core::profile_files::{self, EditOp};
+        use meninx_core::profile_history::{ChangeNote, ChangeSource};
+        let failed = |detail: String| ProtoError::new("hook-import").arg("detail", detail);
+        let src = Path::new(path.trim());
+        let name = src
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|_| src.is_absolute())
+            .ok_or_else(|| failed(format!("{path}: not a file's path")))?;
+        let size = std::fs::metadata(src).map_err(|e| failed(format!("{path}: {e}")))?;
+        if !size.is_file() || size.len() > profile_files::MAX_FILE as u64 {
+            return Err(failed(format!("{name}: not a file of at most {} KiB", profile_files::MAX_FILE / 1024)));
+        }
+        let content = std::fs::read(src)
+            .map_err(|e| failed(format!("{path}: {e}")))
+            .and_then(|b| String::from_utf8(b).map_err(|_| failed(format!("{name}: not a text file (UTF-8)"))))?;
+        let rel = format!("{HOOKS_DIR}/{name}");
+        {
+            let mut store = self.configs.lock().unwrap();
+            let c = store.require(slug).map_err(|e| super::core_error(&e))?.clone();
+            let Some(bot) = c.bot.clone() else {
+                return Err(failed("not a bot profile".to_owned()));
+            };
+            let dir = store.folder(slug).map_err(|e| super::core_error(&e))?;
+            let rev = profile_files::read(&dir, &rel).ok().map(|(_, rev)| rev);
+            let note = ChangeNote::new(ChangeSource::Ui, format!("Add hook file {name}"));
+            match store.edit_files(slug, &[EditOp::Write { path: rel, content, rev }], &note) {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => return Err(failed(e.to_string())),
+                Err(e) => return Err(super::core_error(&e)),
+            }
+            if bot.hook.command().is_none() {
+                let hook = BotHook { command: signal_hook::suggested_command(&name), ..bot.hook.clone() };
+                let c = store.require(slug).map_err(|e| super::core_error(&e))?.clone();
+                store
+                    .update(meninx_core::Configuration { bot: Some(meninx_core::BotSettings { hook, ..bot }), ..c })
+                    .map_err(|e| super::core_error(&e))?;
+            }
+        }
+        self.audit("bot.hook_import", &format!("{slug} {name}"));
+        self.configuration_changed(slug);
         Ok(())
     }
 

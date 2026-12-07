@@ -209,12 +209,20 @@ pub enum PickPurpose {
     NewWorkPath,
     /// The profile page's 기본 작업 경로.
     ProfileWorkPath,
+    /// A file to copy into the hooks folder of bot profile `.0` (the only purpose that picks
+    /// a file, not a folder).
+    HookFile(String),
 }
 
 impl PickPurpose {
     /// A whole drive (`C:\`, `/`) may be picked: a work folder, never a repository.
     pub fn takes_roots(&self) -> bool {
         matches!(self, PickPurpose::NewWorkPath | PickPurpose::ProfileWorkPath)
+    }
+
+    /// A file is picked: the listing shows files too, and only a highlighted file counts.
+    pub fn takes_files(&self) -> bool {
+        matches!(self, PickPurpose::HookFile(_))
     }
 }
 
@@ -247,6 +255,9 @@ impl PickRootForm {
     pub fn target(&self) -> Option<&str> {
         let roots = self.purpose.takes_roots();
         let l = self.listing.as_ref()?;
+        if self.purpose.takes_files() {
+            return self.selected.and_then(|i| l.entries.get(i)).filter(|e| e.is_file).map(|e| e.path.as_str());
+        }
         let p = match self.selected.and_then(|i| l.entries.get(i)) {
             Some(e) => e.path.as_str(),
             None if l.path.is_empty() || (l.parent.is_none() && !roots) => return None,
@@ -3467,15 +3478,17 @@ impl ServerApp {
                 Task::none()
             }
             Message::PickEnter => {
-                let dir = match &self.modal {
+                let entry = match &self.modal {
                     Some(Modal::PickRoot(f)) => f
                         .selected
                         .and_then(|i| f.listing.as_ref()?.entries.get(i))
-                        .map(|e| e.path.clone()),
+                        .map(|e| (e.path.clone(), e.is_file)),
                     _ => None,
                 };
-                match dir {
-                    Some(d) => self.pick_go(Some(d)),
+                match entry {
+                    // A file is what is picked.
+                    Some((_, true)) => self.update(pc, Message::PickConfirm),
+                    Some((d, false)) => self.pick_go(Some(d)),
                     None => Task::none(),
                 }
             }
@@ -3497,6 +3510,10 @@ impl ServerApp {
                 if let PickPurpose::Skill(_) = purpose {
                     self.modal = None;
                     return self.on_skill(crate::skills_ui::SkillMsg::Picked(path));
+                }
+                if let PickPurpose::HookFile(slug) = purpose {
+                    self.modal = None;
+                    return self.on_bot(pc, crate::bot_profile_ui::BotMsg::HookPicked(slug, path));
                 }
                 crate::script::log(&format!("pick: register {path:?}"));
                 self.modal = None;
@@ -4541,8 +4558,15 @@ impl ServerApp {
         f.loading = true;
         f.dir = dir.clone();
         let seq = f.seq;
+        let files = f.purpose.takes_files();
         Task::perform(
-            async move { c.browse_pick_list(dir.as_deref()).await },
+            async move {
+                if files {
+                    c.browse_pick_files(dir.as_deref()).await
+                } else {
+                    c.browse_pick_list(dir.as_deref()).await
+                }
+            },
             move |r| Message::PickListed(seq, r),
         )
     }
@@ -5210,6 +5234,7 @@ mod tests {
             name: p.into(),
             path: p.into(),
             is_git_repo: false,
+            is_file: false,
         };
         let mut f = PickRootForm {
             listing: Some(BrowseListing {

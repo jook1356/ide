@@ -3082,6 +3082,11 @@ impl UserCtx {
             Request::BotHookTrust { configuration, token } => {
                 self.hook_trust(&configuration, &token).map(|()| Response::Unit)
             }
+            Request::BotHookImport { configuration, path } => {
+                self.hook_import(&configuration, &path)?;
+                let c = self.configuration_of(&self.configs.lock().unwrap(), &configuration)?;
+                Ok(Response::Configuration(self.with_bot_session(c)))
+            }
             Request::SessionCreateChild {
                 parent,
                 shared,
@@ -3415,8 +3420,8 @@ impl UserCtx {
                     segments.join("/")
                 )))
             }
-            Request::BrowsePickList { abs_dir } => {
-                fsops::pick_list(abs_dir.as_deref(), home_dir().as_deref()).map(Response::Browse)
+            Request::BrowsePickList { abs_dir, files } => {
+                fsops::pick_list(abs_dir.as_deref(), home_dir().as_deref(), files).map(Response::Browse)
             }
             Request::SearchFiles {
                 session,

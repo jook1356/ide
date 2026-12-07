@@ -157,7 +157,11 @@ fn folder_entry_row(e: &BrowseEntry, tag: Option<String>) -> El<'_> {
         style::DIM
     };
     let mut r = row![
-        meninx_views::icons::folder_icon(e.is_git_repo, tint),
+        if e.is_file {
+            meninx_views::icons::file_icon(&e.name)
+        } else {
+            meninx_views::icons::folder_icon(e.is_git_repo, tint)
+        },
         text(e.name.as_str())
             .size(12)
             .width(Fill)
@@ -2036,7 +2040,12 @@ impl ServerApp {
                 list = list.push(
                     mouse_area(r)
                         .on_press(Message::PickHighlight(i))
-                        .on_double_click(Message::PickGo(Some(e.path.clone())))
+                        .on_double_click(if e.is_file {
+                            // The first click highlighted it.
+                            Message::PickConfirm
+                        } else {
+                            Message::PickGo(Some(e.path.clone()))
+                        })
                         .interaction(mouse::Interaction::Pointer)
                         .boxed(),
                 );
@@ -2063,6 +2072,8 @@ impl ServerApp {
                 tr::pick_term_title()
             } else if matches!(f.purpose, crate::app::PickPurpose::Skill(_)) {
                 tr::pick_skill_title()
+            } else if f.purpose.takes_files() {
+                tr::pick_hook_title()
             } else if f.purpose.takes_roots() {
                 tr::pick_work_path_title()
             } else {
@@ -2070,7 +2081,9 @@ impl ServerApp {
             })
             .size(18)
             .font(style::bold()),
-            text(tr::pick_root_note()).size(12).color(style::DIM),
+            text(if f.purpose.takes_files() { tr::pick_file_note() } else { tr::pick_root_note() })
+                .size(12)
+                .color(style::DIM),
             text_input(tr::pick_path_placeholder(), &f.path)
                 .id(PICK_PATH_ID)
                 .on_input(Message::PickPath)
@@ -2099,7 +2112,7 @@ impl ServerApp {
                     .padding([6, 14])
                     .style(style::secondary)
                     .on_press(Message::CloseModal),
-                button(text(tr::pick_select()).size(13))
+                button(text(if f.purpose.takes_files() { tr::pick_select_file() } else { tr::pick_select() }).size(13))
                     .padding([6, 14])
                     .style(style::primary)
                     .on_press_maybe(

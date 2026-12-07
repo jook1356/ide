@@ -96,6 +96,26 @@ impl Trust {
     }
 }
 
+/// A command line that runs the hook file `name` (in the hooks folder), by its extension:
+/// what a profile's empty hook command becomes when its first file is added.
+pub fn suggested_command(name: &str) -> String {
+    let file = if name.contains(' ') { format!("\"{name}\"") } else { name.to_owned() };
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    let runner = match ext.as_str() {
+        "py" => "python",
+        "js" | "mjs" | "cjs" => "node",
+        "ts" => "npx tsx",
+        "sh" => "sh",
+        "rb" => "ruby",
+        "php" => "php",
+        "pl" => "perl",
+        "lua" => "lua",
+        "ps1" => "powershell -NoProfile -ExecutionPolicy Bypass -File",
+        _ => return file,
+    };
+    format!("{runner} {file}")
+}
+
 fn phase_name(p: Option<Phase>) -> &'static str {
     match p {
         Some(Phase::Busy) => "busy",
@@ -285,6 +305,15 @@ mod tests {
         assert!(h.wakes());
         assert!(!BotHook { command: " ".into(), tick: true }.wakes());
         assert_eq!(BotHook { command: " ".into(), tick: false }.command(), None);
+    }
+
+    #[test]
+    fn suggestions() {
+        assert_eq!(suggested_command("on_signal.py"), "python on_signal.py");
+        assert_eq!(suggested_command("Hook.MJS"), "node Hook.MJS");
+        assert_eq!(suggested_command("my hook.ps1"), "powershell -NoProfile -ExecutionPolicy Bypass -File \"my hook.ps1\"");
+        assert_eq!(suggested_command("hook.exe"), "hook.exe");
+        assert_eq!(suggested_command("run"), "run");
     }
 
     #[test]

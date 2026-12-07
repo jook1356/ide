@@ -125,6 +125,9 @@ pub struct BrowseEntry {
     pub path: String,
     /// Contains a `.git` dir or file (a repository or worktree root).
     pub is_git_repo: bool,
+    /// A file, not a folder (only when `browse.pick_list` was asked for files; protocol 33).
+    #[serde(default)]
+    pub is_file: bool,
 }
 
 /// `browse.list` result.

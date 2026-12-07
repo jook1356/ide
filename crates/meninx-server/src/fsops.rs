@@ -722,13 +722,14 @@ pub const PICK_MAX_ENTRIES: usize = 2000;
 /// repository to register. Not jailed: the server runs as the user, so the OS permissions decide what
 /// can be listed (and nothing is read or written besides directory entries). `None` / `""` =
 /// the start list (drives or `/`, plus `home`).
-pub fn pick_list(abs_dir: Option<&str>, home: Option<&Path>) -> Result<BrowseListing, ProtoError> {
-    pick_list_capped(abs_dir, home, PICK_MAX_ENTRIES)
+pub fn pick_list(abs_dir: Option<&str>, home: Option<&Path>, files: bool) -> Result<BrowseListing, ProtoError> {
+    pick_list_capped(abs_dir, home, files, PICK_MAX_ENTRIES)
 }
 
 fn pick_list_capped(
     abs_dir: Option<&str>,
     home: Option<&Path>,
+    files: bool,
     max: usize,
 ) -> Result<BrowseListing, ProtoError> {
     let Some(raw) = abs_dir.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -749,7 +750,8 @@ fn pick_list_capped(
     }
     let shown = dir.display().to_string();
     let rd = std::fs::read_dir(&dir).map_err(|e| io_error(&shown, &e))?;
-    let mut found: Vec<(String, std::path::PathBuf)> = Vec::new();
+    // Name, path, a file (`files`: the folder's files too, after its folders).
+    let mut found: Vec<(String, std::path::PathBuf, bool)> = Vec::new();
     for ent in rd.flatten() {
         let name = ent.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') || hidden_or_system(&ent) {
@@ -766,22 +768,25 @@ fn pick_list_capped(
             false
         };
         if is_dir {
-            found.push((name, p));
+            found.push((name, p, false));
+        } else if files && std::fs::metadata(&p).is_ok_and(|m| m.is_file()) {
+            found.push((name, p, true));
         }
     }
     found.sort_by(|a, b| {
-        a.0.to_lowercase()
-            .cmp(&b.0.to_lowercase())
+        a.2.cmp(&b.2)
+            .then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase()))
             .then_with(|| a.0.cmp(&b.0))
     });
     let truncated = found.len() > max;
     found.truncate(max);
     let entries = found
         .into_iter()
-        .map(|(name, p)| BrowseEntry {
-            is_git_repo: has_git(&p),
+        .map(|(name, p, is_file)| BrowseEntry {
+            is_git_repo: !is_file && has_git(&p),
             path: p.display().to_string(),
             name,
+            is_file,
         })
         .collect();
     Ok(BrowseListing {
@@ -806,6 +811,7 @@ fn pick_start(home: Option<&Path>) -> BrowseListing {
             is_git_repo: has_git(&h),
             name: path.clone(),
             path,
+            is_file: false,
         });
     }
     #[cfg(windows)]
@@ -816,6 +822,7 @@ fn pick_start(home: Option<&Path>) -> BrowseListing {
                 name: format!("{letter}:"),
                 path: root,
                 is_git_repo: false,
+                is_file: false,
             });
         }
     }
@@ -824,6 +831,7 @@ fn pick_start(home: Option<&Path>) -> BrowseListing {
         name: "/".into(),
         path: "/".into(),
         is_git_repo: false,
+        is_file: false,
     });
     BrowseListing {
         path: String::new(),
@@ -1155,7 +1163,7 @@ mod tests {
             assert!(st.success());
         }
         let shown = top.display().to_string();
-        let l = pick_list(Some(&shown), None).unwrap();
+        let l = pick_list(Some(&shown), None, false).unwrap();
         let names: Vec<_> = l
             .entries
             .iter()
@@ -1176,29 +1184,35 @@ mod tests {
             crate::jail::canonicalize(Path::new(l.parent.as_deref().unwrap()))
                 .is_ok_and(|p| p == crate::jail::canonicalize(&t).unwrap())
         );
-        let repo = pick_list(Some(&l.entries[3].path), None).unwrap();
+        // With files: after the folders, marked.
+        let with = pick_list(Some(&shown), None, true).unwrap();
+        assert_eq!(with.entries.len(), l.entries.len() + 1);
+        let last = with.entries.last().unwrap();
+        assert_eq!((last.name.as_str(), last.is_file, last.is_git_repo), ("file.txt", true, false));
+        assert!(with.entries[..l.entries.len()].iter().all(|e| !e.is_file));
+        let repo = pick_list(Some(&l.entries[3].path), None, false).unwrap();
         assert!(repo.is_git_repo && repo.entries.is_empty());
         // Cap: sorted first, then cut.
-        let capped = pick_list_capped(Some(&shown), None, 2).unwrap();
+        let capped = pick_list_capped(Some(&shown), None, false, 2).unwrap();
         assert!(capped.truncated);
         assert_eq!(capped.entries.len(), 2);
         assert_eq!(capped.entries[1].name, "Beta");
         // Errors.
         assert_eq!(
-            pick_list(Some("relative"), None).unwrap_err().id,
+            pick_list(Some("relative"), None, false).unwrap_err().id,
             "path-invalid"
         );
         let up = format!("{shown}{}..", std::path::MAIN_SEPARATOR);
-        assert_eq!(pick_list(Some(&up), None).unwrap_err().id, "path-denied");
+        assert_eq!(pick_list(Some(&up), None, false).unwrap_err().id, "path-denied");
         let missing = top.join("missing").display().to_string();
         assert_eq!(
-            pick_list(Some(&missing), None).unwrap_err().id,
+            pick_list(Some(&missing), None, false).unwrap_err().id,
             "fs-not-found"
         );
         let file = top.join("file.txt").display().to_string();
-        assert_eq!(pick_list(Some(&file), None).unwrap_err().id, "fs-not-a-dir");
+        assert_eq!(pick_list(Some(&file), None, false).unwrap_err().id, "fs-not-a-dir");
         // Start list: the home dir first, then the drives / `/`; parent of a root is `None`.
-        let start = pick_list(None, Some(&top)).unwrap();
+        let start = pick_list(None, Some(&top), false).unwrap();
         assert_eq!(start.path, "");
         assert!(start.parent.is_none());
         assert_eq!(
@@ -1210,10 +1224,10 @@ mod tests {
         );
         assert!(start.entries.len() >= 2);
         let fs_root = &start.entries[1].path;
-        let r = pick_list(Some(fs_root), None).unwrap();
+        let r = pick_list(Some(fs_root), None, false).unwrap();
         assert!(r.parent.is_none(), "{r:?}");
         assert!(!r.entries.is_empty());
-        assert_eq!(pick_list(Some("  "), None).unwrap().path, "");
+        assert_eq!(pick_list(Some("  "), None, false).unwrap().path, "");
         remove_dir_link(&top.join("link"));
         let _ = std::fs::remove_dir_all(&t);
     }

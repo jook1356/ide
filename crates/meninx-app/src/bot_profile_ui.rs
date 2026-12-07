@@ -68,6 +68,11 @@ pub enum BotMsg {
     /// The signal hook's command and its every-minute run.
     HookCommand(String),
     HookTick(bool),
+    /// Pick a file (on the server) to copy into the hooks folder; the picked file of profile
+    /// `.0`; the server's answer.
+    HookAdd,
+    HookPicked(String, String),
+    HookImported(Box<Result<ConfigurationInfo, ProtoError>>),
     /// Allow the saved hook as the page shows it.
     HookTrust,
     HookTrusted(Result<(), ProtoError>),
@@ -172,6 +177,46 @@ impl ServerApp {
             BotMsg::Signals(g) => self.with_bot(|b| b.signals = g),
             BotMsg::HookCommand(v) => self.with_bot(|b| b.hook.command = v),
             BotMsg::HookTick(v) => self.with_bot(|b| b.hook.tick = v),
+            BotMsg::HookAdd => {
+                let Some(slug) = self.settings.cfg_edit.as_deref().map(|e| e.base.slug.clone()) else {
+                    return Task::none();
+                };
+                if self.online().is_none() {
+                    return Task::none();
+                }
+                self.modal = Some(crate::app::Modal::PickRoot(crate::app::PickRootForm {
+                    purpose: crate::app::PickPurpose::HookFile(slug),
+                    ..Default::default()
+                }));
+                self.pick_go(None)
+            }
+            BotMsg::HookPicked(slug, path) => {
+                let Some(c) = self.online() else {
+                    return Task::none();
+                };
+                crate::script::log(&format!("bot hook: add {path:?}"));
+                Task::perform(async move { c.import_bot_hook(&slug, &path).await }, |r| {
+                    Message::Bot(BotMsg::HookImported(Box::new(r)))
+                })
+            }
+            BotMsg::HookImported(r) => {
+                match *r {
+                    Ok(c) => {
+                        self.settings.error = None;
+                        // A command the server made for the first file, when none was typed.
+                        let made = c.bot.as_ref().map(|b| b.hook.command.clone()).unwrap_or_default();
+                        if let Some(e) = self.settings.cfg_edit.as_deref_mut().filter(|e| e.base.slug == c.slug) {
+                            for b in [e.base.bot.as_mut(), e.bot.as_mut()].into_iter().flatten() {
+                                if b.hook.command.trim().is_empty() {
+                                    b.hook.command = made.clone();
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => self.settings.error = Some(crate::i18n::proto_error(&e)),
+                }
+                self.refresh()
+            }
             BotMsg::HookTrust => {
                 let saved = self.settings.cfg_edit.as_deref().and_then(|e| Some((e.base.slug.clone(), e.base.bot.as_ref()?.hook.token.clone())));
                 let (Some(c), Some((slug, token))) = (self.online(), saved) else {
@@ -510,7 +555,15 @@ impl ServerApp {
         // The hook: how it does is the saved one's (the server knows no other).
         let saved = e.base.bot.as_ref().map(|b| &*b.hook);
         let mut hook = column![
-            label(tr::bot_hook_label()),
+            row![
+                label(tr::bot_hook_label()),
+                space().width(Fill),
+                button(text(tr::bot_hook_add()).size(11))
+                    .padding([2, 8])
+                    .style(style::secondary)
+                    .on_press_maybe(self.connected().then_some(Message::Bot(BotMsg::HookAdd))),
+            ]
+            .align_y(Alignment::Center),
             text(tr::bot_hook_note()).size(11).color(style::DIM),
             text_input(tr::bot_hook_placeholder(), &b.hook.command)
                 .on_input(|v| Message::Bot(BotMsg::HookCommand(v)))
@@ -519,6 +572,9 @@ impl ServerApp {
                 .style(style::input),
         ]
         .spacing(6);
+        if let Some(s) = saved.filter(|s| !s.files.is_empty()) {
+            hook = hook.push(text(tr::bot_hook_files(&s.files.join(", "))).size(11).color(style::DIM).boxed());
+        }
         let command = b.hook.command.trim();
         if !command.is_empty() {
             let line = |t: String, c: Color| -> El<'a> { text(t).size(11).color(c).boxed() };

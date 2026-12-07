@@ -820,6 +820,22 @@ impl Client {
         )
     }
 
+    /// `bot.hook_import`: copy the server's file `path` into the hooks folder of the bot
+    /// profile `configuration`.
+    pub async fn import_bot_hook(&self, configuration: &str, path: &str) -> Result<ConfigurationInfo, ProtoError> {
+        expect(
+            self.call(Request::BotHookImport {
+                configuration: configuration.into(),
+                path: path.into(),
+            })
+            .await,
+            |r| match r {
+                Response::Configuration(c) => Some(c),
+                _ => None,
+            },
+        )
+    }
+
     /// `session.attach_repo`: give a workspace session a worktree of a registered repo.
     pub async fn attach_repo(&self, id: &str, repo: &str) -> Result<SessionInfo, ProtoError> {
         self.attach_repo_base(id, repo, None).await
@@ -1836,6 +1852,22 @@ impl Client {
         expect(
             self.call(Request::BrowsePickList {
                 abs_dir: abs_dir.map(str::to_owned),
+                files: false,
+            })
+            .await,
+            |r| match r {
+                Response::Browse(b) => Some(b),
+                _ => None,
+            },
+        )
+    }
+
+    /// `browse.pick_list` with the folder's files too (to pick a file).
+    pub async fn browse_pick_files(&self, abs_dir: Option<&str>) -> Result<BrowseListing, ProtoError> {
+        expect(
+            self.call(Request::BrowsePickList {
+                abs_dir: abs_dir.map(str::to_owned),
+                files: true,
             })
             .await,
             |r| match r {
