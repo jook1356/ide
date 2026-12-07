@@ -729,16 +729,13 @@ impl UserCtx {
                         "note": "queued: its conversation is being handed off to a new one, which gets the message when it is ready (see meninx_sent_messages)",
                     })));
                 }
-                // A session that was running when the server went away and has not been
-                // opened since (`SessionInfo::resume_on_open`) is woken by the message: its
-                // conversation resumes and the message is typed in once it is ready. So is a
-                // stopped child of the sender (its CLI ended, e.g. it exited at a start dialog):
-                // the parent hands it work and nobody else would start it again.
+                // An agent session that is not running is woken by the message, whatever
+                // stopped it (a server restart, its CLI exiting by itself, the user): its
+                // conversation resumes and the message is typed in once it is ready. A sender
+                // handing work to a stopped session (a bot, its parent, a sibling) means it to
+                // be done, and nobody else would start it again.
                 let mut woken = false;
-                if (target.autostart
-                    || target.parent.as_ref() == Some(&s.id)
-                    || target.bot.as_ref() == Some(&s.id))
-                    && target.kind == SessionKind::Agent
+                if target.kind == SessionKind::Agent
                     && !self.existing_host(tid).is_some_and(|h| h.is_running())
                 {
                     if let Err(e) = self.start(&target) {
@@ -805,10 +802,11 @@ impl UserCtx {
                 self.deliver_pending(tid);
                 let queued = self.bridge.pending(tid) > 0;
                 if woken {
-                    note = Some("it was not running (not opened since the server restarted): it was started and resumes its conversation; the message is typed in when it is ready (see meninx_sent_messages)");
+                    note = Some("woken: it was not running, so Meninx started it (resuming its conversation); the message is queued and typed in as soon as its agent is ready (see meninx_sent_messages)");
                 }
                 ok(serde_json::json!({
                     "delivered": !queued,
+                    "woken": woken,
                     "message_id": id,
                     "note": note.unwrap_or(if queued {
                         "queued: delivered when its current turn ends (see meninx_sent_messages)"
@@ -1599,8 +1597,9 @@ impl UserCtx {
         repo: &str,
     ) -> Result<broadcast::Receiver<Notify>, ProtoError> {
         let (s, wt, j) = self.worktree_root(id, repo)?;
-        if s.is_path() {
+        if s.is_path() && s.git_work_dir().is_none() {
             // A work folder can be a whole drive: never watched (the app refreshes on demand).
+            // One that is a git work tree's root is watched like a repository.
             return Err(ProtoError::new("not-supported").arg("what", "fs.watch"));
         }
         self.watchers.acquire(
@@ -1682,6 +1681,7 @@ impl UserCtx {
         let unguarded = self.unguarded(s);
         let host = self.existing_host(s.id.as_str());
         let repos = self.repos.lock().unwrap();
+        let git_dir = s.git_work_dir();
         SessionInfo {
             id: s.id.to_string(),
             title: s.title.clone(),
@@ -1710,6 +1710,7 @@ impl UserCtx {
                     path: d.display().to_string(),
                     branch: String::new(),
                     base: String::new(),
+                    git: git_dir.as_deref() == Some(d.as_path()),
                 })
                 .chain(s.worktrees.iter().map(|w| SessionRepo {
                     repo: w.repo.to_string(),
@@ -1720,6 +1721,7 @@ impl UserCtx {
                     path: w.path.display().to_string(),
                     branch: w.branch.clone(),
                     base: s.base_of(repos.get(&w.repo), w),
+                    git: true,
                 }))
                 .collect(),
             created_at: s.created_at,
@@ -3710,11 +3712,14 @@ impl UserCtx {
                 .require(&t.provider, slug)
                 .map_err(core)?;
         }
-        self.configs
-            .lock()
-            .unwrap()
-            .require(&t.configuration)
-            .map_err(core)?;
+        // An empty configuration: a session without a profile (프로필 없음).
+        if !t.configuration.is_empty() {
+            self.configs
+                .lock()
+                .unwrap()
+                .require(&t.configuration)
+                .map_err(core)?;
+        }
         Ok(p)
     }
 
@@ -4148,7 +4153,11 @@ impl UserCtx {
                 })
                 .map_err(core);
         }
-        let configuration = {
+        // Without a profile (프로필 없음): nothing of Meninx's is layered on the agent but the
+        // bridge and the session's guidance.
+        let configuration = if s.configuration.is_empty() {
+            meninx_core::Configuration::empty("", "")
+        } else {
             let mut store = self.configs.lock().unwrap();
             // Picks up skill folders changed on disk since the last skill.* call.
             let _ = store.skills(&s.configuration);
@@ -4177,7 +4186,7 @@ impl UserCtx {
             &repos,
             guidance,
         )
-        .with_bridge(self.bridge.for_session(s.id.as_str()).map(|mut b| {
+        .with_bridge(self.bridge.for_session(s.id.as_str(), !s.configuration.is_empty()).map(|mut b| {
             // The agent learns its profile's canvas renderers without asking.
             if let Some(note) = self.renderers_note(&s.configuration) {
                 b.instructions.push_str("\n\n");

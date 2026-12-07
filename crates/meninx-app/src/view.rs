@@ -31,7 +31,7 @@ use crate::ui_state::{BOT_GROUP, LOGIN_GROUP, Page, SESSION_GROUP, SettingsTab};
 type El<'a> = Element<'a, Message>;
 
 /// Most the new-session dialog's repo list grows to (about eight rows) before it scrolls.
-const REPO_LIST_MAX_H: f32 = 232.0;
+pub(crate) const REPO_LIST_MAX_H: f32 = 232.0;
 
 // Symbols (Segoe UI Symbol / system fallback fonts on Windows).
 // U+25B8: U+25B6 would get the emoji presentation from Segoe UI Emoji.
@@ -636,8 +636,11 @@ impl ServerApp {
             .unwrap_or(usize::MAX)
     }
 
-    /// A profile's name (its slug when it is gone).
+    /// A profile's name (its slug when it is gone; 프로필 없음 for a session without one).
     fn configuration_name(&self, slug: &str) -> String {
+        if slug.is_empty() {
+            return tr::configuration_none();
+        }
         self.configs
             .iter()
             .find(|c| c.slug == slug)
@@ -2765,6 +2768,17 @@ impl ServerApp {
             .collect()
     }
 
+    /// The profiles a session can be started with: 프로필 없음 (an empty slug: nothing of a
+    /// profile is layered on the agent), then [`Self::config_choices`].
+    pub(crate) fn session_config_choices(&self) -> Vec<Choice> {
+        let mut v = vec![Choice {
+            key: String::new(),
+            label: tr::configuration_none(),
+        }];
+        v.extend(self.config_choices());
+        v
+    }
+
     fn modal_view<'a>(&'a self, modal: &'a Modal) -> El<'a> {
         let card = match modal {
             Modal::NewSession(f) => {
@@ -2784,8 +2798,13 @@ impl ServerApp {
                         )
                     },
                 );
-                let configs = self.config_choices();
+                let configs = self.session_config_choices();
                 let config_sel = configs.iter().find(|c| c.key == f.configuration).cloned();
+                let config_note: El<'_> = if f.configuration.is_empty() {
+                    text(tr::configuration_none_note()).size(11).color(style::DIM).boxed()
+                } else {
+                    space().height(0).boxed()
+                };
                 let with_accounts = self.provider(&f.provider).is_some_and(|p| p.caps.accounts);
                 let accounts: Vec<Choice> = std::iter::once(Choice {
                     key: String::new(),
@@ -2829,6 +2848,7 @@ impl ServerApp {
                         .text_size(13)
                         .padding([5, 8])
                         .width(Fill),
+                    config_note,
                     label(tr::title_label()),
                     text_input(tr::title_placeholder(), &f.title)
                         .id(NEW_TITLE_ID)
@@ -2877,9 +2897,11 @@ impl ServerApp {
             Modal::Delete(f) => {
                 let s = self.live(&f.id).map(|l| &l.info);
                 let title = s.map(|s| s.title.as_str()).unwrap_or("?");
-                // A 지정 경로 session has no worktree or branch: no choice to offer (its
-                // session folder always goes, its work folder stays).
-                let path = s.is_some_and(|s| s.mode == meninx_client::SessionMode::Path);
+                // Only a worktree session has worktrees and branches of its own: 원본 레포,
+                // bot and 지정 경로 sessions get no choice (a 지정 경로 session's folder always
+                // goes, its work folder stays; the original checkout is never touched).
+                let no_worktrees =
+                    s.is_some_and(|s| s.mode != meninx_client::SessionMode::Workspace);
                 let mut c = column![
                     text(tr::delete_session_title(title))
                         .size(18)
@@ -2887,7 +2909,7 @@ impl ServerApp {
                     text(tr::delete_session_body()).size(13).color(style::DIM),
                 ]
                 .spacing(10);
-                if !path {
+                if !no_worktrees {
                     c = c.push(
                         checkbox(f.remove_worktree)
                             .label(tr::delete_remove_worktree())
@@ -2899,7 +2921,7 @@ impl ServerApp {
                 }
                 if let Some(s) = s {
                     let mut lines = vec![s.root.clone()];
-                    if !path {
+                    if !no_worktrees {
                         lines.extend(
                             s.repos
                                 .iter()

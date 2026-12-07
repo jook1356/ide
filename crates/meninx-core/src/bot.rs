@@ -212,8 +212,9 @@ pub fn bot_guidance(paths: &Paths, s: &Session, settings: Option<&BotSettings>) 
          folders); the sessions you started are marked as your workers.\n\
          - meninx_read_session reads a session's recent conversation, meninx_terminal_list / \
          meninx_terminal_read its terminals.\n\
-         - meninx_send_to_session gives any session a message or a task; meninx_wait_session \
-         waits until they are done.\n\
+         - meninx_send_to_session gives any session a message or a task (a stopped session \
+         is started by it and gets the message when ready); meninx_wait_session waits until \
+         they are done.\n\
          - meninx_create_child_session starts a new worker session with its own workspace: \
          `repos` are names of registered repositories (default none: an \
          empty workspace; pick them for the task). It shows under you in the Meninx sidebar.\n\

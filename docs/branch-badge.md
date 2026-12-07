@@ -29,6 +29,13 @@ where copied files came from).
 - **Targets**, nearest first: the branches of its parents (separate children; a shared child
   works on its parent's branch), then the base of the root workspace session: local
   `<base>` and `origin/<base>`. Original-repo sessions have none (no 커밋 보유 / 머지됨).
+- **Base deleted** (`BranchState::base_gone`, 기준 삭제됨): a root session's `origin/<base>` does
+  not exist (deleted on the remote, e.g. `release/2026.23.0` replaced by `release/2026.24.0`;
+  repos with a remote only). The commits are then not measured (no 커밋 보유 / 머지됨 / PR 머지됨
+  from a stale local `<base>`); the base is not switched implicitly either: the user changes
+  the session's base. As a hint, `base_gone_in` names the repo's current default base (its
+  rule's pick) when `origin/<default>` has every commit of the branch. Children are not
+  flagged: they land in their parent's branch.
 - **Unlanded** (`BranchState::unlanded`): `git rev-list --count --no-merges HEAD --not
   <targets>`, the commits no target has (a sync merge from the parent is not counted).
 - **Own work**: the newest commit made on the branch, from its reflog (commit, amend,
@@ -42,7 +49,9 @@ where copied files came from).
   published (게시 필요) only while it has unlanded work and is a root session: a child lands in
   its parent's local branch. With a merged PR its head counts as delivered (`merged_head`, as
   the footer does): the remote branch is often deleted on merge (`gone`), and before the base
-  is fetched every commit of the PR would otherwise ask to be published.
+  is fetched every commit of the PR would otherwise ask to be published. The same holds with a
+  live upstream: a branch that tracks the base (`origin/main`, set outside Meninx) stays ahead
+  of it after a squash merge and would otherwise show 푸시 필요 instead of PR 머지됨.
 - **PR** (with a remote): open, conflict (`mergeable_state == "dirty"`); `pr_merged` when the PR
   is merged, git still sees unlanded commits, and nothing was added or edited since: no edits,
   nothing to push, and no commit, amend, cherry-pick, revert or `am` in the branch's reflog after
@@ -63,7 +72,7 @@ shows, a repo whose PR was merged on GitHub does not count as unlanded, and `lan
 nearest place among the repos with work of their own (an idle repo does not count).
 
 The app (`meninx-app` `branch_badge.rs::kind`) shows the most pressing state:
-PR 충돌 / PR 열림, 커밋 필요, 푸시 필요 / 게시 필요, 커밋 보유 (unlanded), PR 머지됨,
+PR 충돌 / PR 열림, 커밋 필요, 푸시 필요 / 게시 필요, 기준 삭제됨 (`base_gone`), 커밋 보유 (unlanded), PR 머지됨,
 부모에 머지됨 (`Parent`), 머지됨 (`LocalBase` / `Base`; the tooltip says which), else 변경 없음.
 
 Hovering the badge lists each repo (Desk's `SessionRepositoryTooltip`): the server sends every

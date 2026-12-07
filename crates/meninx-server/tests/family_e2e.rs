@@ -517,6 +517,20 @@ async fn send_modes_and_approvals() {
     assert!(!bad && v["delivered"] == true, "{v}");
     assert_eq!(asked.lock().unwrap().len(), n);
 
+    // A stopped session is woken by a message, whatever its relation (here: the child's
+    // parent, stopped by the user): started again, the message queued for it.
+    c.stop_session(&p.id).await.unwrap();
+    let (smux, mut srx) = agent(&server, &s.id).await;
+    let (bad, v) = tool(&smux, &mut srx, 30, "meninx_send_to_session", serde_json::json!({"session": p.id, "message": "echo woken"})).await;
+    assert!(!bad && v["woken"] == true, "{v}");
+    assert!(v["note"].as_str().unwrap().starts_with("woken"), "{v}");
+    let now = c.sessions().await.unwrap().into_iter().find(|x| x.id == p.id).unwrap();
+    assert_eq!(now.state, meninx_client::SessionState::Running);
+    // A running one is not woken again.
+    let (bad, v) = tool(&smux, &mut srx, 31, "meninx_send_to_session", serde_json::json!({"session": p.id, "message": "echo again"})).await;
+    assert!(!bad && v["woken"] == false, "{v}");
+    drop(smux);
+
     // A deleted session takes the grants on it along.
     c.delete_session(&s.id, true).await.unwrap();
     assert!(c.approval_list().await.unwrap().is_empty());

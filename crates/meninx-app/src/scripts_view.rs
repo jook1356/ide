@@ -196,10 +196,9 @@ impl ServerApp {
         let Some(c) = self.online() else {
             return Task::none();
         };
-        // A 지정 경로 session has no repository: its folders are never searched for scripts.
-        if self
-            .live(sid)
-            .is_some_and(|l| l.info.mode == meninx_client::SessionMode::Path)
+        // A 지정 경로 session has no repository: its folders are never searched for scripts
+        // (they can be whole drives), unless its folder is a git root.
+        if self.live(sid).is_some_and(|l| l.info.plain_path())
         {
             return Task::none();
         }

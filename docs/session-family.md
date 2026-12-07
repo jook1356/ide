@@ -94,7 +94,7 @@ A bot's related sessions are every other agent session, and a bot's worker also 
 | `meninx_list_related_sessions` | any | parent, siblings, children: id, title, mode, activity, repos / branches |
 | `meninx_create_child_session` | depth allows | `{title?, shared?, repos?, prompt?, agent?, account?, profile?}`: create, start, send the first prompt. `agent`: a provider id or name (default: the caller's); `account`: an account slug or name of it, `default` = the CLI's own login (default: the caller's for the same provider, else that provider's first account); `profile`: a configuration slug or name (default: the caller's) |
 | `meninx_group_sessions` | any | `{sessions, title?, prompt?, agent?, account?, profile?}`: top-level sessions (ids or exact titles) under a new parent (above); other sessions than the caller are asked |
-| `meninx_send_to_session` | related | `{session, message, mode?}`, prefixed with the sender. `queue` (default): at once when the target is idle, else when its turn ends. `steer`: typed in now, also during its turn (providers that steer: Claude Code, Codex (a)). `interrupt`: the provider's interrupt keys (Esc), then queued. `steer` / `interrupt` of a busy target ask the user (`docs/approvals.md`); of an idle one they act like `queue`. A target waiting to be resumed after a server restart (`SessionInfo::resume_on_open`, `docs/agent-providers.md`) is started by the message (`session.wake` audit record) and gets it queued until its CLI is ready; so is a stopped child of the sender; another target that is not running stays an error |
+| `meninx_send_to_session` | related | `{session, message, mode?}`, prefixed with the sender. `queue` (default): at once when the target is idle, else when its turn ends. `steer`: typed in now, also during its turn (providers that steer: Claude Code, Codex (a)). `interrupt`: the provider's interrupt keys (Esc), then queued. `steer` / `interrupt` of a busy target ask the user (`docs/approvals.md`); of an idle one they act like `queue`. An agent target that is not running (waiting to be resumed after a server restart, `SessionInfo::resume_on_open`, `docs/agent-providers.md`; its CLI exited by itself; stopped by the user; a bot) is started by the message (`session.wake` audit record, `woken: true` in the result) and gets it queued until its CLI is ready; only a start that fails is an error |
 | `meninx_sent_messages` | any | `{action: list / cancel, id?}`: this session's messages still waiting (id, target, text), or drop one |
 | `meninx_read_session` | related | `{session, limit?}`: the last N entries (default 30, at most 200) of its stored conversation: user prompts, answers, tool calls and results (shortened). Claude Code: `<config home>/projects/*/<conversation>.jsonl` (subagent and meta records left out); Codex: `<CODEX_HOME>/sessions/**/rollout-*-<thread>.jsonl` (`response_item` records; Codex's own context and reasoning left out; a start placeholder is resolved as a resume does); other CLIs: not supported yet |
 | `meninx_wait_session` | related | `{sessions, mode?, timeout?}`: wait until the sessions are done with their turn (below) -> `{done, timed_out, waited_seconds, sessions: [{id, title, state, done, queued_messages}], note?}` |
@@ -181,8 +181,11 @@ its start dialogs (folder trust, one "Adding a new directory" per repository) st
 dialog took the typed prompt (seen 2026-11-24: two of four children stayed idle). A message for
 a session that is not running stays queued (it is typed in after its next start) instead of
 being dropped; `meninx_list_related_sessions` shows each session's `queued_messages`.
-`meninx_send_to_session` to a stopped child of the sender starts it (resuming its conversation),
-like a session waiting to be resumed after a server restart.
+`meninx_send_to_session` to any stopped agent session (a bot, the parent, a sibling, a child)
+starts it (resuming its conversation), like a session waiting to be resumed after a server
+restart. The bridge instructions tell agents to use it and not their CLI's own messaging
+between sessions (Claude Code's `SendMessage`): that reaches only running CLIs, so a stopped
+bot looked unreachable (seen 2026-12-07).
 
 ## Write lease of a shared folder
 
