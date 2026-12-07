@@ -808,14 +808,31 @@ fn upstream_branch(dir: &Path, branch: &str) -> Option<String> {
 /// Reflog subjects of a commit made on the branch itself (and rebases of such work).
 const OWN_COMMIT: [&str; 7] = ["commit:", "commit (amend):", "commit (initial):", "cherry-pick:", "revert:", "am:", "rebase"];
 
-/// `branch`'s HEAD was made on it (its reflog has HEAD from a commit, amend, cherry-pick,
-/// revert, `am` or rebase): not a commit it was only created at or fast-forwarded to, which
-/// may be another branch's PR head.
+/// `branch`'s HEAD was made on it: its reflog has HEAD from a commit, amend, cherry-pick,
+/// revert, `am` or rebase, or HEAD is a merge commit whose first parent is where the branch
+/// was just before (the base merged into it, also with a resolved conflict or by `pull`,
+/// whatever git's reflog text and language). Not a commit it was only created at,
+/// fast-forwarded or reset to, which may be another branch's PR head (e.g. a child's
+/// one-commit PR fast-forwarded into its parent).
 fn head_is_own_work(dir: &Path, branch: &str, sha: &str) -> bool {
-    git_or_empty(dir, &["reflog", "show", "--format=%H%x09%gs", &format!("refs/heads/{branch}")])
-        .lines()
-        .filter_map(|l| l.trim().split_once('\t'))
-        .any(|(h, subject)| h == sha && OWN_COMMIT.iter().any(|p| subject.starts_with(p)))
+    let reflog = git_or_empty(dir, &["reflog", "show", "--format=%H%x09%gs", &format!("refs/heads/{branch}")]);
+    let entries: Vec<(&str, &str)> = reflog.lines().filter_map(|l| l.trim().split_once('\t')).collect();
+    // HEAD's parents (`%P`), read once.
+    let mut parents: Option<String> = None;
+    entries.iter().enumerate().any(|(i, (h, subject))| {
+        if *h != sha {
+            return false;
+        }
+        if OWN_COMMIT.iter().any(|p| subject.starts_with(p)) {
+            return true;
+        }
+        let Some((before, _)) = entries.get(i + 1) else {
+            return false;
+        };
+        let parents = parents.get_or_insert_with(|| git_or_empty(dir, &["show", "-s", "--format=%P", sha]));
+        let mut it = parents.split_whitespace();
+        it.next() == Some(*before) && it.next().is_some()
+    })
 }
 
 /// The PR (from this repository) whose head is exactly HEAD, found by the commit
