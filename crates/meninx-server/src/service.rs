@@ -729,16 +729,13 @@ impl UserCtx {
                         "note": "queued: its conversation is being handed off to a new one, which gets the message when it is ready (see meninx_sent_messages)",
                     })));
                 }
-                // A session that was running when the server went away and has not been
-                // opened since (`SessionInfo::resume_on_open`) is woken by the message: its
-                // conversation resumes and the message is typed in once it is ready. So is a
-                // stopped child of the sender (its CLI ended, e.g. it exited at a start dialog):
-                // the parent hands it work and nobody else would start it again.
+                // An agent session that is not running is woken by the message, whatever
+                // stopped it (a server restart, its CLI exiting by itself, the user): its
+                // conversation resumes and the message is typed in once it is ready. A sender
+                // handing work to a stopped session (a bot, its parent, a sibling) means it to
+                // be done, and nobody else would start it again.
                 let mut woken = false;
-                if (target.autostart
-                    || target.parent.as_ref() == Some(&s.id)
-                    || target.bot.as_ref() == Some(&s.id))
-                    && target.kind == SessionKind::Agent
+                if target.kind == SessionKind::Agent
                     && !self.existing_host(tid).is_some_and(|h| h.is_running())
                 {
                     if let Err(e) = self.start(&target) {
@@ -805,10 +802,11 @@ impl UserCtx {
                 self.deliver_pending(tid);
                 let queued = self.bridge.pending(tid) > 0;
                 if woken {
-                    note = Some("it was not running (not opened since the server restarted): it was started and resumes its conversation; the message is typed in when it is ready (see meninx_sent_messages)");
+                    note = Some("woken: it was not running, so Meninx started it (resuming its conversation); the message is queued and typed in as soon as its agent is ready (see meninx_sent_messages)");
                 }
                 ok(serde_json::json!({
                     "delivered": !queued,
+                    "woken": woken,
                     "message_id": id,
                     "note": note.unwrap_or(if queued {
                         "queued: delivered when its current turn ends (see meninx_sent_messages)"
