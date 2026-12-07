@@ -76,6 +76,9 @@ pub struct Configuration {
     /// Skill folder names switched off (Desk's `skills.disabled`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_skills: Vec<String>,
+    /// Installed canvas renderers this profile uses (`renderer.rs`; off unless listed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub renderers: Vec<String>,
     /// MCP servers to add to the agent.
     #[serde(default)]
     pub mcp_servers: Vec<McpServer>,
@@ -133,6 +136,7 @@ impl Configuration {
             name: name.to_owned(),
             skills: Vec::new(),
             disabled_skills: Vec::new(),
+            renderers: Vec::new(),
             mcp_servers: Vec::new(),
             instructions: String::new(),
             memory: Vec::new(),
@@ -215,6 +219,8 @@ struct ProfileMeta {
     default_path: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     disabled_skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    renderers: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bot: Option<crate::bot::BotSettings>,
 }
@@ -311,6 +317,7 @@ fn load_profile(paths: &Paths, slug: &str) -> Result<Option<Configuration>> {
         name: meta.name,
         skills: Vec::new(),
         disabled_skills: meta.disabled_skills,
+        renderers: meta.renderers,
         mcp_servers,
         instructions,
         memory: Vec::new(),
@@ -343,6 +350,7 @@ fn store_profile(paths: &Paths, c: &Configuration) -> Result<()> {
         default_mode: c.default_mode,
         default_path: c.default_path.clone(),
         disabled_skills: c.disabled_skills.clone(),
+        renderers: c.renderers.clone(),
         bot: c.bot.clone(),
     };
     let mut json = serde_json::to_vec_pretty(&meta).expect("json");
@@ -663,6 +671,37 @@ impl ConfigurationStore {
         self.save_change(slug, &ChangeNote::new(ChangeSource::Ui, format!("{what} skill {name}")))
     }
 
+    /// Turn installed renderer `id` on or off for profile `slug` (whether it is installed is
+    /// the caller's check).
+    pub fn renderer_set_enabled(&mut self, slug: &str, id: &str, enabled: bool) -> Result<()> {
+        let i = self.index(slug)?;
+        let on = &mut self.configs[i].renderers;
+        if on.iter().any(|r| r == id) == enabled {
+            return Ok(());
+        }
+        on.retain(|r| r != id);
+        if enabled {
+            on.push(id.to_owned());
+            on.sort();
+        }
+        let what = if enabled { "Switch on" } else { "Switch off" };
+        self.save_change(slug, &ChangeNote::new(ChangeSource::Ui, format!("{what} renderer {id}")))
+    }
+
+    /// Turn renderer `id` off in every profile (it was uninstalled): the profiles changed.
+    pub fn renderer_forget(&mut self, id: &str) -> Result<Vec<String>> {
+        let slugs: Vec<String> = self
+            .configs
+            .iter()
+            .filter(|c| c.renderers.iter().any(|r| r == id))
+            .map(|c| c.slug.clone())
+            .collect();
+        for s in &slugs {
+            self.renderer_set_enabled(s, id, false)?;
+        }
+        Ok(slugs)
+    }
+
     /// All configurations in creation order.
     pub fn list(&self) -> &[Configuration] {
         &self.configs
@@ -733,6 +772,8 @@ impl ConfigurationStore {
         config.created_at = self.configs[idx].created_at;
         // Skills are managed with the `skill_*` calls (their folder is the source).
         config.disabled_skills = std::mem::take(&mut self.configs[idx].disabled_skills);
+        // So are renderers (`renderer_set_enabled`).
+        config.renderers = std::mem::take(&mut self.configs[idx].renderers);
         // The kind is fixed at creation: an ordinary profile never becomes a bot, a bot keeps
         // its settings when an update carries none.
         config.bot = match (&self.configs[idx].bot, config.bot.take()) {

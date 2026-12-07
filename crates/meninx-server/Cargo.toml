@@ -36,8 +36,11 @@ encoding_rs = "0.8"
 chardetng = "0.1"
 # pr.*: GitHub REST/GraphQL over HTTPS with git's credential token (rustls, no gzip).
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }
+sha2 = "0.10"
 listeners = "0.6"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+# renderer.install: unpack a renderer's zip (pure Rust zlib).
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
 # install.rs: `~/.meninx/server-path` in the OEM code page (what `cmd.exe` reads);

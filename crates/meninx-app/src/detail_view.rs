@@ -160,8 +160,8 @@ pub(crate) fn item_icon<'a>(app: &ServerApp, live: &Live, key: &ItemKey) -> El<'
         ItemKey::Browser(id) if app.browser(live, *id).is_some_and(|b| b.widget.is_some()) => {
             crate::icons::icon(Icon::Puzzle, 14.0, style::DIM)
         }
-        // An agent's preview: the eye, not the browser's globe.
-        ItemKey::Browser(id) if app.browser(live, *id).is_some_and(|b| b.preview.is_some()) => {
+        // An agent's canvas: the eye, not the browser's globe.
+        ItemKey::Browser(id) if app.browser(live, *id).is_some_and(|b| b.canvas.is_some()) => {
             crate::icons::icon(Icon::Eye, 14.0, style::DIM)
         }
         // A page: its favicon (the globe until it is loaded or when it has none).

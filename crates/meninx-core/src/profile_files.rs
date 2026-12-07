@@ -8,7 +8,8 @@
 //! memory/<name>.md       one memory topic: front matter `name`, `description`, then facts (`memory.rs`)
 //! ```
 //!
-//! (`profile.json`, the name and switches, is not offered.) Edits are checked against what is
+//! (`profile.json`, the name and switches, is not offered; nor are canvas renderers, which the user
+//! installs: `renderer.rs`.) Edits are checked against what is
 //! on disk at the moment they are applied (optimistic concurrency): a patch's `old` text must
 //! still occur exactly once, a rewrite or delete names the revision it was based on. One
 //! failing operation applies nothing. Callers serialize calls (the server holds the
@@ -20,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use crate::configuration::{McpFile, validate_mcp_server};
 use crate::memory::MEMORY_DIR;
+use crate::renderer::RENDERERS_DIR;
 use crate::skill::{self, SKILL_FILE};
 
 /// `instructions.md`.
@@ -179,8 +181,8 @@ fn normalize(path: &str) -> String {
 }
 
 fn classify(path: &str) -> Result<Kind, EditError> {
-    const WHERE: &str =
-        "a profile has instructions.md, mcp/<name>.json, skills/<name>/... and memory/<name>.md";
+    const WHERE: &str = "a profile has instructions.md, mcp/<name>.json, skills/<name>/..., \
+                         and memory/<name>.md";
     let parts: Vec<&str> = path.split('/').collect();
     if parts
         .iter()
@@ -217,6 +219,10 @@ fn classify(path: &str) -> Result<Kind, EditError> {
             }
             Ok(Kind::Memory)
         }
+        [RENDERERS_DIR, ..] => Err(bad(
+            path,
+            "canvas renderers are not profile files: the user installs them (profile page, canvas renderers) and turns them on per profile",
+        )),
         _ => Err(bad(path, WHERE)),
     }
 }
@@ -292,8 +298,9 @@ pub fn list(dir: &Path) -> Vec<FileInfo> {
 /// A file's text and revision.
 pub fn read(dir: &Path, path: &str) -> Result<(String, String), EditError> {
     let path = normalize(path);
-    if let Kind::Skill(_) = classify(&path)? {
-        return Err(bad(&path, "a skill is a folder: read skills/<name>/SKILL.md"));
+    match classify(&path)? {
+        Kind::Skill(_) => return Err(bad(&path, "a skill is a folder: read skills/<name>/SKILL.md")),
+        _ => {}
     }
     let bytes = read_disk(dir, &path)?.ok_or_else(|| EditError::NotFound { path: path.clone() })?;
     let r = rev(&bytes);
@@ -308,7 +315,7 @@ pub fn read(dir: &Path, path: &str) -> Result<(String, String), EditError> {
 struct Plan<'a> {
     dir: &'a Path,
     files: BTreeMap<String, Option<Vec<u8>>>,
-    /// Skills deleted as a whole.
+    /// Folders deleted as a whole (`skills/<name>`).
     gone: BTreeSet<String>,
 }
 
@@ -413,9 +420,14 @@ pub fn apply(dir: &Path, ops: &[EditOp]) -> Result<Vec<Changed>, EditError> {
                         why: "instructions.md cannot be deleted: write it empty instead".into(),
                     });
                 }
-                let check = match &kind {
-                    Kind::Skill(s) => format!("{SKILLS_DIR}/{s}/{SKILL_FILE}"),
-                    _ => path.clone(),
+                // A whole folder: its required file names the revision.
+                let folder = match &kind {
+                    Kind::Skill(s) => Some((format!("{SKILLS_DIR}/{s}"), SKILL_FILE, "skill")),
+                    _ => None,
+                };
+                let check = match &folder {
+                    Some((f, file, _)) => format!("{f}/{file}"),
+                    None => path.clone(),
                 };
                 let cur = plan
                     .current(&check)?
@@ -428,18 +440,18 @@ pub fn apply(dir: &Path, ops: &[EditOp]) -> Result<Vec<Changed>, EditError> {
                         path: check,
                     });
                 }
-                if let Kind::Skill(s) = &kind {
+                if let Some((f, _, what)) = folder {
                     let mut all = Vec::new();
-                    walk(dir, &format!("{SKILLS_DIR}/{s}"), &mut all);
-                    let prefix = format!("{SKILLS_DIR}/{s}/");
+                    walk(dir, &f, &mut all);
+                    let prefix = format!("{f}/");
                     if let Some(p) = seen.iter().find(|p| p.starts_with(&prefix)) {
-                        return Err(bad(p, "named twice in one call: the whole skill is deleted"));
+                        return Err(bad(p, &format!("named twice in one call: the whole {what} is deleted")));
                     }
                     for p in all {
                         seen.insert(p.clone());
                         plan.files.insert(p, None);
                     }
-                    plan.gone.insert(s.clone());
+                    plan.gone.insert(f);
                 } else {
                     plan.files.insert(path, None);
                 }
@@ -481,7 +493,7 @@ pub fn apply(dir: &Path, ops: &[EditOp]) -> Result<Vec<Changed>, EditError> {
             });
         }
     }
-    for s in skills.iter().filter(|s| !plan.gone.contains(*s)) {
+    for s in skills.iter().filter(|s| !plan.gone.contains(&format!("{SKILLS_DIR}/{s}"))) {
         let skill_md = format!("{SKILLS_DIR}/{s}/{SKILL_FILE}");
         let mut remaining = Vec::new();
         walk(dir, &format!("{SKILLS_DIR}/{s}"), &mut remaining);
@@ -534,10 +546,10 @@ pub fn apply(dir: &Path, ops: &[EditOp]) -> Result<Vec<Changed>, EditError> {
             }
         }
     }
-    for s in &plan.gone {
-        let d = file_of(dir, &format!("{SKILLS_DIR}/{s}"));
+    for folder in &plan.gone {
+        let d = file_of(dir, folder);
         if d.exists() {
-            std::fs::remove_dir_all(&d).map_err(|e| io(&format!("{SKILLS_DIR}/{s}"), e))?;
+            std::fs::remove_dir_all(&d).map_err(|e| io(folder, e))?;
         }
     }
     Ok(changed)
@@ -727,5 +739,18 @@ mod tests {
         let (_, r) = read(&dir, "memory/server.md").unwrap();
         apply(&dir, &[EditOp::Delete { path: "memory/server.md".into(), rev: r }]).unwrap();
         assert!(!dir.join("memory/server.md").exists());
+    }
+
+    #[test]
+    fn no_renderer_files() {
+        let (_t, dir) = setup();
+        let w = EditOp::Write {
+            path: "renderers/a2ui/renderer.json".into(),
+            content: r#"{"name": "A2UI"}"#.into(),
+            rev: None,
+        };
+        let e = apply(&dir, &[w]).unwrap_err();
+        assert!(e.to_string().contains("install"), "{e}");
+        assert!(!dir.join("renderers").exists());
     }
 }

@@ -285,7 +285,7 @@ async fn agent_connection_tools_and_app_round_trip() {
             "meninx_request_write_access",
             "meninx_release_write_access",
             "meninx_widget",
-            "meninx_preview",
+            "meninx_canvas",
             "meninx_profile_get",
             "meninx_profile_edit",
             "meninx_profile_secret",

@@ -37,8 +37,8 @@ pub struct Browser {
     /// The tab shows a widget (`widgets_ui.rs`): its page is served by Meninx, the header shows
     /// its name instead of the address.
     pub widget: Option<crate::widgets_ui::WidgetTab>,
-    /// The tab shows an agent's preview (`previews_ui.rs`).
-    pub preview: Option<crate::previews_ui::PreviewTab>,
+    /// The tab shows an agent's canvas (`canvas_ui.rs`).
+    pub canvas: Option<crate::canvas_ui::CanvasTab>,
     /// The page's icon, once loaded; dropped when the tab goes to another site.
     pub favicon: Option<image::Handle>,
     /// Open 개발자 도구 (`devtools_ui.rs`).
@@ -60,7 +60,7 @@ impl Browser {
             can_forward: false,
             error: None,
             widget: None,
-            preview: None,
+            canvas: None,
             favicon: None,
             devtools: None,
             route_hint: None,
@@ -79,7 +79,7 @@ impl Browser {
     pub fn label(&self) -> String {
         if let Some(w) = &self.widget {
             w.name.clone()
-        } else if let Some(p) = self.preview.as_ref().filter(|p| p.is_page()) {
+        } else if let Some(p) = self.canvas.as_ref().filter(|p| p.is_page()) {
             p.title.clone()
         } else if !self.title.trim().is_empty() {
             self.title.clone()
@@ -269,7 +269,7 @@ impl ServerApp {
             if b.view.is_some() {
                 continue;
             }
-            let url = if b.widget.is_some() || b.preview.is_some() {
+            let url = if b.widget.is_some() || b.canvas.is_some() {
                 b.url_input.clone()
             } else {
                 address_to_url(&b.url_input).unwrap_or_else(|| crate::app::DEFAULT_URL.into())
@@ -376,7 +376,7 @@ impl ServerApp {
         let owner = self.workspace_owner(sid);
         let same = |b: &Browser| {
             b.widget.is_none()
-                && b.preview.is_none()
+                && b.canvas.is_none()
                 && b.view.as_ref().map(WebView::url).unwrap_or_else(|| b.url_input.clone()) == url
         };
         let found = self
@@ -511,8 +511,8 @@ impl ServerApp {
             WebEvent::Console { message, .. } if b.widget.is_some() => {
                 crate::widgets_ui::console(&b.widget.as_ref().map(|w| w.id.clone()).unwrap_or_default(), message);
             }
-            WebEvent::Console { message, .. } if b.preview.is_some() => {
-                crate::previews_ui::console(&b.preview.as_ref().map(|p| p.id.clone()).unwrap_or_default(), message);
+            WebEvent::Console { message, .. } if b.canvas.is_some() => {
+                crate::canvas_ui::console(&b.canvas.as_ref().map(|p| p.id.clone()).unwrap_or_default(), message);
             }
             _ => {}
         }
@@ -619,8 +619,8 @@ impl ServerApp {
         if let Some(w) = &b.widget {
             return self.widget_identity(b, w);
         }
-        if let Some(p) = b.preview.as_ref().filter(|p| p.is_page()) {
-            return self.preview_identity(b, p);
+        if let Some(p) = b.canvas.as_ref().filter(|p| p.is_page()) {
+            return self.canvas_identity(b, p);
         }
         // The address field holds, on its left, the route badge of a remote server's tab
         // (`remote_browser.rs`) and the page's icon (like a browser's site button): drawn over

@@ -52,8 +52,8 @@ pub use meninx_proto::AGENT_TOOL_SHOW_MESSAGE as TOOL_SHOW_MESSAGE;
 /// `meninx_widget`: the session's widgets (`docs/widgets.md`).
 pub use meninx_proto::AGENT_TOOL_WIDGET as TOOL_WIDGET;
 
-/// `meninx_preview`: show a page, Markdown, a file or a site in a tab (`docs/previews.md`).
-pub use meninx_proto::AGENT_TOOL_PREVIEW as TOOL_PREVIEW;
+/// `meninx_canvas`: show a page, Markdown, a file or a site in a tab (`docs/canvas.md`).
+pub use meninx_proto::AGENT_TOOL_CANVAS as TOOL_CANVAS;
 
 /// Session family tools (`docs/session-family.md`), answered by the daemon.
 pub const TOOL_LIST_RELATED: &str = "meninx_list_related_sessions";
@@ -114,7 +114,7 @@ extra worktrees, clones or copies of a repository yourself (`git worktree add`, 
 does not track them. Talk to related sessions with \
 `meninx_send_to_session`. When the user asks to see something (a preview / 미리보기, a UI \
 mock-up, a screen or layout draft, design options, a chart, a diagram, a report), show it in a \
-Meninx preview tab with `meninx_preview`: an HTML page or Markdown you write, a file of this \
+Meninx canvas tab with `meninx_canvas`: an HTML page or Markdown you write, a file of this \
 session, an image or a site (action `guide` explains it). Do not draw it as ASCII art or text in \
 the terminal, nor as previews inside a question dialog. Build a widget (`meninx_widget`, action \
 `guide` first) only for something interactive that stays and keeps data (a board, a form, a \
@@ -681,6 +681,19 @@ impl BridgeState {
         id
     }
 
+    /// Replace the text of queued message `id` of `session`; `false` when it is no longer
+    /// queued (typed in already, or dropped).
+    pub fn amend(&self, session: &str, id: u64, text: String) -> bool {
+        let mut q = self.queue.lock().unwrap();
+        match q.get_mut(session).and_then(|q| q.iter_mut().find(|m| m.id == id)) {
+            Some(m) => {
+                m.text = text;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The next queued message of `session`.
     pub fn dequeue(&self, session: &str) -> Option<Queued> {
         self.queue.lock().unwrap().get_mut(session)?.pop_front()
@@ -1194,18 +1207,22 @@ fn core_tools() -> Vec<AgentTool> {
                 .into(),
         },
         AgentTool {
-            name: TOOL_PREVIEW.into(),
-            description: "Show the user a preview (미리보기) in a Meninx tab next to your \
+            name: TOOL_CANVAS.into(),
+            description: "Show the user a canvas (캔버스; a preview / 미리보기) in a Meninx tab next to your \
                           terminal (no approval needed): a UI mock-up, a screen or layout \
                           draft, a chart, a diagram, a report, a page or an image. Use it \
                           instead of drawing ASCII mock-ups in the terminal. `kind` `html` / `markdown` with `content` (a page you write, \
                           Markdown rendered), `file` with `path` (an HTML page, Markdown file or \
                           image inside this session's folder), `url` with `url` (a web page, \
                           e.g. your dev server). The same `id` (default: from the title) \
-                          replaces the preview and reloads its tab. `guide`: details; `list`; \
+                          replaces the canvas and reloads its tab. With `events` (prompt / \
+                          queue) an HTML page can send you what the user does in it \
+                          (`meninx.canvas.send`); `events` {id?, wait_ms?} reads queued ones. \
+                          A renderer of the session's profile as `kind` draws the `content` \
+                          you send (`renderers` lists them). `guide`: details; `list`; \
                           `close` {id}."
                 .into(),
-            input_schema: r#"{"type":"object","properties":{"action":{"type":"string","enum":["show","guide","list","close"],"description":"Default show."},"title":{"type":"string","description":"The tab's title (show)."},"kind":{"type":"string","enum":["html","markdown","file","url"]},"content":{"type":"string","description":"HTML or Markdown text (kind html / markdown)."},"path":{"type":"string","description":"A file inside the session folder (relative to it or absolute), or by absolute path inside one of the session's repositories (kind file)."},"url":{"type":"string","description":"An http(s) address (kind url)."},"id":{"type":"string","description":"1-40 of a-z, 0-9 and -; the same id replaces the preview."}},"additionalProperties":false}"#
+            input_schema: r#"{"type":"object","properties":{"action":{"type":"string","enum":["show","guide","list","close","events","renderers"],"description":"Default show."},"renderer":{"type":"string","description":"guide: a renderer's own guide."},"events":{"type":"string","enum":["off","prompt","queue"],"description":"show, HTML pages: how events the page sends reach you (default off: the page has no Meninx API)."},"wait_ms":{"type":"integer","description":"events: wait up to this long for one (at most 600000)."},"title":{"type":"string","description":"The tab's title (show)."},"kind":{"type":"string","description":"html, markdown, file, url, or a renderer of this session's profile."},"content":{"description":"HTML or Markdown text (kind html / markdown); a renderer's content (a string, or any JSON value for renderers that take JSON)."},"path":{"type":"string","description":"A file inside the session folder (relative to it or absolute), or by absolute path inside one of the session's repositories (kind file)."},"url":{"type":"string","description":"An http(s) address (kind url)."},"id":{"type":"string","description":"1-40 of a-z, 0-9 and -; the same id replaces the canvas."}},"additionalProperties":false}"#
                 .into(),
         },
         AgentTool {

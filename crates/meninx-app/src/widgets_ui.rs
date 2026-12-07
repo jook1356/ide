@@ -215,7 +215,13 @@ use meninx_web::origin_of as origin;
 /// The script tag of `window.meninx`, put at the start of the page's `<head>` (or of the page)
 /// so it runs before the page's own scripts.
 fn inject_bridge(html: &str) -> String {
-    const TAG: &str = "<script src=\"/__meninx/meninx.js\"></script>";
+    inject_script(html, "/__meninx/meninx.js")
+}
+
+/// `<script src="{src}">` at the start of the page's `<head>` (or of the page), so it runs
+/// before the page's own scripts (widget pages, canvas pages that send events).
+pub(crate) fn inject_script(html: &str, src: &str) -> String {
+    let tag = format!("<script src=\"{src}\"></script>");
     let lower = html.to_ascii_lowercase();
     let after_tag = |name: &str| -> Option<usize> {
         let mut from = 0;
@@ -233,9 +239,9 @@ fn inject_bridge(html: &str) -> String {
         .or_else(|| after_tag("<html"))
         .or_else(|| after_tag("<!doctype"))
         .unwrap_or(0);
-    let mut out = String::with_capacity(html.len() + TAG.len());
+    let mut out = String::with_capacity(html.len() + tag.len());
     out.push_str(&html[..at]);
-    out.push_str(TAG);
+    out.push_str(&tag);
     out.push_str(&html[at..]);
     out
 }
@@ -295,11 +301,11 @@ const MENINX_JS: &str = r#"(() => {
 })();
 "#;
 
-fn json(v: serde_json::Value) -> SchemeResponse {
+pub(crate) fn json(v: serde_json::Value) -> SchemeResponse {
     SchemeResponse::new(200, "application/json; charset=utf-8", v.to_string().into_bytes())
 }
 
-fn api_error(e: impl Into<String>) -> SchemeResponse {
+pub(crate) fn api_error(e: impl Into<String>) -> SchemeResponse {
     json(serde_json::json!({ "ok": false, "error": e.into() }))
 }
 

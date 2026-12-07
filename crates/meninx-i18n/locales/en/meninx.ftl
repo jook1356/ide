@@ -493,7 +493,7 @@ tab-place-note = Tabs you open from a tab area open in that area. These settings
 tab-place-beside = Open in the area of the tab that opened it
 tab-place-beside-note = A page's new window or a widget's openBrowser opens where that tab is. Off: the settings below.
 tab-place-browser = Browser
-tab-place-preview = Preview
+tab-place-canvas = Canvas
 tab-place-widget = Widget
 tab-place-terminal = Terminal
 tab-place-changes = Changes / History
@@ -744,6 +744,8 @@ pick-root-note = Folders on the server. Double-click a folder (or press Enter) t
 pick-path-placeholder = Folder path on the server (Enter to open)
 pick-start = Computer
 pick-select = Select this folder
+pick-select-file = Select this file
+pick-file-note = Folders and .zip files on the server. Double-click a folder to open it, a file to pick it.
 pick-truncated = Too many folders: only the first ones are shown.
 remove = Remove
 
@@ -875,6 +877,47 @@ skills-count = { $total ->
 }, { NUMBER($on) } on
 skills-none = No skills yet.
 skills-note = Changes apply right away, to new sessions. Each skill is a folder with a SKILL.md, kept with the profile.
+profile-renderers = Canvas renderers
+profile-renderers-note = Pages that draw what the agent sends to meninx_canvas under their name. Install a renderer once (it is kept on the server), then turn it on for each profile that uses it. Changes apply at once, also in running sessions.
+profile-renderers-none = No renderers are installed. Examples (A2UI, React) are in docs/examples/renderers of the Meninx repository.
+renderer-kind = kind: { $kind }
+renderer-content = content: { $content }
+renderer-events = events: { $events }
+renderer-guide = has a guide
+renderer-broken = Cannot be used: { $why }
+renderer-tools-none = Calls no Meninx tools.
+renderer-tools-note = Meninx asks you before a page of this renderer first calls these, and again whenever its files change. A blocked one fails even though the renderer lists it.
+renderer-install = Install renderer
+renderer-install-title = Install a canvas renderer
+renderer-install-note = Meninx keeps it in its data folder on the server. Installing turns it on nowhere: turn it on in each profile that uses it.
+renderer-source-kind = Install from
+renderer-kind-folder = Folder
+renderer-kind-zip = Zip file
+renderer-kind-url = URL
+renderer-kind-git = Git
+renderer-folder-placeholder = A folder on the server (Browse…)
+renderer-zip-placeholder = A .zip file on the server (Browse…)
+renderer-browse = Browse…
+renderer-url-placeholder = https://…/renderer.zip
+renderer-sha-placeholder = SHA-256 of the zip (optional)
+renderer-git-placeholder = Repository (https://… or git@…)
+renderer-ref-placeholder = Branch or tag (optional)
+renderer-install-go = Install
+renderer-installing = Fetching…
+renderer-choose = More than one renderer was found. Pick the one to install:
+renderer-replace-ask = A renderer { $id } is installed already. Replace its files with these?
+renderer-replace = Replace
+renderer-candidate-installed = installed
+renderer-installed-done = Installed { $name } ({ $id }).
+renderer-enable-here = Turn on in { $profile }
+renderer-enabled-here = On in { $profile }.
+renderer-pick-folder-title = Choose the renderer's folder
+renderer-pick-zip-title = Choose the renderer's .zip file
+renderer-use = Use in this profile
+renderer-source = From { $kind }: { $where }
+renderer-update = Update
+renderer-remove = Remove
+renderer-remove-confirm = Remove from all profiles
 skill-new = New skill
 skill-import = Import folder
 skill-name-placeholder = Name (e.g. pdf-tools)
@@ -1889,9 +1932,12 @@ auto-answer-trust-workspace-note = The agent asks whether to trust the folder wh
 auto-answer-trust-added-dir = Trust the session's added folders
 auto-answer-trust-added-dir-note = The agent asks before it uses a folder added to the session, e.g. a repository's git folder.
 
-## Previews (docs/previews.md)
-preview-tip = A preview from the session's agent
-err-preview = Preview: { $detail }
+## Canvases (docs/canvas.md)
+canvas-tip = A canvas from the session's agent
+canvas-events-on-tip = Events on: what you do in this page goes to the agent. Click to stop it.
+canvas-events-off-tip = Events off: the page's events do not reach the agent. Click to send them again.
+err-canvas = Canvas: { $detail }
+err-renderer = Renderer: { $detail }
 
 ## Terminals (agent terminal tools: approvals_ui.rs)
 approval-terminal-input = The agent of “{ $who }” wants to type into the terminal “{ $whom }”.
@@ -1904,6 +1950,8 @@ approval-cap-browser-act = use the site in the browser
 approval-cap-browser-read = read the site in the browser
 approval-group = The agent of “{ $who }” wants to put “{ $whom }” under a new parent session.
 approval-cap-group = group under a new parent
+approval-renderer-tools = A canvas of “{ $who }” is drawn by the renderer { $whom }, which wants to call the Meninx tools it lists (below). Allow this version of its files? (A changed renderer asks again.)
+approval-cap-renderer-tools = renderer calls the tools it lists
 
 ## SSH questions (askpass: docs/ssh-askpass.md)
 askpass-title-secret = SSH sign-in

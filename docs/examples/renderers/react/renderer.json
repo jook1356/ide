@@ -1,0 +1,7 @@
+{
+  "name": "React",
+  "description": "Runs a React component written in TSX / JSX (React 18, transpiled in the page).",
+  "entry": "index.html",
+  "content": "text",
+  "events": "prompt"
+}

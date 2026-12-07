@@ -1,0 +1,14 @@
+:root {
+  color-scheme: dark;
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "Malgun Gothic", sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: #1b1c1f; color: #e6e7ea; }
+#root { padding: 20px; }
+a { color: #7c9cff; }
+button, input, select, textarea { font: inherit; }
+#error {
+  margin: 20px; padding: 12px 14px; border-radius: 8px; white-space: pre-wrap;
+  color: #ff7b72; background: #3a1f1f; border: 1px solid #6b2c2c;
+  font: 12px/1.5 ui-monospace, Consolas, monospace;
+}

@@ -340,6 +340,13 @@ impl ServerApp {
             self.skills_editor(e, online),
         );
 
+        let renderers = section(
+            tr::profile_renderers(),
+            Some(tr::profile_renderers_note()),
+            Some(self.renderer_install_button(&e.base.slug, online)),
+            self.renderers_view(&e.base.slug, online),
+        );
+
         let mut mcp: Column<El<'_>> = Column::new().spacing(6);
         for (i, m) in e.mcp.iter().enumerate() {
             mcp = mcp.push(
@@ -439,10 +446,10 @@ impl ServerApp {
             let (head, rest) = self.bot_sections(e, b);
             let mut v = vec![head, instructions];
             v.extend(rest);
-            v.extend([skills, mcp, secrets, history]);
+            v.extend([skills, renderers, mcp, secrets, history]);
             return v;
         }
-        vec![basic, instructions, skills, mcp, secrets, repos, history]
+        vec![basic, instructions, skills, renderers, mcp, secrets, repos, history]
     }
 
     /// Which features the providers pass on, per session mode (✓ native, ~ fallback, ✕ not).

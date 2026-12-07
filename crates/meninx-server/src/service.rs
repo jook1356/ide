@@ -37,7 +37,8 @@ mod terminals;
 mod widget_host;
 mod widgets;
 mod write_guard;
-mod previews;
+mod canvases;
+mod renderer_install;
 mod handoff;
 mod integrations;
 mod profile;
@@ -340,6 +341,8 @@ pub struct UserCtx {
     at_input: Mutex<HashMap<String, std::time::Instant>>,
     /// Session handoffs in progress, by session id (`docs/session-handoff.md`).
     handoffs: Mutex<HashMap<String, handoff::Handoff>>,
+    /// Events canvas pages sent to their session's agent (`docs/canvas-renderers.md`).
+    canvas_events: canvases::CanvasEvents,
     /// This context itself (set once by [`Server::authorize`]), for tasks that outlive a call.
     this: std::sync::OnceLock<std::sync::Weak<UserCtx>>,
     /// Sessions whose pending worktrees a background job is creating
@@ -424,6 +427,7 @@ impl UserCtx {
             answered: Mutex::new(HashMap::new()),
             at_input: Mutex::new(HashMap::new()),
             handoffs: Mutex::new(HashMap::new()),
+            canvas_events: Default::default(),
             this:std::sync::OnceLock::new(),
             preparing: Mutex::new(HashSet::new()),
             branch_badges,
@@ -1089,9 +1093,9 @@ impl UserCtx {
         if tool == crate::bridge::TOOL_WAIT {
             return self.wait_tool(session, args).await;
         }
-        if tool == crate::bridge::TOOL_PREVIEW {
+        if tool == crate::bridge::TOOL_CANVAS {
             return match serde_json::from_str::<serde_json::Value>(if args.trim().is_empty() { "{}" } else { args }) {
-                Ok(v) => self.preview_tool(session, &v).await,
+                Ok(v) => self.canvas_tool(session, &v).await,
                 Err(e) => meninx_proto::AgentToolResult {
                     text: format!("invalid arguments: {e}"),
                     is_error: true,
@@ -2654,6 +2658,10 @@ impl UserCtx {
                     .skill_read(&configuration, &name)
                     .map_err(core)?,
             )),
+            req @ (Request::RendererInstall { .. }
+            | Request::RendererUpdate { .. }
+            | Request::RendererRemove { .. }
+            | Request::RendererEnable { .. }) => self.handle_renderers(req),
             r @ (Request::SkillCreate { .. }
             | Request::SkillImport { .. }
             | Request::SkillWrite { .. }
@@ -2785,13 +2793,34 @@ impl UserCtx {
             .cloned()
     }
 
-    /// `c` with its bot session filled in (takes the session store's lock: call it without
-    /// the configuration store's).
+    /// `c` with its bot session and its renderers filled in (takes the session store's lock:
+    /// call it without the configuration store's).
     fn with_bot_session(&self, mut c: ConfigurationInfo) -> ConfigurationInfo {
         if let Some(b) = c.bot.as_mut() {
             b.session = self.bot_session_of(&c.slug).map(|s| s.id.to_string());
         }
+        c.renderers = self.renderer_infos(&c.slug);
         c
+    }
+
+    /// The renderers of profile `slug` as the profile page shows them, with the tools the user
+    /// blocked (`docs/canvas.md` "Renderer tools").
+    fn renderer_infos(&self, slug: &str) -> Vec<meninx_proto::RendererInfo> {
+        use meninx_core::renderer;
+        let policy = meninx_core::widget::Policy::load(&self.paths);
+        let on = self.profile_renderers(slug);
+        let records = renderer::installed(&self.paths);
+        let blocked = |id: &str| policy.blocked(&renderer::policy_key(slug, id));
+        let mut out: Vec<meninx_proto::RendererInfo> = renderer::list(&renderer::store_dir(&self.paths))
+            .into_iter()
+            .map(|r| renderer_install::renderer_info(r, &records, &on, blocked))
+            .collect();
+        // Turned on, but no longer installed.
+        for id in on.iter().filter(|id| !out.iter().any(|i| &i.id == *id)).cloned().collect::<Vec<_>>() {
+            let gone = Err((id.clone(), format!("renderer `{id}` is not installed")));
+            out.push(renderer_install::renderer_info(gone, &records, &on, blocked));
+        }
+        out
     }
 
     /// The settings of a new bot profile: the first usable agent (else the first one) with
@@ -3122,7 +3151,12 @@ impl UserCtx {
             Request::WidgetData { session, widget, op } => self.widget_data(&session, &widget, op),
             Request::WidgetSetBlocked { widget, name, blocked } => self.widget_set_blocked(&widget, &name, blocked),
             Request::ProviderSetAutoAnswer { provider, answer, enabled } => self.set_auto_answer(&provider, &answer, enabled),
-            Request::PreviewFile { session, preview, path } => self.preview_file(&session, &preview, &path),
+            Request::CanvasFile { session, canvas, path } => self.canvas_file(&session, &canvas, &path),
+            Request::CanvasEvent { session, canvas, kind, data } => {
+                Ok(Response::AgentResult(self.canvas_event(&session, &canvas, &kind, &data)))
+            }
+            Request::CanvasContent { session, canvas } => self.canvas_content(&session, &canvas),
+            Request::CanvasSetEvents { session, canvas, on } => self.canvas_set_events(&session, &canvas, on),
             Request::ApprovalList => Ok(self.approval_list()),
             Request::ApprovalRevoke { id } => self.approval_revoke(&id),
             Request::ApprovalWait => Ok(Response::ApprovalWait(self.grants.lock().unwrap().wait())),
@@ -3409,8 +3443,8 @@ impl UserCtx {
                     segments.join("/")
                 )))
             }
-            Request::BrowsePickList { abs_dir } => {
-                fsops::pick_list(abs_dir.as_deref(), home_dir().as_deref()).map(Response::Browse)
+            Request::BrowsePickList { abs_dir, files } => {
+                fsops::pick_list(abs_dir.as_deref(), home_dir().as_deref(), &files).map(Response::Browse)
             }
             Request::SearchFiles {
                 session,
@@ -4112,7 +4146,14 @@ impl UserCtx {
             &repos,
             guidance,
         )
-        .with_bridge(self.bridge.for_session(s.id.as_str()))
+        .with_bridge(self.bridge.for_session(s.id.as_str()).map(|mut b| {
+            // The agent learns its profile's canvas renderers without asking.
+            if let Some(note) = self.renderers_note(&s.configuration) {
+                b.instructions.push_str("\n\n");
+                b.instructions.push_str(&note);
+            }
+            b
+        }))
         .with_first_prompt(first_prompt)
         .with_secrets(self.profile_secrets(&s.configuration));
         drop(repos);
@@ -4521,6 +4562,8 @@ fn configuration_info(
         default_path: c.default_path.clone(),
         created_at: c.created_at,
         bot: c.bot.as_ref().map(bot_info),
+        // `UserCtx::with_bot_session` fills them in.
+        renderers: Vec::new(),
     }
 }
 
@@ -4531,6 +4574,8 @@ fn configuration_from_info(i: ConfigurationInfo) -> meninx_core::Configuration {
         // Skills change through `skill.*` (the store keeps them).
         skills: Vec::new(),
         disabled_skills: Vec::new(),
+        // Renderers change through `renderer.enable`.
+        renderers: Vec::new(),
         // The memory files change through the profile tools (the store keeps them).
         memory: Vec::new(),
         mcp_servers: i

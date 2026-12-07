@@ -38,7 +38,7 @@ pub fn outside_system_temp(dir: &Path) {
     );
 }
 
-fn git(dir: &Path, args: &[&str]) {
+pub fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
