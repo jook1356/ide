@@ -114,6 +114,8 @@ pub(crate) fn aggregate(bs: &[BranchState]) -> BranchState {
             None
         },
         pr_merged: unlanded == 0 && bs.iter().any(|b| b.pr_merged),
+        base_gone: bs.iter().find_map(|b| b.base_gone.clone()),
+        base_gone_in: None,
         repos: Vec::new(),
     }
 }
@@ -145,6 +147,10 @@ struct Local {
     merged_head: Option<String>,
     /// Work was committed on the branch since it was at that head ([`merged_pr_has_new_work`]).
     new_work: bool,
+    /// The session's base is not on `origin` any more ([`BranchState::base_gone`]).
+    base_gone: Option<String>,
+    /// The repo's current default base on `origin` has every commit of the branch.
+    base_gone_in: Option<String>,
 }
 
 /// What the checks know of one repo of a session (`None`: not checked yet).
@@ -176,17 +182,22 @@ fn repo_state(p: &Parts) -> Option<Result<BranchState, ProtoError>> {
         Ok(l) => l,
         Err(e) => return Some(Err(e.clone())),
     };
+    // Without its base on the remote the commits cannot be compared (the local base is a
+    // stale copy): reported as such, not as unlanded or landed.
+    let unlanded = if l.base_gone.is_some() { 0 } else { l.unlanded };
     let mut b = BranchState {
         dirty: Some(dirty),
         ahead: l.ahead,
         unpublished: l.unpublished,
-        unlanded: l.unlanded,
-        landed: l.landed,
+        unlanded,
+        landed: if l.base_gone.is_some() { None } else { l.landed },
+        base_gone: l.base_gone.clone(),
+        base_gone_in: l.base_gone_in.clone(),
         ..Default::default()
     };
     // A branch not on the remote needs publishing only while it has work to land and lands
     // through the remote: a child lands in its parent's local branch.
-    if b.unpublished && (l.child || l.unlanded == 0) {
+    if b.unpublished && (l.child || unlanded == 0) {
         b.ahead = 0;
         b.unpublished = false;
     }
@@ -198,7 +209,7 @@ fn repo_state(p: &Parts) -> Option<Result<BranchState, ProtoError>> {
     // the PR is read, and while the commits are measured again with its head. Else a restart
     // or a branch switch shows 커밋 보유 for a moment before PR 머지됨; the last badge stays
     // meanwhile.
-    if l.unlanded > 0 {
+    if unlanded > 0 {
         match &p.pr {
             None if !p.pr_failed => return None,
             Some(Some(pr)) if merged_head(Some(pr)).is_some() && l.merged_head != merged_head(Some(pr)) => return None,
@@ -214,7 +225,7 @@ fn repo_state(p: &Parts) -> Option<Result<BranchState, ProtoError>> {
             // nothing to push, and no commit on the branch after it was at the PR's head
             // (rebases / syncs onto others' merges are not new work).
             b.pr_merged = pr.state == PrState::Merged
-                && l.unlanded > 0
+                && unlanded > 0
                 && !dirty
                 && l.ahead == 0
                 && l.merged_head.as_deref() == Some(pr.head_sha.as_str())
@@ -285,8 +296,7 @@ fn landing(dir: &Path, targets: &[(String, Landed)]) -> (u32, Option<Landed>) {
     let present: Vec<&(String, Landed)> = targets
         .iter()
         .filter(|(r, _)| {
-            *r != branch
-                && try_git(dir, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]).is_some()
+            *r != branch && ref_exists(dir, r)
         })
         .collect();
     if present.is_empty() {
@@ -310,6 +320,27 @@ fn landing(dir: &Path, targets: &[(String, Landed)]) -> (u32, Option<Landed>) {
         .map(|(_, l)| *l)
         .max();
     (0, landed)
+}
+
+fn ref_exists(dir: &Path, r: &str) -> bool {
+    try_git(dir, &["rev-parse", "--verify", "--quiet", &format!("{r}^{{commit}}")]).is_some()
+}
+
+/// `refs/remotes/origin/<branch>` -> `<branch>`.
+fn short_remote(r: &str) -> String {
+    r.strip_prefix("refs/remotes/origin/").unwrap_or(r).to_owned()
+}
+
+/// The remote base of `targets` when it does not exist (deleted on `origin`), as its name.
+fn gone_base(dir: &Path, targets: &[(String, Landed)]) -> Option<String> {
+    let (r, _) = targets.iter().find(|(_, l)| *l == Landed::Base)?;
+    (!ref_exists(dir, r)).then(|| short_remote(r))
+}
+
+/// `r` exists and has every commit of HEAD (merges left out).
+fn has_all(dir: &Path, r: &str) -> bool {
+    ref_exists(dir, r)
+        && try_git(dir, &["rev-list", "--count", "--no-merges", "HEAD", "--not", r]).is_some_and(|n| n == "0")
 }
 
 impl UserCtx {
@@ -343,6 +374,20 @@ impl UserCtx {
         out
     }
 
+    /// The repo's current default base (its rule's pick, else its fixed setting) as
+    /// `refs/remotes/origin/<branch>`, when the root workspace session's base is another branch
+    /// (the hint of [`BranchState::base_gone_in`]).
+    fn default_base(&self, list: &[Session], s: &Session, wt: &SessionWorktree) -> Option<String> {
+        let mut cur = s;
+        while let Some(p) = cur.parent.as_ref().and_then(|pid| list.iter().find(|x| &x.id == pid)) {
+            cur = p;
+        }
+        let rw = cur.worktrees.iter().find(|w| w.repo == wt.repo).filter(|_| cur.is_workspace())?;
+        let base = self.session_base(cur, rw);
+        let default = self.repos.lock().unwrap().get(&rw.repo).and_then(meninx_core::base::repo_default_base)?;
+        (!base.is_empty() && default != base).then(|| format!("refs/remotes/origin/{default}"))
+    }
+
     /// Where a repo's commits are ([`Local`]): commits to push through the request the app's
     /// footer uses, and [`landing`]. `pr` is the repo's PR as last seen: once it is merged its
     /// head is delivered (the footer does the same), since its branch is often deleted on the
@@ -355,6 +400,7 @@ impl UserCtx {
         repo: &str,
         root: &Path,
         targets: &[(String, Landed)],
+        default_base: Option<&str>,
         pr: Option<&PrStatus>,
     ) -> Result<Local, ProtoError> {
         let unexpected = || ProtoError::new("internal").arg("detail", "unexpected response");
@@ -375,13 +421,18 @@ impl UserCtx {
             sync = sync_status(Some(head.clone()))?;
         }
         let (unlanded, landed) = landing(root, targets);
+        let child = targets.first().is_some_and(|(_, l)| *l == Landed::Parent);
+        let base_gone = if sync.no_remote || child { None } else { gone_base(root, targets) };
+        let base_gone_in = base_gone.as_ref().and(default_base).filter(|d| has_all(root, d)).map(short_remote);
         Ok(Local {
             ahead: sync.ahead,
             unpublished: sync.unpublished,
             no_remote: sync.no_remote,
             unlanded,
             landed,
-            child: targets.first().is_some_and(|(_, l)| *l == Landed::Parent),
+            child,
+            base_gone,
+            base_gone_in,
             new_work: merged.as_deref().is_some_and(|h| merged_pr_has_new_work(root, h)),
             merged_head: merged,
         })
@@ -428,6 +479,33 @@ mod tests {
         assert!(a.repos.is_empty());
     }
 
+    /// A base deleted on the remote: reported as such instead of the commits measured against
+    /// the stale local base, with the hint when the repo's default base has them all.
+    #[test]
+    fn a_gone_base_is_reported_instead_of_unlanded() {
+        let l = Local {
+            ahead: 0,
+            unpublished: false,
+            no_remote: false,
+            unlanded: 3,
+            landed: None,
+            child: false,
+            merged_head: None,
+            new_work: false,
+            base_gone: Some("release/1".into()),
+            base_gone_in: Some("release/2".into()),
+        };
+        // Not held back waiting for the PR: nothing counts as unlanded.
+        let p = Parts { dirty: Some(Ok(false)), local: Some(Ok(l)), ..Default::default() };
+        let s = repo_state(&p).unwrap().unwrap();
+        assert_eq!(
+            (s.unlanded, s.landed, s.base_gone.as_deref(), s.base_gone_in.as_deref()),
+            (0, None, Some("release/1"), Some("release/2"))
+        );
+        let a = aggregate(&[b(|x| x.landed = Some(Landed::Base)), s]);
+        assert_eq!(a.base_gone.as_deref(), Some("release/1"));
+    }
+
     #[test]
     fn a_repo_state_from_its_parts() {
         let local = |f: fn(&mut Local)| {
@@ -440,6 +518,8 @@ mod tests {
                 child: false,
                 merged_head: None,
                 new_work: false,
+                base_gone: None,
+                base_gone_in: None,
             };
             f(&mut l);
             Some(Ok(l))
@@ -624,6 +704,38 @@ mod tests {
         g(&dir, &["checkout", "-q", "-b", "meninx/y", "meninx/p"]);
         g(&dir, &["merge", "-q", "--ff-only", "main"]);
         assert_eq!(landing(&dir, &targets("meninx/p")), (0, None));
+
+        g(&dir, &["checkout", "-q", "main"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `origin/<base>` deleted (`release/1` replaced by `release/2`): found, and whether the
+    /// default base has every commit of the branch.
+    #[test]
+    fn a_base_deleted_on_the_remote() {
+        let base = std::env::var_os("MENINX_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = base.join(format!("meninx-gone-base-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        g(&dir, &["init", "-q", "-b", "main"]);
+        commit(&dir, "a.txt", "1");
+        let remote = |name: &str, at: &str| g(&dir, &["update-ref", &format!("refs/remotes/origin/{name}"), at]);
+        remote("release/1", "main");
+        remote("release/2", "main");
+        g(&dir, &["checkout", "-q", "-b", "meninx/s", "main"]);
+        commit(&dir, "s.txt", "s");
+        let targets = vec![
+            ("refs/heads/release/1".to_owned(), Landed::LocalBase),
+            ("refs/remotes/origin/release/1".to_owned(), Landed::Base),
+        ];
+        let next = "refs/remotes/origin/release/2";
+        assert_eq!(gone_base(&dir, &targets), None, "still on the remote");
+        g(&dir, &["update-ref", "-d", "refs/remotes/origin/release/1"]);
+        assert_eq!(gone_base(&dir, &targets).as_deref(), Some("release/1"));
+        assert!(!has_all(&dir, next), "release/2 does not have the work yet");
+        remote("release/2", "meninx/s");
+        assert!(has_all(&dir, next));
+        assert!(!has_all(&dir, "refs/remotes/origin/release/3"), "a branch that does not exist");
 
         g(&dir, &["checkout", "-q", "main"]);
         let _ = std::fs::remove_dir_all(&dir);

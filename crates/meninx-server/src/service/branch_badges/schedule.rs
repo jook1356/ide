@@ -307,7 +307,8 @@ impl BranchBadges {
 }
 
 /// The targets and the PR a repo's commits are measured with.
-type LocalInput = (Vec<(String, Landed)>, Option<PrStatus>);
+/// The targets, the repo's default base when it is another branch, and the PR.
+type LocalInput = (Vec<(String, Landed)>, Option<String>, Option<PrStatus>);
 
 /// A PR read: `None` when unchanged since the ETag, else the PR (or none) and its ETag.
 type PrRead = Option<(Option<PrStatus>, Option<String>)>;
@@ -546,7 +547,11 @@ impl UserCtx {
                 let s = list.iter().find(|s| s.id.as_str() == e.session);
                 let wt = s.and_then(|s| s.worktrees.iter().find(|w| w.repo.as_str() == e.repo));
                 if let (Some(s), Some(wt)) = (s, wt) {
-                    local = Some((self.targets(&list, s, wt), e.parts.pr.clone().flatten()));
+                    local = Some((
+                        self.targets(&list, s, wt),
+                        self.default_base(&list, s, wt),
+                        e.parts.pr.clone().flatten(),
+                    ));
                 }
             }
             if status || local.is_some() {
@@ -569,7 +574,9 @@ impl UserCtx {
             let local = j
                 .local
                 .as_ref()
-                .map(|(targets, pr)| self.local_part(&j.session, &j.repo, &j.root, targets, pr.as_ref()));
+                .map(|(targets, default, pr)| {
+                    self.local_part(&j.session, &j.repo, &j.root, targets, default.as_deref(), pr.as_ref())
+                });
             {
                 let mut work = self.branch_badges.work.lock().unwrap();
                 let Some(e) = work.entries.get_mut(&j.key) else { return };
