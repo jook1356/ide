@@ -118,7 +118,17 @@ Meninx canvas tab with `meninx_canvas`: an HTML page or Markdown you write, a fi
 session, an image or a site (action `guide` explains it). Do not draw it as ASCII art or text in \
 the terminal, nor as previews inside a question dialog. Build a widget (`meninx_widget`, action \
 `guide` first) only for something interactive that stays and keeps data (a board, a form, a \
-small tool). This session was started with a profile (skills, MCP servers, instructions) that \
+small tool).";
+
+/// Added to [`INSTRUCTIONS`] for a session without a profile (프로필 없음).
+const NO_PROFILE_INSTRUCTIONS: &str = " This session was started without a Meninx profile: \
+Meninx adds no skills, MCP servers (but `meninx-bridge`), instructions, memory or secrets to it, \
+and `meninx_profile_get` / `meninx_profile_edit` / `meninx_profile_secret` have no profile to \
+work on. If the user wants something kept for later sessions through Meninx, tell them to start \
+a session with a profile.";
+
+/// Added to [`INSTRUCTIONS`] for a session of a profile.
+const PROFILE_INSTRUCTIONS: &str = " This session was started with a profile (skills, MCP servers, instructions) that \
 Meninx gives every session using it, and Meninx owns the agent's setup: add, change or remove an MCP \
 server, a skill or a standing instruction only in that profile, through `meninx_profile_get` / \
 `meninx_profile_edit` (read the files' format there first), never with an agent CLI's own \
@@ -425,7 +435,8 @@ impl BridgeState {
     }
 
     /// The bridge of a session (creates its token on first use), `None` without a daemon.
-    pub fn for_session(&self, session: &str) -> Option<Bridge> {
+    /// `profile`: whether the session has a profile (what its instructions say about it).
+    pub fn for_session(&self, session: &str, profile: bool) -> Option<Bridge> {
         let c = self.config.as_ref()?;
         let token = self
             .tokens
@@ -451,7 +462,10 @@ impl BridgeState {
                 env,
             },
             env: process_env,
-            instructions: INSTRUCTIONS.to_owned(),
+            instructions: format!(
+                "{INSTRUCTIONS}{}",
+                if profile { PROFILE_INSTRUCTIONS } else { NO_PROFILE_INSTRUCTIONS }
+            ),
             hooks: HookTargets {
                 program: Some(c.exe.clone()),
                 trusted_mcp: Some(MCP_NAME.to_owned()),

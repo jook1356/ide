@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 33;
+pub const PROTO_VERSION: u32 = 34;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -395,6 +395,15 @@ pub struct SessionInfo {
     /// A handoff to a new conversation is running (`docs/session-handoff.md`).
     #[serde(default)]
     pub handoff: Option<HandoffStatus>,
+}
+
+impl SessionInfo {
+    /// A 지정 경로 session without git: its work folder is no git work tree's root, or it is
+    /// 이 PC. Only its files are shown (no Changes, History or commit footer) and nothing is
+    /// watched. With a git root ([`SessionRepo::git`]) those work like a repository's.
+    pub fn plain_path(&self) -> bool {
+        self.mode == SessionMode::Path && !matches!(self.repos.as_slice(), [one] if one.git)
+    }
 }
 
 /// How a session handoff gets the context to the new conversation (`session.handoff`,
@@ -819,6 +828,11 @@ pub enum Request {
     /// `BotHookInfo::token` the user saw; when the hook is something else by now, nothing is
     /// allowed (`conflict`). Answered with `Ok`; `ConfigurationsChanged` follows.
     BotHookTrust { configuration: String, token: String },
+    /// Copy the file `path` (on the server, a text file) into the hooks folder of the bot
+    /// profile `configuration`, replacing one of that name; a profile without a hook command
+    /// gets one that runs the file. The hook then waits for `bot.hook_trust`. Answered with
+    /// the configuration (`Configuration`). Protocol 34.
+    BotHookImport { configuration: String, path: String },
     /// Give a workspace session a worktree of a registered repo (no-op if attached).
     SessionAttachRepo {
         id: String,
@@ -1134,7 +1148,7 @@ pub enum Request {
     BrowsePickList {
         abs_dir: Option<String>,
         /// Also list the files with these extensions (lowercase, no dot; protocol 31: a
-        /// renderer's `.zip`).
+        /// renderer's `.zip`; `*`: every file, protocol 34: a bot's hook file).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<String>,
     },
@@ -1628,6 +1642,7 @@ impl Request {
             Request::SessionCreate(_) => "session.create",
             Request::BotStart { .. } => "bot.start",
             Request::BotHookTrust { .. } => "bot.hook_trust",
+            Request::BotHookImport { .. } => "bot.hook_import",
             Request::SessionAttachRepo { .. } => "session.attach_repo",
             Request::SessionDetachRepo { .. } => "session.detach_repo",
             Request::SessionStart { .. } => "session.start",

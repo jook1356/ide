@@ -1599,8 +1599,9 @@ impl UserCtx {
         repo: &str,
     ) -> Result<broadcast::Receiver<Notify>, ProtoError> {
         let (s, wt, j) = self.worktree_root(id, repo)?;
-        if s.is_path() {
+        if s.is_path() && s.git_work_dir().is_none() {
             // A work folder can be a whole drive: never watched (the app refreshes on demand).
+            // One that is a git work tree's root is watched like a repository.
             return Err(ProtoError::new("not-supported").arg("what", "fs.watch"));
         }
         self.watchers.acquire(
@@ -1682,6 +1683,7 @@ impl UserCtx {
         let unguarded = self.unguarded(s);
         let host = self.existing_host(s.id.as_str());
         let repos = self.repos.lock().unwrap();
+        let git_dir = s.git_work_dir();
         SessionInfo {
             id: s.id.to_string(),
             title: s.title.clone(),
@@ -1710,6 +1712,7 @@ impl UserCtx {
                     path: d.display().to_string(),
                     branch: String::new(),
                     base: String::new(),
+                    git: git_dir.as_deref() == Some(d.as_path()),
                 })
                 .chain(s.worktrees.iter().map(|w| SessionRepo {
                     repo: w.repo.to_string(),
@@ -1720,6 +1723,7 @@ impl UserCtx {
                     path: w.path.display().to_string(),
                     branch: w.branch.clone(),
                     base: s.base_of(repos.get(&w.repo), w),
+                    git: true,
                 }))
                 .collect(),
             created_at: s.created_at,
@@ -3123,6 +3127,11 @@ impl UserCtx {
             Request::BotHookTrust { configuration, token } => {
                 self.hook_trust(&configuration, &token).map(|()| Response::Unit)
             }
+            Request::BotHookImport { configuration, path } => {
+                self.hook_import(&configuration, &path)?;
+                let c = self.configuration_of(&self.configs.lock().unwrap(), &configuration)?;
+                Ok(Response::Configuration(self.with_bot_session(c)))
+            }
             Request::SessionCreateChild {
                 parent,
                 shared,
@@ -3705,11 +3714,14 @@ impl UserCtx {
                 .require(&t.provider, slug)
                 .map_err(core)?;
         }
-        self.configs
-            .lock()
-            .unwrap()
-            .require(&t.configuration)
-            .map_err(core)?;
+        // An empty configuration: a session without a profile (프로필 없음).
+        if !t.configuration.is_empty() {
+            self.configs
+                .lock()
+                .unwrap()
+                .require(&t.configuration)
+                .map_err(core)?;
+        }
         Ok(p)
     }
 
@@ -4143,7 +4155,11 @@ impl UserCtx {
                 })
                 .map_err(core);
         }
-        let configuration = {
+        // Without a profile (프로필 없음): nothing of Meninx's is layered on the agent but the
+        // bridge and the session's guidance.
+        let configuration = if s.configuration.is_empty() {
+            meninx_core::Configuration::empty("", "")
+        } else {
             let mut store = self.configs.lock().unwrap();
             // Picks up skill folders changed on disk since the last skill.* call.
             let _ = store.skills(&s.configuration);
@@ -4172,7 +4188,7 @@ impl UserCtx {
             &repos,
             guidance,
         )
-        .with_bridge(self.bridge.for_session(s.id.as_str()).map(|mut b| {
+        .with_bridge(self.bridge.for_session(s.id.as_str(), !s.configuration.is_empty()).map(|mut b| {
             // The agent learns its profile's canvas renderers without asking.
             if let Some(note) = self.renderers_note(&s.configuration) {
                 b.instructions.push_str("\n\n");

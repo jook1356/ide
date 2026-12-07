@@ -387,9 +387,11 @@ pub struct BotHookInfo {
     /// The files of the hooks folder that are not as allowed.
     #[serde(default)]
     pub changes: Vec<BotHookChange>,
-    /// The hooks folder on the server's computer.
+    /// The hooks folder on the server's computer, and its files (with `/`; protocol 34).
     #[serde(default)]
     pub dir: String,
+    #[serde(default)]
+    pub files: Vec<String>,
     /// Its last run failed with this (empty: it did not, or it never ran).
     #[serde(default)]
     pub error: String,
@@ -603,6 +605,11 @@ pub struct SessionRepo {
     pub branch: String,
     /// Base branch (empty for original-repo sessions).
     pub base: String,
+    /// A 지정 경로 session's work folder that is the root of a git work tree: the app shows
+    /// Changes and History for it like a repository's (`false` for its other folders; not
+    /// meaningful for attached repositories).
+    #[serde(default)]
+    pub git: bool,
 }
 
 /// What a session runs.

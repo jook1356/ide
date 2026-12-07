@@ -211,6 +211,8 @@ pub enum PickPurpose {
     ProfileWorkPath,
     /// A canvas renderer to install (`renderers_ui.rs`): its folder, or (`true`) its `.zip`.
     Renderer(bool),
+    /// A file to copy into the hooks folder of bot profile `.0`.
+    HookFile(String),
 }
 
 impl PickPurpose {
@@ -219,10 +221,12 @@ impl PickPurpose {
         matches!(self, PickPurpose::NewWorkPath | PickPurpose::ProfileWorkPath)
     }
 
-    /// Files with these extensions are listed (and only such a file may be picked).
+    /// Files with these extensions are listed (and only such a file may be picked); `*`:
+    /// every file.
     pub fn files(&self) -> Vec<String> {
         match self {
             PickPurpose::Renderer(true) => vec!["zip".into()],
+            PickPurpose::HookFile(_) => vec!["*".into()],
             _ => Vec::new(),
         }
     }
@@ -1950,12 +1954,14 @@ impl ServerApp {
     }
 
     /// Whether the sidebar lists a session: every session under 전체, else sessions of the
-    /// current configuration, and login terminals and bots (with their workers) always.
+    /// current configuration, and login terminals, sessions without a profile (프로필 없음)
+    /// and bots (with their workers) always.
     pub fn in_filter(&self, pc: &Pc, info: &SessionInfo) -> bool {
         !self.deleting.contains(&info.id)
             && (pc.prefs.sessions_all
                 || self.bot_owner(info).is_some()
                 || info.kind == SessionKind::Login
+                || info.configuration.is_empty()
                 || info.configuration == self.current_configuration())
     }
 
@@ -2999,6 +3005,10 @@ impl ServerApp {
             }
             Message::NewAccount(a) => self.with_new(|f| f.account = (!a.is_empty()).then_some(a)),
             Message::NewConfiguration(v) => {
+                // 프로필 없음 has no defaults: what is picked stays.
+                if v.is_empty() {
+                    return self.with_new(|f| f.configuration = v);
+                }
                 // Desk: the agent's default repos are the first selection.
                 let repos = self.default_repos_for(&v);
                 let (mode, work_path) = self.default_work_for(&v);
@@ -3547,6 +3557,10 @@ impl ServerApp {
                     };
                     self.modal = back.map(|b| *b);
                     return self.on_renderer(crate::renderers_ui::RendererMsg::Picked(path));
+                }
+                if let PickPurpose::HookFile(slug) = purpose {
+                    self.modal = None;
+                    return self.on_bot(pc, crate::bot_profile_ui::BotMsg::HookPicked(slug, path));
                 }
                 crate::script::log(&format!("pick: register {path:?}"));
                 self.modal = None;
@@ -4835,7 +4849,11 @@ impl ServerApp {
         ));
         self.worktree_notices(pc, &info.id, &failures, &base_changes);
         let id = info.id.clone();
-        let configuration = (info.kind == SessionKind::Agent && info.mode != meninx_client::SessionMode::Bot).then(|| info.configuration.clone());
+        // A session without a profile is listed under every profile: the picked one stays.
+        let configuration = (info.kind == SessionKind::Agent
+            && info.mode != meninx_client::SessionMode::Bot
+            && !info.configuration.is_empty())
+        .then(|| info.configuration.clone());
         match self.live_mut(&id) {
             Some(l) => {
                 l.state = info.state.into();
