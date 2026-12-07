@@ -346,7 +346,8 @@ impl UserCtx {
     /// Where a repo's commits are ([`Local`]): commits to push through the request the app's
     /// footer uses, and [`landing`]. `pr` is the repo's PR as last seen: once it is merged its
     /// head is delivered (the footer does the same), since its branch is often deleted on the
-    /// remote then (`gone`) and every commit of the merged PR would count as one to publish.
+    /// remote then (`gone`) and every commit of the merged PR would count as one to publish,
+    /// or the branch tracks the base (`origin/main`) and a squash merge leaves it ahead.
     /// Blocking.
     fn local_part(
         &self,
@@ -368,7 +369,7 @@ impl UserCtx {
         };
         let mut sync = sync_status(None)?;
         let merged = merged_head(pr);
-        if sync.unpublished
+        if sync.ahead > 0
             && let Some(head) = &merged
         {
             sync = sync_status(Some(head.clone()))?;

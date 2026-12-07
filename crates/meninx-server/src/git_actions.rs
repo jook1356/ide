@@ -744,9 +744,16 @@ pub fn sync_status(
             ..Default::default()
         });
     }
+    // A merged PR's head counts as delivered here too: its commits reached the base by squash
+    // or rebase, and an upstream that is the base (`origin/main`, set outside Meninx) would
+    // otherwise count them as commits to push forever.
+    let ahead_of = |tracked: u32| match merged_head {
+        Some(_) if tracked > 0 => undelivered(root, merged_head),
+        _ => tracked,
+    };
     if !fetch {
         return Ok(SyncStatus {
-            ahead: track_count(&track, "ahead"),
+            ahead: ahead_of(track_count(&track, "ahead")),
             behind: track_count(&track, "behind"),
             upstream: Some(up_short),
             ..Default::default()
@@ -773,7 +780,7 @@ pub fn sync_status(
         .split_whitespace()
         .map(|s| s.parse::<u32>().unwrap_or(0));
     let behind = n.next().unwrap_or(0);
-    let ahead = n.next().unwrap_or(0);
+    let ahead = ahead_of(n.next().unwrap_or(0));
     Ok(SyncStatus {
         ahead,
         behind,
@@ -2210,6 +2217,46 @@ mod tests {
         std::fs::remove_file(git_dir.join("MERGE_HEAD")).unwrap();
         // The busy slot was released by every path above.
         assert!(busy_set().lock().unwrap().is_empty());
+    }
+
+    /// A branch that tracks the base (`origin/main`) and whose PR was squash-merged: the merged
+    /// head counts as delivered (nothing to push), new work after it still counts, and `behind`
+    /// and the upstream stay as git says.
+    #[test]
+    fn sync_tracking_base_after_squash_merge() {
+        let t = tmp("ga-sync-squash");
+        let (origin, work) = with_origin(&t, &[("a.txt", "a\n")]);
+        let other = t.join("other");
+        clone(&origin, &other);
+        git(&work, &["switch", "-q", "-c", "feature", "--track", "origin/main"]);
+        let f = commit_file(&work, "f.txt", "f\n", "f");
+        // The PR is squash-merged: the same change lands on main as another commit.
+        commit_file(&other, "f.txt", "f\n", "squash f (#1)");
+        git(&other, &["push", "-q", "origin", "main"]);
+        git(&work, &["fetch", "-q"]);
+
+        let s = sync_status(&work, false, None).unwrap();
+        assert_eq!(
+            (s.ahead, s.behind, s.upstream.as_deref(), s.unpublished),
+            (1, 1, Some("origin/main"), false)
+        );
+        for fetch in [false, true] {
+            let s = sync_status(&work, fetch, Some(&f)).unwrap();
+            assert_eq!(
+                (s.ahead, s.behind, s.upstream.as_deref(), s.unpublished),
+                (0, 1, Some("origin/main"), false),
+                "fetch {fetch}"
+            );
+        }
+        // New work after the merged head is still to push.
+        commit_file(&work, "g.txt", "g\n", "g");
+        for fetch in [false, true] {
+            let s = sync_status(&work, fetch, Some(&f)).unwrap();
+            assert_eq!((s.ahead, s.behind), (1, 1), "fetch {fetch}");
+        }
+        // An unknown merged head changes nothing.
+        let s = sync_status(&work, false, Some("0123456789abcdef0123456789abcdef01234567")).unwrap();
+        assert_eq!((s.ahead, s.behind), (2, 1));
     }
 
     #[test]
