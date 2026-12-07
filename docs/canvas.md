@@ -96,11 +96,11 @@ does in it to the session's agent. Markdown and URL canvases refuse `events`.
 
 ## Renderers (protocol 31)
 
-Design: `docs/canvas-renderers.md`. A renderer is a page kept in a profile that draws what the
-agent sends (`meninx-core/src/renderer.rs`):
+Design: `docs/canvas-renderers.md`. A renderer is a page the user installs into Meninx's data
+folder and turns on per profile; it draws what the agent sends (`meninx-core/src/renderer.rs`):
 
 ```text
-configurations/<slug>/renderers/<name>/
+<data>/renderers/<name>/
   renderer.json   {"name", "description", "entry" (.html, default index.html),
                    "content": json | text | any, "events": prompt | queue | off, "tools": [...]}
   index.html      its page; GUIDE.md (optional, for agents); any other files
@@ -108,17 +108,18 @@ configurations/<slug>/renderers/<name>/
 
 - Names: lowercase `a-z0-9-` (like skills), not a built-in kind (`html`, `markdown`, `md`,
   `file`, `url`, `renderer`). Unknown manifest keys are refused; `tools`: below ("Renderer tools").
-- Agents add them with `meninx_profile_edit` (`profile_files.rs`: `renderers/<name>/...`,
-  the manifest is checked on every edit, `renderers/<name>` deletes the folder by its
-  manifest's revision) and see them with `meninx_canvas {action: renderers}` and
-  `{action: guide, renderer}` (its `GUIDE.md`, or a line from its manifest). When the profile
-  has usable ones, a line naming them is added to the session's base instructions at start.
+- Installed by the user only ("Install" below); `meninx_profile_edit` refuses `renderers/`.
+  A profile lists the ones it turned on (`profile.json` `renderers`, off unless listed); a
+  session uses those (`renderer::for_profile`: "installed but not turned on" otherwise) and
+  sees them with `meninx_canvas {action: renderers}` and `{action: guide, renderer}` (its
+  `GUIDE.md`, or a line from its manifest). When the profile has usable ones on, a line naming
+  them is added to the session's base instructions at start.
 - `meninx_canvas {kind: "<name>", content}`: `content` is checked against `content` (`json`:
   a JSON value, or a string that parses; `text`: a string) and stored as
   `canvases/<id>.content`; the record is `kind: renderer, renderer: <name>`. `events` default
   to the manifest's. `list` shows the renderer's name as the kind.
-- Serving: the page and its relative files come from the renderer's folder of the session's
-  profile, read on each request (`canvas.file`); nothing of the session folder. The page gets
+- Serving: the page and its relative files come from the installed renderer's folder, read
+  on each request (`canvas.file`); nothing of the session folder. The page gets
   `/__meninx/canvas.js` like event pages, with `meninx.canvas.content()` (`GET
   /__meninx/content` -> `canvas.content`: `application/json` for JSON renderers, else text).
 - Updates: showing the same id with the same renderer again does not navigate the tab. The app
@@ -126,14 +127,41 @@ configurations/<slug>/renderers/<name>/
   and answers `tab: updated`; `canvas.js` fetches the content again and calls the page's
   `meninx.canvas.onUpdate` callbacks, or reloads the page when it registered none (or the
   fetch failed). Another kind or renderer under that id navigates as before (`reloaded`).
-- The profile page shows them (캔버스 렌더러, `profiles_view.rs`): `configuration.list` /
-  `configuration.*` answers carry `ConfigurationInfo.renderers` (`RendererInfo {id, name,
-  description, content, events, tools, blocked, guide, error?}`, filled by the daemon,
-  ignored by `configuration.update`), each listed tool with 차단 / 허용.
-- Meninx ships none. Examples to copy into a profile: `docs/examples/renderers/` (`a2ui`: A2UI
-  v1.0, basic catalog, no dependencies; `react`: a TSX module, React 18 and Babel from unpkg
-  with SRI). The app script copies them from the repository (`include_str!`) and checks them in
-  CEF (`react` only with `MENINX_APP_SCRIPT_NET=1`).
+- The profile page shows every installed renderer (캔버스 렌더러, `renderers_ui.rs`): its 이
+  프로필에서 사용 switch, where it came from, 업데이트 / 삭제, each listed tool with 차단 / 허용.
+  `configuration.list` / `configuration.*` answers carry `ConfigurationInfo.renderers`
+  (`RendererInfo {id, name, description, content, events, tools, blocked, guide, error?,
+  enabled, source?, installed_at, updated_at}`, filled by the daemon; turned on but no longer
+  installed: an error entry).
+- Meninx ships none. Examples: `docs/examples/renderers/` (`a2ui`: A2UI v1.0, basic catalog,
+  no dependencies; `react`: a TSX module, React 18 and Babel from unpkg with SRI). The app
+  script installs them from the repository's files (`include_str!`) through the install dialog
+  and checks them in CEF (`react` only with `MENINX_APP_SCRIPT_NET=1`).
+
+## Install (protocol 31)
+
+The profile page's 렌더러 설치 dialog: the user picks what to install from (폴더 / zip 파일 /
+URL / Git; nothing is guessed from the text); a folder or `.zip` on the server is picked with
+the server's file picker (`browse.pick_list {files: ["zip"]}` lists those files after the
+folders). The daemon (`service/renderer_install.rs`):
+
+- fetches into `<data>/renderers/.fetch-*` (removed after): a folder is read in place; a zip
+  is unpacked (unsafe names and links skipped, at most 128 MiB / 20000 entries); a URL must be
+  `https://` (redirects too), at most 64 MiB, its `sha256` checked when given; git is
+  `git clone --depth 1 --single-branch [--branch ref]` with `GIT_TERMINAL_PROMPT=0`, 3 minutes
+  at most;
+- finds the folders with a `renderer.json` (8 levels, not in `.git` / `node_modules`); with
+  several and no `subpath` it answers `choose` (the dialog lists them); the id is the folder's
+  name (the zip's or repository's name for the top) made lowercase `a-z0-9-`;
+- an id installed already answers `choose` with `installed` until `replace`;
+- copies into `.new-<id>-*` (no `.git`, no links; 500 files, 8 MiB each, 32 MiB in all),
+  checks it, swaps it in and records the source in `installed.json`; audit `renderer.install`.
+
+`renderer.install {source: {kind, location, ref?, sha256?, subpath?}, replace}` ->
+`RendererInstall {installed?, choose}`; `renderer.update {id}` (the recorded source again; its
+files change, so tools are asked again); `renderer.remove {id}` (off in every profile);
+`renderer.enable {configuration, id, enabled}` -> `Configuration`. Installing turns it on
+nowhere; the dialog offers "<profile> 프로필에서 켜기". Agents cannot install or turn on one.
 
 ## Renderer tools (protocol 31)
 
@@ -155,7 +183,7 @@ A renderer may list `tools` in `renderer.json`: `meninx_*` tool names and the ho
   it. The fingerprint (`meninx_core::renderer::fingerprint`) is a SHA-256 of every file of the
   renderer's folder: any change asks again, older grants go, `<data>/renderer-approvals.json`
   keeps the files last allowed so the question lists what changed. The question also shows the
-  tools, the files and who changed the renderer last (profile history).
+  tools, the files and where the renderer was installed from.
 - A page calls only while the renderer is what it was when the page was served (the daemon
   keeps the fingerprint when it serves the entry page); otherwise "reload the canvas".
 - Its files come with `WidgetFile.csp` = `TOOLS_CSP`, which the app sends as a
@@ -178,7 +206,7 @@ Agent tool name: `meninx_proto::AGENT_TOOL_CANVAS`. Error id `canvas {detail}`.
 ## Not like Desk (yet)
 
 - No built-in React / TSX runtime (Desk bundles one and transpiles the block): write HTML (CDN
-  modules work), or add the example `react` renderer (`docs/examples/renderers/react/`) to the
-  profile.
+  modules work), or install the example `react` renderer (`docs/examples/renderers/react/`) and
+  turn it on.
 - No restore of open canvas tabs after a restart; no canvas list in the UI.
 - `macOS` / Linux: the scheme code is not OS-specific; the app script ran on Windows only.

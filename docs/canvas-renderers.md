@@ -247,7 +247,7 @@ configurations/<slug>/renderers/<name>/
 - **여러 세션 공유.** 공용(global) 캔버스는 지금 없다. 렌더러 캔버스도 세션 하나에 속한다.
 - **위젯의 자기 에이전트 통로.** 같은 `prompt` 배달을 위젯에도 열지(`meninx.notifyAgent`)? 이 설계의 1단계 코드를 그대로 쓸 수 있다.
 
-## 7. 렌더러 설치 (설계, 2026-12-07)
+## 7. 렌더러 설치 (2026-12-07, 구현됨: `docs/canvas.md` "Install")
 
 렌더러는 Meninx 바깥(저장소, 웹, git)에 두고, 사용자가 **설치**하면 서버 데이터 폴더에 한 벌 보관한다. 설치만으로는
 아무 프로필에서도 쓰이지 않고, 프로필마다 직접 켠다.
@@ -259,8 +259,8 @@ configurations/<slug>/renderers/<name>/
   없을 수 있고, 업데이트가 지울 수 있다.
 - `<data>/renderers/installed.json`: 설치 기록 `{id: {source, installed_at, updated_at, fingerprint}}`. 렌더러 폴더
   밖에 두어 파일 지문(도구 승인)에 섞이지 않게 한다.
-- 프로필 안 `renderers/<id>/`(지금 방식, `meninx_profile_edit`로 넣은 것)도 그대로 동작하고 항상 켜져 있다. 같은 id면
-  프로필 것이 우선한다.
+- 프로필 안 `renderers/`는 없앴다(`meninx_profile_edit`가 거부한다). 렌더러가 들어오는 길은 설치 하나다: 에이전트가
+  프로필에 같은 이름을 넣어 사용자가 설치한 렌더러를 몰래 바꾸는 일이 없다.
 
 ### 출처 (사용자가 종류를 고른다, 자동 판별 없음)
 
@@ -274,13 +274,13 @@ configurations/<slug>/renderers/<name>/
 - zip / URL / git 안에 `renderer.json`이 여러 개면 목록을 보여 주고 고르게 한다(하위 경로, 예:
   `docs/examples/renderers/a2ui`). 하나면 그것을 쓴다.
 - 받은 것은 임시 폴더에 풀고 검사한 뒤 한 번에 바꿔 넣는다. 검사: `parse_manifest`, id(`valid_id`, 내장 kind 금지),
-  파일당 256 KiB, 전체 4 MiB, 파일 200개, 내려받기 16 MiB, zip 경로가 폴더 밖으로 나가지 않을 것, 심볼릭 링크 무시.
+  파일당 8 MiB, 전체 32 MiB, 파일 500개, 내려받기 64 MiB, zip 경로가 폴더 밖으로 나가지 않을 것, 심볼릭 링크 무시.
 - 같은 id가 이미 설치돼 있으면 "업데이트"로 확인을 받는다.
 
 ### 프로필에서 켜기
 
 - 프로필 메타에 `renderers: [id, ...]`(켠 설치 렌더러). 스킬의 `disabled_skills`와 반대로 기본은 꺼짐.
-- 세션이 쓰는 렌더러 = 프로필 안 렌더러 + 켠 설치 렌더러. 목록·`guide`·서빙·기본 지침 한 줄 모두 이 합을 본다.
+- 세션이 쓰는 렌더러 = 켠 설치 렌더러. 목록·`guide`·서빙·기본 지침 한 줄 모두 이 합을 본다.
 - 도구 승인은 지금처럼 `renderer:<profile>/<id>` + 파일 지문. 업데이트로 파일이 바뀌면 다시 묻는다.
 
 ### 업데이트와 삭제
@@ -297,19 +297,18 @@ configurations/<slug>/renderers/<name>/
 
 ### 에이전트
 
-- 처음에는 에이전트의 설치 도구를 두지 않는다(코드를 내려받아 실행하는 일이라 사용자가 직접 한다). 에이전트는 지금처럼
-  `meninx_profile_edit`로 프로필 안에 렌더러를 둘 수 있다. 나중에 둔다면 승인(`docs/approvals.md`)을 거친다.
+- 에이전트의 설치 도구는 두지 않는다(코드를 내려받아 실행하는 일이라 사용자가 직접 한다). 에이전트는 세션 폴더에
+  렌더러를 만들고 사용자에게 "폴더"로 설치해 달라고 한다. 나중에 둔다면 승인(`docs/approvals.md`)을 거친다.
 
 ### 프로토콜 (안)
 
 | 요청 | 내용 |
 |---|---|
-| `renderer.installed` | `{}` → 설치된 렌더러 목록 (출처, 시각, 이름, 설명, 오류) |
-| `renderer.inspect` | `{source}` → 후보 목록(하위 경로, id, 이름) (zip / URL / git을 임시로 받아 본다) |
-| `renderer.install` | `{source, subpath?, replace}` → 설치된 렌더러 |
-| `renderer.update` | `{id}` → 설치된 렌더러 |
+| `renderer.install` | `{source, replace}` → `{installed?, choose}` (여럿이거나 이미 있으면 `choose`; `source.subpath`로 다시) |
+| `renderer.update` | `{id}` → 같은 모양 |
 | `renderer.remove` | `{id}` |
 | `renderer.enable` | `{configuration, id, enabled}` → 프로필 |
 | `files.browse` | 확장자 필터를 주면 그 파일도 목록에 넣는다(zip 선택) |
 
-`source` = `{kind: folder | zip | url | git, location, ref?, sha256?}`.
+`source` = `{kind: folder | zip | url | git, location, ref?, sha256?, subpath?}`. 설치된 목록은 따로 묻지 않고
+`ConfigurationInfo.renderers`(이 프로필에서 켰는지, 출처, 시각)로 받는다.

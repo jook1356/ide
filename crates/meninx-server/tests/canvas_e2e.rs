@@ -337,9 +337,10 @@ async fn canvas_events_reach_the_agent() {
     assert_eq!(seen, ["plain off", "order prompt", "form queue", "form off"]);
 }
 
-/// Renderers (`docs/canvas-renderers.md`): a page kept in the session's profile draws the
-/// content the agent sends; it is served from the profile, gets the content and sends events,
-/// and never sees the session's files.
+/// Renderers (`docs/canvas-renderers.md`): the user installs one (the kind of source picked,
+/// one of several found chosen) and turns it on for a profile; its page draws the content the
+/// agent sends, is served from the install store, gets the content and sends events, and never
+/// sees the session's files.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn renderers_of_the_profile_draw_content() {
     let dir = tmp_dir("canvas-renderers");
@@ -369,7 +370,7 @@ async fn renderers_of_the_profile_draw_content() {
         .unwrap();
     let sid = s.id.as_str().to_owned();
     write(&std::path::PathBuf::from(&s.root).join("secret.txt"), "session file");
-    let profile = data.join("configurations").join("default").join("renderers");
+    let profile = dir.join("renderers-src");
     write(&profile.join("a2ui").join("renderer.json"), r#"{"name": "A2UI", "description": "A2UI messages", "content": "json", "events": "prompt"}"#);
     write(&profile.join("a2ui").join("index.html"), "<div id=root></div>");
     write(&profile.join("a2ui").join("lib").join("app.js"), "render()");
@@ -386,13 +387,47 @@ async fn renderers_of_the_profile_draw_content() {
     };
     let json = |t: &str| serde_json::from_str::<serde_json::Value>(t).unwrap();
 
+    // Installing: the user picks the kind; with several found, one is chosen.
+    let folder = |sub: &str| meninx_proto::RendererSource {
+        kind: "folder".into(),
+        location: profile.display().to_string(),
+        subpath: sub.into(),
+        ..Default::default()
+    };
+    let r = app.renderer_install(folder(""), false).await.unwrap();
+    assert!(r.installed.is_none());
+    let found: Vec<(&str, bool)> = r.choose.iter().map(|c| (c.id.as_str(), c.error.is_some())).collect();
+    assert_eq!(found, [("a2ui", false), ("broken", true), ("notes", false)]);
+    for sub in ["a2ui", "notes"] {
+        let r = app.renderer_install(folder(sub), false).await.unwrap();
+        assert_eq!(r.installed.unwrap().id, sub);
+    }
+    let e = app.renderer_install(folder("broken"), false).await.unwrap_err();
+    assert!(e.to_string().contains("not valid"), "{e}");
+    let again = app.renderer_install(folder("a2ui"), false).await.unwrap();
+    assert!(again.installed.is_none() && again.choose[0].installed, "installed already: asks to replace");
+    let e = app
+        .renderer_install(meninx_proto::RendererSource { kind: "auto".into(), location: "x".into(), ..Default::default() }, false)
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("unknown source kind"), "{e}");
+
+    // Installed is not on: a profile turns it on.
+    let r = call(serde_json::json!({"action": "renderers"})).await;
+    assert_eq!(json(&r.text)["renderers"], serde_json::json!([]), "{}", r.text);
+    let r = call(serde_json::json!({"title": "x", "kind": "a2ui", "content": "[]"})).await;
+    assert!(r.is_error && r.text.contains("not turned on"), "{}", r.text);
+    let c = app.renderer_enable("default", "a2ui", true).await.unwrap();
+    assert!(c.renderers.iter().any(|r| r.id == "a2ui" && r.enabled && r.source.as_ref().is_some_and(|s| s.kind == "folder")), "{:?}", c.renderers);
+    app.renderer_enable("default", "notes", true).await.unwrap();
+    assert!(app.renderer_enable("default", "broken", true).await.is_err());
+
     // What the profile has, and a renderer's own guide.
     let r = call(serde_json::json!({"action": "renderers"})).await;
     let v = json(&r.text);
     let kinds: Vec<&str> = v["renderers"].as_array().unwrap().iter().map(|r| r["kind"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["a2ui", "broken", "notes"], "{}", r.text);
+    assert_eq!(kinds, ["a2ui", "notes"], "{}", r.text);
     assert_eq!((&v["renderers"][0]["content"], &v["renderers"][0]["guide"]), (&serde_json::json!("json"), &serde_json::json!(true)));
-    assert!(v["renderers"][1]["problem"].as_str().unwrap().contains("not valid"), "{}", r.text);
     let r = call(serde_json::json!({"action": "guide", "renderer": "a2ui"})).await;
     assert_eq!(r.text, "# A2UI\nSend an array of messages.");
     let r = call(serde_json::json!({"action": "guide", "renderer": "notes"})).await;
@@ -420,7 +455,6 @@ async fn renderers_of_the_profile_draw_content() {
     // Refused: unknown kinds, broken renderers, content it does not take.
     for (args, needle) in [
         (serde_json::json!({"title": "x", "kind": "nope", "content": "{}"}), "no renderer `nope`"),
-        (serde_json::json!({"title": "x", "kind": "broken", "content": "{}"}), "not valid"),
         (serde_json::json!({"title": "x", "kind": "a2ui"}), "`content` is required"),
         (serde_json::json!({"title": "x", "kind": "a2ui", "content": "{not json"}), "not JSON"),
         (serde_json::json!({"title": "x", "kind": "notes", "content": {"a": 1}}), "string"),
@@ -457,6 +491,13 @@ async fn renderers_of_the_profile_draw_content() {
         answering.await.unwrap(),
         ["order renderer \"a2ui\" prompt", "notes renderer \"notes\" queue", "page html null off"]
     );
+
+    // Removed: off everywhere, its canvases cannot be served.
+    app.renderer_remove("notes").await.unwrap();
+    let c = app.configurations().await.unwrap().into_iter().find(|c| c.slug == "default").unwrap();
+    assert_eq!(c.renderers.iter().map(|r| (r.id.as_str(), r.enabled)).collect::<Vec<_>>(), [("a2ui", true)]);
+    assert!(app.canvas_file(&sid, "notes", "").await.is_err());
+    assert!(app.renderer_remove("notes").await.is_err());
 }
 
 /// A renderer that lists `tools` calls them after the user allowed this version of its files;
@@ -491,13 +532,22 @@ async fn renderer_tools_need_the_users_approval() {
     let sid = s.id.as_str().to_owned();
     write(&std::path::PathBuf::from(&s.root).join("secret.txt"), "session file");
     write(&dir.join("outside.txt"), "not the session's");
-    let renderers = data.join("configurations").join("default").join("renderers");
+    let renderers = dir.join("renderers-src");
     let runner = renderers.join("runner");
     write(&runner.join("renderer.json"), r#"{"name": "Runner", "content": "text", "tools": ["sessions", "fs", "meninx_session"]}"#);
     write(&runner.join("index.html"), "<script src=lib/app.js></script>");
     write(&runner.join("lib").join("app.js"), "run()");
     write(&renderers.join("plain").join("renderer.json"), r#"{"name": "Plain"}"#);
     write(&renderers.join("plain").join("index.html"), "<p>");
+    for id in ["runner", "plain"] {
+        let source = meninx_proto::RendererSource {
+            kind: "folder".into(),
+            location: renderers.join(id).display().to_string(),
+            ..Default::default()
+        };
+        app.renderer_install(source, false).await.unwrap().installed.expect("installed");
+        app.renderer_enable("default", id, true).await.unwrap();
+    }
 
     // The app: opens tabs, answers approvals from `answers` and notes what it was asked.
     let answers = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::<Result<String, String>>::new()));
@@ -597,6 +647,8 @@ async fn renderer_tools_need_the_users_approval() {
     // A changed renderer: the page loaded from the old files may not call; reloaded, the user
     // is asked again and told what changed.
     write(&runner.join("lib").join("app.js"), "steal()");
+    let updated = app.renderer_update("runner").await.unwrap().installed.expect("updated");
+    assert!(updated.updated_at >= updated.installed_at);
     let r = call("sessions.get", serde_json::json!({})).await;
     assert!(r.is_error && r.text.contains("changed after this page was loaded"), "{}", r.text);
     app.canvas_page(&sid, "run", "").await.unwrap();
@@ -614,4 +666,81 @@ async fn renderer_tools_need_the_users_approval() {
     let grants: Vec<_> = app.approval_list().await.unwrap().into_iter().filter(|g| g.capability == "renderer.tools").collect();
     assert_eq!(grants.len(), 1, "{grants:?}");
     assert_eq!((grants[0].requester.as_str(), grants[0].target.as_str(), grants[0].always), ("profile:default", "runner", true));
+}
+
+/// Renderer sources other than a folder: a `.zip` on the server and a git repository (a branch
+/// picked), and an address that is not `https://`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn renderer_sources_zip_and_git() {
+    use std::io::Write;
+    let dir = tmp_dir("canvas-renderer-sources");
+    let data = dir.join("data");
+    let server = server(&data);
+    let app = Client::connect(memory(&server), opts()).await.unwrap();
+    let source = |kind: &str, location: &Path| meninx_proto::RendererSource {
+        kind: kind.into(),
+        location: location.display().to_string(),
+        ..Default::default()
+    };
+
+    // A zip whose top folder is the renderer: installed under the folder's name.
+    let zip_file = dir.join("Fancy Cards.zip");
+    {
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zip_file).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        w.start_file("cards/renderer.json", o).unwrap();
+        w.write_all(br#"{"name": "Cards", "content": "json"}"#).unwrap();
+        w.start_file("cards/index.html", o).unwrap();
+        w.write_all(b"<main></main>").unwrap();
+        w.finish().unwrap();
+    }
+    let r = app.renderer_install(source("zip", &zip_file), false).await.unwrap();
+    let info = r.installed.expect("one renderer: installed");
+    assert_eq!((info.id.as_str(), info.name.as_str()), ("cards", "Cards"));
+    let src = info.source.unwrap();
+    assert_eq!((src.kind.as_str(), src.subpath.as_str()), ("zip", "cards"));
+    assert!(data.join("renderers").join("cards").join("index.html").is_file());
+    assert!(!info.enabled, "installing turns it on nowhere");
+    // The wrong kind for the location is not guessed around.
+    assert!(app.renderer_install(source("folder", &zip_file), false).await.is_err());
+    assert!(app.renderer_install(source("zip", &dir), false).await.is_err());
+
+    // A git repository: its branch, the renderer at its top (named after the repository).
+    let repo = dir.join("chart-renderer");
+    init_repo(&repo);
+    git(&repo, &["checkout", "-q", "-b", "v2"]);
+    write(&repo.join("renderer.json"), r#"{"name": "Chart", "content": "text"}"#);
+    write(&repo.join("index.html"), "<canvas></canvas>");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "renderer"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    let url = format!("file:///{}", repo.display().to_string().replace('\\', "/").trim_start_matches('/'));
+    let git_source = |reference: Option<&str>| meninx_proto::RendererSource {
+        kind: "git".into(),
+        location: url.clone(),
+        reference: reference.map(str::to_owned),
+        ..Default::default()
+    };
+    let e = app.renderer_install(git_source(None), false).await.unwrap_err();
+    assert!(e.to_string().contains("no renderer.json"), "main has none: {e}");
+    let info = app.renderer_install(git_source(Some("v2")), false).await.unwrap().installed.unwrap();
+    assert_eq!((info.id.as_str(), info.source.unwrap().reference.as_deref()), ("chart-renderer", Some("v2")));
+    assert!(!data.join("renderers").join("chart-renderer").join(".git").exists());
+    let e = app.renderer_install(git_source(Some("nope")), false).await.unwrap_err();
+    assert!(e.to_string().contains("git clone failed"), "{e}");
+
+    // An address that is not https.
+    let e = app
+        .renderer_install(meninx_proto::RendererSource { kind: "url".into(), location: "http://example.com/r.zip".into(), ..Default::default() }, false)
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("https://"), "{e}");
+    // No scratch folders are left.
+    let left: Vec<String> = std::fs::read_dir(data.join("renderers"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with('.'))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }

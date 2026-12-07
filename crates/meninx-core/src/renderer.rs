@@ -1,5 +1,6 @@
-//! Canvas renderers (`docs/canvas-renderers.md`): pages kept in a profile
-//! (`configurations/<slug>/renderers/<id>/`) that draw what an agent sends, so the agent's
+//! Canvas renderers (`docs/canvas-renderers.md`): pages the user installs into Meninx's data
+//! folder (`<data>/renderers/<id>/`, [`install`]) and turns on per profile, that draw what an
+//! agent sends, so the agent's
 //! `meninx_canvas {kind: "<id>", content}` sends only data (A2UI JSON, a component, ...). A
 //! renderer is plain HTML / JS / CSS (no build step) with a `renderer.json`:
 //!
@@ -23,8 +24,10 @@ use sha2::{Digest, Sha256};
 use crate::canvas::{Events, MAX_SIZE};
 use crate::widget::safe_relative;
 
-/// `renderers`: one folder per renderer in a profile.
+/// `<data>/renderers`: one folder per installed renderer.
 pub const RENDERERS_DIR: &str = "renderers";
+/// `<data>/renderers/installed.json`: where each came from ([`Installed`]).
+pub const INSTALLED_FILE: &str = "installed.json";
 /// The renderer's manifest.
 pub const MANIFEST: &str = "renderer.json";
 /// Its guide for agents (optional).
@@ -96,9 +99,9 @@ pub fn valid_id(id: &str) -> bool {
     crate::skill::valid_name(id) && id.len() <= crate::canvas::MAX_ID && !BUILT_IN.contains(&id)
 }
 
-/// `<profile dir>/renderers`.
-pub fn renderers_dir(profile_dir: &Path) -> PathBuf {
-    profile_dir.join(RENDERERS_DIR)
+/// `<data>/renderers`: the installed renderers.
+pub fn store_dir(paths: &crate::paths::Paths) -> PathBuf {
+    paths.root().join(RENDERERS_DIR)
 }
 
 /// Check a manifest's text; the reason it is refused (for the agent).
@@ -260,14 +263,19 @@ fn ext(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Renderer `id` of the profile in `profile_dir`.
-pub fn load(profile_dir: &Path, id: &str) -> Result<Renderer, String> {
+/// Installed renderer `id` (`store`: [`store_dir`]).
+pub fn load(store: &Path, id: &str) -> Result<Renderer, String> {
     if !valid_id(id) {
         return Err(format!("`{id}` is not a renderer name (lowercase a-z, 0-9 and -)"));
     }
-    let dir = renderers_dir(profile_dir).join(id);
-    let bytes = std::fs::read(dir.join(MANIFEST)).map_err(|_| format!("no renderer `{id}` in this session's profile"))?;
-    let manifest = parse_manifest(&bytes).map_err(|e| format!("renderer `{id}`: {e}"))?;
+    let dir = store.join(id);
+    let bytes = std::fs::read(dir.join(MANIFEST)).map_err(|_| format!("no renderer `{id}` is installed"))?;
+    from_dir(id, dir, &bytes)
+}
+
+/// The renderer in `dir` whose manifest is `bytes`.
+fn from_dir(id: &str, dir: PathBuf, bytes: &[u8]) -> Result<Renderer, String> {
+    let manifest = parse_manifest(bytes).map_err(|e| format!("renderer `{id}`: {e}"))?;
     if !dir.join(safe_relative(&manifest.entry).expect("checked")).is_file() {
         return Err(format!("renderer `{id}`: its entry `{}` is missing", manifest.entry));
     }
@@ -280,10 +288,9 @@ pub fn load(profile_dir: &Path, id: &str) -> Result<Renderer, String> {
     })
 }
 
-/// The renderers of the profile in `profile_dir` (by id), with the problems of those that
-/// cannot be used.
-pub fn list(profile_dir: &Path) -> Vec<Result<Renderer, (String, String)>> {
-    let Ok(rd) = std::fs::read_dir(renderers_dir(profile_dir)) else {
+/// The installed renderers (by id), with the problems of those that cannot be used.
+pub fn list(store: &Path) -> Vec<Result<Renderer, (String, String)>> {
+    let Ok(rd) = std::fs::read_dir(store) else {
         return Vec::new();
     };
     let mut ids: Vec<String> = rd
@@ -294,7 +301,7 @@ pub fn list(profile_dir: &Path) -> Vec<Result<Renderer, (String, String)>> {
         .collect();
     ids.sort();
     ids.into_iter()
-        .map(|id| load(profile_dir, &id).map_err(|e| (id, e)))
+        .map(|id| load(store, &id).map_err(|e| (id, e)))
         .collect()
 }
 
@@ -341,6 +348,303 @@ pub fn content_text(r: &Renderer, content: &serde_json::Value) -> Result<String,
     Ok(text)
 }
 
+// --- Profiles: which installed renderers a profile uses
+
+/// Renderer `id` for a session of a profile that turned on `enabled`.
+pub fn for_profile(paths: &crate::paths::Paths, enabled: &[String], id: &str) -> Result<Renderer, String> {
+    if !enabled.iter().any(|e| e == id) {
+        let installed = valid_id(id) && store_dir(paths).join(id).join(MANIFEST).is_file();
+        return Err(if installed {
+            format!(
+                "renderer `{id}` is installed but not turned on for this session's profile (the user turns \
+                 it on in the profile page)"
+            )
+        } else {
+            format!("no renderer `{id}` is installed")
+        });
+    }
+    load(&store_dir(paths), id)
+}
+
+/// The renderers a profile turned on (`enabled`), with the problems of those that cannot be
+/// used (also: turned on but no longer installed).
+pub fn of_profile(paths: &crate::paths::Paths, enabled: &[String]) -> Vec<Result<Renderer, (String, String)>> {
+    let mut ids: Vec<&String> = enabled.iter().collect();
+    ids.sort();
+    ids.dedup();
+    ids.into_iter()
+        .map(|id| load(&store_dir(paths), id).map_err(|e| (id.clone(), e)))
+        .collect()
+}
+
+// --- Installing (`docs/canvas-renderers.md` "7. 렌더러 설치")
+
+/// What an installed renderer was fetched from. The user picks the kind; nothing is guessed
+/// from the location.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceKind {
+    /// A folder on the server.
+    Folder,
+    /// A `.zip` file on the server.
+    Zip,
+    /// An `https://` address of a zip.
+    Url,
+    /// A git repository (cloned by the server's git).
+    Git,
+}
+
+impl SourceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Folder => "folder",
+            Self::Zip => "zip",
+            Self::Url => "url",
+            Self::Git => "git",
+        }
+    }
+}
+
+/// Where a renderer comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    pub kind: SourceKind,
+    /// The folder or `.zip` (a server path), the zip's address, the repository.
+    pub location: String,
+    /// git: a branch or tag (`None`: the repository's default branch).
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// url: the zip's SHA-256 (hex): another file is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// The renderer's folder inside what was fetched (`/`-separated; empty: its top).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subpath: String,
+}
+
+/// The record of an installed renderer (`installed.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Installed {
+    pub source: Source,
+    /// Unix seconds.
+    pub installed_at: u64,
+    pub updated_at: u64,
+}
+
+/// The records of the installed renderers, by id.
+pub fn installed(paths: &crate::paths::Paths) -> BTreeMap<String, Installed> {
+    crate::paths::read_json(&store_dir(paths).join(INSTALLED_FILE))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+fn save_installed(paths: &crate::paths::Paths, all: &BTreeMap<String, Installed>) -> Result<(), String> {
+    crate::paths::write_json(&store_dir(paths).join(INSTALLED_FILE), all).map_err(|e| e.to_string())
+}
+
+/// A renderer found in fetched files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    /// Its folder relative to the top (`/`-separated; empty: the top).
+    pub subpath: String,
+    /// The id it installs as (its folder's name, or `top_name` for the top).
+    pub id: String,
+    /// Its manifest, or why it cannot be used.
+    pub manifest: Result<Manifest, String>,
+}
+
+/// Folders [`candidates`] does not look into.
+const SKIP_DIRS: &[&str] = &[".git", "node_modules"];
+/// How deep [`candidates`] looks.
+const CANDIDATE_DEPTH: usize = 8;
+
+/// A renderer id made from a folder or file name (`"A2UI Renderer"` -> `a2ui-renderer`).
+pub fn id_from_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+    }
+    let mut out = out.trim_end_matches('-').to_owned();
+    out.truncate(crate::canvas::MAX_ID);
+    out.trim_end_matches('-').to_owned()
+}
+
+/// The renderers in `root` (folders with a `renderer.json`), by subpath. `top_name` names the
+/// top folder (a zip's or repository's name).
+pub fn candidates(root: &Path, top_name: &str) -> Vec<Candidate> {
+    fn walk(root: &Path, dir: &Path, depth: usize, top_name: &str, out: &mut Vec<Candidate>) {
+        if let Ok(bytes) = std::fs::read(dir.join(MANIFEST)) {
+            let rel: Vec<String> = dir
+                .strip_prefix(root)
+                .map(|r| r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect())
+                .unwrap_or_default();
+            let name = rel.last().map(String::as_str).unwrap_or(top_name);
+            out.push(Candidate {
+                subpath: rel.join("/"),
+                id: id_from_name(name),
+                manifest: parse_manifest(&bytes),
+            });
+            return;
+        }
+        if depth == 0 {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let mut dirs: Vec<PathBuf> = rd
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| !SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref()))
+            .map(|e| e.path())
+            .collect();
+        dirs.sort();
+        for d in dirs {
+            walk(root, &d, depth - 1, top_name, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, CANDIDATE_DEPTH, top_name, &mut out);
+    out
+}
+
+/// At most this many files in an installed renderer.
+pub const INSTALL_MAX_FILES: usize = 500;
+/// And this many bytes in all (a file may be up to [`MAX_SIZE`], what a page is served).
+pub const INSTALL_MAX_TOTAL: u64 = 32 * 1024 * 1024;
+
+/// Why [`install`] did not install.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallError {
+    /// A renderer with this id is installed (install again with `replace`).
+    Exists(String),
+    Invalid(String),
+}
+
+impl std::fmt::Display for InstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exists(id) => write!(f, "a renderer `{id}` is already installed"),
+            Self::Invalid(e) => f.write_str(e),
+        }
+    }
+}
+
+/// Copy `src` into `dst` (made): no links, nothing in `.git`; checked against the limits.
+fn copy_checked(src: &Path, dst: &Path) -> Result<(), String> {
+    fn walk(src: &Path, dst: &Path, files: &mut usize, total: &mut u64) -> Result<(), String> {
+        std::fs::create_dir_all(dst).map_err(|e| format!("cannot make `{}`: {e}", dst.display()))?;
+        let rd = std::fs::read_dir(src).map_err(|e| format!("cannot read `{}`: {e}", src.display()))?;
+        for e in rd.flatten() {
+            let t = e.file_type().map_err(|e| e.to_string())?;
+            let name = e.file_name();
+            if t.is_symlink() || (t.is_dir() && name == ".git") {
+                continue;
+            }
+            let (from, to) = (e.path(), dst.join(&name));
+            if t.is_dir() {
+                walk(&from, &to, files, total)?;
+                continue;
+            }
+            let len = e.metadata().map_err(|e| e.to_string())?.len();
+            *files += 1;
+            *total += len;
+            if *files > INSTALL_MAX_FILES {
+                return Err(format!("the renderer has more than {INSTALL_MAX_FILES} files"));
+            }
+            if len > MAX_SIZE {
+                return Err(format!("`{}` is larger than 8 MiB", name.to_string_lossy()));
+            }
+            if *total > INSTALL_MAX_TOTAL {
+                return Err("the renderer is larger than 32 MiB".into());
+            }
+            std::fs::copy(&from, &to).map_err(|e| format!("cannot copy `{}`: {e}", from.display()))?;
+        }
+        Ok(())
+    }
+    walk(src, dst, &mut 0, &mut 0)
+}
+
+/// Install the renderer in folder `src` as `id`, fetched from `source`: copied next to the
+/// store's renderers, checked, then swapped in. An installed `id` is replaced only with
+/// `replace` (an update; the profiles that turned it on keep it).
+pub fn install(
+    paths: &crate::paths::Paths,
+    src: &Path,
+    id: &str,
+    source: Source,
+    replace: bool,
+) -> Result<Renderer, InstallError> {
+    let bad = InstallError::Invalid;
+    if !valid_id(id) {
+        return Err(bad(format!(
+            "`{id}` cannot be a renderer name (1-{} of lowercase a-z, 0-9 and -, not {})",
+            crate::canvas::MAX_ID,
+            BUILT_IN.join(", ")
+        )));
+    }
+    let store = store_dir(paths);
+    let dst = store.join(id);
+    let old_record = installed(paths).remove(id);
+    if dst.exists() && !replace {
+        return Err(InstallError::Exists(id.to_owned()));
+    }
+    let bytes = std::fs::read(src.join(MANIFEST)).map_err(|_| bad(format!("no {MANIFEST} in `{}`", src.display())))?;
+    from_dir(id, src.to_path_buf(), &bytes).map_err(bad)?;
+    let stamp = format!("{}-{}", std::process::id(), crate::paths::now_unix());
+    let tmp = store.join(format!(".new-{id}-{stamp}"));
+    let result = copy_checked(src, &tmp).and_then(|()| {
+        let bytes = std::fs::read(tmp.join(MANIFEST)).map_err(|e| e.to_string())?;
+        from_dir(id, tmp.clone(), &bytes).map(|_| ())
+    });
+    if let Err(e) = result {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(bad(e));
+    }
+    let old = store.join(format!(".old-{id}-{stamp}"));
+    if dst.exists() {
+        std::fs::rename(&dst, &old).map_err(|e| bad(format!("cannot replace `{id}`: {e}")))?;
+    }
+    if let Err(e) = std::fs::rename(&tmp, &dst) {
+        let _ = std::fs::rename(&old, &dst);
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(bad(format!("cannot install `{id}`: {e}")));
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    let now = crate::paths::now_unix();
+    let mut all = installed(paths);
+    all.insert(
+        id.to_owned(),
+        Installed {
+            source,
+            installed_at: old_record.map(|r| r.installed_at).unwrap_or(now),
+            updated_at: now,
+        },
+    );
+    save_installed(paths, &all).map_err(bad)?;
+    load(&store, id).map_err(bad)
+}
+
+/// Remove installed renderer `id` (its files and record).
+pub fn uninstall(paths: &crate::paths::Paths, id: &str) -> Result<(), String> {
+    if !valid_id(id) {
+        return Err(format!("`{id}` is not a renderer name"));
+    }
+    let dir = store_dir(paths).join(id);
+    let mut all = installed(paths);
+    let had = all.remove(id).is_some();
+    if !dir.exists() && !had {
+        return Err(format!("no renderer `{id}` is installed"));
+    }
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("cannot remove `{id}`: {e}"))?;
+    }
+    save_installed(paths, &all)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,12 +689,12 @@ mod tests {
         let t = tmp("renderers");
         let p = t.0.join("profile");
         assert!(list(&p).is_empty());
-        put(&p, "renderers/a2ui/renderer.json", r#"{"name": "A2UI", "content": "json", "events": "prompt"}"#);
-        put(&p, "renderers/a2ui/index.html", "<div id=root></div>");
-        put(&p, "renderers/a2ui/lib/app.js", "x()");
-        put(&p, "renderers/a2ui/GUIDE.md", "# A2UI\nSend messages.");
-        put(&p, "renderers/broken/renderer.json", "{");
-        put(&p, "renderers/noentry/renderer.json", r#"{"name": "N"}"#);
+        put(&p, "a2ui/renderer.json", r#"{"name": "A2UI", "content": "json", "events": "prompt"}"#);
+        put(&p, "a2ui/index.html", "<div id=root></div>");
+        put(&p, "a2ui/lib/app.js", "x()");
+        put(&p, "a2ui/GUIDE.md", "# A2UI\nSend messages.");
+        put(&p, "broken/renderer.json", "{");
+        put(&p, "noentry/renderer.json", r#"{"name": "N"}"#);
         put(&p, "secret.txt", "s");
 
         let all = list(&p);
@@ -421,23 +725,75 @@ mod tests {
     }
 
     #[test]
+    fn install_update_uninstall() {
+        let t = tmp("renderer-install");
+        let paths = crate::paths::Paths::new(t.0.join("data"));
+        let repo = t.0.join("repo");
+        put(&repo, "README.md", "# x");
+        put(&repo, "examples/A2UI Renderer/renderer.json", r#"{"name": "A2UI", "content": "json"}"#);
+        put(&repo, "examples/A2UI Renderer/index.html", "<p>1");
+        put(&repo, "examples/A2UI Renderer/.git/HEAD", "x");
+        put(&repo, "examples/broken/renderer.json", "{");
+        put(&repo, "node_modules/dep/renderer.json", r#"{"name": "D"}"#);
+        let c = candidates(&repo, "repo");
+        assert_eq!(c.iter().map(|c| (c.subpath.as_str(), c.id.as_str())).collect::<Vec<_>>(),
+            [("examples/A2UI Renderer", "a2ui-renderer"), ("examples/broken", "broken")]);
+        assert!(c[0].manifest.is_ok() && c[1].manifest.is_err());
+        assert_eq!(candidates(&repo.join("examples/broken"), "Top Zip")[0].id, "top-zip");
+
+        let src = Source {
+            kind: SourceKind::Folder,
+            location: repo.display().to_string(),
+            reference: None,
+            sha256: None,
+            subpath: c[0].subpath.clone(),
+        };
+        let dir = repo.join("examples/A2UI Renderer");
+        let r = install(&paths, &dir, "a2ui", src.clone(), false).unwrap();
+        assert_eq!((r.id.as_str(), r.manifest.name.as_str()), ("a2ui", "A2UI"));
+        assert!(!store_dir(&paths).join("a2ui/.git").exists(), "no .git");
+        let rec = installed(&paths)["a2ui"].clone();
+        assert_eq!(rec.source, src);
+        assert_eq!(install(&paths, &dir, "a2ui", src.clone(), false).unwrap_err(), InstallError::Exists("a2ui".into()));
+        assert!(matches!(install(&paths, &repo.join("examples/broken"), "broken", src.clone(), false),
+            Err(InstallError::Invalid(e)) if e.contains("not valid")));
+        assert!(matches!(install(&paths, &dir, "html", src.clone(), false), Err(InstallError::Invalid(_))));
+        put(&repo, "examples/A2UI Renderer/index.html", "<p>2");
+        let r = install(&paths, &dir, "a2ui", src.clone(), true).unwrap();
+        assert_eq!(file(&r, "").unwrap().0, b"<p>2");
+        assert_eq!(installed(&paths)["a2ui"].installed_at, rec.installed_at);
+        assert_eq!(list(&store_dir(&paths)).len(), 1, "no leftover folders, installed.json is no renderer");
+
+        // A profile uses only what it turned on.
+        assert!(for_profile(&paths, &[], "a2ui").unwrap_err().contains("not turned on"));
+        assert!(for_profile(&paths, &[], "nope").unwrap_err().contains("no renderer"));
+        assert_eq!(for_profile(&paths, &["a2ui".into()], "a2ui").unwrap().id, "a2ui");
+        let on = of_profile(&paths, &["a2ui".into(), "gone".into()]);
+        assert!(on[0].is_ok() && matches!(&on[1], Err((id, _)) if id == "gone"));
+
+        uninstall(&paths, "a2ui").unwrap();
+        assert!(installed(&paths).is_empty() && list(&store_dir(&paths)).is_empty());
+        assert!(uninstall(&paths, "a2ui").is_err());
+    }
+
+    #[test]
     fn fingerprints() {
         let t = tmp("renderer-fp");
         let p = t.0.join("profile");
-        put(&p, "renderers/x/renderer.json", r#"{"name": "X", "tools": ["exec"]}"#);
-        put(&p, "renderers/x/index.html", "<p>");
-        put(&p, "renderers/x/lib/app.js", "a()");
+        put(&p, "x/renderer.json", r#"{"name": "X", "tools": ["exec"]}"#);
+        put(&p, "x/index.html", "<p>");
+        put(&p, "x/lib/app.js", "a()");
         let r = load(&p, "x").unwrap();
         let a = fingerprint(&r).unwrap();
         assert_eq!(a.files.keys().collect::<Vec<_>>(), ["index.html", "lib/app.js", "renderer.json"]);
         assert_eq!((a.hash.len(), a.short().len()), (64, 16));
         assert_eq!(fingerprint(&r).unwrap(), a, "the same files, the same fingerprint");
-        put(&p, "renderers/x/lib/app.js", "b()");
-        put(&p, "renderers/x/lib/new.js", "c()");
+        put(&p, "x/lib/app.js", "b()");
+        put(&p, "x/lib/new.js", "c()");
         let b = fingerprint(&r).unwrap();
         assert_ne!(a.hash, b.hash);
         assert_eq!(b.changed_since(&a), ["lib/app.js", "lib/new.js"]);
-        std::fs::remove_file(p.join("renderers/x/lib/new.js")).unwrap();
+        std::fs::remove_file(p.join("x/lib/new.js")).unwrap();
         assert_eq!(fingerprint(&r).unwrap().changed_since(&b), ["lib/new.js"]);
 
         let paths = crate::paths::Paths::new(t.0.join("data"));

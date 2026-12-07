@@ -209,12 +209,22 @@ pub enum PickPurpose {
     NewWorkPath,
     /// The profile page's 기본 작업 경로.
     ProfileWorkPath,
+    /// A canvas renderer to install (`renderers_ui.rs`): its folder, or (`true`) its `.zip`.
+    Renderer(bool),
 }
 
 impl PickPurpose {
     /// A whole drive (`C:\`, `/`) may be picked: a work folder, never a repository.
     pub fn takes_roots(&self) -> bool {
         matches!(self, PickPurpose::NewWorkPath | PickPurpose::ProfileWorkPath)
+    }
+
+    /// Files with these extensions are listed (and only such a file may be picked).
+    pub fn files(&self) -> Vec<String> {
+        match self {
+            PickPurpose::Renderer(true) => vec!["zip".into()],
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -247,6 +257,10 @@ impl PickRootForm {
     pub fn target(&self) -> Option<&str> {
         let roots = self.purpose.takes_roots();
         let l = self.listing.as_ref()?;
+        // Picking a file: only a highlighted file.
+        if !self.purpose.files().is_empty() {
+            return self.selected.and_then(|i| l.entries.get(i)).filter(|e| e.is_file).map(|e| e.path.as_str());
+        }
         let p = match self.selected.and_then(|i| l.entries.get(i)) {
             Some(e) => e.path.as_str(),
             None if l.path.is_empty() || (l.parent.is_none() && !roots) => return None,
@@ -430,6 +444,8 @@ pub struct SettingsForm {
     pub history: crate::profile_history_ui::HistoryState,
     /// The shown profile's secret names and the section's fields (`profile_secrets_ui.rs`).
     pub secrets: crate::profile_secrets_ui::SecretsState,
+    /// The shown profile's canvas renderers section (`renderers_ui.rs`).
+    pub renderers: crate::renderers_ui::RenderersState,
     /// The shown profile's editor (follows `profile_sel`; `sync_profile_edit`).
     pub cfg_edit: Option<Box<ConfigEdit>>,
     pub error: Option<String>,
@@ -567,6 +583,8 @@ pub enum Modal {
     WidgetRegister(crate::widgets_ui::RegisterForm),
     /// The daemon asks the user to approve something (`approvals_ui.rs`).
     Approval(crate::approvals_ui::ApprovalForm),
+    /// Profiles page: 렌더러 설치 (`renderers_ui.rs`).
+    RendererInstall(Box<crate::renderers_ui::InstallForm>),
 }
 
 /// The configuration editor of the configurations page (plain fields; the user will redesign it).
@@ -825,6 +843,8 @@ pub enum Message {
     CfgInstructions(text_editor::Action),
     /// The profile's own skills (`skills_ui.rs`).
     Skill(crate::skills_ui::SkillMsg),
+    /// Canvas renderers: install, turn on per profile, update, remove (`renderers_ui.rs`).
+    Renderer(crate::renderers_ui::RendererMsg),
     /// Bot profiles (`bot_profile_ui.rs`).
     Bot(crate::bot_profile_ui::BotMsg),
     ProfileHistory(crate::profile_history_ui::HistoryMsg),
@@ -3471,14 +3491,18 @@ impl ServerApp {
                 Task::none()
             }
             Message::PickEnter => {
-                let dir = match &self.modal {
+                let entry = match &self.modal {
                     Some(Modal::PickRoot(f)) => f
                         .selected
                         .and_then(|i| f.listing.as_ref()?.entries.get(i))
-                        .map(|e| e.path.clone()),
+                        .map(|e| (e.path.clone(), e.is_file)),
                     _ => None,
                 };
-                match dir {
+                // A file is picked, a folder opened.
+                if entry.as_ref().is_some_and(|e| e.1) {
+                    return self.update(pc, Message::PickConfirm);
+                }
+                match entry.map(|e| e.0) {
                     Some(d) => self.pick_go(Some(d)),
                     None => Task::none(),
                 }
@@ -3501,6 +3525,15 @@ impl ServerApp {
                 if let PickPurpose::Skill(_) = purpose {
                     self.modal = None;
                     return self.on_skill(crate::skills_ui::SkillMsg::Picked(path));
+                }
+                if let PickPurpose::Renderer(_) = purpose {
+                    // Back to the install dialog.
+                    let back = match &mut self.modal {
+                        Some(Modal::PickRoot(f)) => f.back.take(),
+                        _ => None,
+                    };
+                    self.modal = back.map(|b| *b);
+                    return self.on_renderer(crate::renderers_ui::RendererMsg::Picked(path));
                 }
                 crate::script::log(&format!("pick: register {path:?}"));
                 self.modal = None;
@@ -3784,6 +3817,7 @@ impl ServerApp {
             Message::CfgEditName(v) => self.with_cfg(|e| e.name = v),
             Message::CfgInstructions(a) => self.with_cfg(|e| e.instructions.perform(a)),
             Message::Skill(m) => self.on_skill(m),
+            Message::Renderer(m) => self.on_renderer(m),
             Message::Bot(m) => self.on_bot(pc, m),
             Message::ProfileHistory(m) => self.on_profile_history(pc, m),
             Message::ProfileSecrets(m) => self.on_profile_secrets(pc, m),
@@ -4560,8 +4594,9 @@ impl ServerApp {
         f.loading = true;
         f.dir = dir.clone();
         let seq = f.seq;
+        let files = f.purpose.files();
         Task::perform(
-            async move { c.browse_pick_list(dir.as_deref()).await },
+            async move { c.browse_pick(dir.as_deref(), &files).await },
             move |r| Message::PickListed(seq, r),
         )
     }
@@ -5229,6 +5264,7 @@ mod tests {
             name: p.into(),
             path: p.into(),
             is_git_repo: false,
+            is_file: false,
         };
         let mut f = PickRootForm {
             listing: Some(BrowseListing {

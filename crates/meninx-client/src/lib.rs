@@ -27,7 +27,7 @@ pub mod transport;
 pub use client::{Client, ClientEvent, ClientEvents, ClientOptions, SearchEvent, SearchStream, UTermOpen};
 pub use meninx_proto::{
     AccountInfo, AccountState, BaseRuleInfo, BotInfo, BotWritePolicy, ChildAgent, HandoffMethod, HandoffPhase, HandoffResult, HandoffStatus, BaseRulePreview, ConfigurationChange, ConfigurationInfo, IntegrationAction,
-    IntegrationInfo, IntegrationState, McpServerInfo, ModeCaps, ProviderCaps, RendererInfo, SkillInfo,
+    IntegrationInfo, IntegrationState, McpServerInfo, ModeCaps, ProviderCaps, RendererCandidate, RendererInfo, RendererInstallResult, RendererSource, SkillInfo,
     ProviderDetection, ProviderInfo, AutoAnswerInfo, RepoFailureInfo, RepoInfo, SessionKind, SessionMode,
     SessionRepo, Support, TokenUsageInfo, UsageInfo, UsageProblemInfo, UsageWindowInfo, WorkMode, WorkPath,
 };

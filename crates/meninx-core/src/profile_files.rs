@@ -6,10 +6,10 @@
 //! mcp/<name>.json        one MCP server: {"command": "...", "args": [...], "env": [["K", "v"]]}
 //! skills/<name>/...      one skill: SKILL.md and the files it refers to
 //! memory/<name>.md       one memory topic: front matter `name`, `description`, then facts (`memory.rs`)
-//! renderers/<name>/...   one canvas renderer: renderer.json, its page and files (`renderer.rs`)
 //! ```
 //!
-//! (`profile.json`, the name and switches, is not offered.) Edits are checked against what is
+//! (`profile.json`, the name and switches, is not offered; nor are canvas renderers, which the user
+//! installs: `renderer.rs`.) Edits are checked against what is
 //! on disk at the moment they are applied (optimistic concurrency): a patch's `old` text must
 //! still occur exactly once, a rewrite or delete names the revision it was based on. One
 //! failing operation applies nothing. Callers serialize calls (the server holds the
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use crate::configuration::{McpFile, validate_mcp_server};
 use crate::memory::MEMORY_DIR;
-use crate::renderer::{MANIFEST as RENDERER_FILE, RENDERERS_DIR};
+use crate::renderer::RENDERERS_DIR;
 use crate::skill::{self, SKILL_FILE};
 
 /// `instructions.md`.
@@ -165,10 +165,6 @@ enum Kind {
     Skill(String),
     /// `memory/<name>.md`.
     Memory,
-    /// `renderers/<renderer>/<rest>` (`crate::renderer`).
-    RendererFile(String),
-    /// `renderers/<renderer>` (delete only).
-    Renderer(String),
 }
 
 fn bad(path: &str, why: &str) -> EditError {
@@ -186,7 +182,7 @@ fn normalize(path: &str) -> String {
 
 fn classify(path: &str) -> Result<Kind, EditError> {
     const WHERE: &str = "a profile has instructions.md, mcp/<name>.json, skills/<name>/..., \
-                         memory/<name>.md and renderers/<name>/...";
+                         and memory/<name>.md";
     let parts: Vec<&str> = path.split('/').collect();
     if parts
         .iter()
@@ -223,19 +219,10 @@ fn classify(path: &str) -> Result<Kind, EditError> {
             }
             Ok(Kind::Memory)
         }
-        [RENDERERS_DIR, name, rest @ ..] => {
-            if !crate::renderer::valid_id(name) {
-                return Err(bad(
-                    path,
-                    "renderer folder names are lowercase a-z, 0-9 and - (e.g. a2ui), not html, markdown, file or url",
-                ));
-            }
-            if rest.is_empty() {
-                Ok(Kind::Renderer((*name).to_owned()))
-            } else {
-                Ok(Kind::RendererFile((*name).to_owned()))
-            }
-        }
+        [RENDERERS_DIR, ..] => Err(bad(
+            path,
+            "canvas renderers are not profile files: the user installs them (profile page, canvas renderers) and turns them on per profile",
+        )),
         _ => Err(bad(path, WHERE)),
     }
 }
@@ -292,7 +279,6 @@ pub fn list(dir: &Path) -> Vec<FileInfo> {
     walk(dir, MCP_DIR, &mut paths);
     walk(dir, SKILLS_DIR, &mut paths);
     walk(dir, MEMORY_DIR, &mut paths);
-    walk(dir, RENDERERS_DIR, &mut paths);
     let mut out: Vec<FileInfo> = paths
         .into_iter()
         .filter(|p| classify(p).is_ok())
@@ -314,7 +300,6 @@ pub fn read(dir: &Path, path: &str) -> Result<(String, String), EditError> {
     let path = normalize(path);
     match classify(&path)? {
         Kind::Skill(_) => return Err(bad(&path, "a skill is a folder: read skills/<name>/SKILL.md")),
-        Kind::Renderer(_) => return Err(bad(&path, "a renderer is a folder: read renderers/<name>/renderer.json")),
         _ => {}
     }
     let bytes = read_disk(dir, &path)?.ok_or_else(|| EditError::NotFound { path: path.clone() })?;
@@ -330,7 +315,7 @@ pub fn read(dir: &Path, path: &str) -> Result<(String, String), EditError> {
 struct Plan<'a> {
     dir: &'a Path,
     files: BTreeMap<String, Option<Vec<u8>>>,
-    /// Folders deleted as a whole (`skills/<name>`, `renderers/<name>`).
+    /// Folders deleted as a whole (`skills/<name>`).
     gone: BTreeSet<String>,
 }
 
@@ -364,7 +349,6 @@ pub fn apply(dir: &Path, ops: &[EditOp]) -> Result<Vec<Changed>, EditError> {
     let mut skills: BTreeSet<String> = BTreeSet::new();
     let mut mcp: BTreeSet<(String, String)> = BTreeSet::new();
     let mut memory: BTreeSet<String> = BTreeSet::new();
-    let mut renderers: BTreeSet<String> = BTreeSet::new();
     for op in ops {
         let path = normalize(op.path());
         let kind = classify(&path)?;
@@ -381,14 +365,8 @@ pub fn apply(dir: &Path, ops: &[EditOp]) -> Result<Vec<Changed>, EditError> {
             Kind::Memory => {
                 memory.insert(path.clone());
             }
-            Kind::RendererFile(r) => {
-                renderers.insert(r.clone());
-            }
             Kind::Skill(s) if !matches!(op, EditOp::Delete { .. }) => {
                 return Err(bad(&path, &format!("a skill is a folder: write skills/{s}/{SKILL_FILE}")));
-            }
-            Kind::Renderer(r) if !matches!(op, EditOp::Delete { .. }) => {
-                return Err(bad(&path, &format!("a renderer is a folder: write {RENDERERS_DIR}/{r}/{RENDERER_FILE}")));
             }
             _ => {}
         }
@@ -445,7 +423,6 @@ pub fn apply(dir: &Path, ops: &[EditOp]) -> Result<Vec<Changed>, EditError> {
                 // A whole folder: its required file names the revision.
                 let folder = match &kind {
                     Kind::Skill(s) => Some((format!("{SKILLS_DIR}/{s}"), SKILL_FILE, "skill")),
-                    Kind::Renderer(r) => Some((format!("{RENDERERS_DIR}/{r}"), RENDERER_FILE, "renderer")),
                     _ => None,
                 };
                 let check = match &folder {
@@ -515,24 +492,6 @@ pub fn apply(dir: &Path, ops: &[EditOp]) -> Result<Vec<Changed>, EditError> {
                 why,
             });
         }
-    }
-    for r in renderers.iter().filter(|r| !plan.gone.contains(&format!("{RENDERERS_DIR}/{r}"))) {
-        // Whatever else changes, the renderer keeps a valid manifest.
-        let manifest = format!("{RENDERERS_DIR}/{r}/{RENDERER_FILE}");
-        let Some(bytes) = plan.current(&manifest)? else {
-            return Err(EditError::Invalid {
-                path: manifest,
-                why: format!(
-                    "a renderer needs {RENDERER_FILE}: {{\"name\": \"...\", \"description\": \"...\", \
-                     \"entry\": \"index.html\", \"content\": \"json\" | \"text\" | \"any\", \
-                     \"events\": \"prompt\" | \"queue\" | \"off\"}}; delete the whole renderer with path {RENDERERS_DIR}/{r}"
-                ),
-            });
-        };
-        crate::renderer::parse_manifest(&bytes).map_err(|why| EditError::Invalid {
-            path: manifest.clone(),
-            why,
-        })?;
     }
     for s in skills.iter().filter(|s| !plan.gone.contains(&format!("{SKILLS_DIR}/{s}"))) {
         let skill_md = format!("{SKILLS_DIR}/{s}/{SKILL_FILE}");
@@ -783,43 +742,15 @@ mod tests {
     }
 
     #[test]
-    fn renderer_folders() {
+    fn no_renderer_files() {
         let (_t, dir) = setup();
-        let w = |path: &str, c: &str| EditOp::Write {
-            path: path.into(),
-            content: c.into(),
+        let w = EditOp::Write {
+            path: "renderers/a2ui/renderer.json".into(),
+            content: r#"{"name": "A2UI"}"#.into(),
             rev: None,
         };
-        let manifest = r#"{"name": "A2UI", "content": "json", "events": "prompt"}"#;
-        // A renderer needs a valid manifest, written with it or before.
-        assert!(matches!(
-            apply(&dir, &[w("renderers/a2ui/index.html", "<div>")]),
-            Err(EditError::Invalid { path, .. }) if path == "renderers/a2ui/renderer.json"
-        ));
-        let e = apply(&dir, &[w("renderers/a2ui/renderer.json", r#"{"name": "A2UI", "tools": ["rm"]}"#)]).unwrap_err();
-        assert!(e.to_string().contains("`tools`"), "{e}");
-        apply(
-            &dir,
-            &[w("renderers/a2ui/renderer.json", manifest), w("renderers/a2ui/index.html", "<div>"), w("renderers/a2ui/GUIDE.md", "# A2UI")],
-        )
-        .unwrap();
-        assert!(crate::renderer::load(&dir, "a2ui").is_ok());
-        let files: Vec<String> = list(&dir).into_iter().map(|f| f.path).collect();
-        assert!(files.contains(&"renderers/a2ui/index.html".to_owned()), "{files:?}");
-        assert!(matches!(
-            apply(&dir, &[patch("renderers/a2ui/renderer.json", "\"json\"", "\"xml\"")]),
-            Err(EditError::Invalid { .. })
-        ));
-        for bad_path in ["renderers/html/renderer.json", "renderers/A2/renderer.json", "renderers/a2ui"] {
-            assert!(
-                matches!(apply(&dir, &[w(bad_path, manifest)]), Err(EditError::BadPath { .. })),
-                "{bad_path}"
-            );
-        }
-        assert!(matches!(read(&dir, "renderers/a2ui"), Err(EditError::BadPath { .. })));
-        // Deleted as a whole, by its manifest's revision.
-        let (_, r) = read(&dir, "renderers/a2ui/renderer.json").unwrap();
-        apply(&dir, &[EditOp::Delete { path: "renderers/a2ui".into(), rev: r }]).unwrap();
-        assert!(!dir.join("renderers/a2ui").exists());
+        let e = apply(&dir, &[w]).unwrap_err();
+        assert!(e.to_string().contains("install"), "{e}");
+        assert!(!dir.join("renderers").exists());
     }
 }

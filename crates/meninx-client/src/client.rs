@@ -8,7 +8,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use meninx_proto::{
     AccountInfo, AccountState, Attached, ChildAgent, HandoffMethod, BrowseListing, ChunkDecoder, UsageInfo,
-    ConfigurationInfo, DefResult, DiffAgainst, DiffFile, FileContent, FileMatch, FsEntry, FsStat, PathMatches,
+    ConfigurationInfo, RendererInstallResult, RendererSource, DefResult, DiffAgainst, DiffFile, FileContent, FileMatch, FsEntry, FsStat, PathMatches,
     GitChange, GitLog, GitRev, GitStatus, Hello, Mux, MuxConfig, MuxError, NewSession, Notify, PROTO_VERSION,
     BaseRuleInfo, BaseRulePreview, ProtoError, ProviderInfo, RepoFailureInfo, RepoMerge, RepoInfo, Request, Response, ResumeToken, Role, RpcMessage, RpcReceiver,
     SearchMatch, SearchSummary, SessionInfo, Stream, TermChunk, TextEncoding, TextSearch, ScriptGroup, UserTerm, Welcome, PortInfo, ShellInfo,
@@ -739,6 +739,39 @@ impl Client {
             self.call(Request::SkillEnable {
                 configuration: configuration.into(),
                 name: name.into(),
+                enabled,
+            })
+            .await,
+        )
+    }
+
+    /// `renderer.install`: install a canvas renderer (or what to choose first).
+    pub async fn renderer_install(&self, source: RendererSource, replace: bool) -> Result<RendererInstallResult, ProtoError> {
+        expect(self.call(Request::RendererInstall { source, replace }).await, |r| match r {
+            Response::RendererInstall(x) => Some(x),
+            _ => None,
+        })
+    }
+
+    /// `renderer.update`: fetch an installed renderer again from its source.
+    pub async fn renderer_update(&self, id: &str) -> Result<RendererInstallResult, ProtoError> {
+        expect(self.call(Request::RendererUpdate { id: id.into() }).await, |r| match r {
+            Response::RendererInstall(x) => Some(x),
+            _ => None,
+        })
+    }
+
+    /// `renderer.remove`: uninstall (and turn off in every profile).
+    pub async fn renderer_remove(&self, id: &str) -> Result<(), ProtoError> {
+        expect_unit(self.call(Request::RendererRemove { id: id.into() }).await)
+    }
+
+    /// `renderer.enable`: turn an installed renderer on or off for a profile.
+    pub async fn renderer_enable(&self, configuration: &str, id: &str, enabled: bool) -> Result<ConfigurationInfo, ProtoError> {
+        expect_configuration(
+            self.call(Request::RendererEnable {
+                configuration: configuration.into(),
+                id: id.into(),
                 enabled,
             })
             .await,
@@ -1894,13 +1927,17 @@ impl Client {
 
     /// `browse.pick_list`: folders anywhere the server's OS user can read, for choosing a
     /// repository to register (`None` = the start list: drives or `/`, plus the home dir; path `""`).
-    pub async fn browse_pick_list(
-        &self,
-        abs_dir: Option<&str>,
-    ) -> Result<BrowseListing, ProtoError> {
+    pub async fn browse_pick_list(&self, abs_dir: Option<&str>) -> Result<BrowseListing, ProtoError> {
+        self.browse_pick(abs_dir, &[]).await
+    }
+
+    /// [`Client::browse_pick_list`] that also lists the files with extensions `files`
+    /// (lowercase, no dot), after the folders.
+    pub async fn browse_pick(&self, abs_dir: Option<&str>, files: &[String]) -> Result<BrowseListing, ProtoError> {
         expect(
             self.call(Request::BrowsePickList {
                 abs_dir: abs_dir.map(str::to_owned),
+                files: files.to_vec(),
             })
             .await,
             |r| match r {

@@ -38,6 +38,7 @@ mod widget_host;
 mod widgets;
 mod write_guard;
 mod canvases;
+mod renderer_install;
 mod handoff;
 mod integrations;
 mod profile;
@@ -2645,6 +2646,10 @@ impl UserCtx {
                     .skill_read(&configuration, &name)
                     .map_err(core)?,
             )),
+            req @ (Request::RendererInstall { .. }
+            | Request::RendererUpdate { .. }
+            | Request::RendererRemove { .. }
+            | Request::RendererEnable { .. }) => self.handle_renderers(req),
             r @ (Request::SkillCreate { .. }
             | Request::SkillImport { .. }
             | Request::SkillWrite { .. }
@@ -2791,28 +2796,19 @@ impl UserCtx {
     fn renderer_infos(&self, slug: &str) -> Vec<meninx_proto::RendererInfo> {
         use meninx_core::renderer;
         let policy = meninx_core::widget::Policy::load(&self.paths);
-        renderer::list(&self.paths.configuration_dir(slug))
+        let on = self.profile_renderers(slug);
+        let records = renderer::installed(&self.paths);
+        let blocked = |id: &str| policy.blocked(&renderer::policy_key(slug, id));
+        let mut out: Vec<meninx_proto::RendererInfo> = renderer::list(&renderer::store_dir(&self.paths))
             .into_iter()
-            .map(|r| match r {
-                Ok(r) => meninx_proto::RendererInfo {
-                    blocked: policy.blocked(&renderer::policy_key(slug, &r.id)),
-                    name: r.manifest.name,
-                    description: r.manifest.description,
-                    content: r.manifest.content.as_str().to_owned(),
-                    events: r.manifest.events.as_str().to_owned(),
-                    tools: r.manifest.tools,
-                    guide: r.guide,
-                    error: None,
-                    id: r.id,
-                },
-                Err((id, e)) => meninx_proto::RendererInfo {
-                    blocked: policy.blocked(&renderer::policy_key(slug, &id)),
-                    id,
-                    error: Some(e),
-                    ..Default::default()
-                },
-            })
-            .collect()
+            .map(|r| renderer_install::renderer_info(r, &records, &on, blocked))
+            .collect();
+        // Turned on, but no longer installed.
+        for id in on.iter().filter(|id| !out.iter().any(|i| &i.id == *id)).cloned().collect::<Vec<_>>() {
+            let gone = Err((id.clone(), format!("renderer `{id}` is not installed")));
+            out.push(renderer_install::renderer_info(gone, &records, &on, blocked));
+        }
+        out
     }
 
     /// The settings of a new bot profile: the first usable agent (else the first one) with
@@ -3435,8 +3431,8 @@ impl UserCtx {
                     segments.join("/")
                 )))
             }
-            Request::BrowsePickList { abs_dir } => {
-                fsops::pick_list(abs_dir.as_deref(), home_dir().as_deref()).map(Response::Browse)
+            Request::BrowsePickList { abs_dir, files } => {
+                fsops::pick_list(abs_dir.as_deref(), home_dir().as_deref(), &files).map(Response::Browse)
             }
             Request::SearchFiles {
                 session,
@@ -4566,6 +4562,8 @@ fn configuration_from_info(i: ConfigurationInfo) -> meninx_core::Configuration {
         // Skills change through `skill.*` (the store keeps them).
         skills: Vec::new(),
         disabled_skills: Vec::new(),
+        // Renderers change through `renderer.enable`.
+        renderers: Vec::new(),
         // The memory files change through the profile tools (the store keeps them).
         memory: Vec::new(),
         mcp_servers: i

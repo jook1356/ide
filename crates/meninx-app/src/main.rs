@@ -74,6 +74,7 @@ mod profiles_view;
 mod profile_history_ui;
 mod profile_secrets_ui;
 mod skills_ui;
+mod renderers_ui;
 mod repo_cache;
 mod style;
 mod ui_state;

@@ -10,15 +10,12 @@ A renderer is a page kept in a profile that draws what the agent sends to `menin
 
 ## Install
 
-Copy the folder to `configurations/<profile>/renderers/<name>/` in Meninx's data folder, or ask
-an agent of that profile:
-
-> Add the renderer in `docs/examples/renderers/a2ui/` of the Meninx repository to this profile
-> with `meninx_profile_edit` (`renderers/a2ui/<file>` for each file).
-
-The profile page (프로필 -> 캔버스 렌더러) lists it; sessions of the profile can use it at once
-(`meninx_canvas {action: "renderers"}`, `{action: "guide", renderer: "a2ui"}`). New sessions
-also get a line naming it in their instructions.
+In Meninx: 프로필 -> 캔버스 렌더러 -> 렌더러 설치. Pick what to install from: Git with this
+repository's address (both are found; pick one), a folder holding a copy, a zip of one, or the
+address of such a zip. Then turn it on in each profile that uses it (이 프로필에서 사용); its
+sessions can use it at once (`meninx_canvas {action: "renderers"}`, `{action: "guide",
+renderer: "a2ui"}`) and new ones get a line naming it in their instructions. Agents cannot
+install renderers.
 
 ## Writing one
 
@@ -27,8 +24,8 @@ also get a line naming it in their instructions.
 - The page has `window.meninx.canvas`: `content()`, `onUpdate(cb)` (new content without a
   reload), `send(type, data)` (an event to the agent), `info()`.
 - `GUIDE.md` is what agents read before using it: the content format with an example.
-- A file may be up to 256 KiB (profile files). Large libraries come from a CDN with a pinned
-  version and `integrity`, like `react/`.
+- A file may be up to 8 MiB, 32 MiB in all. Libraries may be files of the renderer, or come from
+  a CDN with a pinned version and `integrity`, like `react/`.
 - A renderer that lists `tools` is served with a strict CSP: only its own script files (no
   inline scripts, no CDN, no `eval`). `a2ui/` keeps to that (it would work with tools);
   `react/` does not (it loads from a CDN and evaluates the transpiled code), so it lists none.

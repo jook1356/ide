@@ -738,6 +738,28 @@ pub enum Request {
         name: String,
         enabled: bool,
     },
+    /// Install a canvas renderer into `<data>/renderers/` (protocol 31,
+    /// `docs/canvas-renderers.md` "7. 렌더러 설치") -> `RendererInstall`. `source.subpath`
+    /// picks one of several found; `replace` replaces an installed one with the same id.
+    RendererInstall {
+        source: crate::agents::RendererSource,
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Fetch an installed renderer again from where it was installed from -> `RendererInstall`.
+    RendererUpdate {
+        id: String,
+    },
+    /// Remove an installed renderer (and turn it off in every profile) -> `Unit`.
+    RendererRemove {
+        id: String,
+    },
+    /// Turn an installed renderer on or off for a profile -> `Configuration`.
+    RendererEnable {
+        configuration: String,
+        id: String,
+        enabled: bool,
+    },
     /// Registered repositories.
     RepoList,
     /// Register the git repository containing `path` (absolute server path). A plain folder
@@ -1106,6 +1128,10 @@ pub enum Request {
     /// system folders skipped, sorted, capped ([`BrowseListing::truncated`]).
     BrowsePickList {
         abs_dir: Option<String>,
+        /// Also list the files with these extensions (lowercase, no dot; protocol 31: a
+        /// renderer's `.zip`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
     },
     /// Start a text search; `search` is a client-chosen id echoed in `Notify::SearchHits` /
     /// `Notify::SearchDone` (sent to this connection only, after the `Unit` reply).
@@ -1580,6 +1606,10 @@ impl Request {
             Request::SkillWrite { .. } => "skill.write",
             Request::SkillDelete { .. } => "skill.delete",
             Request::SkillEnable { .. } => "skill.enable",
+            Request::RendererInstall { .. } => "renderer.install",
+            Request::RendererUpdate { .. } => "renderer.update",
+            Request::RendererRemove { .. } => "renderer.remove",
+            Request::RendererEnable { .. } => "renderer.enable",
             Request::RepoList => "repo.list",
             Request::RepoRegister { .. } => "repo.register",
             Request::RepoUnregister { .. } => "repo.unregister",
@@ -1725,6 +1755,7 @@ pub enum Response {
     Usage(Option<UsageInfo>),
     Configurations(Vec<ConfigurationInfo>),
     Configuration(ConfigurationInfo),
+    RendererInstall(crate::agents::RendererInstallResult),
     ConfigurationHistory(Vec<ConfigurationChange>),
     /// A configuration's secret names, sorted.
     SecretNames(Vec<String>),

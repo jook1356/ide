@@ -58,12 +58,31 @@ pub(super) enum PStep {
     WaitReact(u64),
     /// The profile page lists the renderers of `default` (the runner's `sessions` blocked or not).
     WaitRenderers(bool, u64),
+    /// 렌더러 설치 from the profile page: kind zip, the file picker at the renderers' folder.
+    BrowseZip,
+    /// The picker lists this file: highlight it.
+    WaitPickFile(&'static str, u64),
+    /// The dialog's location ends with this.
+    WaitInstallLocation(&'static str, u64),
+    /// The dialog shows an error containing this.
+    WaitInstallError(&'static str, u64),
+    /// The dialog (opened if closed): kind folder, the renderers' folder.
+    InstallFolder,
+    /// The dialog lists this many renderers to choose from.
+    WaitInstallChoose(usize, u64),
+    /// The dialog says this renderer was installed (and, `true`, turned on here).
+    WaitInstalled(&'static str, bool, u64),
     /// Forget the pages' lines.
     ClearConsole,
 }
 
 fn p(x: PStep) -> Step {
     Step::Canvas(x)
+}
+
+/// Where the script keeps the renderers it installs (beside the data folder).
+fn renderer_src(pc: &Pc) -> PathBuf {
+    pc.data_dir.parent().map_or_else(|| pc.data_dir.join("renderer-src"), |p| p.join("renderer-src"))
 }
 
 const PAGE: &str = r#"<!doctype html>
@@ -324,6 +343,46 @@ fn steps() -> Vec<Step> {
         MarkP2,
         WaitText(P2, ">", 15_000),
         p(PStep::WriteFixture),
+        // Renderers: installed from the profile page (the kind picked, one of several found)
+        // and turned on in the profile.
+        Log("--- renderers: install (zip picker, a bad zip, a folder with four), turn on"),
+        GoPage(Page::Configurations),
+        Step::App(Message::CfgEdit("default".into())),
+        p(PStep::BrowseZip),
+        p(PStep::WaitPickFile("fake.zip", 10_000)),
+        Wait(300),
+        Shot("canvas_00a_pick_zip"),
+        Step::App(Message::PickConfirm),
+        p(PStep::WaitInstallLocation("fake.zip", 5_000)),
+        Step::App(Message::Renderer(crate::renderers_ui::RendererMsg::Install(String::new(), false))),
+        p(PStep::WaitInstallError("not a zip", 15_000)),
+        p(PStep::InstallFolder),
+        Step::App(Message::Renderer(crate::renderers_ui::RendererMsg::Install(String::new(), false))),
+        p(PStep::WaitInstallChoose(4, 15_000)),
+        Wait(300),
+        Shot("canvas_00b_install_choose"),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        Wait(300),
+        Shot("ko_canvas_00b_install_choose"),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+    ];
+    for (i, id) in ["a2ui", "cards", "react", "runner"].into_iter().enumerate() {
+        if i > 0 {
+            s.push(p(PStep::InstallFolder));
+        }
+        s.extend([
+            Step::App(Message::Renderer(crate::renderers_ui::RendererMsg::Install(id.into(), false))),
+            p(PStep::WaitInstalled(id, false, 15_000)),
+            Step::App(Message::Renderer(crate::renderers_ui::RendererMsg::EnableHere)),
+            p(PStep::WaitInstalled(id, true, 10_000)),
+        ]);
+        if i == 0 {
+            s.extend([Wait(300), Shot("canvas_00c_installed")]);
+        }
+        s.push(Step::App(Message::CloseModal));
+    }
+    s.extend([
+        GoPage(Page::Work),
         p(PStep::ClearConsole),
         p(PStep::Agent("show", "page")),
         p(PStep::WaitTabs(1, Some("page"), 10_000)),
@@ -418,7 +477,7 @@ fn steps() -> Vec<Step> {
         p(PStep::WaitA2uiUpdated(15_000)),
         p(PStep::Agent("close", "ui")),
         p(PStep::WaitTabs(2, None, 5_000)),
-    ];
+    ]);
     // The React example renderer loads React and Babel from unpkg.com: only with the network.
     if std::env::var_os("MENINX_APP_SCRIPT_NET").is_some() {
         s.extend([
@@ -514,8 +573,11 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
                 std::fs::write(dir.join("page.html"), PAGE)?;
                 std::fs::write(dir.join("form.html"), FORM)?;
                 let rec = |v: serde_json::Value| serde_json::to_vec_pretty(&v).expect("json");
-                // A renderer of the session's profile and a canvas drawn with it.
-                let cards = pc.data_dir.join("configurations").join("default").join("renderers").join("cards");
+                // Renderers to install (`renderer_src`) and a canvas drawn with one; and a file
+                // named .zip that is none.
+                let cards = renderer_src(pc).join("cards");
+                std::fs::create_dir_all(renderer_src(pc))?;
+                std::fs::write(renderer_src(pc).join("fake.zip"), "not a zip")?;
                 std::fs::create_dir_all(cards.join("lib"))?;
                 std::fs::write(cards.join("renderer.json"), CARDS_MANIFEST)?;
                 std::fs::write(cards.join("index.html"), CARDS)?;
@@ -870,11 +932,73 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             let a2ui = list.iter().find(|r| r.id == "a2ui");
             wait!(
                 ids == ["a2ui", "cards", "react", "runner"]
+                    && list.iter().all(|r| r.enabled && r.source.as_ref().is_some_and(|s| s.kind == "folder"))
                     && a2ui.is_some_and(|r| r.error.is_none() && r.guide && r.content == "json")
                     && runner.is_some_and(|r| r.tools == ["sessions"] && r.blocked.iter().any(|b| b == "sessions") == blocked),
                 ms,
                 format!("the profile lists its renderers, the runner's sessions blocked: {blocked} ({list:?})")
             )
+        }
+        PStep::BrowseZip => {
+            use crate::renderers_ui::{RendererMsg as R, SourceKind};
+            let src = renderer_src(pc).display().to_string();
+            let mut tasks = Vec::new();
+            for m in [R::Open("default".into()), R::Kind(SourceKind::Zip), R::Location(src), R::Browse] {
+                tasks.push(app.update(pc, Message::Renderer(m)));
+            }
+            task = Task::batch(tasks);
+            true
+        }
+        PStep::WaitPickFile(name, ms) => {
+            let mut found = None;
+            if let Some(crate::app::Modal::PickRoot(f)) = &mut app.modal
+                && let Some(i) = f.listing.as_ref().and_then(|l| l.entries.iter().position(|e| e.is_file && e.name == name))
+            {
+                f.selected = Some(i);
+                found = Some(f.listing.as_ref().map(|l| l.entries.iter().map(|e| format!("{}{}", e.name, if e.is_file { "" } else { "/" })).collect::<Vec<_>>()));
+            }
+            wait!(found.is_some(), ms, format!("the zip picker lists {name} after the folders: {found:?}"))
+        }
+        PStep::WaitInstallLocation(end, ms) => {
+            let loc = match &app.modal {
+                Some(crate::app::Modal::RendererInstall(f)) => Some(f.location.clone()),
+                _ => None,
+            };
+            wait!(loc.as_deref().is_some_and(|l| l.ends_with(end)), ms, format!("the install dialog is back with the picked file: {loc:?}"))
+        }
+        PStep::WaitInstallError(needle, ms) => {
+            let e = match &app.modal {
+                Some(crate::app::Modal::RendererInstall(f)) => f.error.clone(),
+                _ => None,
+            };
+            wait!(e.as_deref().is_some_and(|e| e.contains(needle)), ms, format!("the install dialog shows the error: {e:?}"))
+        }
+        PStep::InstallFolder => {
+            use crate::renderers_ui::{RendererMsg as R, SourceKind};
+            let src = renderer_src(pc).display().to_string();
+            let mut tasks = Vec::new();
+            if !matches!(app.modal, Some(crate::app::Modal::RendererInstall(_))) {
+                tasks.push(app.update(pc, Message::Renderer(R::Open("default".into()))));
+            }
+            for m in [R::Kind(SourceKind::Folder), R::Location(src)] {
+                tasks.push(app.update(pc, Message::Renderer(m)));
+            }
+            task = Task::batch(tasks);
+            true
+        }
+        PStep::WaitInstallChoose(n, ms) => {
+            let ids: Vec<String> = match &app.modal {
+                Some(crate::app::Modal::RendererInstall(f)) => f.choose.iter().map(|c| c.id.clone()).collect(),
+                _ => Vec::new(),
+            };
+            wait!(ids.len() == n, ms, format!("the install dialog offers {n} renderers: {ids:?}"))
+        }
+        PStep::WaitInstalled(id, on, ms) => {
+            let done = match &app.modal {
+                Some(crate::app::Modal::RendererInstall(f)) => f.done.as_ref().map(|(i, here)| (i.id.clone(), *here)),
+                _ => None,
+            };
+            wait!(done.as_ref().is_some_and(|(i, here)| i == id && *here == on), ms, format!("{id} installed, on here: {on} ({done:?})"))
         }
         PStep::ClearConsole => {
             crate::canvas_ui::clear_console();

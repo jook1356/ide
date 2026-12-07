@@ -227,7 +227,8 @@ pub struct SkillInfo {
     pub enabled: bool,
 }
 
-/// A canvas renderer of a profile (`renderers/<id>/`).
+/// An installed canvas renderer as a profile sees it (`<data>/renderers/<id>/`,
+/// `docs/canvas-renderers.md` "7. 렌더러 설치").
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RendererInfo {
     /// Folder name: the `kind` agents show it with.
@@ -245,9 +246,67 @@ pub struct RendererInfo {
     pub blocked: Vec<String>,
     /// It has a `GUIDE.md`.
     pub guide: bool,
-    /// Why it cannot be used (a broken manifest, a missing entry).
+    /// Why it cannot be used (a broken manifest, a missing entry, turned on but not
+    /// installed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// This profile turned it on.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Where it was installed from (`None`: no record).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<RendererSource>,
+    /// Unix seconds.
+    #[serde(default)]
+    pub installed_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+/// What a renderer is installed from; the user picks `kind` (nothing is guessed).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RendererSource {
+    /// `folder` or `zip` (a server path), `url` (an `https://` zip), `git` (a repository).
+    pub kind: String,
+    pub location: String,
+    /// git: a branch or tag (`None`: the default branch).
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// url: the zip's SHA-256 (hex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// The renderer's folder inside what was fetched (`/`-separated; empty: its top).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subpath: String,
+}
+
+/// A renderer found in what a source fetched.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RendererCandidate {
+    pub subpath: String,
+    /// The id it installs as.
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// Why it cannot be installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// A renderer with this id is installed already (installing replaces it).
+    #[serde(default)]
+    pub installed: bool,
+}
+
+/// `renderer.install`: installed, or what the user must choose first.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RendererInstallResult {
+    /// The installed renderer (installing does not turn it on anywhere).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed: Option<RendererInfo>,
+    /// More than one renderer was found and no `subpath` given; or the one found has an id
+    /// that is installed already and `replace` was not given. Install again with the chosen
+    /// candidate's `subpath` (and `replace`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choose: Vec<RendererCandidate>,
 }
 
 /// One change in a configuration's history (`configuration.history`).

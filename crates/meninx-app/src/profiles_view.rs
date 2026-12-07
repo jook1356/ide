@@ -343,7 +343,7 @@ impl ServerApp {
         let renderers = section(
             tr::profile_renderers(),
             Some(tr::profile_renderers_note()),
-            None,
+            Some(self.renderer_install_button(&e.base.slug, online)),
             self.renderers_view(&e.base.slug, online),
         );
 
@@ -450,91 +450,6 @@ impl ServerApp {
             return v;
         }
         vec![basic, instructions, skills, renderers, mcp, secrets, repos, history]
-    }
-
-    /// 캔버스 렌더러: each renderer of the profile (`renderers/<id>/`), what it takes, and the
-    /// tools it lists with 차단 / 허용 (`docs/canvas.md` "Renderer tools").
-    fn renderers_view(&self, slug: &str, online: bool) -> El<'static> {
-        let list = self
-            .configs
-            .iter()
-            .find(|c| c.slug == slug)
-            .map(|c| c.renderers.as_slice())
-            .unwrap_or_default();
-        if list.is_empty() {
-            return text(tr::profile_renderers_none()).size(11).color(style::FAINT).boxed();
-        }
-        let mut col: Column<El<'static>> = Column::new().spacing(8);
-        for r in list {
-            let mut head: iced::widget::Row<El<'static>> = row![
-                text(if r.name.is_empty() { r.id.clone() } else { r.name.clone() })
-                    .size(13)
-                    .font(style::bold())
-                    .boxed(),
-                text(tr::renderer_kind(&r.id)).size(11).font(style::mono()).color(style::DIM).boxed(),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-            let mut c: Column<El<'static>> = Column::new().spacing(4);
-            if let Some(why) = &r.error {
-                c = c.push(head.boxed());
-                c = c.push(text(tr::renderer_broken(why)).size(11).color(style::RED).boxed());
-                col = col.push(container(c).padding([8, 10]).width(Fill).style(style::card).boxed());
-                continue;
-            }
-            head = head.push(space().width(Fill).boxed());
-            let facts = [
-                tr::renderer_content(&r.content),
-                tr::renderer_events(&r.events),
-            ]
-            .into_iter()
-            .chain(r.guide.then(tr::renderer_guide))
-            .collect::<Vec<_>>()
-            .join("  ·  ");
-            head = head.push(text(facts).size(11).color(style::FAINT).boxed());
-            c = c.push(head.boxed());
-            if !r.description.is_empty() {
-                c = c.push(text(r.description.clone()).size(12).color(style::TEXT).boxed());
-            }
-            if r.tools.is_empty() {
-                c = c.push(text(tr::renderer_tools_none()).size(11).color(style::DIM).boxed());
-            } else {
-                for t in &r.tools {
-                    let blocked = r.blocked.iter().any(|b| b == t);
-                    let what = match t.as_str() {
-                        "exec" => Some(tr::widget_feature_exec()),
-                        "fs" => Some(tr::widget_feature_fs()),
-                        "terminal" => Some(tr::widget_feature_terminal()),
-                        "sessions" => Some(tr::widget_feature_sessions()),
-                        _ => None,
-                    };
-                    let mut line: iced::widget::Row<El<'static>> =
-                        row![text(t.clone()).size(12).font(style::mono()).boxed()]
-                            .spacing(8)
-                            .align_y(Alignment::Center);
-                    if let Some(what) = what {
-                        line = line.push(text(what).size(12).color(style::DIM).boxed());
-                    }
-                    line = line.push(space().width(Fill).boxed());
-                    if blocked {
-                        line = line.push(text(tr::widget_feature_blocked()).size(11).color(style::RED).boxed());
-                    }
-                    line = line.push(
-                        button(text(if blocked { tr::widget_unblock() } else { tr::widget_block() }).size(11))
-                            .padding([2, 8])
-                            .style(style::secondary)
-                            .on_press_maybe(online.then(|| {
-                                Message::RendererBlock(slug.to_owned(), r.id.clone(), t.clone(), !blocked)
-                            }))
-                            .boxed(),
-                    );
-                    c = c.push(line.boxed());
-                }
-                c = c.push(text(tr::renderer_tools_note()).size(11).color(style::FAINT).boxed());
-            }
-            col = col.push(container(c).padding([8, 10]).width(Fill).style(style::card).boxed());
-        }
-        col.boxed()
     }
 
     /// Which features the providers pass on, per session mode (✓ native, ~ fallback, ✕ not).
