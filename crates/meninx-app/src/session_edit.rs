@@ -422,10 +422,11 @@ impl ServerApp {
                     .color(style::FAINT)
                     .boxed(),
             );
-        // Only 지정 경로 sessions selected: no worktree or branch, no choice to offer.
+        // No worktree session selected (only 원본 레포, bot or 지정 경로 sessions): no worktree
+        // or branch of their own, no choice to offer.
         let any_repos = f.ids.iter().any(|id| {
             self.live(id)
-                .is_none_or(|l| l.info.mode != meninx_client::SessionMode::Path)
+                .is_none_or(|l| l.info.mode == meninx_client::SessionMode::Workspace)
         });
         if any_repos {
             c = c.push(
