@@ -2895,9 +2895,11 @@ impl ServerApp {
             Modal::Delete(f) => {
                 let s = self.live(&f.id).map(|l| &l.info);
                 let title = s.map(|s| s.title.as_str()).unwrap_or("?");
-                // A 지정 경로 session has no worktree or branch: no choice to offer (its
-                // session folder always goes, its work folder stays).
-                let path = s.is_some_and(|s| s.mode == meninx_client::SessionMode::Path);
+                // Only a worktree session has worktrees and branches of its own: 원본 레포,
+                // bot and 지정 경로 sessions get no choice (a 지정 경로 session's folder always
+                // goes, its work folder stays; the original checkout is never touched).
+                let no_worktrees =
+                    s.is_some_and(|s| s.mode != meninx_client::SessionMode::Workspace);
                 let mut c = column![
                     text(tr::delete_session_title(title))
                         .size(18)
@@ -2905,7 +2907,7 @@ impl ServerApp {
                     text(tr::delete_session_body()).size(13).color(style::DIM),
                 ]
                 .spacing(10);
-                if !path {
+                if !no_worktrees {
                     c = c.push(
                         checkbox(f.remove_worktree)
                             .label(tr::delete_remove_worktree())
@@ -2917,7 +2919,7 @@ impl ServerApp {
                 }
                 if let Some(s) = s {
                     let mut lines = vec![s.root.clone()];
-                    if !path {
+                    if !no_worktrees {
                         lines.extend(
                             s.repos
                                 .iter()
