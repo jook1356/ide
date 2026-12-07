@@ -267,6 +267,29 @@ every signal its profile asks for, as before.
   same OS user as the server, so this is the same protection as Meninx's other approvals:
   it closes the quiet way (code that runs later, outside the agent's turn and its CLI's
   permission questions), not an agent that already writes any file unasked.
+- An example (`hooks/on_signal.py`, command `python on_signal.py`): only the API session's
+  finished turns, failed checks in the hook's own words, and a line every weekday at 09:00
+  (with `tick` on).
+
+  ```python
+  import json, os, sys, time
+
+  data = json.load(sys.stdin)
+  out = []
+  for e in data["events"]:
+      if e["type"] == "answer_done" and "API" in e["title"]:
+          out.append(e["index"])
+      elif e["type"] == "checks_failed":
+          out.append({"event": e["index"], "text": f'{e["subject"]} failed {e["detail"]}: find the cause first'})
+  if data["tick"]:
+      now = time.localtime(data["time"])
+      seen = os.path.join(os.environ["MENINX_HOOK_STATE"], "morning")
+      today = time.strftime("%Y-%m-%d", now)
+      if now.tm_wday < 5 and now.tm_hour == 9 and not (os.path.exists(seen) and open(seen).read() == today):
+          open(seen, "w").write(today)
+          out.append("Good morning: summarize what every session did yesterday")
+  json.dump({"deliver": out}, sys.stdout)
+  ```
 - Where it runs: on the server's computer (a remote server: there), so the interpreter must
   be installed there. `dir` in `BotHookInfo` is the folder on that computer.
 - Limits: a hook is started once per batch, so it costs a process start (tens to hundreds
@@ -282,7 +305,7 @@ every signal its profile asks for, as before.
   banner says what to do. Sections 봇 (face, name), 하는 일 (the
   profile's instructions), 실행 (agent, account, autostart), 권한 (읽기만 / 매번 물어보기 / 묻지 않고
   허용), 자동화 (the signals: seven checkboxes, 세션이 한 턴에 오래 머물 때 with 끔, 10 and 30 minutes, 1 and 2 hours, 내 워커만 / 모든 세션, 주기적으로 깨우기 with 끔, 15
-  and 30 minutes, 1, 3, 6, 12 and 24 hours, 매일 이 시각에 깨우기 with 끔 and each hour of the day; "Signals" above), then the ordinary 스킬 / MCP / 비밀값 / 변경 이력 (no 기본 / 기본 레포).
+  and 30 minutes, 1, 3, 6, 12 and 24 hours, 매일 이 시각에 깨우기 with 끔 and each hour of the day, then 훅 명령: the command, and once there is one 1분마다 실행하기 and, for the saved command, the hooks folder on the server and how the hook does: 승인됨, or 승인이 필요해요 with the command and the files that differ and **승인**, or the last run's error; "Signals" and "Hook" above), then the ordinary 스킬 / MCP / 비밀값 / 변경 이력 (no 기본 / 기본 레포).
   Edits wait for 저장 like the rest of the profile.
 - The face: the icon in its colour on a tint of it (`bot_profile_ui::face`). "변경" opens a popup
   under it with a search box (Tabler names and Korean words, `icons::AVATARS`), the 32 icons and

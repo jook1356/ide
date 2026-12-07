@@ -4468,10 +4468,11 @@ impl ServerApp {
                     || b.default_mode != shown.default_mode
                     || b.default_path != shown.default_path
                     || !crate::bot_profile_ui::same_bot(b.bot.as_ref(), shown.bot.as_ref());
-                // The bot session is the server's, never an edit.
-                let session = shown.bot.as_ref().and_then(|b| b.session.clone());
-                for b in [e.base.bot.as_mut(), e.bot.as_mut()].into_iter().flatten() {
-                    b.session = session.clone();
+                // The bot session and how its hook does are the server's, never an edit.
+                if let Some(now) = shown.bot.as_ref() {
+                    for b in [e.base.bot.as_mut(), e.bot.as_mut()].into_iter().flatten() {
+                        crate::bot_profile_ui::follow_server(b, now);
+                    }
                 }
                 if changed && !e.dirty() {
                     // Changed elsewhere (a session, another window) and nothing edited here:

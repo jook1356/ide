@@ -74,6 +74,8 @@ pub fn proto_error(e: &ProtoError) -> String {
         "invalid-mcp-name" => tr::err_invalid_mcp_name(&a("name")),
         // profile secrets (service/profile.rs::secret_error)
         "invalid-secret-name" => tr::err_invalid_secret_name(&a("name")),
+        // a bot's signal hook (service/signal_hook.rs)
+        "hook-changed" => tr::err_hook_changed(),
         "reserved-secret-name" => tr::err_reserved_secret_name(&a("name")),
         "invalid-secret-value" => tr::err_invalid_secret_value(&a("name")),
         "too-many-secrets" => tr::err_too_many_secrets(&a("max")),
@@ -328,6 +330,7 @@ mod tests {
             "provider-no-login",
             "invalid-mcp-name",
             "invalid-secret-name",
+            "hook-changed",
             "reserved-secret-name",
             "invalid-secret-value",
             "too-many-secrets",
