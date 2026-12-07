@@ -658,8 +658,10 @@ impl ServerApp {
     fn side_panel<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
         let d = &live.detail;
         let sid = live.info.id.clone();
-        // A 지정 경로 session has no repository: only 탐색기, over its work folders.
-        let path = live.info.mode == meninx_client::SessionMode::Path;
+        // A 지정 경로 session has no repository: only 탐색기, over its work folders. One whose
+        // folder is a git root also gets 변경 사항, 히스토리 and the commit footer (`path_git`).
+        let path = live.info.plain_path();
+        let path_git = !path && live.info.mode == meninx_client::SessionMode::Path;
         let side = if path { SideTab::Explore } else { d.side };
         // `badge`: the count badge's text and its tooltip.
         let tab = |t: SideTab, label: String, badge: Option<(String, Option<String>)>| -> El<'a> {
@@ -749,8 +751,8 @@ impl ServerApp {
             ]
             .boxed(),
             // Checkboxes, stash, discard, reveal: `changes_view.rs`.
-            SideTab::Changes => column![self.repo_selector(pc, live), self.changes_tab(live)].boxed(),
-            SideTab::History => column![self.repo_selector(pc, live), self.history_list(live)].boxed(),
+            SideTab::Changes => column![selector(), self.changes_tab(live)].boxed(),
+            SideTab::History => column![selector(), self.history_list(live)].boxed(),
             SideTab::Explore => column![
                 selector(),
                 self.explore_search_input(pc, live),
@@ -771,7 +773,7 @@ impl ServerApp {
         // Commit / sync / PR footer under Changes and History (`footer_view.rs`), then (Desk) the
         // 스크립트 section at the very bottom under every tab.
         // Neither for a 지정 경로 session (no repository: no commit, no scripts to find).
-        let scripts: El<'a> = if live.info.repos.is_empty() || path {
+        let scripts: El<'a> = if live.info.repos.is_empty() || path || path_git {
             space().height(0).boxed()
         } else {
             self.scripts_section(pc, live)
@@ -846,20 +848,18 @@ impl ServerApp {
         } else {
             self.repo_branch_picker(pc, live)
         };
-        container(
-            row![
-                picker,
-                svg_button(
-                    Icon::Settings,
-                    style::DIM,
-                    self.connected()
-                        .then(|| Message::SessionRepos(sid.clone())),
-                    tr::session_repos_open()
-                ),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        )
+        let mut bar = row![picker].spacing(6).align_y(Alignment::Center);
+        // A 지정 경로 session (shown here when its folder is a git root) attaches no repos.
+        if live.info.mode != meninx_client::SessionMode::Path {
+            bar = bar.push(svg_button(
+                Icon::Settings,
+                style::DIM,
+                self.connected()
+                    .then(|| Message::SessionRepos(sid.clone())),
+                tr::session_repos_open(),
+            ));
+        }
+        container(bar)
         .padding([5, 8])
         .width(Fill)
         .style(style::bg(style::SIDEBAR))

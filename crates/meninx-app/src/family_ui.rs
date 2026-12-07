@@ -698,7 +698,7 @@ impl ServerApp {
                     .boxed(),
             );
         }
-        let configs = self.config_choices();
+        let configs = self.session_config_choices();
         let sel = configs.iter().find(|c| c.key == configuration).cloned();
         c.push(label(tr::configuration_label())).push(
             pick_list(sel, configs, |c: &Choice| c.label.clone())

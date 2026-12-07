@@ -813,6 +813,8 @@ err-def-not-found = No definition found for “{ $name }”.
 ## Accounts and configurations (settings, new-session dialog)
 
 configuration-label = PROFILE
+configuration-none = No profile
+configuration-none-note = Starts with the CLI's own settings: no skills, MCP servers, instructions, memory or secrets of a profile.
 account-label = ACCOUNT
 account-default = Default login (the CLI's own settings)
 accounts-note = Add accounts to use several logins of this agent: each has its own CLI login and config folder. Adding one opens its login in a terminal.
@@ -2016,7 +2018,7 @@ work-path-browse = Browse…
 work-path-reset = Back to this PC
 work-path-type-tip = Click to type a folder
 work-path-warning-pc = Files anywhere on this PC are changed without Meninx asking for approval. The Changes and History tabs and scripts are not shown.
-work-path-warning-dir = Files under { $path } are changed without Meninx asking for approval. The Changes and History tabs and scripts are not shown.
+work-path-warning-dir = Files under { $path } are changed without Meninx asking for approval. The Changes and History tabs are shown only when the folder is the root of a git repository; scripts are not shown.
 pick-work-path-title = Choose the work folder
 configuration-default-work = Default work mode
 configuration-default-work-note = The work mode, repositories or folder the new-session dialog starts with. Each session can change them.

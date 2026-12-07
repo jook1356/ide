@@ -22,6 +22,11 @@ composited as a GPU texture (cef-rs `accelerated_osr`, wgpu 30 = iced master's w
   CLI (crate `meninx-agents`), an account one login of it (its own config dir under
   `accounts/<provider>/<slug>/`), a configuration a provider-agnostic bundle of skills, MCP servers
   and instructions layered on top per session. (They replace the old profiles, which are migrated.)
+  A session may have no configuration (프로필 없음 in the new-session, child, group and handoff
+  dialogs: an empty slug, like login sessions): nothing of a profile is layered on (no skills, MCP
+  servers but the bridge, instructions, memory, secrets or canvas renderers), the bridge's
+  instructions say so and the profile tools answer that there is none. The sidebar lists such
+  sessions under every profile.
 - **Session**: one agent run = (provider, account, configuration, repo, worktree, terminal). Each session gets its
   own git worktree on its own branch (`meninx/<session-id>`) under the app data dir
   (`worktrees/<repo-slug>/<session-id>`), so sessions never share a checkout.

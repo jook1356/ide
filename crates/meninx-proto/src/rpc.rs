@@ -397,6 +397,15 @@ pub struct SessionInfo {
     pub handoff: Option<HandoffStatus>,
 }
 
+impl SessionInfo {
+    /// A 지정 경로 session without git: its work folder is no git work tree's root, or it is
+    /// 이 PC. Only its files are shown (no Changes, History or commit footer) and nothing is
+    /// watched. With a git root ([`SessionRepo::git`]) those work like a repository's.
+    pub fn plain_path(&self) -> bool {
+        self.mode == SessionMode::Path && !matches!(self.repos.as_slice(), [one] if one.git)
+    }
+}
+
 /// How a session handoff gets the context to the new conversation (`session.handoff`,
 /// `docs/session-handoff.md`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
