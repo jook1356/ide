@@ -70,8 +70,10 @@ pub(super) enum PStep {
     InstallFolder,
     /// The dialog lists this many renderers to choose from.
     WaitInstallChoose(usize, u64),
-    /// The dialog says this renderer was installed (and, `true`, turned on here).
-    WaitInstalled(&'static str, bool, u64),
+    /// The dialog says this renderer was installed.
+    WaitInstalled(&'static str, u64),
+    /// Settings lists this many installed renderers, this many of them on in a profile.
+    WaitSettingsRenderers(usize, usize, u64),
     /// Forget the pages' lines.
     ClearConsole,
 }
@@ -343,11 +345,11 @@ fn steps() -> Vec<Step> {
         MarkP2,
         WaitText(P2, ">", 15_000),
         p(PStep::WriteFixture),
-        // Renderers: installed from the profile page (the kind picked, one of several found)
-        // and turned on in the profile.
-        Log("--- renderers: install (zip picker, a bad zip, a folder with four), turn on"),
-        GoPage(Page::Configurations),
-        Step::App(Message::CfgEdit("default".into())),
+        // Renderers: installed in settings (the kind picked, one of several found) and turned
+        // on in the profile.
+        Log("--- renderers: install in settings (zip picker, a bad zip, a folder with four), turn on"),
+        GoPage(Page::Settings),
+        Step::App(Message::SettingsTab(crate::ui_state::SettingsTab::Server)),
         p(PStep::BrowseZip),
         p(PStep::WaitPickFile("fake.zip", 10_000)),
         Wait(300),
@@ -372,9 +374,7 @@ fn steps() -> Vec<Step> {
         }
         s.extend([
             Step::App(Message::Renderer(crate::renderers_ui::RendererMsg::Install(id.into(), false))),
-            p(PStep::WaitInstalled(id, false, 15_000)),
-            Step::App(Message::Renderer(crate::renderers_ui::RendererMsg::EnableHere)),
-            p(PStep::WaitInstalled(id, true, 10_000)),
+            p(PStep::WaitInstalled(id, 15_000)),
         ]);
         if i == 0 {
             s.extend([Wait(300), Shot("canvas_00c_installed")]);
@@ -382,6 +382,22 @@ fn steps() -> Vec<Step> {
         s.push(Step::App(Message::CloseModal));
     }
     s.extend([
+        // Settings lists them, on in no profile; the profile page turns them on.
+        p(PStep::WaitSettingsRenderers(4, 0, 10_000)),
+        SnapTo(crate::app::PAGE_SCROLL_ID, 1.0),
+        Wait(400),
+        Shot("canvas_00d_settings_renderers"),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        Wait(400),
+        Shot("ko_canvas_00d_settings_renderers"),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+        GoPage(Page::Configurations),
+        Step::App(Message::CfgEdit("default".into())),
+        Step::App(Message::Renderer(crate::renderers_ui::RendererMsg::Toggle("default".into(), "a2ui".into(), true))),
+        Step::App(Message::Renderer(crate::renderers_ui::RendererMsg::Toggle("default".into(), "cards".into(), true))),
+        Step::App(Message::Renderer(crate::renderers_ui::RendererMsg::Toggle("default".into(), "react".into(), true))),
+        Step::App(Message::Renderer(crate::renderers_ui::RendererMsg::Toggle("default".into(), "runner".into(), true))),
+        p(PStep::WaitSettingsRenderers(4, 4, 10_000)),
         GoPage(Page::Work),
         p(PStep::ClearConsole),
         p(PStep::Agent("show", "page")),
@@ -943,7 +959,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             use crate::renderers_ui::{RendererMsg as R, SourceKind};
             let src = renderer_src(pc).display().to_string();
             let mut tasks = Vec::new();
-            for m in [R::Open("default".into()), R::Kind(SourceKind::Zip), R::Location(src), R::Browse] {
+            for m in [R::Open, R::Kind(SourceKind::Zip), R::Location(src), R::Browse] {
                 tasks.push(app.update(pc, Message::Renderer(m)));
             }
             task = Task::batch(tasks);
@@ -978,7 +994,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             let src = renderer_src(pc).display().to_string();
             let mut tasks = Vec::new();
             if !matches!(app.modal, Some(crate::app::Modal::RendererInstall(_))) {
-                tasks.push(app.update(pc, Message::Renderer(R::Open("default".into()))));
+                tasks.push(app.update(pc, Message::Renderer(R::Open)));
             }
             for m in [R::Kind(SourceKind::Folder), R::Location(src)] {
                 tasks.push(app.update(pc, Message::Renderer(m)));
@@ -993,12 +1009,21 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: PStep, 
             };
             wait!(ids.len() == n, ms, format!("the install dialog offers {n} renderers: {ids:?}"))
         }
-        PStep::WaitInstalled(id, on, ms) => {
+        PStep::WaitInstalled(id, ms) => {
             let done = match &app.modal {
-                Some(crate::app::Modal::RendererInstall(f)) => f.done.as_ref().map(|(i, here)| (i.id.clone(), *here)),
+                Some(crate::app::Modal::RendererInstall(f)) => f.done.as_ref().map(|i| i.id.clone()),
                 _ => None,
             };
-            wait!(done.as_ref().is_some_and(|(i, here)| i == id && *here == on), ms, format!("{id} installed, on here: {on} ({done:?})"))
+            wait!(done.as_deref() == Some(id), ms, format!("{id} installed ({done:?})"))
+        }
+        PStep::WaitSettingsRenderers(n, on, ms) => {
+            let list: Vec<(String, Vec<String>)> =
+                app.installed_renderers().into_iter().map(|(r, p)| (r.id.clone(), p)).collect();
+            wait!(
+                list.len() == n && list.iter().filter(|(_, p)| !p.is_empty()).count() == on,
+                ms,
+                format!("settings lists {n} renderers, {on} of them on in a profile: {list:?}")
+            )
         }
         PStep::ClearConsole => {
             crate::canvas_ui::clear_console();

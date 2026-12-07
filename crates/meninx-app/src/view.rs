@@ -2242,6 +2242,7 @@ impl ServerApp {
                         Some(card(self.connection_status())),
                         self.auto_answers_section().map(card),
                         Some(card(self.approvals_section())),
+                        Some(card(self.renderers_settings_section())),
                     ]
                     .into_iter()
                     .flatten()
@@ -2268,9 +2269,10 @@ impl ServerApp {
         }
         let avail = pc.win.size.width - RAIL_W;
         let width = (avail - 64.0).clamp(320.0, 896.0);
-        container(scroll(
-            container(c.width(width)).center_x(Fill).padding([32, 0]),
-        ))
+        container(
+            scroll(container(c.width(width)).center_x(Fill).padding([32, 0]))
+                .id(crate::app::PAGE_SCROLL_ID),
+        )
         .width(Fill)
         .height(Fill)
         .style(style::bg(style::BG))

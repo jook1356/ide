@@ -10,7 +10,7 @@ A renderer is a page kept in a profile that draws what the agent sends to `menin
 
 ## Install
 
-In Meninx: 프로필 -> 캔버스 렌더러 -> 렌더러 설치. Pick what to install from: Git with this
+In Meninx: 설정 -> 서버 -> 캔버스 렌더러 -> 렌더러 설치. Pick what to install from: Git with this
 repository's address (both are found; pick one), a folder holding a copy, a zip of one, or the
 address of such a zip. Then turn it on in each profile that uses it (이 프로필에서 사용); its
 sessions can use it at once (`meninx_canvas {action: "renderers"}`, `{action: "guide",
