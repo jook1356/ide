@@ -31,7 +31,7 @@ use crate::ui_state::{BOT_GROUP, LOGIN_GROUP, Page, SESSION_GROUP, SettingsTab};
 type El<'a> = Element<'a, Message>;
 
 /// Most the new-session dialog's repo list grows to (about eight rows) before it scrolls.
-const REPO_LIST_MAX_H: f32 = 232.0;
+pub(crate) const REPO_LIST_MAX_H: f32 = 232.0;
 
 // Symbols (Segoe UI Symbol / system fallback fonts on Windows).
 // U+25B8: U+25B6 would get the emoji presentation from Segoe UI Emoji.

@@ -62,6 +62,7 @@ mod script;
 mod scripts_view;
 mod session_edit;
 mod list_edit;
+mod group_pick;
 mod new_session_repos;
 mod connections;
 mod session_menu;

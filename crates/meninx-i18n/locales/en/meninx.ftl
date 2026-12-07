@@ -1051,6 +1051,10 @@ group-menu = Group under a new parent
 group-dialog-title = Group under a new parent session
 group-dialog-body = The selected sessions become separate child sessions of a new parent. They keep their folders, branches and conversations; the parent gets its own worktrees of their repositories, started at their common base branch, and merges their work.
 group-sessions-label = Sessions (top-level only)
+group-sessions-search = Search sessions (name or repository)
+group-sessions-search-none = No sessions match.
+group-sessions-note = Sessions can be grouped when their repositories have the same base branch.
+group-base-clash = “{ $name }” has another base branch here ({ $base }; the selected sessions use { $picked }).
 group-agent-hint = Starts with the first selected session’s agent, account and profile.
 group-create = { $count ->
     [one] Group 1 session
