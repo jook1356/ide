@@ -161,7 +161,7 @@ folders). The daemon (`service/renderer_install.rs`):
   checks it, swaps it in and records the source in `installed.json`; audit `renderer.install`.
 
 `renderer.install {source: {kind, location, ref?, sha256?, subpath?}, replace}` ->
-`RendererInstall {installed?, choose}`; `renderer.update {id, source?}` (the same id from `source`, or the recorded one without it; with
+`RendererInstall {installed?, choose}`; `renderer.update {id, source?}` (`source`: protocol 35; the same id from `source`, or the recorded one without it; with
 no `subpath` and several found, the one named `id`; its files change, so tools are asked
 again: 업데이트 opens the dialog with the recorded source filled in, to keep or point elsewhere
 when it moved); `renderer.remove {id}` (off in every profile);
