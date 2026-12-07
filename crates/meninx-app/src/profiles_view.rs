@@ -343,7 +343,7 @@ impl ServerApp {
         let renderers = section(
             tr::profile_renderers(),
             Some(tr::profile_renderers_note()),
-            Some(self.renderer_install_button(&e.base.slug, online)),
+            Some(self.renderer_manage_button()),
             self.renderers_view(&e.base.slug, online),
         );
 

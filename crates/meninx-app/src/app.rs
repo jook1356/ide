@@ -68,6 +68,8 @@ pub const PICK_PATH_ID: &str = "meninx-pick-path";
 pub const PICK_LIST_ID: &str = "meninx-pick-list";
 /// The profiles page's scrollable (script scrolls).
 pub const PROFILE_PAGE_ID: &str = "meninx-profile-page";
+/// The scroll of the pages drawn by `page_view` (settings).
+pub const PAGE_SCROLL_ID: &str = "meninx-page-scroll";
 
 /// Process state of a session as shown in the sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

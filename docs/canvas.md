@@ -127,8 +127,11 @@ folder and turns on per profile; it draws what the agent sends (`meninx-core/src
   and answers `tab: updated`; `canvas.js` fetches the content again and calls the page's
   `meninx.canvas.onUpdate` callbacks, or reloads the page when it registered none (or the
   fetch failed). Another kind or renderer under that id navigates as before (`reloaded`).
-- The profile page shows every installed renderer (캔버스 렌더러, `renderers_ui.rs`): its 이
-  프로필에서 사용 switch, where it came from, 업데이트 / 삭제, each listed tool with 차단 / 허용.
+- Screens (`renderers_ui.rs`): settings -> 서버 -> 캔버스 렌더러 keeps the server's installed
+  renderers (렌더러 설치, where each came from, the profiles that turned it on, 업데이트 / 삭제);
+  a profile's page (캔버스 렌더러, 설정에서 관리 to go there) lists them with its 이 프로필에서
+  사용 switch and each listed tool with 차단 / 허용 for that profile. Settings has no list of
+  its own: it joins the profiles' lists.
   `configuration.list` / `configuration.*` answers carry `ConfigurationInfo.renderers`
   (`RendererInfo {id, name, description, content, events, tools, blocked, guide, error?,
   enabled, source?, installed_at, updated_at}`, filled by the daemon; turned on but no longer
@@ -140,7 +143,7 @@ folder and turns on per profile; it draws what the agent sends (`meninx-core/src
 
 ## Install (protocol 31)
 
-The profile page's 렌더러 설치 dialog: the user picks what to install from (폴더 / zip 파일 /
+Settings' 렌더러 설치 dialog: the user picks what to install from (폴더 / zip 파일 /
 URL / Git; nothing is guessed from the text); a folder or `.zip` on the server is picked with
 the server's file picker (`browse.pick_list {files: ["zip"]}` lists those files after the
 folders). The daemon (`service/renderer_install.rs`):
@@ -161,7 +164,7 @@ folders). The daemon (`service/renderer_install.rs`):
 `RendererInstall {installed?, choose}`; `renderer.update {id}` (the recorded source again; its
 files change, so tools are asked again); `renderer.remove {id}` (off in every profile);
 `renderer.enable {configuration, id, enabled}` -> `Configuration`. Installing turns it on
-nowhere; the dialog offers "<profile> 프로필에서 켜기". Agents cannot install or turn on one.
+nowhere; the dialog says to turn it on in the profile pages. Agents cannot install or turn on one.
 
 ## Renderer tools (protocol 31)
 
