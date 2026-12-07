@@ -171,9 +171,9 @@ touch the app's drag code, after two preparations:
   custom schemes must be registered in every CEF process: `register_custom_schemes` runs before
   `maybe_run_subprocess`, which assumes the helper processes run the app's own executable (as on
   Windows). Check: `MENINX_APP_SCRIPT_ONLY=widget` passes (`docs/widgets.md`).
-- [ ] **Preview scheme (`meninx-preview://`, `previews_ui.rs`).** Same as the widget scheme: one more
-  name in the same `register_custom_schemes` list. Check: `MENINX_APP_SCRIPT_ONLY=preview` passes
-  (`docs/previews.md`).
+- [ ] **Canvas scheme (`meninx-canvas://`, `canvas_ui.rs`).** Same as the widget scheme: one more
+  name in the same `register_custom_schemes` list. Check: `MENINX_APP_SCRIPT_ONLY=canvas` passes
+  (`docs/canvas.md`).
 - [ ] **Self-update (빌드 후 재시작)** (`self_update.rs`, `scripts/meninx-update.sh`,
   `docs/self-update.md`). The `.ps1`'s steps in POSIX sh, started with `/bin/sh` in its own process
   group; the footer shows the hammer when the app runs from `<target>/release` of a checkout.
@@ -306,7 +306,7 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   `MENINX_APP_SCRIPT_ONLY=browser`.
 - [ ] **Running without web views** (`meninx-app/src/main.rs`, `meninx-web` `WebRuntime::unavailable`).
   On macOS, when `meninx_web::initialize` fails, the app logs `web views are off: <reason>` and
-  starts with a runtime without CEF: browser tabs, widgets, previews and DevTools fail to open with
+  starts with a runtime without CEF: browser tabs, widgets, canvases and DevTools fail to open with
   that reason (`WebView::new` returns it as an error); the rest works. Windows still exits on that
   error. Check: run `<target>/debug/meninx` outside the bundle: the app starts, sessions and
   terminals work, opening a browser tab shows the error instead of crashing.
@@ -355,8 +355,8 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   separate executable (`meninx-helper`): `mac_helper.rs` registers the same `url_schemes::ALL` list
   as `main.rs` (one file, `meninx-app/src/url_schemes.rs`, included by both). Check:
   `MENINX_APP_SCRIPT_ONLY=widget`.
-- [ ] **Preview scheme (`meninx-preview://`).** As the widget scheme (also in `url_schemes::ALL`).
-  Check: `MENINX_APP_SCRIPT_ONLY=preview`.
+- [ ] **Canvas scheme (`meninx-canvas://`).** As the widget scheme (also in `url_schemes::ALL`).
+  Check: `MENINX_APP_SCRIPT_ONLY=canvas`.
 - [ ] **Browser contexts** (`meninx-web/src/context.rs`): as on Linux; the profile folder rule
   (directly below the root cache) and the string comparison of paths are assumed the same. Check:
   the `proxy_spike` example run inside the app bundle layout.

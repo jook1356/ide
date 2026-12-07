@@ -125,6 +125,9 @@ pub struct BrowseEntry {
     pub path: String,
     /// Contains a `.git` dir or file (a repository or worktree root).
     pub is_git_repo: bool,
+    /// A file (listed for `browse.pick_list`'s `files`), not a folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_file: bool,
 }
 
 /// `browse.list` result.

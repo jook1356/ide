@@ -6,7 +6,7 @@
 //! also after a switch, and a rebuilt `ServerApp` (new serial) ignores the old one's. Each `ServerApp` gets the
 //! [`Pc`] as context in `update` / `view`: what the app has once (its prefs, self-update, ssh's
 //! questions, the servers' summaries) is never copied into a server. Web view events and
-//! widget / preview requests are subscribed to once here and go to the `ServerApp` that owns the
+//! widget / canvas requests are subscribed to once here and go to the `ServerApp` that owns the
 //! view. Window and keyboard events reach only the shown `ServerApp` (its foreground subscriptions).
 
 use iced::{Size, Subscription, Task, window};
@@ -58,7 +58,7 @@ pub enum ShellMsg {
     /// A message of the `ServerApp` with this serial.
     Server(u64, Message),
     Web(WebViewEvent),
-    /// A widget or preview page's request (`Message::Widget` / `Message::Preview`).
+    /// A widget or canvas page's request (`Message::Widget` / `Message::Canvas`).
     Routed(Message),
     WindowOpened(window::Id),
     /// The app window's HWND, for windowed browsers (`MENINX_BROWSER_WINDOWED`).
@@ -99,7 +99,7 @@ pub struct Shell {
 impl Shell {
     pub fn boot(data_dir: std::path::PathBuf, runtime: WebRuntime, remote: Option<String>) -> (Self, Task<ShellMsg>) {
         crate::widgets_ui::install();
-        crate::previews_ui::install();
+        crate::canvas_ui::install();
         // Self-update: a run that started this app learns it came up.
         crate::self_update::confirm_started(&data_dir);
         crate::connections::init(&data_dir);
@@ -211,7 +211,7 @@ impl Shell {
             ShellMsg::Routed(msg) => {
                 let view = match &msg {
                     Message::Widget(crate::widgets_ui::WidgetMsg::Request(req, _))
-                    | Message::Preview(crate::previews_ui::PreviewMsg::Request(req, _)) => req.view,
+                    | Message::Canvas(crate::canvas_ui::CanvasMsg::Request(req, _)) => req.view,
                     _ => None,
                 };
                 let k = view.map_or(self.cur, |v| self.owner(v));
@@ -575,7 +575,7 @@ impl Shell {
         let mut subs = vec![
             meninx_web::events().map(ShellMsg::Web),
             crate::widgets_ui::subscription().map(ShellMsg::Routed),
-            crate::previews_ui::subscription().map(ShellMsg::Routed),
+            crate::canvas_ui::subscription().map(ShellMsg::Routed),
             crate::askpass_ui::subscription().map(ShellMsg::Ask),
         ];
         if self.pc.update.polling() {

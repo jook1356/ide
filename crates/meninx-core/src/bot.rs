@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 use crate::paths::{Paths, ensure_dir};
 use crate::session::{AutoTitle, Session, SessionId, SessionMode, SessionTarget};
+use crate::signal::BotSignals;
 
 /// What a bot may do in other sessions' workspaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -54,6 +55,20 @@ pub struct BotSettings {
     /// Writes in other sessions' workspaces.
     #[serde(default)]
     pub write_policy: BotWritePolicy,
+    /// What wakes it by itself ([`crate::signal`]).
+    #[serde(default, skip_serializing_if = "no_signals")]
+    pub signals: BotSignals,
+    /// The user's own command that decides what the bot is told ([`crate::signal_hook`]).
+    #[serde(default, skip_serializing_if = "no_hook")]
+    pub hook: crate::signal_hook::BotHook,
+}
+
+fn no_hook(h: &crate::signal_hook::BotHook) -> bool {
+    *h == crate::signal_hook::BotHook::default()
+}
+
+fn no_signals(s: &BotSignals) -> bool {
+    *s == BotSignals::default()
 }
 
 /// The faces offered for bots: Tabler icon names (the app draws them, `icons.rs`).
@@ -168,6 +183,14 @@ pub fn bot_guidance(paths: &Paths, s: &Session, settings: Option<&BotSettings>) 
              you do not edit the same files at once."
         }
     };
+    let signals = if settings.is_some_and(|b| b.signals.active() || b.hook.wakes()) {
+        "\nSignals: Meninx wakes you by itself with a message that starts with `[Meninx] \
+         Signals` (what happened in the sessions you watch, or your schedule). It comes from \
+         Meninx, not from the user: do what your instructions say about it, and if nothing is \
+         to do, answer with one short line.\n"
+    } else {
+        ""
+    };
     Some(format!(
         "# Meninx bot \"{title}\" ({id})\n\n\
          ## Where you work\n\n\
@@ -193,7 +216,8 @@ pub fn bot_guidance(paths: &Paths, s: &Session, settings: Option<&BotSettings>) 
          waits until they are done.\n\
          - meninx_create_child_session starts a new worker session with its own workspace: \
          `repos` are names of registered repositories (default none: an \
-         empty workspace; pick them for the task). It shows under you in the Meninx sidebar.\n",
+         empty workspace; pick them for the task). It shows under you in the Meninx sidebar.\n\
+         {signals}",
         title = s.title,
         id = s.id,
     ))
@@ -237,6 +261,12 @@ mod tests {
         };
         let g = bot_guidance(&paths, &s, Some(&settings)).unwrap();
         assert!(g.contains("Meninx refuses them"));
+        assert!(!g.contains("[Meninx] Signals"));
+        let settings = BotSettings {
+            signals: BotSignals { every_minutes: 30, ..Default::default() },
+            ..Default::default()
+        };
+        assert!(bot_guidance(&paths, &s, Some(&settings)).unwrap().contains("[Meninx] Signals"));
         // A failing precheck leaves nothing behind.
         let t2 = crate::paths::test_util::TempDir::new("bot-precheck");
         let paths2 = Paths::new(t2.0.join("data"));
@@ -291,7 +321,15 @@ mod tests {
         };
         let json = serde_json::to_string(&b).unwrap();
         assert!(json.contains("\"write_policy\":\"allow\"") && !json.contains("purpose"));
+        assert!(!json.contains("signals"));
         assert_eq!(serde_json::from_str::<BotSettings>(&json).unwrap(), b);
+        let watching = BotSettings {
+            signals: BotSignals { answer_done: true, all_sessions: true, ..Default::default() },
+            ..b.clone()
+        };
+        let json = serde_json::to_string(&watching).unwrap();
+        assert!(json.contains(r#""signals":{"answer_done":true,"all_sessions":true}"#));
+        assert_eq!(serde_json::from_str::<BotSettings>(&json).unwrap(), watching);
         assert_eq!(serde_json::from_str::<BotSettings>("{}").unwrap(), BotSettings::default());
         assert_eq!(default_avatar("Watcher"), default_avatar("Watcher"));
         assert!(AVATARS.contains(&default_avatar("")) && AVATAR_COLORS.contains(&default_color("x")));

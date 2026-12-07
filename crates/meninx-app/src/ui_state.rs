@@ -315,7 +315,7 @@ pub struct Frame {
     pub pinned: bool,
     /// Its last place (physical px with the DPI on Windows).
     pub geom: Option<WindowGeom>,
-    /// Asleep: its tabs were not brought back by a restart (browser, preview and widget tabs
+    /// Asleep: its tabs were not brought back by a restart (browser, canvas and widget tabs
     /// are not kept), so it is not shown; a tab that remembers it (a widget's last place, a
     /// kind's last focused area) opens it again at its place. One still asleep at the next
     /// start is forgotten.
@@ -352,7 +352,7 @@ pub enum TabPlaceSet {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PlaceKind {
     Browser,
-    Preview,
+    Canvas,
     Widget,
     Terminal,
     /// Diffs of 변경 사항 and commits of 히스토리.
@@ -364,7 +364,7 @@ impl PlaceKind {
     pub fn key(self) -> &'static str {
         match self {
             Self::Browser => "browser",
-            Self::Preview => "preview",
+            Self::Canvas => "canvas",
             Self::Widget => "widget",
             Self::Terminal => "terminal",
             Self::Changes => "changes",
@@ -379,7 +379,9 @@ pub struct TabPlacePrefs {
     /// that tab's area.
     pub beside_source: bool,
     pub browser: PlaceRule,
-    pub preview: PlaceRule,
+    /// `preview` before the rename.
+    #[serde(alias = "preview")]
+    pub canvas: PlaceRule,
     pub widget: PlaceRule,
     pub terminal: PlaceRule,
     pub changes: PlaceRule,
@@ -394,7 +396,7 @@ impl Default for TabPlacePrefs {
         Self {
             beside_source: true,
             browser: PlaceRule::KindFocused,
-            preview: PlaceRule::KindFocused,
+            canvas: PlaceRule::KindFocused,
             widget: PlaceRule::Remember,
             terminal: PlaceRule::KindFocused,
             changes: PlaceRule::KindFocused,
@@ -408,7 +410,7 @@ impl TabPlacePrefs {
     pub fn rule(&self, k: PlaceKind) -> PlaceRule {
         match k {
             PlaceKind::Browser => self.browser,
-            PlaceKind::Preview => self.preview,
+            PlaceKind::Canvas => self.canvas,
             PlaceKind::Widget => self.widget,
             PlaceKind::Terminal => self.terminal,
             PlaceKind::Changes => self.changes,
@@ -433,7 +435,7 @@ impl TabPlacePrefs {
         };
         match k {
             PlaceKind::Browser => self.browser = r,
-            PlaceKind::Preview => self.preview = r,
+            PlaceKind::Canvas => self.canvas = r,
             PlaceKind::Widget => self.widget = r,
             PlaceKind::Terminal => self.terminal = r,
             PlaceKind::Changes => self.changes = r,

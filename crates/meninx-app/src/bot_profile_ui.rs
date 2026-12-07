@@ -8,7 +8,10 @@
 use iced::widget::{Column, Row, button, checkbox, column, container, pick_list, row, space, text, text_input};
 use iced::{Alignment, Border, Color, Element, Fill, Task, Widget as _};
 
-use meninx_client::{BotInfo, BotWritePolicy, ConfigurationInfo, ProtoError, SessionInfo};
+use meninx_client::{
+    BotHookChangeKind, BotHookInfo, BotHookState, BotInfo, BotSignalsInfo, BotWritePolicy, ConfigurationInfo,
+    ProtoError, SessionInfo,
+};
 
 use crate::app::{Choice, ConfigEdit, Message, RunState, ServerApp};
 use crate::i18n::tr;
@@ -60,6 +63,14 @@ pub enum BotMsg {
     Account(String),
     Autostart(bool),
     Policy(BotWritePolicy),
+    /// What wakes the bot (the 자동화 section).
+    Signals(BotSignalsInfo),
+    /// The signal hook's command and its every-minute run.
+    HookCommand(String),
+    HookTick(bool),
+    /// Allow the saved hook as the page shows it.
+    HookTrust,
+    HookTrusted(Result<(), ProtoError>),
     /// Start the profile's bot (or open it when it runs).
     Start(String),
     Started(Box<Result<SessionInfo, ProtoError>>),
@@ -72,15 +83,32 @@ pub struct FacePicker {
     pub query: String,
 }
 
-/// Bot settings equal but for the bot session (which the server fills in).
+/// Bot settings equal but for what the server fills in: the bot session and how the hook
+/// does.
 pub(crate) fn same_bot(a: Option<&BotInfo>, b: Option<&BotInfo>) -> bool {
     let strip = |x: Option<&BotInfo>| {
         x.map(|x| BotInfo {
             session: None,
+            hook: Box::new(BotHookInfo {
+                command: x.hook.command.trim().to_owned(),
+                tick: x.hook.tick,
+                ..Default::default()
+            }),
             ..x.clone()
         })
     };
     strip(a) == strip(b)
+}
+
+/// What the server says of the bot (`shown`) into a copy being edited: its session and how
+/// its hook does. Never an edit.
+pub(crate) fn follow_server(b: &mut BotInfo, shown: &BotInfo) {
+    b.session = shown.session.clone();
+    *b.hook = BotHookInfo {
+        command: std::mem::take(&mut b.hook.command),
+        tick: b.hook.tick,
+        ..(*shown.hook).clone()
+    };
 }
 
 /// The colour of a face colour name (an unknown one is blue).
@@ -141,6 +169,23 @@ impl ServerApp {
             BotMsg::Account(a) => self.with_bot(|b| b.account = (!a.is_empty()).then_some(a)),
             BotMsg::Autostart(v) => self.with_bot(|b| b.autostart = v),
             BotMsg::Policy(p) => self.with_bot(|b| b.write_policy = p),
+            BotMsg::Signals(g) => self.with_bot(|b| b.signals = g),
+            BotMsg::HookCommand(v) => self.with_bot(|b| b.hook.command = v),
+            BotMsg::HookTick(v) => self.with_bot(|b| b.hook.tick = v),
+            BotMsg::HookTrust => {
+                let saved = self.settings.cfg_edit.as_deref().and_then(|e| Some((e.base.slug.clone(), e.base.bot.as_ref()?.hook.token.clone())));
+                let (Some(c), Some((slug, token))) = (self.online(), saved) else {
+                    return Task::none();
+                };
+                Task::perform(async move { c.trust_bot_hook(&slug, &token).await }, |r| {
+                    Message::Bot(BotMsg::HookTrusted(r))
+                })
+            }
+            BotMsg::HookTrusted(r) => {
+                // Allowed, or it is something else by now: either way the page shows it anew.
+                self.settings.error = r.err().map(|e| crate::i18n::proto_error(&e));
+                self.refresh()
+            }
             BotMsg::Start(slug) => {
                 let Some(c) = self.online() else {
                     return Task::none();
@@ -406,12 +451,199 @@ impl ServerApp {
         });
         let policy = section(tr::bot_policy_section(), Some(tr::bot_policy_note()), policies.boxed());
 
+        let g = b.signals;
+        let signal = |on: bool, t: String, set: fn(&mut BotSignalsInfo, bool)| -> El<'a> {
+            checkbox(on)
+                .label(t)
+                .on_toggle(move |v| {
+                    let mut n = g;
+                    set(&mut n, v);
+                    Message::Bot(BotMsg::Signals(n))
+                })
+                .size(14)
+                .text_size(12)
+                .boxed()
+        };
+        let scope = [(false, tr::bot_signal_scope_workers()), (true, tr::bot_signal_scope_all())]
+            .into_iter()
+            .fold(row![].spacing(6), |r, (all, t)| {
+                r.push(
+                    button(text(t).size(12))
+                        .padding([4, 10])
+                        .style(style::choice(g.all_sessions == all))
+                        .on_press(Message::Bot(BotMsg::Signals(BotSignalsInfo { all_sessions: all, ..g })))
+                        .boxed(),
+                )
+            });
+        // The offered times, plus the profile's own when it is another one.
+        let minutes = |offered: &[u32], own: u32, label: fn(u32) -> String| {
+            let mut all = offered.to_vec();
+            if !all.contains(&own) {
+                all.push(own);
+                all.sort_unstable();
+            }
+            let all: Vec<Choice> = all.into_iter().map(|m| Choice { key: m.to_string(), label: label(m) }).collect();
+            let sel = all.iter().find(|c| c.key == own.to_string()).cloned();
+            (sel, all)
+        };
+        let (sel, every) = minutes(&SCHEDULES, g.every_minutes, schedule_label);
+        let (stuck_sel, stuck) = minutes(&STUCK, g.stuck_minutes, stuck_label);
+        // The daily time: kept in UTC, shown and picked in this PC's time, on the hour (plus
+        // the profile's own when it is not).
+        let offset = time::UtcOffset::current_local_offset().map_or(0, |o| o.whole_minutes() as i32);
+        let local = |utc: u16| (i32::from(utc) + offset).rem_euclid(1440);
+        let own = g.daily_at.map(local);
+        let mut times: Vec<i32> = (0..24).map(|h| h * 60).collect();
+        if let Some(m) = own.filter(|m| !times.contains(m)) {
+            times.push(m);
+            times.sort_unstable();
+        }
+        let daily: Vec<Choice> = std::iter::once(Choice { key: String::new(), label: tr::bot_schedule_off() })
+            .chain(times.into_iter().map(|m| Choice {
+                // The key is the time in UTC, as it is kept.
+                key: (m - offset).rem_euclid(1440).to_string(),
+                label: format!("{:02}:{:02}", m / 60, m % 60),
+            }))
+            .collect();
+        let daily_key = g.daily_at.map(|m| (m % 1440).to_string()).unwrap_or_default();
+        let daily_sel = daily.iter().find(|c| c.key == daily_key).cloned();
+        // The hook: how it does is the saved one's (the server knows no other).
+        let saved = e.base.bot.as_ref().map(|b| &*b.hook);
+        let mut hook = column![
+            label(tr::bot_hook_label()),
+            text(tr::bot_hook_note()).size(11).color(style::DIM),
+            text_input(tr::bot_hook_placeholder(), &b.hook.command)
+                .on_input(|v| Message::Bot(BotMsg::HookCommand(v)))
+                .size(12)
+                .padding([5, 8])
+                .style(style::input),
+        ]
+        .spacing(6);
+        let command = b.hook.command.trim();
+        if !command.is_empty() {
+            let line = |t: String, c: Color| -> El<'a> { text(t).size(11).color(c).boxed() };
+            hook = hook.push(
+                checkbox(b.hook.tick)
+                    .label(tr::bot_hook_tick())
+                    .on_toggle(|v| Message::Bot(BotMsg::HookTick(v)))
+                    .size(14)
+                    .text_size(12)
+                    .boxed(),
+            );
+            match saved.filter(|s| s.command.trim() == command) {
+                None => hook = hook.push(line(tr::bot_hook_save_first(), style::DIM)),
+                Some(s) => {
+                    if !s.dir.is_empty() {
+                        hook = hook.push(line(tr::bot_hook_dir(&s.dir), style::DIM));
+                    }
+                    match s.state {
+                        BotHookState::None => {}
+                        BotHookState::Trusted => hook = hook.push(line(tr::bot_hook_trusted(), style::GREEN)),
+                        BotHookState::Unreadable => {
+                            hook = hook.push(line(tr::bot_hook_unreadable(&s.error), style::RED));
+                        }
+                        BotHookState::Untrusted => {
+                            hook = hook.push(line(tr::bot_hook_untrusted(), style::AMBER));
+                            if s.command_changed {
+                                hook = hook.push(line(tr::bot_hook_command_changed(&s.command), style::TEXT));
+                            }
+                            for c in &s.changes {
+                                hook = hook.push(line(
+                                    match c.kind {
+                                        BotHookChangeKind::Changed => tr::bot_hook_file_changed(&c.path),
+                                        BotHookChangeKind::Added => tr::bot_hook_file_added(&c.path),
+                                        BotHookChangeKind::Removed => tr::bot_hook_file_removed(&c.path),
+                                    },
+                                    style::TEXT,
+                                ));
+                            }
+                            hook = hook.push(
+                                button(text(tr::bot_hook_trust()).size(12))
+                                    .padding([4, 12])
+                                    .style(style::primary)
+                                    .on_press(Message::Bot(BotMsg::HookTrust))
+                                    .boxed(),
+                            );
+                        }
+                    }
+                    if s.state == BotHookState::Trusted && !s.error.is_empty() {
+                        hook = hook.push(line(tr::bot_hook_error(&s.error), style::RED));
+                    }
+                }
+            }
+        }
         let automation = section(
             tr::bot_automation_section(),
             Some(tr::bot_automation_note()),
-            space().height(0).boxed(),
+            column![
+                label(tr::bot_signals_label()),
+                signal(g.answer_done, tr::bot_signal_answer_done(), |s, v| s.answer_done = v),
+                signal(g.needs_input, tr::bot_signal_needs_input(), |s, v| s.needs_input = v),
+                signal(g.exited, tr::bot_signal_exited(), |s, v| s.exited = v),
+                signal(g.pr, tr::bot_signal_pr(), |s, v| s.pr = v),
+                signal(g.git, tr::bot_signal_git(), |s, v| s.git = v),
+                signal(g.lifecycle, tr::bot_signal_lifecycle(), |s, v| s.lifecycle = v),
+                signal(g.terminals, tr::bot_signal_terminals(), |s, v| s.terminals = v),
+                label(tr::bot_stuck_label()),
+                pick_list(stuck_sel, stuck, |c: &Choice| c.label.clone())
+                    .on_select(move |c: Choice| {
+                        Message::Bot(BotMsg::Signals(BotSignalsInfo {
+                            stuck_minutes: c.key.parse().unwrap_or(0),
+                            ..g
+                        }))
+                    })
+                    .text_size(12)
+                    .padding([5, 8])
+                    .width(Fill),
+                label(tr::bot_signal_scope_label()),
+                scope,
+                label(tr::bot_schedule_label()),
+                pick_list(sel, every, |c: &Choice| c.label.clone())
+                    .on_select(move |c: Choice| {
+                        Message::Bot(BotMsg::Signals(BotSignalsInfo {
+                            every_minutes: c.key.parse().unwrap_or(0),
+                            ..g
+                        }))
+                    })
+                    .text_size(12)
+                    .padding([5, 8])
+                    .width(Fill),
+                label(tr::bot_daily_label()),
+                pick_list(daily_sel, daily, |c: &Choice| c.label.clone())
+                    .on_select(move |c: Choice| {
+                        Message::Bot(BotMsg::Signals(BotSignalsInfo { daily_at: c.key.parse().ok(), ..g }))
+                    })
+                    .text_size(12)
+                    .padding([5, 8])
+                    .width(Fill),
+                hook,
+            ]
+            .spacing(6)
+            .boxed(),
         );
         (bot, vec![run, policy, automation])
+    }
+}
+
+/// The schedule intervals offered (minutes; 0: off).
+const SCHEDULES: [u32; 8] = [0, 15, 30, 60, 180, 360, 720, 1440];
+
+/// The "long in one turn" limits offered (minutes; 0: off).
+const STUCK: [u32; 5] = [0, 10, 30, 60, 120];
+
+fn stuck_label(minutes: u32) -> String {
+    match minutes {
+        0 => tr::bot_schedule_off(),
+        m if m % 60 == 0 => tr::bot_stuck_hours(i64::from(m / 60)),
+        m => tr::bot_stuck_minutes(i64::from(m)),
+    }
+}
+
+fn schedule_label(minutes: u32) -> String {
+    match minutes {
+        0 => tr::bot_schedule_off(),
+        m if m % 60 == 0 => tr::bot_schedule_hours(i64::from(m / 60)),
+        m => tr::bot_schedule_minutes(i64::from(m)),
     }
 }
 

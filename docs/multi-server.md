@@ -36,7 +36,7 @@ another server is a later addition.
 - **Routing**: each `ServerApp` has a serial; its tasks and subscriptions are tagged with it
   (`ShellMsg::Server(serial, message)`), so a reply always reaches the `ServerApp` that asked, also after a
   switch, and a rebuilt `ServerApp` (new serial) ignores the old one's replies. CEF events and the
-  `meninx-widget://` / `meninx-preview://` requests are subscribed to once by the shell and go
+  `meninx-widget://` / `meninx-canvas://` requests are subscribed to once by the shell and go
   to the `ServerApp` that owns the web view (`ServerApp::owns_view`), else the current one. Window and
   keyboard events go to the current `ServerApp`; window resizes to all.
 - **UI state**: the app's in `<data>/app.json` (`ui_state.rs` `PcPrefs`: language, fonts,

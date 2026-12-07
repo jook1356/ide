@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 30;
+pub const PROTO_VERSION: u32 = 33;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -66,10 +66,10 @@ pub const AGENT_TOOL_SHOW_MESSAGE: &str = "meninx_show_message";
 /// registrations without a question are answered by the daemon; `open` / `close` and the
 /// registration question are carried out by an app (`Notify::AgentRequest`).
 pub const AGENT_TOOL_WIDGET: &str = "meninx_widget";
-/// Agent bridge tool for previews (`docs/previews.md`): the daemon checks and stores what to
-/// show (`guide` it answers itself); an app opens, reloads or closes the preview tab
+/// Agent bridge tool for canvases (`docs/canvas.md`): the daemon checks and stores what to
+/// show (`guide` it answers itself); an app opens, reloads or closes the canvas tab
 /// (`Notify::AgentRequest`).
-pub const AGENT_TOOL_PREVIEW: &str = "meninx_preview";
+pub const AGENT_TOOL_CANVAS: &str = "meninx_canvas";
 /// Not an agent tool: the daemon asks the apps for an approval (`docs/approvals.md`) as an
 /// `Notify::AgentRequest` with this name; the answer is `once` / `session` / `always`, or an error
 /// (refused).
@@ -738,6 +738,28 @@ pub enum Request {
         name: String,
         enabled: bool,
     },
+    /// Install a canvas renderer into `<data>/renderers/` (protocol 31,
+    /// `docs/canvas-renderers.md` "7. 렌더러 설치") -> `RendererInstall`. `source.subpath`
+    /// picks one of several found; `replace` replaces an installed one with the same id.
+    RendererInstall {
+        source: crate::agents::RendererSource,
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Fetch an installed renderer again from where it was installed from -> `RendererInstall`.
+    RendererUpdate {
+        id: String,
+    },
+    /// Remove an installed renderer (and turn it off in every profile) -> `Unit`.
+    RendererRemove {
+        id: String,
+    },
+    /// Turn an installed renderer on or off for a profile -> `Configuration`.
+    RendererEnable {
+        configuration: String,
+        id: String,
+        enabled: bool,
+    },
     /// Registered repositories.
     RepoList,
     /// Register the git repository containing `path` (absolute server path). A plain folder
@@ -792,6 +814,11 @@ pub enum Request {
         cols: u16,
         rows: u16,
     },
+    /// Allow the signal hook of the bot profile `configuration` as it is now: its command
+    /// and the files of its hooks folder (`docs/bots.md`, "Hook"). `token`: the
+    /// `BotHookInfo::token` the user saw; when the hook is something else by now, nothing is
+    /// allowed (`conflict`). Answered with `Ok`; `ConfigurationsChanged` follows.
+    BotHookTrust { configuration: String, token: String },
     /// Give a workspace session a worktree of a registered repo (no-op if attached).
     SessionAttachRepo {
         id: String,
@@ -1106,6 +1133,10 @@ pub enum Request {
     /// system folders skipped, sorted, capped ([`BrowseListing::truncated`]).
     BrowsePickList {
         abs_dir: Option<String>,
+        /// Also list the files with these extensions (lowercase, no dot; protocol 31: a
+        /// renderer's `.zip`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
     },
     /// Start a text search; `search` is a client-chosen id echoed in `Notify::SearchHits` /
     /// `Notify::SearchDone` (sent to this connection only, after the `Unit` reply).
@@ -1510,12 +1541,43 @@ pub enum Request {
         name: String,
         blocked: bool,
     },
-    /// A file of a session's preview (`docs/previews.md`; `path` empty = the preview's page)
+    /// A file of a session's canvas (`docs/canvas.md`; `path` empty = the canvas's page)
     /// -> `WidgetFile`.
-    PreviewFile {
+    CanvasFile {
         session: String,
-        preview: String,
+        canvas: String,
         path: String,
+    },
+    /// A canvas page sends an event to its session's agent (`meninx.canvas.send`,
+    /// `docs/canvas-renderers.md`): `kind` its type, `data` JSON text -> `AgentResult`
+    /// (`{seq, delivery}` as JSON text, or an error the page sees).
+    CanvasEvent {
+        session: String,
+        canvas: String,
+        kind: String,
+        data: String,
+    },
+    /// The user turns a canvas page's events off (`on: false`) or back on, from its tab's
+    /// header (protocol 31) -> `Unit`. Showing the canvas again turns them on.
+    CanvasSetEvents {
+        session: String,
+        canvas: String,
+        on: bool,
+    },
+    /// What the agent sent to a renderer canvas (`meninx.canvas.content()`) -> `WidgetFile`
+    /// (`application/json` for renderers that take JSON, else text).
+    CanvasContent {
+        session: String,
+        canvas: String,
+    },
+    /// A renderer canvas page calls a Meninx tool (`meninx_*`) or a host method (`exec`,
+    /// `fs.*`, `term.*`, `sessions.*`) its renderer lists, once the user allowed this version of
+    /// the renderer (protocol 31, `docs/canvas-renderers.md`) -> `AgentResult`.
+    CanvasCall {
+        session: String,
+        canvas: String,
+        name: String,
+        args: String,
     },
 }
 
@@ -1549,6 +1611,10 @@ impl Request {
             Request::SkillWrite { .. } => "skill.write",
             Request::SkillDelete { .. } => "skill.delete",
             Request::SkillEnable { .. } => "skill.enable",
+            Request::RendererInstall { .. } => "renderer.install",
+            Request::RendererUpdate { .. } => "renderer.update",
+            Request::RendererRemove { .. } => "renderer.remove",
+            Request::RendererEnable { .. } => "renderer.enable",
             Request::RepoList => "repo.list",
             Request::RepoRegister { .. } => "repo.register",
             Request::RepoUnregister { .. } => "repo.unregister",
@@ -1561,6 +1627,7 @@ impl Request {
             Request::SessionList => "session.list",
             Request::SessionCreate(_) => "session.create",
             Request::BotStart { .. } => "bot.start",
+            Request::BotHookTrust { .. } => "bot.hook_trust",
             Request::SessionAttachRepo { .. } => "session.attach_repo",
             Request::SessionDetachRepo { .. } => "session.detach_repo",
             Request::SessionStart { .. } => "session.start",
@@ -1671,7 +1738,11 @@ impl Request {
             Request::WidgetData { .. } => "widget.data",
             Request::WidgetHost { .. } => "widget.host",
             Request::WidgetSetBlocked { .. } => "widget.set_blocked",
-            Request::PreviewFile { .. } => "preview.file",
+            Request::CanvasFile { .. } => "canvas.file",
+            Request::CanvasEvent { .. } => "canvas.event",
+            Request::CanvasSetEvents { .. } => "canvas.set_events",
+            Request::CanvasContent { .. } => "canvas.content",
+            Request::CanvasCall { .. } => "canvas.call",
         }
     }
 }
@@ -1690,6 +1761,7 @@ pub enum Response {
     Usage(Option<UsageInfo>),
     Configurations(Vec<ConfigurationInfo>),
     Configuration(ConfigurationInfo),
+    RendererInstall(crate::agents::RendererInstallResult),
     ConfigurationHistory(Vec<ConfigurationChange>),
     /// A configuration's secret names, sorted.
     SecretNames(Vec<String>),
@@ -1814,6 +1886,10 @@ pub enum Response {
         mime: String,
         #[serde(with = "crate::bin")]
         data: Vec<u8>,
+        /// A Content-Security-Policy the page must be served with (protocol 31: a renderer
+        /// canvas that calls tools, `docs/canvas-renderers.md`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        csp: Option<String>,
     },
     /// `Get`: the value as JSON text (`None`: not set); `Keys`: a JSON array; else `None`.
     WidgetData(Option<String>),
@@ -2057,6 +2133,16 @@ mod tests {
                         session: Some("0mx5abc".into()),
                         ..Default::default()
                     }),
+                    renderers: vec![crate::RendererInfo {
+                        id: "a2ui".into(),
+                        name: "A2UI".into(),
+                        content: "json".into(),
+                        events: "prompt".into(),
+                        tools: vec!["sessions".into()],
+                        blocked: vec!["sessions".into()],
+                        guide: true,
+                        ..Default::default()
+                    }],
                 }),
             },
             RpcMessage::Response {
@@ -2287,6 +2373,8 @@ mod tests {
             mergeable_state: "unknown".into(),
             approved: true,
             changes_requested: false,
+            updated_at: "2026-12-04T10:00:00Z".into(),
+            comments: 3,
         };
         let msgs = vec![
             RpcMessage::Request {

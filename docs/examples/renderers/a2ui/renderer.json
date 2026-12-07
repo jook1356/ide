@@ -1,0 +1,7 @@
+{
+  "name": "A2UI",
+  "description": "Draws A2UI v1.0 messages (basic catalog). Buttons send their action to the agent.",
+  "entry": "index.html",
+  "content": "json",
+  "events": "prompt"
+}

@@ -20,8 +20,8 @@ pub mod rpc;
 pub mod term;
 
 pub use agents::{
-    AccountInfo, AccountState, BotInfo, BotWritePolicy, TokenUsageInfo, UsageInfo, UsageProblemInfo, UsageWindowInfo, ConfigurationChange, ConfigurationInfo, IntegrationAction, IntegrationInfo, IntegrationState,
-    McpServerInfo, ModeCaps, ProviderCaps, SkillInfo,
+    AccountInfo, AccountState, BotHookChange, BotHookChangeKind, BotHookInfo, BotHookState, BotInfo, BotSignalsInfo, BotWritePolicy, TokenUsageInfo, UsageInfo, UsageProblemInfo, UsageWindowInfo, ConfigurationChange, ConfigurationInfo, IntegrationAction, IntegrationInfo, IntegrationState,
+    McpServerInfo, ModeCaps, ProviderCaps, RendererCandidate, RendererInfo, RendererInstallResult, RendererSource, SkillInfo,
     ProviderDetection, ProviderInfo, AutoAnswerInfo, RepoInfo, BaseRuleInfo, BaseRulePreview, SessionKind, SessionMode, SessionRepo, Support, WorkMode, WorkPath,
 };
 pub use build_id::BuildId;
@@ -44,7 +44,7 @@ pub use mux::{
     StreamSender,
 };
 pub use rpc::{
-    AGENT_TOOL_SESSION, AGENT_TOOL_SHOW_MESSAGE, AGENT_TOOL_WIDGET, AGENT_TOOL_PREVIEW, APPROVAL_REQUEST, ApprovalInfo, WidgetDataOp, WidgetInfo, AgentActivity, MergeResult, RepoMerge, AgentHello, AgentHookEvent, AgentTool, AgentToolResult, Attached, ChildAgent, HandoffMethod, HandoffPhase, HandoffResult, HandoffStatus, Hello, NewSession, Notify, PROTO_VERSION, ATTACH_CHUNK, ATTACH_MAX, RepoFailureInfo, Request, Response,
+    AGENT_TOOL_SESSION, AGENT_TOOL_SHOW_MESSAGE, AGENT_TOOL_WIDGET, AGENT_TOOL_CANVAS, APPROVAL_REQUEST, ApprovalInfo, WidgetDataOp, WidgetInfo, AgentActivity, MergeResult, RepoMerge, AgentHello, AgentHookEvent, AgentTool, AgentToolResult, Attached, ChildAgent, HandoffMethod, HandoffPhase, HandoffResult, HandoffStatus, Hello, NewSession, Notify, PROTO_VERSION, ATTACH_CHUNK, ATTACH_MAX, RepoFailureInfo, Request, Response,
     BranchBadge, BranchState, Elevation, RepoBranch, Landed, ResumeToken, RpcMessage, PortInfo, ScriptGroup, ScriptItem, SessionInfo, ShellInfo, SessionState, UserInfo, UserTerm, Welcome,
 };
 pub use term::{ChunkDecoder, TermChunk, encode_chunk};

@@ -753,6 +753,11 @@ fn to_status(pr: &Value, review: (bool, bool)) -> PrStatus {
         mergeable_state: s(pr, &["mergeable_state"]).unwrap_or("unknown").to_owned(),
         approved: review.0,
         changes_requested: review.1,
+        updated_at: s(pr, &["updated_at"]).unwrap_or_default().to_owned(),
+        comments: ["comments", "review_comments"]
+            .iter()
+            .map(|k| pr.get(*k).and_then(Value::as_u64).unwrap_or(0) as u32)
+            .sum(),
     }
 }
 
@@ -909,7 +914,7 @@ pub enum PrPoll {
     /// limit).
     Unchanged,
     /// The PR now, and the `ETag` to ask with next time.
-    Changed { status: PrStatus, etag: Option<String> },
+    Changed { status: Box<PrStatus>, etag: Option<String> },
 }
 
 /// One conditional GET of PR `number` for the session list's badge (`docs/branch-badge.md`):
@@ -937,7 +942,7 @@ pub fn poll(dir: &Path, gh: Gh<'_>, number: u64, etag: Option<&str>) -> Result<P
         return Err(api_error("pr-api", &res));
     }
     Ok(PrPoll::Changed {
-        status: to_status(&res.body, (false, false)),
+        status: Box::new(to_status(&res.body, (false, false))),
         etag: res.etag,
     })
 }

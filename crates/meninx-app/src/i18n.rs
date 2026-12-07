@@ -74,6 +74,8 @@ pub fn proto_error(e: &ProtoError) -> String {
         "invalid-mcp-name" => tr::err_invalid_mcp_name(&a("name")),
         // profile secrets (service/profile.rs::secret_error)
         "invalid-secret-name" => tr::err_invalid_secret_name(&a("name")),
+        // a bot's signal hook (service/signal_hook.rs)
+        "hook-changed" => tr::err_hook_changed(),
         "reserved-secret-name" => tr::err_reserved_secret_name(&a("name")),
         "invalid-secret-value" => tr::err_invalid_secret_value(&a("name")),
         "too-many-secrets" => tr::err_too_many_secrets(&a("max")),
@@ -112,7 +114,8 @@ pub fn proto_error(e: &ProtoError) -> String {
         "widget-changed" => tr::err_widget_changed(&a("widget")),
         "widget-not-allowed" => tr::err_widget_not_allowed(&a("tool")),
         "widget-blocked" => tr::err_widget_blocked(&a("tool")),
-        "preview" => tr::err_preview(&a("detail")),
+        "canvas" => tr::err_canvas(&a("detail")),
+        "renderer" => tr::err_renderer(&a("detail")),
         "approval-not-found" => tr::err_approval_not_found(),
         "session-has-children" => tr::err_session_has_children(n("count")),
         "repo-used-by-children" => tr::err_repo_used_by_children(n("count"), &a("name")),
@@ -328,6 +331,7 @@ mod tests {
             "provider-no-login",
             "invalid-mcp-name",
             "invalid-secret-name",
+            "hook-changed",
             "reserved-secret-name",
             "invalid-secret-value",
             "too-many-secrets",

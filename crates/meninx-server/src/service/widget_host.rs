@@ -58,6 +58,32 @@ fn resolve(session: &Session, p: &str) -> PathBuf {
     if p.is_absolute() { p.to_path_buf() } else { session.root.join(p) }
 }
 
+/// Is `p` (as [`resolve`] reads it) inside the session folder, links followed? A path that
+/// does not exist yet counts by its nearest existing folder, and may not climb with `..`.
+/// Renderer pages' `fs` stays there (`docs/canvas-renderers.md`).
+pub(super) fn inside_session(session: &Session, p: &str) -> bool {
+    let Ok(root) = std::fs::canonicalize(&session.root) else {
+        return false;
+    };
+    let path = resolve(session, p);
+    let mut rest = Vec::new();
+    let mut at = path.as_path();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(at) {
+            return real.starts_with(&root)
+                && rest.iter().all(|c: &std::ffi::OsString| c != ".." && c != ".");
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                at = parent;
+            }
+            // `..` as the last part has no file name.
+            _ => return false,
+        }
+    }
+}
+
 fn mtime(m: &std::fs::Metadata) -> u64 {
     m.modified()
         .ok()

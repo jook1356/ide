@@ -8,7 +8,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use meninx_proto::{
     AccountInfo, AccountState, Attached, ChildAgent, HandoffMethod, BrowseListing, ChunkDecoder, UsageInfo,
-    ConfigurationInfo, DefResult, DiffAgainst, DiffFile, FileContent, FileMatch, FsEntry, FsStat, PathMatches,
+    ConfigurationInfo, RendererInstallResult, RendererSource, DefResult, DiffAgainst, DiffFile, FileContent, FileMatch, FsEntry, FsStat, PathMatches,
     GitChange, GitLog, GitRev, GitStatus, Hello, Mux, MuxConfig, MuxError, NewSession, Notify, PROTO_VERSION,
     BaseRuleInfo, BaseRulePreview, ProtoError, ProviderInfo, RepoFailureInfo, RepoMerge, RepoInfo, Request, Response, ResumeToken, Role, RpcMessage, RpcReceiver,
     SearchMatch, SearchSummary, SessionInfo, Stream, TermChunk, TextEncoding, TextSearch, ScriptGroup, UserTerm, Welcome, PortInfo, ShellInfo,
@@ -745,6 +745,39 @@ impl Client {
         )
     }
 
+    /// `renderer.install`: install a canvas renderer (or what to choose first).
+    pub async fn renderer_install(&self, source: RendererSource, replace: bool) -> Result<RendererInstallResult, ProtoError> {
+        expect(self.call(Request::RendererInstall { source, replace }).await, |r| match r {
+            Response::RendererInstall(x) => Some(x),
+            _ => None,
+        })
+    }
+
+    /// `renderer.update`: fetch an installed renderer again from its source.
+    pub async fn renderer_update(&self, id: &str) -> Result<RendererInstallResult, ProtoError> {
+        expect(self.call(Request::RendererUpdate { id: id.into() }).await, |r| match r {
+            Response::RendererInstall(x) => Some(x),
+            _ => None,
+        })
+    }
+
+    /// `renderer.remove`: uninstall (and turn off in every profile).
+    pub async fn renderer_remove(&self, id: &str) -> Result<(), ProtoError> {
+        expect_unit(self.call(Request::RendererRemove { id: id.into() }).await)
+    }
+
+    /// `renderer.enable`: turn an installed renderer on or off for a profile.
+    pub async fn renderer_enable(&self, configuration: &str, id: &str, enabled: bool) -> Result<ConfigurationInfo, ProtoError> {
+        expect_configuration(
+            self.call(Request::RendererEnable {
+                configuration: configuration.into(),
+                id: id.into(),
+                enabled,
+            })
+            .await,
+        )
+    }
+
     /// `configuration.delete`.
     pub async fn delete_configuration(&self, slug: &str) -> Result<(), ProtoError> {
         expect_unit(
@@ -805,6 +838,18 @@ impl Client {
                 Response::SessionCreated { session, .. } => Some(session),
                 _ => None,
             },
+        )
+    }
+
+    /// `bot.hook_trust`: allow the signal hook of the bot profile `configuration` as `token`
+    /// (`BotHookInfo::token`) describes it.
+    pub async fn trust_bot_hook(&self, configuration: &str, token: &str) -> Result<(), ProtoError> {
+        expect_unit(
+            self.call(Request::BotHookTrust {
+                configuration: configuration.into(),
+                token: token.into(),
+            })
+            .await,
         )
     }
 
@@ -1139,22 +1184,99 @@ impl Client {
             path: path.into(),
         };
         match self.call(req).await? {
-            Response::WidgetFile { mime, data } => Ok((mime, data)),
+            Response::WidgetFile { mime, data, .. } => Ok((mime, data)),
             _ => Err(ProtoError::new("bad-message").arg("detail", "expected a widget file")),
         }
     }
 
-    /// `preview.file`: a file of a session's preview (`path` empty = its page): media type, bytes.
-    pub async fn preview_file(&self, session: &str, preview: &str, path: &str) -> Result<(String, Vec<u8>), ProtoError> {
-        let req = Request::PreviewFile {
+    /// `canvas.file`: a file of a session's canvas (`path` empty = its page): media type, bytes.
+    pub async fn canvas_file(&self, session: &str, canvas: &str, path: &str) -> Result<(String, Vec<u8>), ProtoError> {
+        self.canvas_page(session, canvas, path).await.map(|(mime, data, _)| (mime, data))
+    }
+
+    /// [`Client::canvas_file`] with the Content-Security-Policy the file must be served with
+    /// (renderers that call tools).
+    pub async fn canvas_page(
+        &self,
+        session: &str,
+        canvas: &str,
+        path: &str,
+    ) -> Result<(String, Vec<u8>, Option<String>), ProtoError> {
+        let req = Request::CanvasFile {
             session: session.into(),
-            preview: preview.into(),
+            canvas: canvas.into(),
             path: path.into(),
         };
         match self.call(req).await? {
-            Response::WidgetFile { mime, data } => Ok((mime, data)),
-            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a preview file")),
+            Response::WidgetFile { mime, data, csp } => Ok((mime, data, csp)),
+            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a canvas file")),
         }
+    }
+
+    /// `canvas.call`: a renderer canvas page calls a Meninx tool or host method its renderer
+    /// lists (`args`: JSON text). Waits while the user is asked.
+    pub async fn canvas_call(
+        &self,
+        session: &str,
+        canvas: &str,
+        name: &str,
+        args: &str,
+    ) -> Result<meninx_proto::AgentToolResult, ProtoError> {
+        let req = Request::CanvasCall {
+            session: session.into(),
+            canvas: canvas.into(),
+            name: name.into(),
+            args: args.into(),
+        };
+        match self.call(req).await? {
+            Response::AgentResult(r) => Ok(r),
+            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a tool result")),
+        }
+    }
+
+    /// `canvas.content`: what the agent sent to a renderer canvas: media type, bytes.
+    pub async fn canvas_content(&self, session: &str, canvas: &str) -> Result<(String, Vec<u8>), ProtoError> {
+        let req = Request::CanvasContent {
+            session: session.into(),
+            canvas: canvas.into(),
+        };
+        match self.call(req).await? {
+            Response::WidgetFile { mime, data, .. } => Ok((mime, data)),
+            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a canvas's content")),
+        }
+    }
+
+    /// `canvas.event`: a canvas page sends an event (`kind`, `data` as JSON text) to its
+    /// session's agent.
+    pub async fn canvas_event(
+        &self,
+        session: &str,
+        canvas: &str,
+        kind: &str,
+        data: &str,
+    ) -> Result<meninx_proto::AgentToolResult, ProtoError> {
+        let req = Request::CanvasEvent {
+            session: session.into(),
+            canvas: canvas.into(),
+            kind: kind.into(),
+            data: data.into(),
+        };
+        match self.call(req).await? {
+            Response::AgentResult(r) => Ok(r),
+            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a canvas event result")),
+        }
+    }
+
+    /// `canvas.set_events`: the user turns a canvas page's events off or back on.
+    pub async fn canvas_set_events(&self, session: &str, canvas: &str, on: bool) -> Result<(), ProtoError> {
+        expect_unit(
+            self.call(Request::CanvasSetEvents {
+                session: session.into(),
+                canvas: canvas.into(),
+                on,
+            })
+            .await,
+        )
     }
 
     /// `widget.register`: the user allowed registering the session's draft with `tools` (as shown).
@@ -1817,13 +1939,17 @@ impl Client {
 
     /// `browse.pick_list`: folders anywhere the server's OS user can read, for choosing a
     /// repository to register (`None` = the start list: drives or `/`, plus the home dir; path `""`).
-    pub async fn browse_pick_list(
-        &self,
-        abs_dir: Option<&str>,
-    ) -> Result<BrowseListing, ProtoError> {
+    pub async fn browse_pick_list(&self, abs_dir: Option<&str>) -> Result<BrowseListing, ProtoError> {
+        self.browse_pick(abs_dir, &[]).await
+    }
+
+    /// [`Client::browse_pick_list`] that also lists the files with extensions `files`
+    /// (lowercase, no dot), after the folders.
+    pub async fn browse_pick(&self, abs_dir: Option<&str>, files: &[String]) -> Result<BrowseListing, ProtoError> {
         expect(
             self.call(Request::BrowsePickList {
                 abs_dir: abs_dir.map(str::to_owned),
+                files: files.to_vec(),
             })
             .await,
             |r| match r {

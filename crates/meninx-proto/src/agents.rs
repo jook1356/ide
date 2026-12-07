@@ -227,6 +227,88 @@ pub struct SkillInfo {
     pub enabled: bool,
 }
 
+/// An installed canvas renderer as a profile sees it (`<data>/renderers/<id>/`,
+/// `docs/canvas-renderers.md` "7. 렌더러 설치").
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RendererInfo {
+    /// Folder name: the `kind` agents show it with.
+    pub id: String,
+    /// `renderer.json` `name` and `description` (empty when it cannot be used).
+    pub name: String,
+    pub description: String,
+    /// `json`, `text` or `any`.
+    pub content: String,
+    /// `off`, `prompt` or `queue`.
+    pub events: String,
+    /// Tools and host features it calls (each version asks the user).
+    pub tools: Vec<String>,
+    /// Of those, the ones the user blocked (`*`: all).
+    pub blocked: Vec<String>,
+    /// It has a `GUIDE.md`.
+    pub guide: bool,
+    /// Why it cannot be used (a broken manifest, a missing entry, turned on but not
+    /// installed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// This profile turned it on.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Where it was installed from (`None`: no record).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<RendererSource>,
+    /// Unix seconds.
+    #[serde(default)]
+    pub installed_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+/// What a renderer is installed from; the user picks `kind` (nothing is guessed).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RendererSource {
+    /// `folder` or `zip` (a server path), `url` (an `https://` zip), `git` (a repository).
+    pub kind: String,
+    pub location: String,
+    /// git: a branch or tag (`None`: the default branch).
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// url: the zip's SHA-256 (hex).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// The renderer's folder inside what was fetched (`/`-separated; empty: its top).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subpath: String,
+}
+
+/// A renderer found in what a source fetched.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RendererCandidate {
+    pub subpath: String,
+    /// The id it installs as.
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// Why it cannot be installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// A renderer with this id is installed already (installing replaces it).
+    #[serde(default)]
+    pub installed: bool,
+}
+
+/// `renderer.install`: installed, or what the user must choose first.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RendererInstallResult {
+    /// The installed renderer (installing does not turn it on anywhere).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed: Option<RendererInfo>,
+    /// More than one renderer was found and no `subpath` given; or the one found has an id
+    /// that is installed already and `replace` was not given. Install again with the chosen
+    /// candidate's `subpath` (and `replace`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choose: Vec<RendererCandidate>,
+}
+
 /// One change in a configuration's history (`configuration.history`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ConfigurationChange {
@@ -275,6 +357,115 @@ pub struct BotInfo {
     pub write_policy: BotWritePolicy,
     /// Its session (the one in `SessionMode::Bot` with this profile), if it was started.
     pub session: Option<String>,
+    /// What wakes it by itself (protocol 31).
+    #[serde(default)]
+    pub signals: BotSignalsInfo,
+    /// Its signal hook (protocol 32).
+    #[serde(default)]
+    pub hook: Box<BotHookInfo>,
+}
+
+/// A bot's signal hook (`docs/bots.md`, "Hook"): the user's own command that decides which
+/// signals the bot is told and in which words. `command` and `tick` are the profile's
+/// settings; the rest is what the server says of it and is ignored when sent to it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BotHookInfo {
+    /// The command line, run in the profile's `hooks/` folder (empty: no hook).
+    #[serde(default)]
+    pub command: String,
+    /// Run it every minute as well, with no events.
+    #[serde(default)]
+    pub tick: bool,
+    #[serde(default)]
+    pub state: BotHookState,
+    /// What `state` is about: pass it to `bot.hook_trust` to allow exactly this.
+    #[serde(default)]
+    pub token: String,
+    /// The command is not the allowed one.
+    #[serde(default)]
+    pub command_changed: bool,
+    /// The files of the hooks folder that are not as allowed.
+    #[serde(default)]
+    pub changes: Vec<BotHookChange>,
+    /// The hooks folder on the server's computer.
+    #[serde(default)]
+    pub dir: String,
+    /// Its last run failed with this (empty: it did not, or it never ran).
+    #[serde(default)]
+    pub error: String,
+    /// When it last ran (Unix seconds; 0: never since the server started).
+    #[serde(default)]
+    pub ran_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BotHookState {
+    /// No command.
+    #[default]
+    None,
+    /// The command and the files are as the user allowed them: it runs.
+    Trusted,
+    /// Something changed since (or nothing was allowed yet): it does not run, and the bot is
+    /// told every signal.
+    Untrusted,
+    /// The hooks folder cannot be read (`error` says why): it does not run.
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotHookChange {
+    /// Inside the hooks folder, with `/`.
+    pub path: String,
+    pub kind: BotHookChangeKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BotHookChangeKind {
+    Changed,
+    Added,
+    Removed,
+}
+
+/// What wakes a bot by itself (`docs/bots.md`, "Signals"): told to it as one message when it
+/// can take one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BotSignalsInfo {
+    /// A watched session finished its turn.
+    #[serde(default)]
+    pub answer_done: bool,
+    /// A watched session waits for the user.
+    #[serde(default)]
+    pub needs_input: bool,
+    /// A watched session's process ended by itself.
+    #[serde(default)]
+    pub exited: bool,
+    /// A watched session's pull request was opened, merged or closed, or conflicts.
+    #[serde(default)]
+    pub pr: bool,
+    /// A watched session was created or deleted, or its worktrees are ready.
+    #[serde(default)]
+    pub lifecycle: bool,
+    /// A watched session's commits were pushed or landed on a target, or a merge in it stopped
+    /// at conflicts.
+    #[serde(default)]
+    pub git: bool,
+    /// A terminal of a watched session ended by itself.
+    #[serde(default)]
+    pub terminals: bool,
+    /// A watched session has been in one turn for this long (minutes; 0: never told).
+    #[serde(default)]
+    pub stuck_minutes: u32,
+    /// Watch every agent session, not only the bot's workers and their children.
+    #[serde(default)]
+    pub all_sessions: bool,
+    /// Wake it this often (minutes; 0: never).
+    #[serde(default)]
+    pub every_minutes: u32,
+    /// Wake it every day at this minute of the day in UTC (`None`: never).
+    #[serde(default)]
+    pub daily_at: Option<u16>,
 }
 
 /// A configuration: skills, MCP servers, instructions.
@@ -303,6 +494,10 @@ pub struct ConfigurationInfo {
     /// A bot profile's settings; `None` = an ordinary profile (fixed at creation).
     #[serde(default)]
     pub bot: Option<BotInfo>,
+    /// Its canvas renderers (`docs/canvas.md` "Renderers"; protocol 31): filled by the
+    /// daemon, ignored by `configuration.update`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub renderers: Vec<RendererInfo>,
 }
 
 /// A registered repository (`repo.list`).

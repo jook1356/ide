@@ -285,7 +285,7 @@ async fn agent_connection_tools_and_app_round_trip() {
             "meninx_request_write_access",
             "meninx_release_write_access",
             "meninx_widget",
-            "meninx_preview",
+            "meninx_canvas",
             "meninx_profile_get",
             "meninx_profile_edit",
             "meninx_profile_secret",
@@ -1149,5 +1149,259 @@ async fn bots_reach_every_session() {
     for s in [worker, w2, w.id] {
         app.delete_session(&s, true).await.unwrap();
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Signals (`docs/bots.md`): a bot whose profile asks for them is told by itself what happened
+/// in the sessions it watches. A session that is not its worker says nothing until the profile
+/// watches every session; while the bot is in a turn the signals wait, and of one session's
+/// turn only the newest is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn signals_wake_a_bot() {
+    use meninx_proto::{AgentHookEvent as Hook, BotSignalsInfo};
+    let dir = tmp_dir("bridge-signals");
+    outside_system_temp(&dir);
+    let server = bridged_server(&dir.join("data"), &dir.join("bin"));
+    let app = Client::connect(memory(&server), opts()).await.unwrap();
+    // Meninx's questions to the user, as the app gets them.
+    let requests = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+    let mut events = app.events().unwrap();
+    let requests2 = requests.clone();
+    tokio::spawn(async move {
+        while let Some(e) = events.next().await {
+            if let ClientEvent::Notify(Notify::AgentRequest { request, tool, .. }) = e
+                && tool == meninx_proto::APPROVAL_REQUEST
+            {
+                requests2.lock().unwrap().push(request);
+            }
+        }
+    });
+    let mut ns = new_session("shell", None, Vec::new());
+    ns.start = true;
+    ns.title = "Builder".into();
+    let (w, _) = app.create_session(ns).await.unwrap();
+
+    let profile = app.create_configuration_kind("Watcher", true).await.unwrap();
+    let b = profile.bot.clone().expect("a bot profile");
+    assert_eq!(b.signals, BotSignalsInfo::default(), "nothing wakes a new bot");
+    let signals = BotSignalsInfo { answer_done: true, needs_input: true, ..Default::default() };
+    let profile = app
+        .update_configuration(ConfigurationInfo {
+            bot: Some(meninx_proto::BotInfo { provider: "shell".into(), signals, ..b }),
+            ..profile
+        })
+        .await
+        .unwrap();
+    assert_eq!(profile.bot.as_ref().unwrap().signals, signals);
+    let bot = app.start_bot(&profile.slug, (200, 60)).await.unwrap();
+
+    let ctx = server.authorize(server.user()).unwrap();
+    // The watch's ticks for `ms` (the server's own watch may tick too).
+    let run = async |ms: u64| {
+        let end = std::time::Instant::now() + Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            ctx.screen_tick(&mut std::collections::HashMap::new());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let told = |needle: &str| {
+        ctx.term_host(&bot.id).unwrap().screen_text().join("\n").matches(needle).count()
+    };
+    let turn_end = "\"Builder\" (".to_owned() + &w.id + ") finished its turn";
+    let waiting = "\"Builder\" (".to_owned() + &w.id + ") is waiting for the user";
+
+    // First seen idle: nothing happened yet.
+    assert_eq!(ctx.agent_hook(&w.id, Hook::SessionStart { conversation: None, transcript: None }), None);
+    run(3000).await;
+    // A turn of a session that is not the bot's worker.
+    ctx.agent_hook(&w.id, Hook::PromptSubmitted { prompt: None });
+    run(400).await;
+    ctx.agent_hook(&w.id, Hook::Stopped);
+    run(3500).await;
+    assert_eq!((told(&turn_end), ctx.queued(&bot.id)), (0, 0), "not its worker");
+
+    // Every session: the next turn's end wakes the bot.
+    let c = app.configurations().await.unwrap().into_iter().find(|c| c.slug == profile.slug).unwrap();
+    let b = c.bot.clone().unwrap();
+    app.update_configuration(ConfigurationInfo {
+        bot: Some(meninx_proto::BotInfo { signals: BotSignalsInfo { all_sessions: true, ..signals }, ..b }),
+        ..c
+    })
+    .await
+    .unwrap();
+    ctx.agent_hook(&w.id, Hook::PromptSubmitted { prompt: None });
+    run(400).await;
+    ctx.agent_hook(&w.id, Hook::Stopped);
+    run(3500).await;
+    assert_eq!(told("[Meninx] Signals"), 1, "{:?}", ctx.term_host(&bot.id).unwrap().screen_text());
+    assert_eq!((told(&turn_end), told(&waiting)), (1, 0));
+
+    // The message started the bot's turn. Meanwhile the session waits for the user, is
+    // answered and finishes: when the bot's turn ends it hears of the end only.
+    ctx.agent_hook(&w.id, Hook::PromptSubmitted { prompt: None });
+    run(400).await;
+    ctx.agent_hook(&w.id, Hook::NeedsInput { permission: true });
+    run(3000).await;
+    ctx.agent_hook(&w.id, Hook::PromptSubmitted { prompt: None });
+    run(400).await;
+    ctx.agent_hook(&w.id, Hook::Stopped);
+    run(3000).await;
+    assert_eq!((told(&turn_end), told(&waiting)), (1, 0), "the bot is in its turn");
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    run(1500).await;
+    assert_eq!((told(&turn_end), told(&waiting)), (2, 0));
+
+    // Waiting for the user is told while it holds.
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    ctx.agent_hook(&w.id, Hook::PromptSubmitted { prompt: None });
+    run(400).await;
+    ctx.agent_hook(&w.id, Hook::NeedsInput { permission: true });
+    run(3500).await;
+    assert_eq!((told(&turn_end), told(&waiting)), (2, 1));
+    assert_eq!(told("is waiting for the user (a permission)"), 1, "what its hook said");
+
+    // A question of Meninx to the user (the write guard: a folder outside the session). The
+    // bot is in the turn the last message started: it hears of the question when that ends,
+    // while the question is still open.
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let edit = Hook::PreEdit {
+        tool: "Write".into(),
+        paths: vec![other.join("x.txt").display().to_string().replace('\\', "/")],
+    };
+    let ask = || {
+        let (c, id, e) = (ctx.clone(), w.id.clone(), edit.clone());
+        tokio::spawn(async move { c.agent_tool_hook(&id, e).await })
+    };
+    let refuse = async |n: usize| {
+        assert!(wait_until(Duration::from_secs(5), || requests.lock().unwrap().len() == n).await);
+        let request = *requests.lock().unwrap().last().unwrap();
+        app.agent_reply(request, Err("refused".into())).await.unwrap();
+    };
+    let asked = "waits for the user to allow in Meninx: folder.write on";
+    let first = ask();
+    run(800).await;
+    assert_eq!(told(asked), 0, "the bot is in its turn");
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    run(1500).await;
+    assert_eq!(told(asked), 1, "{:?}", ctx.term_host(&bot.id).unwrap().screen_text());
+    refuse(1).await;
+    assert!(first.await.unwrap().is_some(), "refused");
+    // One answered before the bot can hear of it is not told.
+    let second = ask();
+    run(800).await;
+    refuse(2).await;
+    assert!(second.await.unwrap().is_some());
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    run(1500).await;
+    assert_eq!(told(asked), 1);
+
+    // Created and deleted sessions, once the profile asks for them.
+    let c = app.configurations().await.unwrap().into_iter().find(|c| c.slug == profile.slug).unwrap();
+    let b = c.bot.clone().unwrap();
+    let lifecycle = BotSignalsInfo { lifecycle: true, all_sessions: true, ..Default::default() };
+    app.update_configuration(ConfigurationInfo {
+        bot: Some(meninx_proto::BotInfo { signals: lifecycle, ..b }),
+        ..c
+    })
+    .await
+    .unwrap();
+    run(300).await;
+    assert_eq!(told("was created"), 0, "the sessions that were there say nothing");
+    let mut ns = new_session("shell", None, Vec::new());
+    ns.title = "Newcomer".into();
+    let (n, _) = app.create_session(ns).await.unwrap();
+    run(1000).await;
+    assert_eq!(told(&format!("\"Newcomer\" ({}) was created", n.id)), 1);
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    app.delete_session(&n.id, true).await.unwrap();
+    run(1000).await;
+    assert_eq!(told(&format!("\"Newcomer\" ({}) was deleted", n.id)), 1);
+
+    // A terminal of a session that ends by itself.
+    let c = app.configurations().await.unwrap().into_iter().find(|c| c.slug == profile.slug).unwrap();
+    let b = c.bot.clone().unwrap();
+    let terminals = BotSignalsInfo { terminals: true, all_sessions: true, ..Default::default() };
+    app.update_configuration(ConfigurationInfo {
+        bot: Some(meninx_proto::BotInfo { signals: terminals, ..b }),
+        ..c
+    })
+    .await
+    .unwrap();
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    let term = app
+        .uterm_open(meninx_client::UTermOpen {
+            session: w.id.clone(),
+            title: Some("dev".into()),
+            shell: cfg!(windows).then(|| "cmd".to_owned()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    run(1500).await;
+    app.write(&term.id, b"exit 3\r".to_vec()).await.unwrap();
+    run(2500).await;
+    assert_eq!(
+        told("had its terminal \"dev\" end by itself (exit code 3)"),
+        1,
+        "{:?}",
+        ctx.term_host(&bot.id).unwrap().screen_text()
+    );
+
+    // A hook: the user's own command decides what the bot is told, once the user allowed it.
+    let config = async || app.configurations().await.unwrap().into_iter().find(|c| c.slug == profile.slug).unwrap();
+    let c = config().await;
+    let b = c.bot.clone().unwrap();
+    let answer = r#"{"deliver":[{"event":0,"text":"hook says hi"},"a line of its own"]}"#;
+    let command = if cfg!(windows) { format!("echo {answer}") } else { format!("echo '{answer}'") };
+    app.update_configuration(ConfigurationInfo {
+        bot: Some(meninx_proto::BotInfo {
+            signals: BotSignalsInfo { lifecycle: true, all_sessions: true, ..Default::default() },
+            hook: Box::new(meninx_proto::BotHookInfo { command: command.clone(), ..Default::default() }),
+            ..b
+        }),
+        ..c
+    })
+    .await
+    .unwrap();
+    let hook = config().await.bot.unwrap().hook;
+    assert_eq!((hook.command.as_str(), hook.state), (command.as_str(), meninx_proto::BotHookState::Untrusted));
+    assert!(hook.command_changed && hook.changes.is_empty() && !hook.token.is_empty(), "{hook:?}");
+    run(300).await;
+    // Not allowed yet: it is not run, and the bot is told as without it.
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    let mut ns = new_session("shell", None, Vec::new());
+    ns.title = "Hooked".into();
+    let (h, _) = app.create_session(ns).await.unwrap();
+    run(1500).await;
+    assert_eq!(told(&format!("\"Hooked\" ({}) was created", h.id)), 1);
+    assert_eq!(told("hook says hi"), 0);
+    assert!(config().await.bot.unwrap().hook.error.contains("not as you allowed"));
+    // Allowed as the user saw it (and only so): now it decides.
+    assert_eq!(app.trust_bot_hook(&profile.slug, "something else").await.unwrap_err().id, "hook-changed");
+    app.trust_bot_hook(&profile.slug, &hook.token).await.unwrap();
+    let hook = config().await.bot.unwrap().hook;
+    assert_eq!((hook.state, hook.command_changed, hook.error.as_str()), (meninx_proto::BotHookState::Trusted, false, ""));
+    ctx.agent_hook(&bot.id, Hook::Stopped);
+    app.delete_session(&h.id, true).await.unwrap();
+    run(2500).await;
+    let screen = ctx.term_host(&bot.id).unwrap().screen_text();
+    assert_eq!(told("- hook says hi"), 1, "{screen:?}");
+    assert_eq!(told("- a line of its own"), 1, "{screen:?}");
+    assert_eq!(told(&format!("\"Hooked\" ({}) was deleted", h.id)), 0, "{screen:?}");
+    let hook = config().await.bot.unwrap().hook;
+    assert!(hook.error.is_empty() && hook.ran_at > 0, "{hook:?}");
+    // A file in its folder that the user has not seen: not allowed any more.
+    std::fs::create_dir_all(&hook.dir).unwrap();
+    std::fs::write(std::path::Path::new(&hook.dir).join("extra.py"), "print(1)").unwrap();
+    let hook = config().await.bot.unwrap().hook;
+    assert_eq!(hook.state, meninx_proto::BotHookState::Untrusted);
+    assert_eq!(
+        hook.changes,
+        [meninx_proto::BotHookChange { path: "extra.py".into(), kind: meninx_proto::BotHookChangeKind::Added }]
+    );
+
+    app.delete_configuration(&profile.slug).await.unwrap();
+    app.delete_session(&w.id, true).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

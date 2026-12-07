@@ -49,6 +49,13 @@ pub struct PrStatus {
     pub approved: bool,
     /// A reviewer's latest review requests changes.
     pub changes_requested: bool,
+    /// GitHub's time of its last change (a push, a review, a comment, ...); empty from servers
+    /// before protocol 31.
+    #[serde(default)]
+    pub updated_at: String,
+    /// Comments on it: conversation and review comments.
+    #[serde(default)]
+    pub comments: u32,
 }
 
 /// State of one status check.
@@ -650,6 +657,8 @@ mod tests {
             mergeable_state: "clean".into(),
             approved: false,
             changes_requested: false,
+            updated_at: String::new(),
+            comments: 0,
         }
     }
 

@@ -24,7 +24,7 @@ A bot is set up as a **profile of the kind 봇** (one bot profile = one bot):
   afterwards (`ConfigurationStore::update` keeps it).
 - `ConfigurationInfo::bot` (`BotInfo`): `avatar` (a Tabler icon name of `AVATARS`), `color` (one
   of `AVATAR_COLORS`), `provider` / `account`, `autostart`, `write_policy` (`read_only` / `ask` /
-  `allow`) and `session` (the bot session once started; filled in by the server, ignored on update). Stored
+  `allow`), `signals` (what wakes it, "Signals" below) and `session` (the bot session once started; filled in by the server, ignored on update). Stored
   in the profile's `profile.json`.
 - What the bot does (Orca's "Who it is and what it does") is the profile's **instructions**:
   no separate field. A `purpose` of protocol 27 is moved to the front of the instructions when
@@ -90,6 +90,212 @@ From any session, `meninx_list_related_sessions` shows the bots with `relation` 
 `meninx_send_to_session` / `meninx_read_session` reach them (a session a bot messaged can report
 back without the user relaying it).
 
+## Signals
+
+Status: implemented (protocol 31). What happens in other sessions, told to a bot so it wakes up
+by itself: the bot does not have to poll `meninx_wait_session`, and it hears of sessions it did
+not start. Model: `meninx-core/src/signal.rs` (unit-tested); server:
+`meninx-server/src/service/signals.rs` (`UserCtx::signal_tick`, on the screen watch's tick);
+test: `bridge_e2e.rs` `signals_wake_a_bot`.
+
+- Settings: `BotSettings::signals` (`BotSignals`; wire `BotInfo::signals`, `BotSignalsInfo`),
+  the profile page's 자동화 section. Nothing is on by default.
+
+  | Setting | The bot is told when |
+  |---|---|
+  | `answer_done` | a watched session's turn ended (working, or waiting for the user, to idle) |
+  | `needs_input` | a watched session waits for the user: its CLI's permission prompt or question (which of the two when its hook said, `BridgeState::needs`), or a question of Meninx itself about what its agent wants to do (`docs/approvals.md`: the capability and its target) |
+  | `exited` | a watched session's process ended by itself (not a stop by the user or Meninx) |
+  | `pr` | a pull request of a watched session (per repo, named `#12 in <repo>`) was opened (with its URL), merged, closed without a merge, started to conflict with its base, was approved, got a change request or new comments, or the checks of its head commit are all done: passed, or failed with the failed checks' names |
+  | `git` | a watched session's commits were pushed (nothing left to push), all its work landed on a target (its parent session's branch, the local base branch, the remote's base branch: the branch badge's `landed`), or a merge in its worktree (`meninx_merge_child`, `meninx_sync_from_parent`, the app's merge) stopped at conflicts (the folder and the files) |
+  | `terminals` | a terminal of a watched session (`docs/terminals.md`) that ran ended by itself, with its exit code: a dev server that died, a long command that is done (not one the user closed) |
+  | `lifecycle` | a watched session was created or deleted, or its worktrees made in the background are done (with the repositories that failed) |
+  | `stuck_minutes` | a watched session has been in one turn for this long (0: never; told once per turn) |
+  | `all_sessions` | (scope) watch every agent session; off: only the bot's workers and the sessions below them |
+  | `every_minutes` | (schedule) this much time passed since the last scheduled wake-up (0: never; at most a week) |
+  | `daily_at` | (schedule) this minute of the day came, every day. Kept in UTC (the server may run on another computer with another clock zone); the app shows and picks it in the PC's time, on the hour. A zone that changes its offset (summer time) moves the shown hour with it. A time that comes while the bot is in a turn is told after it; one that comes while the bot does not run is skipped |
+
+- Where the events come from: nothing new is measured. A session's turn is its
+  `meninx_wait_session` state (`wait.rs` `classify`, with the same 2 s `SETTLE` before an end
+  counts; a starting CLI's first input is no answer), its process state is the terminal host's
+  (`Exited`), its pull requests are what the branch badges read from GitHub for each repo
+  (`docs/branch-badge.md`; `BranchBadges::prs`: the `PrStatus` of each listed repo, which now
+  also carries GitHub's `updated_at` and the comment counts). The watch keeps each session's
+  turn (`Watch::seen`) and each repo's pull request (`Watch::prs`) as last seen;
+  `signal::turn_event` and `signal::pr_events` name what changed.
+- Reviews and checks: the badge's read does not have them (a conditional `GET` of the pull
+  request, no reviews). When an open pull request changed (a new one, a push, GitHub's
+  `updated_at`), the watch reads them once in the background 10 s later
+  (`signal_pr_read`: `pr::gate` for the checks, `pr::status` for the latest review per
+  reviewer), and again every minute while checks run, for at most two hours after the last
+  change (a check that ends does not change the pull request itself, so nothing else would
+  say so). `signal::fact_events` tells an approval or a change request once and a head
+  commit's check result once. A pull request that was already open at the first look is read
+  once without telling anything, so only what changes afterwards is news. A
+  session seen for the first time (a server start, the first signal turned on) says nothing.
+  What the tick cannot see is reported by the code that does it (`UserCtx::signal_push`, told
+  on the next tick): `approve_action` when it asks the user, `prepare_worktrees` when a
+  session's worktrees are done, `merges` when a merge stops at conflicts. Pushed and landed
+  commits are the branch badge's `ahead` and `landed` against the last look (`Watch::git`),
+  ended terminals the user terminals' process state (`Watch::terms`). Created and deleted sessions are the difference to the last
+  tick's list (`Watch::known`); how long a turn lasts is counted from when the tick first saw
+  it (`Watch::busy`; a prompt that waits to be typed and a handoff count as the turn).
+- Delivery: one message typed into the bot like any queued message (`BridgeState::enqueue`
+  with no sender, `deliver_pending`), starting with `[Meninx] Signals`, one line per event with
+  the session's title and id; the bot reads the rest itself (`meninx_read_session`). Only when
+  the bot runs, is not in a turn (working or waiting for the user), has no message queued and
+  is not being handed off. Until then the events wait in its inbox (`Inbox`, at most 50).
+- Fewer wake-ups (each one is a paid turn):
+  - Of one session's turn only the newest event is kept, and the same pull request event once.
+  - What no longer holds when the message is written is left out: a finished turn of a
+    session that works again (it signals when that turn ends), a wait for the user that is
+    over, a question of Meninx that was answered or timed out.
+  - A bot never gets signals about a bot (itself included), so two bots cannot keep each
+    other busy. A worker the bot gave work still signals its end: that is the point.
+  - A bot that is not running gets nothing and nothing is kept for it; its schedule counts
+    from its start.
+  - While no bot profile has a signal on, no session is looked at.
+- The guidance of a bot with signals says what these messages are (from Meninx, not the user;
+  nothing to do: one short line). It is part of the instructions, so a bot that already runs
+  reads it from its next start; the signals themselves apply at once.
+- Audit: `bot.signal <bot> signals=<n>`.
+- Limits: `needs_input` says permission or question only when the CLI's hook did (a screen
+  alone shows a dialog, not its kind; Claude Code's hook comes a few seconds after it); the
+  branch badges are refreshed only while an app is
+  connected, so pull request signals wait for one, and an open pull request is asked about
+  every two minutes, so they come up to that much later; comments are counted, not read
+  (the bot reads them with `gh`), and the session's own comments count too; a session whose CLI Meninx cannot read
+  (no hooks, no screen rules) signals only `exited`.
+- Not built on purpose: a bot answering Meninx's questions for the user. The approval system
+  exists because an agent can be made to claim anything (`docs/approvals.md`, "Why Meninx
+  asks"); a bot is an agent too, so its "yes" would be a way around the user. A bot tells the
+  user (`meninx_show_message`) or the asking session what to do instead.
+- Limits of `git` and `terminals`: pushed and landed commits come from the branch badge, so
+  they too wait for a connected app and its refresh; a terminal that ends between two looks
+  after it was reopened is not told.
+- Later (not built): signals from outside (the "Not ported" list below); a CLI's usage limit,
+  expired login or context compaction (Meninx has no reliable reading of these: the hooks do
+  not report them and a screen text match would guess); a command's end inside a shell that
+  keeps running (only the terminal's own process is known).
+
+## Hook
+
+A bot profile can have a signal hook: a command of the user's own, in any language, that
+decides which signals the bot is told and in which words (`meninx_core::signal_hook`,
+`service/signal_hook.rs`). Meninx offers only the format below; what the command does with
+it (files, the network, a database) is its own business. Without a hook the bot is told
+every signal its profile asks for, as before.
+
+- Settings (`profile.json` `bot.hook`; `BotInfo.hook`, protocol 32): `command`, a command line
+  the system's shell runs (`cmd /D /S /C` on Windows, `sh -c` elsewhere) in the profile's
+  `hooks/` folder, e.g. `python on_signal.py` or `node hook.js`; `tick`: run it every minute
+  as well, with no events, for schedules of its own (which weekday, which hour).
+- The signals' checkboxes still say what is watched (a profile without `pr` asks GitHub
+  nothing); the hook decides about what they let through. The interval and the daily time
+  wake the bot without the hook.
+- Runs: on the signal watch's tick the events for a bot with a hook wait for it
+  (`BotBox::hook_queue`) instead of going to the bot's inbox. One run at a time per bot takes
+  all that wait, in a thread of its own; while it runs, new events wait for the next run. It
+  has 10 seconds; then it is stopped (on Windows with what it started).
+- Input, one JSON object on standard input (UTF-8):
+
+  ```json
+  {
+    "version": 1,
+    "time": 1765432100,
+    "tick": false,
+    "bot": {"session": "0mx…", "title": "Watcher", "profile": "watcher"},
+    "sessions": [
+      {"id": "0my…", "title": "API", "parent": null, "worker": true, "state": "idle",
+       "folder": "…", "repos": [{"name": "api", "path": "…", "branch": "meninx/0my…", "base": "main"}]}
+    ],
+    "events": [
+      {"index": 0, "type": "checks_failed", "session": "0my…", "title": "API",
+       "subject": "#12 in api", "detail": "test, lint", "code": null, "minutes": null,
+       "target": null, "text": "session \"API\" (0my…) has failed checks on pull request #12 in api: test, lint"}
+    ]
+  }
+  ```
+
+  `sessions`: the sessions the bot may hear of (its scope), `state` as the watch last saw
+  their turn (`busy`, `idle`, `needs_input`, `exited`, `off`, `unknown`). `events[].type`:
+  `answer_done`, `needs_input`, `exited`, `approval_asked`, `pr_opened`, `pr_merged`,
+  `pr_closed`, `pr_conflict`, `pr_approved`, `pr_changes_requested`, `pr_comments`,
+  `checks_passed`, `checks_failed`, `created`, `deleted`, `prepared`, `stuck`, `pushed`,
+  `landed`, `merge_conflicts`, `terminal_exited` (`Event::name`). `code`: the exit code of
+  `exited` and `terminal_exited`; `minutes`: of `stuck`; `target`: of `landed` (`parent`,
+  `local_base`, `base`); `text`: what the bot is told when the hook words nothing. New fields
+  may be added; `version` changes only when one is removed or means something else.
+- Output, one JSON object on standard output (UTF-8), exit code 0:
+
+  ```json
+  {"deliver": [0, {"event": 2, "text": "API's checks failed: look at lint first"}, "a line of my own"]}
+  ```
+
+  A number or `{"event": n}` tells that event in Meninx's words, with `text` in the hook's; a
+  string or `{"text": …}` alone adds a line about no event. `"deliver": true` (or `"all"`)
+  tells every event; no output, or no `deliver`, tells nothing. Texts: at most 4000
+  characters, control characters removed (they would be key presses in the bot's terminal);
+  at most 20 lines of its own per run. The lines still go through the bot's inbox: they wait
+  while the bot is in a turn, and an event that no longer holds then is dropped as always.
+- Environment: `MENINX_HOOK_STATE` (a folder for the hook's own files, `hook-state/<slug>`
+  beside the profiles: counters, logs, what it has seen), `MENINX_BOT_SESSION`,
+  `MENINX_PROFILE`, the profile's secrets (as its sessions get them: a webhook URL, a token),
+  the login shell's `PATH`, and for Python `PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8` and
+  `PYTHONDONTWRITEBYTECODE=1`.
+- Failing open: a hook that exits with another code (its last error lines are kept), takes
+  too long, writes something that is no such JSON, or is not allowed (below) decides
+  nothing, and the bot is told every event of that run in Meninx's words. A broken hook
+  shows as too many wake-ups and as an error on the profile page (`BotHookInfo.error`,
+  `ran_at`; `ConfigurationsChanged` when it changes), never as silence.
+- **Allowed by the user.** A hook runs outside every agent's permissions and approvals, and
+  an agent can write a profile's files (`meninx_profile_edit` takes `hooks/<file>`, so a bot
+  can be asked to write its own hook). So it runs only as the user allowed it: the command
+  and the SHA-256 of every file of the `hooks/` folder (hidden ones too) are compared with
+  `hook-trust.json` before every run. Any difference (also: never allowed) and it is not run;
+  the profile page shows 승인 필요 with what differs (`BotHookInfo.command_changed`,
+  `changes`: changed, added, removed files) and **승인** sends `bot.hook_trust
+  {configuration, token}`. `token` is a hash of what the page showed; when the hook is
+  something else by then, nothing is allowed (`hook-changed`) and the page shows the new
+  state. `hook-trust.json` is beside the profiles, not in a profile's folder, so editing a
+  profile cannot allow anything; restoring an older version of a profile needs a new
+  approval unless the hook's files are the allowed ones again.
+- What the approval covers: the `hooks/` folder (at most 500 files, 16 MiB, 8 levels: data
+  belongs in `MENINX_HOOK_STATE`, and a file the hook writes into its own folder ends its
+  approval) and the command line. Not what the command loads from elsewhere: the
+  interpreter, installed packages, a module path outside the folder. An agent runs as the
+  same OS user as the server, so this is the same protection as Meninx's other approvals:
+  it closes the quiet way (code that runs later, outside the agent's turn and its CLI's
+  permission questions), not an agent that already writes any file unasked.
+- An example (`hooks/on_signal.py`, command `python on_signal.py`): only the API session's
+  finished turns, failed checks in the hook's own words, and a line every weekday at 09:00
+  (with `tick` on).
+
+  ```python
+  import json, os, sys, time
+
+  data = json.load(sys.stdin)
+  out = []
+  for e in data["events"]:
+      if e["type"] == "answer_done" and "API" in e["title"]:
+          out.append(e["index"])
+      elif e["type"] == "checks_failed":
+          out.append({"event": e["index"], "text": f'{e["subject"]} failed {e["detail"]}: find the cause first'})
+  if data["tick"]:
+      now = time.localtime(data["time"])
+      seen = os.path.join(os.environ["MENINX_HOOK_STATE"], "morning")
+      today = time.strftime("%Y-%m-%d", now)
+      if now.tm_wday < 5 and now.tm_hour == 9 and not (os.path.exists(seen) and open(seen).read() == today):
+          open(seen, "w").write(today)
+          out.append("Good morning: summarize what every session did yesterday")
+  json.dump({"deliver": out}, sys.stdout)
+  ```
+- Where it runs: on the server's computer (a remote server: there), so the interpreter must
+  be installed there. `dir` in `BotHookInfo` is the folder on that computer.
+- Limits: a hook is started once per batch, so it costs a process start (tens to hundreds
+  of milliseconds, in the background); what a stopped hook started may live on outside
+  Windows; a `tick` comes at most once a minute and not while a run is going.
+
 ## App
 
 - 프로필 추가: the dialog asks only for the kind (일반 with the profile icon, 봇 with the robot icon) and the name; the new profile
@@ -98,7 +304,8 @@ back without the user relaying it).
   and **▶ 봇 시작** (then **대화 열기 →**, which opens the bot's session); before the first start a
   banner says what to do. Sections 봇 (face, name), 하는 일 (the
   profile's instructions), 실행 (agent, account, autostart), 권한 (읽기만 / 매번 물어보기 / 묻지 않고
-  허용), 자동화 (a later step), then the ordinary 스킬 / MCP / 비밀값 / 변경 이력 (no 기본 / 기본 레포).
+  허용), 자동화 (the signals: seven checkboxes, 세션이 한 턴에 오래 머물 때 with 끔, 10 and 30 minutes, 1 and 2 hours, 내 워커만 / 모든 세션, 주기적으로 깨우기 with 끔, 15
+  and 30 minutes, 1, 3, 6, 12 and 24 hours, 매일 이 시각에 깨우기 with 끔 and each hour of the day, then 훅 명령: the command, and once there is one 1분마다 실행하기 and, for the saved command, the hooks folder on the server and how the hook does: 승인됨, or 승인이 필요해요 with the command and the files that differ and **승인**, or the last run's error; "Signals" and "Hook" above), then the ordinary 스킬 / MCP / 비밀값 / 변경 이력 (no 기본 / 기본 레포).
   Edits wait for 저장 like the rest of the profile.
 - The face: the icon in its colour on a tint of it (`bot_profile_ui::face`). "변경" opens a popup
   under it with a search box (Tabler names and Korean words, `icons::AVATARS`), the 32 icons and
@@ -116,5 +323,6 @@ back without the user relaying it).
 
 ## Not ported from Orca
 
-Automations (Slack, Linear, GitHub, schedules), `@` mentions of a bot in other chats, and the
+Automations from outside (Slack, Linear, GitHub; Meninx's own signals and a plain interval are
+in "Signals"), `@` mentions of a bot in other chats, and the
 choice of a computer per bot (a bot runs on the server that holds the workspaces).

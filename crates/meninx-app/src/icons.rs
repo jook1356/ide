@@ -62,7 +62,7 @@ pub enum Icon {
     Checks,
     // Widgets (widgets_ui.rs, widgets_page.rs).
     Puzzle,
-    // Agent previews (previews_ui.rs).
+    // Agent canvases (canvas_ui.rs).
     Eye,
     // User terminals opened as administrator (uterm.rs).
     Shield,
@@ -98,9 +98,12 @@ pub enum Icon {
     // Session sort criteria order (view.rs `sort_control`), the folder picker's parent folder.
     ChevronUp,
     CornerLeftUp,
+    // A canvas page's events switch (canvas_ui.rs): on, off.
+    Broadcast,
+    BroadcastOff,
 }
 
-const SOURCES: [&str; 64] = [
+const SOURCES: [&str; 66] = [
     include_str!("../assets/icons/messages.svg"),
     include_str!("../assets/icons/key.svg"),
     include_str!("../assets/icons/stack-2.svg"),
@@ -165,6 +168,8 @@ const SOURCES: [&str; 64] = [
     include_str!("../assets/icons/terminal-2.svg"),
     include_str!("../assets/icons/chevron-up.svg"),
     include_str!("../assets/icons/corner-left-up.svg"),
+    include_str!("../assets/icons/broadcast.svg"),
+    include_str!("../assets/icons/broadcast-off.svg"),
 ];
 
 /// Stroke width the icons are drawn with (in the 24-unit view box).
@@ -302,7 +307,7 @@ mod tests {
             assert!(s.contains("stroke=\"currentColor\""));
             assert!(s.contains("stroke-width=\"2\""));
         }
-        assert_eq!(HANDLES.len(), Icon::CornerLeftUp as usize + 1);
+        assert_eq!(HANDLES.len(), Icon::BroadcastOff as usize + 1);
         for (name, s, _) in AVATARS {
             assert!(s.contains("viewBox=\"0 0 24 24\"") && s.contains("stroke-width=\"2\""), "{name}");
         }

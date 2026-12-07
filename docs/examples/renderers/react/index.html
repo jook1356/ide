@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>React</title>
+<link rel="stylesheet" href="react.css">
+<!-- Pinned versions with SRI: a changed file on the CDN does not run. This renderer lists no
+     `tools`, so it may load from a CDN and evaluate code (a renderer with tools may do
+     neither: see docs/canvas.md "Renderer tools"). -->
+<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"
+        integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z"
+        crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"
+        integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1"
+        crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.26.10/babel.min.js"
+        integrity="sha384-BcI7nduYchENm39cFMEVJXHEE7fwHONANyn/pY2YTa+BNtrWF2bKBZeI0wqVithi"
+        crossorigin="anonymous"></script>
+<script src="react-runner.js" defer></script>
+</head>
+<body>
+<div id="root"></div>
+<pre id="error" hidden></pre>
+</body>
+</html>
