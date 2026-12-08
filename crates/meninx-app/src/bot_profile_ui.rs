@@ -68,11 +68,13 @@ pub enum BotMsg {
     /// The signal hook's command and its every-minute run.
     HookCommand(String),
     HookTick(bool),
-    /// Pick a file (on the server) to copy into the hooks folder; the picked file of profile
-    /// `.0`; the server's answer.
+    /// The hook command shown as a field to type in (직접 고치기) or not.
+    HookTyping(bool),
+    /// Pick a file (on the server) to copy into the hooks folder and run; the picked file of
+    /// profile `.0`; the server's answer for the file named `.0`.
     HookAdd,
     HookPicked(String, String),
-    HookImported(Box<Result<ConfigurationInfo, ProtoError>>),
+    HookImported(String, Box<Result<ConfigurationInfo, ProtoError>>),
     /// Allow the saved hook as the page shows it.
     HookTrust,
     HookTrusted(Result<(), ProtoError>),
@@ -177,6 +179,10 @@ impl ServerApp {
             BotMsg::Signals(g) => self.with_bot(|b| b.signals = g),
             BotMsg::HookCommand(v) => self.with_bot(|b| b.hook.command = v),
             BotMsg::HookTick(v) => self.with_bot(|b| b.hook.tick = v),
+            BotMsg::HookTyping(v) => {
+                self.settings.hook_typing = v;
+                Task::none()
+            }
             BotMsg::HookAdd => {
                 let Some(slug) = self.settings.cfg_edit.as_deref().map(|e| e.base.slug.clone()) else {
                     return Task::none();
@@ -195,21 +201,26 @@ impl ServerApp {
                     return Task::none();
                 };
                 crate::script::log(&format!("bot hook: add {path:?}"));
-                Task::perform(async move { c.import_bot_hook(&slug, &path).await }, |r| {
-                    Message::Bot(BotMsg::HookImported(Box::new(r)))
+                // The name it gets in the hooks folder (the server keeps the file's own name).
+                let name = path.rsplit(['/', '\\']).next().unwrap_or_default().to_owned();
+                Task::perform(async move { c.import_bot_hook(&slug, &path).await }, move |r| {
+                    Message::Bot(BotMsg::HookImported(name.clone(), Box::new(r)))
                 })
             }
-            BotMsg::HookImported(r) => {
+            BotMsg::HookImported(name, r) => {
                 match *r {
                     Ok(c) => {
                         self.settings.error = None;
-                        // A command the server made for the first file, when none was typed.
+                        self.settings.hook_typing = false;
+                        // A command the server made for the first file, when none was saved;
+                        // the page's command becomes the picked file's (saved with 저장).
                         let made = c.bot.as_ref().map(|b| b.hook.command.clone()).unwrap_or_default();
                         if let Some(e) = self.settings.cfg_edit.as_deref_mut().filter(|e| e.base.slug == c.slug) {
-                            for b in [e.base.bot.as_mut(), e.bot.as_mut()].into_iter().flatten() {
-                                if b.hook.command.trim().is_empty() {
-                                    b.hook.command = made.clone();
-                                }
+                            if let Some(b) = e.base.bot.as_mut().filter(|b| b.hook.command.trim().is_empty()) {
+                                b.hook.command = made;
+                            }
+                            if let Some(b) = e.bot.as_mut() {
+                                b.hook.command = meninx_proto::agents::suggested_hook_command(&name);
                             }
                         }
                     }
@@ -497,33 +508,13 @@ impl ServerApp {
         let policy = section(tr::bot_policy_section(), Some(tr::bot_policy_note()), policies.boxed());
 
         let g = b.signals;
-        let signal = |on: bool, t: String, set: fn(&mut BotSignalsInfo, bool)| -> El<'a> {
-            checkbox(on)
-                .label(t)
-                .on_toggle(move |v| {
-                    let mut n = g;
-                    set(&mut n, v);
-                    Message::Bot(BotMsg::Signals(n))
-                })
-                .size(14)
-                .text_size(12)
-                .boxed()
-        };
-        let scope = [(false, tr::bot_signal_scope_workers()), (true, tr::bot_signal_scope_all())]
-            .into_iter()
-            .fold(row![].spacing(6), |r, (all, t)| {
-                r.push(
-                    button(text(t).size(12))
-                        .padding([4, 10])
-                        .style(style::choice(g.all_sessions == all))
-                        .on_press(Message::Bot(BotMsg::Signals(BotSignalsInfo { all_sessions: all, ..g })))
-                        .boxed(),
-                )
-            });
+        let signals = move |n: BotSignalsInfo| Message::Bot(BotMsg::Signals(n));
+        // The daily time: kept in UTC, shown and picked in this PC's time.
+        let offset = time::UtcOffset::current_local_offset().map_or(0, |o| o.whole_minutes() as i32);
         // The offered times, plus the profile's own when it is another one.
         let minutes = |offered: &[u32], own: u32, label: fn(u32) -> String| {
-            let mut all = offered.to_vec();
-            if !all.contains(&own) {
+            let mut all: Vec<u32> = offered.iter().copied().filter(|&m| m != 0).collect();
+            if own != 0 && !all.contains(&own) {
                 all.push(own);
                 all.sort_unstable();
             }
@@ -531,51 +522,174 @@ impl ServerApp {
             let sel = all.iter().find(|c| c.key == own.to_string()).cloned();
             (sel, all)
         };
-        let (sel, every) = minutes(&SCHEDULES, g.every_minutes, schedule_label);
-        let (stuck_sel, stuck) = minutes(&STUCK, g.stuck_minutes, stuck_label);
-        // The daily time: kept in UTC, shown and picked in this PC's time, on the hour (plus
-        // the profile's own when it is not).
-        let offset = time::UtcOffset::current_local_offset().map_or(0, |o| o.whole_minutes() as i32);
-        let local = |utc: u16| (i32::from(utc) + offset).rem_euclid(1440);
-        let own = g.daily_at.map(local);
-        let mut times: Vec<i32> = (0..24).map(|h| h * 60).collect();
-        if let Some(m) = own.filter(|m| !times.contains(m)) {
-            times.push(m);
-            times.sort_unstable();
+        let choose = |sel: Option<Choice>, all: Vec<Choice>, set: fn(&mut BotSignalsInfo, &str)| -> El<'a> {
+            pick_list(sel, all, |c: &Choice| c.label.clone())
+                .on_select(move |c: Choice| {
+                    let mut n = g;
+                    set(&mut n, &c.key);
+                    signals(n)
+                })
+                .text_size(12)
+                .padding([3, 8])
+                .width(150)
+                .boxed()
+        };
+        // One row per trigger that is on: what it is, its time when it has one, and 빼기.
+        let row_of = |t: Trigger| -> El<'a> {
+            let time: Option<El<'a>> = match t {
+                Trigger::Stuck => {
+                    let (sel, all) = minutes(&STUCK, g.stuck_minutes, stuck_label);
+                    Some(choose(sel, all, |n, k| n.stuck_minutes = k.parse().unwrap_or(0)))
+                }
+                Trigger::Every => {
+                    let (sel, all) = minutes(&SCHEDULES, g.every_minutes, schedule_label);
+                    Some(choose(sel, all, |n, k| n.every_minutes = k.parse().unwrap_or(0)))
+                }
+                Trigger::Daily => {
+                    // On the hour, plus the profile's own time when it is not.
+                    let local = |utc: u16| (i32::from(utc) + offset).rem_euclid(1440);
+                    let own = g.daily_at.map(local);
+                    let mut times: Vec<i32> = (0..24).map(|h| h * 60).collect();
+                    if let Some(m) = own.filter(|m| !times.contains(m)) {
+                        times.push(m);
+                        times.sort_unstable();
+                    }
+                    let all: Vec<Choice> = times
+                        .into_iter()
+                        .map(|m| Choice {
+                            // The key is the time in UTC, as it is kept.
+                            key: (m - offset).rem_euclid(1440).to_string(),
+                            label: format!("{:02}:{:02}", m / 60, m % 60),
+                        })
+                        .collect();
+                    let key = g.daily_at.map(|m| (m % 1440).to_string()).unwrap_or_default();
+                    let sel = all.iter().find(|c| c.key == key).cloned();
+                    Some(choose(sel, all, |n, k| n.daily_at = k.parse().ok()))
+                }
+                _ => None,
+            };
+            let mut r = Row::<El<'a>>::new()
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .push(text(t.label()).size(12).width(Fill).boxed());
+            if let Some(time) = time {
+                r = r.push(time);
+            }
+            let mut off = g;
+            t.set(&mut off, false, offset);
+            r = r.push(crate::view::close_button(signals(off), tr::bot_trigger_remove()));
+            container(r).padding([4, 10]).width(Fill).style(item_box).boxed()
+        };
+        let on: Vec<Trigger> = TRIGGERS.into_iter().filter(|t| t.on(&g)).collect();
+        let off: Vec<Trigger> = TRIGGERS.into_iter().filter(|t| !t.on(&g)).collect();
+        let mut triggers = Column::<El<'a>>::new().spacing(4).push(label(tr::bot_signals_label()));
+        if on.is_empty() {
+            triggers = triggers.push(text(tr::bot_triggers_empty()).size(12).color(style::DIM).boxed());
         }
-        let daily: Vec<Choice> = std::iter::once(Choice { key: String::new(), label: tr::bot_schedule_off() })
-            .chain(times.into_iter().map(|m| Choice {
-                // The key is the time in UTC, as it is kept.
-                key: (m - offset).rem_euclid(1440).to_string(),
-                label: format!("{:02}:{:02}", m / 60, m % 60),
-            }))
-            .collect();
-        let daily_key = g.daily_at.map(|m| (m % 1440).to_string()).unwrap_or_default();
-        let daily_sel = daily.iter().find(|c| c.key == daily_key).cloned();
-        // The hook: how it does is the saved one's (the server knows no other).
+        for t in on.iter().copied() {
+            triggers = triggers.push(row_of(t));
+        }
+        if !off.is_empty() {
+            triggers = triggers.push(
+                pick_list(None::<Trigger>, off, |t: &Trigger| t.label())
+                    .on_select(move |t: Trigger| {
+                        let mut n = g;
+                        t.set(&mut n, true, offset);
+                        signals(n)
+                    })
+                    .placeholder(format!("+ {}", tr::bot_trigger_add()))
+                    .text_size(12)
+                    .padding([4, 10])
+                    .boxed(),
+            );
+        }
+        // Which sessions the session triggers are about: only when one is on.
+        if on.iter().any(|t| t.about_sessions()) {
+            let scope = [(false, tr::bot_signal_scope_workers()), (true, tr::bot_signal_scope_all())]
+                .into_iter()
+                .fold(row![label(tr::bot_signal_scope_label())].spacing(6).align_y(Alignment::Center), |r, (all, t)| {
+                    r.push(
+                        button(text(t).size(12))
+                            .padding([3, 10])
+                            .style(style::choice(g.all_sessions == all))
+                            .on_press(signals(BotSignalsInfo { all_sessions: all, ..g }))
+                            .boxed(),
+                    )
+                });
+            triggers = triggers.push(container(scope).padding([4, 0]).boxed());
+        }
+
+        // The hook: a file picked on the server (copied into the hooks folder) and the command
+        // that runs it; how it does is the saved one's (the server knows no other).
         let saved = e.base.bot.as_ref().map(|b| &*b.hook);
-        let mut hook = column![
-            row![
-                label(tr::bot_hook_label()),
-                space().width(Fill),
-                button(text(tr::bot_hook_add()).size(11))
-                    .padding([2, 8])
-                    .style(style::secondary)
-                    .on_press_maybe(self.connected().then_some(Message::Bot(BotMsg::HookAdd))),
-            ]
-            .align_y(Alignment::Center),
-            text(tr::bot_hook_note()).size(11).color(style::DIM),
-            text_input(tr::bot_hook_placeholder(), &b.hook.command)
-                .on_input(|v| Message::Bot(BotMsg::HookCommand(v)))
-                .size(12)
-                .padding([5, 8])
-                .style(style::input),
-        ]
-        .spacing(6);
+        let pick = |t: String| {
+            button(text(t).size(11))
+                .padding([2, 8])
+                .style(style::secondary)
+                .on_press_maybe(self.connected().then_some(Message::Bot(BotMsg::HookAdd)))
+                .boxed()
+        };
+        let command = b.hook.command.trim();
+        let mut hook = column![label(tr::bot_hook_label()), text(tr::bot_hook_note()).size(11).color(style::DIM)].spacing(6);
+        if command.is_empty() && !self.settings.hook_typing {
+            hook = hook.push(
+                container(
+                    row![text(tr::bot_hook_none()).size(12).color(style::DIM).width(Fill), pick(tr::bot_hook_add())]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                )
+                .padding([4, 10])
+                .width(Fill)
+                .style(item_box)
+                .boxed(),
+            );
+        } else if self.settings.hook_typing {
+            hook = hook.push(
+                row![
+                    text_input(tr::bot_hook_placeholder(), &b.hook.command)
+                        .on_input(|v| Message::Bot(BotMsg::HookCommand(v)))
+                        .on_submit(Message::Bot(BotMsg::HookTyping(false)))
+                        .size(12)
+                        .padding([5, 8])
+                        .style(style::input),
+                    button(text(tr::bot_hook_type_done()).size(11))
+                        .padding([4, 10])
+                        .style(style::secondary)
+                        .on_press(Message::Bot(BotMsg::HookTyping(false))),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .boxed(),
+            );
+        } else {
+            hook = hook.push(
+                container(
+                    row![
+                        icons::icon(Icon::Code, 14.0, style::DIM),
+                        text(command).size(12).font(iced::Font::MONOSPACE).width(Fill),
+                        pick(tr::bot_hook_change()),
+                        crate::view::tip(
+                            button(icons::icon(Icon::Pencil, 13.0, style::DIM))
+                                .padding(4)
+                                .style(style::icon)
+                                .on_press(Message::Bot(BotMsg::HookTyping(true)))
+                                .boxed(),
+                            tr::bot_hook_type(),
+                        ),
+                        crate::view::close_button(Message::Bot(BotMsg::HookCommand(String::new())), tr::bot_hook_off()),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding([4, 10])
+                .width(Fill)
+                .style(item_box)
+                .boxed(),
+            );
+        }
         if let Some(s) = saved.filter(|s| !s.files.is_empty()) {
             hook = hook.push(text(tr::bot_hook_files(&s.files.join(", "))).size(11).color(style::DIM).boxed());
         }
-        let command = b.hook.command.trim();
         if !command.is_empty() {
             let line = |t: String, c: Color| -> El<'a> { text(t).size(11).color(c).boxed() };
             hook = hook.push(
@@ -631,53 +745,109 @@ impl ServerApp {
         let automation = section(
             tr::bot_automation_section(),
             Some(tr::bot_automation_note()),
-            column![
-                label(tr::bot_signals_label()),
-                signal(g.answer_done, tr::bot_signal_answer_done(), |s, v| s.answer_done = v),
-                signal(g.needs_input, tr::bot_signal_needs_input(), |s, v| s.needs_input = v),
-                signal(g.exited, tr::bot_signal_exited(), |s, v| s.exited = v),
-                signal(g.pr, tr::bot_signal_pr(), |s, v| s.pr = v),
-                signal(g.git, tr::bot_signal_git(), |s, v| s.git = v),
-                signal(g.lifecycle, tr::bot_signal_lifecycle(), |s, v| s.lifecycle = v),
-                signal(g.terminals, tr::bot_signal_terminals(), |s, v| s.terminals = v),
-                label(tr::bot_stuck_label()),
-                pick_list(stuck_sel, stuck, |c: &Choice| c.label.clone())
-                    .on_select(move |c: Choice| {
-                        Message::Bot(BotMsg::Signals(BotSignalsInfo {
-                            stuck_minutes: c.key.parse().unwrap_or(0),
-                            ..g
-                        }))
-                    })
-                    .text_size(12)
-                    .padding([5, 8])
-                    .width(Fill),
-                label(tr::bot_signal_scope_label()),
-                scope,
-                label(tr::bot_schedule_label()),
-                pick_list(sel, every, |c: &Choice| c.label.clone())
-                    .on_select(move |c: Choice| {
-                        Message::Bot(BotMsg::Signals(BotSignalsInfo {
-                            every_minutes: c.key.parse().unwrap_or(0),
-                            ..g
-                        }))
-                    })
-                    .text_size(12)
-                    .padding([5, 8])
-                    .width(Fill),
-                label(tr::bot_daily_label()),
-                pick_list(daily_sel, daily, |c: &Choice| c.label.clone())
-                    .on_select(move |c: Choice| {
-                        Message::Bot(BotMsg::Signals(BotSignalsInfo { daily_at: c.key.parse().ok(), ..g }))
-                    })
-                    .text_size(12)
-                    .padding([5, 8])
-                    .width(Fill),
-                hook,
-            ]
-            .spacing(6)
+            column![triggers, hook]
+            .spacing(14)
             .boxed(),
         );
         (bot, vec![run, policy, automation])
+    }
+}
+
+/// What can wake a bot (the 자동화 section's list): the page lists the ones that are on and
+/// offers the others under 조건 추가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trigger {
+    AnswerDone,
+    NeedsInput,
+    Exited,
+    Pr,
+    Git,
+    Lifecycle,
+    Terminals,
+    Stuck,
+    Every,
+    Daily,
+}
+
+const TRIGGERS: [Trigger; 10] = [
+    Trigger::AnswerDone,
+    Trigger::NeedsInput,
+    Trigger::Exited,
+    Trigger::Pr,
+    Trigger::Git,
+    Trigger::Lifecycle,
+    Trigger::Terminals,
+    Trigger::Stuck,
+    Trigger::Every,
+    Trigger::Daily,
+];
+
+/// What a timed trigger starts at when it is added: 30 minutes in one turn, every hour, daily
+/// at 9:00 (this PC's time).
+const STUCK_ADDED: u32 = 30;
+const EVERY_ADDED: u32 = 60;
+const DAILY_ADDED: i32 = 9 * 60;
+
+impl Trigger {
+    fn label(self) -> String {
+        match self {
+            Trigger::AnswerDone => tr::bot_signal_answer_done(),
+            Trigger::NeedsInput => tr::bot_signal_needs_input(),
+            Trigger::Exited => tr::bot_signal_exited(),
+            Trigger::Pr => tr::bot_signal_pr(),
+            Trigger::Git => tr::bot_signal_git(),
+            Trigger::Lifecycle => tr::bot_signal_lifecycle(),
+            Trigger::Terminals => tr::bot_signal_terminals(),
+            Trigger::Stuck => tr::bot_stuck_label(),
+            Trigger::Every => tr::bot_schedule_label(),
+            Trigger::Daily => tr::bot_daily_label(),
+        }
+    }
+
+    fn on(self, g: &BotSignalsInfo) -> bool {
+        match self {
+            Trigger::AnswerDone => g.answer_done,
+            Trigger::NeedsInput => g.needs_input,
+            Trigger::Exited => g.exited,
+            Trigger::Pr => g.pr,
+            Trigger::Git => g.git,
+            Trigger::Lifecycle => g.lifecycle,
+            Trigger::Terminals => g.terminals,
+            Trigger::Stuck => g.stuck_minutes != 0,
+            Trigger::Every => g.every_minutes != 0,
+            Trigger::Daily => g.daily_at.is_some(),
+        }
+    }
+
+    /// Turn it on (a timed one at its starting time) or off. `offset`: this PC's offset from
+    /// UTC in minutes.
+    fn set(self, g: &mut BotSignalsInfo, on: bool, offset: i32) {
+        match self {
+            Trigger::AnswerDone => g.answer_done = on,
+            Trigger::NeedsInput => g.needs_input = on,
+            Trigger::Exited => g.exited = on,
+            Trigger::Pr => g.pr = on,
+            Trigger::Git => g.git = on,
+            Trigger::Lifecycle => g.lifecycle = on,
+            Trigger::Terminals => g.terminals = on,
+            Trigger::Stuck => g.stuck_minutes = if on { STUCK_ADDED } else { 0 },
+            Trigger::Every => g.every_minutes = if on { EVERY_ADDED } else { 0 },
+            Trigger::Daily => g.daily_at = on.then(|| (DAILY_ADDED - offset).rem_euclid(1440) as u16),
+        }
+    }
+
+    /// It is about the watched sessions (대상 세션 applies), not a clock.
+    fn about_sessions(self) -> bool {
+        !matches!(self, Trigger::Every | Trigger::Daily)
+    }
+}
+
+/// A row of the 자동화 section's lists (a trigger, the hook).
+fn item_box(_: &iced::Theme) -> container::Style {
+    container::Style {
+        background: Some(style::INPUT.into()),
+        border: Border { color: style::BORDER, width: 1.0, radius: 6.0.into() },
+        ..Default::default()
     }
 }
 
