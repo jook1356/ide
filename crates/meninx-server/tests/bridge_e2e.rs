@@ -223,7 +223,7 @@ async fn launch_specs_carry_the_bridge() {
                 assert!(!scratch.join("mcp.json").exists());
             }
         }
-        c.delete_session(&s.id, true).await.unwrap();
+        c.delete_session(&s.id, true, true).await.unwrap();
         // A deleted session's token no longer opens a bridge connection.
         let (_m, _rx, r) = agent_conn(&server, &s.id, &token).await;
         assert_eq!(r.unwrap_err().id, "unauthorized");
@@ -666,7 +666,7 @@ async fn mcp_stdio_against_a_daemon() {
     let usage = tokio::process::Command::new(exe).output().await.unwrap();
     assert_eq!(usage.status.code(), Some(1));
 
-    c.delete_session(&s.id, true).await.unwrap();
+    c.delete_session(&s.id, true, true).await.unwrap();
     c.shutdown_server().await.unwrap();
     drop(c);
     let _ = wait_until(Duration::from_secs(10), || !data.join("meninx-server.pid").exists()).await;
@@ -777,7 +777,7 @@ async fn hooks_drive_the_activity() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(unknown, "activity resets when the process ends");
-    app.delete_session(&s.id, true).await.unwrap();
+    app.delete_session(&s.id, true, true).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -976,7 +976,7 @@ async fn write_guard_asks_per_folder() {
     assert_eq!(a.len(), 5);
     assert_eq!(a[4]["target"].as_str(), Some(fwd(&other).as_str()));
 
-    app.delete_session(&s.id, true).await.unwrap();
+    app.delete_session(&s.id, true, true).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1147,7 +1147,7 @@ async fn bots_reach_every_session() {
     let left = app.sessions().await.unwrap();
     assert!(left.iter().any(|x| x.id == worker) && !left.iter().any(|x| x.id == bot.id));
     for s in [worker, w2, w.id] {
-        app.delete_session(&s, true).await.unwrap();
+        app.delete_session(&s, true, true).await.unwrap();
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1314,7 +1314,7 @@ async fn signals_wake_a_bot() {
     run(1000).await;
     assert_eq!(told(&format!("\"Newcomer\" ({}) was created", n.id)), 1);
     ctx.agent_hook(&bot.id, Hook::Stopped);
-    app.delete_session(&n.id, true).await.unwrap();
+    app.delete_session(&n.id, true, true).await.unwrap();
     run(1000).await;
     assert_eq!(told(&format!("\"Newcomer\" ({}) was deleted", n.id)), 1);
 
@@ -1383,7 +1383,7 @@ async fn signals_wake_a_bot() {
     let hook = config().await.bot.unwrap().hook;
     assert_eq!((hook.state, hook.command_changed, hook.error.as_str()), (meninx_proto::BotHookState::Trusted, false, ""));
     ctx.agent_hook(&bot.id, Hook::Stopped);
-    app.delete_session(&h.id, true).await.unwrap();
+    app.delete_session(&h.id, true, true).await.unwrap();
     run(2500).await;
     let screen = ctx.term_host(&bot.id).unwrap().screen_text();
     assert_eq!(told("- hook says hi"), 1, "{screen:?}");
@@ -1426,6 +1426,6 @@ async fn signals_wake_a_bot() {
     app.delete_configuration(&fresh.slug).await.unwrap();
 
     app.delete_configuration(&profile.slug).await.unwrap();
-    app.delete_session(&w.id, true).await.unwrap();
+    app.delete_session(&w.id, true, true).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

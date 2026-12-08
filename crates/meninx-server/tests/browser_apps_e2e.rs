@@ -303,5 +303,5 @@ async fn browser_calls_reach_the_window_with_the_tab() {
     let ids: Vec<&str> = v["tabs"].as_array().unwrap().iter().map(|t| t["tab"].as_str().unwrap()).collect();
     assert_eq!(ids, ["tab-2@1"]);
 
-    a.delete_session(&p.id, true).await.unwrap();
+    a.delete_session(&p.id, true, true).await.unwrap();
 }

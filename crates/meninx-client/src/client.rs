@@ -1145,13 +1145,20 @@ impl Client {
         expect_unit(self.call(Request::UTermRemove { id: id.into() }).await)
     }
 
-    /// `session.delete` (stops it first; optionally removes worktree + branch).
-    pub async fn delete_session(&self, id: &str, remove_worktree: bool) -> Result<(), ProtoError> {
+    /// `session.delete` (stops it first; optionally removes the worktrees, and with them
+    /// their branches).
+    pub async fn delete_session(
+        &self,
+        id: &str,
+        remove_worktree: bool,
+        delete_branch: bool,
+    ) -> Result<(), ProtoError> {
         self.forget(id);
         expect_unit(
             self.call(Request::SessionDelete {
                 id: id.into(),
                 remove_worktree,
+                delete_branch,
             })
             .await,
         )

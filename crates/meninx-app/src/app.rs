@@ -416,6 +416,8 @@ pub struct CloseDirtyForm {
 pub struct DeleteForm {
     pub id: String,
     pub remove_worktree: bool,
+    /// Also delete the worktrees' branches (only with `remove_worktree`).
+    pub delete_branch: bool,
 }
 
 /// A login of an agent: (provider, account slug), slug `None` = the CLI's default login.
@@ -787,6 +789,7 @@ pub enum Message {
 
     AskDelete(String),
     DeleteWorktree(bool),
+    DeleteBranch(bool),
     DeleteConfirm,
     /// Background deletion over (`ServerApp::start_delete`): its notice key and per session
     /// (id, name, result).
@@ -1761,7 +1764,13 @@ impl ServerApp {
     /// closed, the sessions leave the list now and a running notice follows the work (the
     /// server stops each process, waits for it and removes its worktrees and branches, which
     /// can take a while).
-    pub(crate) fn start_delete(&mut self, pc: &mut Pc, ids: Vec<String>, remove: bool) -> Task<Message> {
+    pub(crate) fn start_delete(
+        &mut self,
+        pc: &mut Pc,
+        ids: Vec<String>,
+        remove: bool,
+        branch: bool,
+    ) -> Task<Message> {
         let Some(c) = self.online() else {
             return Task::none();
         };
@@ -1799,14 +1808,14 @@ impl ServerApp {
                 .quiet(),
         );
         crate::script::log(&format!(
-            "deleting sessions {:?} in the background (remove_worktree={remove})",
+            "deleting sessions {:?} in the background (remove_worktree={remove} delete_branch={branch})",
             ids.iter().map(|(id, _)| id).collect::<Vec<_>>()
         ));
         let work = Task::perform(
             async move {
                 let mut out = Vec::with_capacity(ids.len());
                 for (id, name) in ids {
-                    let r = c.delete_session(&id, remove).await;
+                    let r = c.delete_session(&id, remove, branch).await;
                     out.push((id, name, r));
                 }
                 out
@@ -2744,15 +2753,24 @@ impl ServerApp {
                 if !self.connected() || self.deleting.contains(&id) {
                     return Task::none();
                 }
+                // Nothing is removed unless asked: the worktree and the branch are kept.
                 self.modal = Some(Modal::Delete(DeleteForm {
                     id,
-                    remove_worktree: true,
+                    remove_worktree: false,
+                    delete_branch: false,
                 }));
                 Task::none()
             }
             Message::DeleteWorktree(v) => {
                 if let Some(Modal::Delete(f)) = &mut self.modal {
                     f.remove_worktree = v;
+                    f.delete_branch &= v;
+                }
+                Task::none()
+            }
+            Message::DeleteBranch(v) => {
+                if let Some(Modal::Delete(f)) = &mut self.modal {
+                    f.delete_branch = v && f.remove_worktree;
                 }
                 Task::none()
             }
@@ -2760,9 +2778,10 @@ impl ServerApp {
                 let Some(Modal::Delete(f)) = &self.modal else {
                     return Task::none();
                 };
-                let (ids, remove) = (vec![f.id.clone()], f.remove_worktree);
+                let (ids, remove, branch) =
+                    (vec![f.id.clone()], f.remove_worktree, f.delete_branch);
                 self.modal = None;
-                self.start_delete(pc, ids, remove)
+                self.start_delete(pc, ids, remove, branch)
             }
             Message::DeleteDone(key, results) => self.delete_done(pc, key, results),
 

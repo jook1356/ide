@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 35;
+pub const PROTO_VERSION: u32 = 36;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -922,9 +922,15 @@ pub enum Request {
     UTermRemove {
         id: String,
     },
+    /// Delete a session; with `remove_worktree` its worktrees and folder go too, and with
+    /// `delete_branch` (protocol 36; before it `remove_worktree` also deleted `meninx/`
+    /// branches) the worktrees' local branches, whatever their names, except the base and the
+    /// repository's main branch.
     SessionDelete {
         id: String,
         remove_worktree: bool,
+        #[serde(default)]
+        delete_branch: bool,
     },
     SessionRename {
         id: String,

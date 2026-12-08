@@ -64,7 +64,7 @@ mod tests {
         assert!(!s.is_workspace());
         store.upsert(s.clone()).unwrap();
         let repos = RepoStore::open(&paths).unwrap();
-        crate::workspace::remove_session_files(&paths, &s, &repos, true).unwrap();
+        crate::workspace::remove_session_files(&paths, &s, &repos, true, true).unwrap();
         store.remove(&s.id).unwrap();
         assert!(!paths.session_dir(s.id.as_str()).exists());
         assert!(repo_dir.join("README.md").is_file());

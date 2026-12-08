@@ -223,7 +223,8 @@ fn valid_branch_name(root: &Path, name: &str) -> bool {
         && succeeds(root, &["check-ref-format", "--branch", name])
 }
 
-fn current_branch(root: &Path) -> String {
+/// The branch `root`'s worktree has checked out (`""` when detached).
+pub(crate) fn current_branch(root: &Path) -> String {
     try_git(root, &["branch", "--show-current"]).unwrap_or_default()
 }
 
@@ -1850,8 +1851,9 @@ impl UserCtx {
                 remote,
                 mode,
             } => {
-                let (_, _, j) = self.worktree_root(&session, &repo)?;
+                let (s, wt, j) = self.worktree_root(&session, &repo)?;
                 switch_branch(j.root(), &branch, remote.as_deref(), mode)?;
+                self.follow_head(&s, &wt, j.root());
                 let target = remote.map_or_else(|| branch.clone(), |r| format!("{r}/{branch}"));
                 audit(
                     "git.switch_branch",
@@ -1868,8 +1870,9 @@ impl UserCtx {
                 base,
                 mode,
             } => {
-                let (_, _, j) = self.worktree_root(&session, &repo)?;
+                let (s, wt, j) = self.worktree_root(&session, &repo)?;
                 create_branch(j.root(), &name, &base, mode)?;
+                self.follow_head(&s, &wt, j.root());
                 audit(
                     "git.create_branch",
                     &session,

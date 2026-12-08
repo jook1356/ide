@@ -126,13 +126,17 @@ impl Repo {
         self.git(["worktree", "prune"]).map(drop)
     }
 
-    /// Delete a session branch (`-D` when `force`). Only `meninx/...` branches may be deleted.
+    /// Delete a session branch (`-D` when `force`), whatever its name (a session's branch
+    /// follows renames: `docs/repos-and-workspaces.md`). The repository's main branch
+    /// ([`crate::base::main_branch`]) is never deleted; git itself refuses a branch that a
+    /// worktree has checked out.
     pub fn delete_branch(&self, branch: &str, force: bool) -> Result<()> {
-        if !branch.starts_with(BRANCH_PREFIX) {
+        let main = crate::base::main_branch(self).map(|m| m.name).unwrap_or_default();
+        if branch.is_empty() || branch == main {
             return Err(Error::Git {
                 args: format!("branch -d {branch}"),
                 status: "refused".into(),
-                stderr: format!("only {BRANCH_PREFIX}* branches can be deleted"),
+                stderr: format!("{branch} is the repository's main branch"),
             });
         }
         self.git(["branch", if force { "-D" } else { "-d" }, "--", branch])

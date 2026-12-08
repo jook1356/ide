@@ -1564,8 +1564,11 @@ impl UserCtx {
         s.base_of(self.repos.lock().unwrap().get(&wt.repo), wt)
     }
 
-    /// Record the branch a session worktree is now on (Desk's `setWorktreeBranch`, after
-    /// 새 브랜치로 이어가기): saved, the session's instructions regenerated, `SessionsChanged`.
+    /// Record the branch a session worktree is now on (Desk's `setWorktreeBranch`): after
+    /// 새 브랜치로 이어가기, the app's branch switch / 새 브랜치, and whenever the branch badges
+    /// see its HEAD on another branch (a rename or checkout outside Meninx,
+    /// `docs/repos-and-workspaces.md`). Saved, the session's (and its parent's) instructions
+    /// regenerated, `SessionsChanged`.
     pub(crate) fn set_worktree_branch(
         &self,
         s: &Session,
@@ -1585,9 +1588,26 @@ impl UserCtx {
             .unwrap()
             .upsert(updated.clone())
             .map_err(|e| core_error(&e))?;
+        tracing::info!("session {}: {} is now on {branch}", s.id, wt.repo);
         self.refresh_root(&updated);
+        // The parent's guidance lists its children's branches.
+        if let Some(p) = updated.parent.as_ref().and_then(|p| self.resolve_session(p.as_str()).ok()) {
+            self.refresh_root(&p);
+        }
         self.notify(Notify::SessionsChanged);
         Ok(())
+    }
+
+    /// [`Self::set_worktree_branch`] with the branch the worktree has checked out now (nothing
+    /// when detached: a rebase, bisect or commit checkout keeps the last branch).
+    pub(crate) fn follow_head(&self, s: &Session, wt: &SessionWorktree, root: &std::path::Path) {
+        let branch = crate::git_actions::current_branch(root);
+        if branch.is_empty() {
+            return;
+        }
+        if let Err(e) = self.set_worktree_branch(s, wt, &branch) {
+            tracing::warn!("session {}: recording branch {branch} failed: {e:?}", s.id);
+        }
     }
 
     /// Start (or join) the watcher of a session's repo worktree for one connection.
@@ -2768,6 +2788,7 @@ impl UserCtx {
                     self.handle_blocking(Request::SessionDelete {
                         id: b.id.to_string(),
                         remove_worktree: true,
+                        delete_branch: true,
                     })?;
                 }
                 let sessions = self.sessions.lock().unwrap();
@@ -3231,6 +3252,7 @@ impl UserCtx {
             Request::SessionDelete {
                 id,
                 remove_worktree,
+                delete_branch,
             } => {
                 let s = self.resolve_session(&id)?;
                 let kids = {
@@ -3242,6 +3264,8 @@ impl UserCtx {
                 }
                 // A shared child's folder and worktrees are its parent's: never removed here.
                 let remove_worktree = remove_worktree && !s.shared;
+                // A branch a worktree has checked out cannot be deleted.
+                let delete_branch = delete_branch && remove_worktree;
                 self.stop(&s);
                 self.uterm_remove_session(s.id.as_str());
                 // Watchers hold the worktree folders open: stop them before deleting.
@@ -3254,7 +3278,13 @@ impl UserCtx {
                     // A snapshot: removing worktrees runs git, and every session list needs
                     // the registry.
                     let repos = self.repos.lock().unwrap().clone();
-                    meninx_core::remove_session_files(&self.paths, &s, &repos, remove_worktree)
+                    meninx_core::remove_session_files(
+                        &self.paths,
+                        &s,
+                        &repos,
+                        remove_worktree,
+                        delete_branch,
+                    )
                         .map_err(core)?;
                 }
                 self.sessions.lock().unwrap().remove(&s.id).map_err(core)?;
@@ -3269,7 +3299,7 @@ impl UserCtx {
                 self.notify(Notify::ReposChanged);
                 self.audit(
                     "session.delete",
-                    &format!("{id} remove_worktree={remove_worktree}"),
+                    &format!("{id} remove_worktree={remove_worktree} delete_branch={delete_branch}"),
                 );
                 self.notify(Notify::SessionsChanged);
                 Ok(Response::Unit)
@@ -4062,7 +4092,7 @@ impl UserCtx {
                     let mut gone = work;
                     gone.worktrees = vec![w];
                     let repos = self.repos.lock().unwrap();
-                    if let Err(e) = meninx_core::remove_session_files(&self.paths, &gone, &repos, true) {
+                    if let Err(e) = meninx_core::remove_session_files(&self.paths, &gone, &repos, true, true) {
                         tracing::warn!("session {id}: removing a worktree of a deleted session failed: {e}");
                     }
                 }

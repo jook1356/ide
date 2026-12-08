@@ -334,7 +334,7 @@ async fn git_actions_scenario(c: &Client, repo: &Path, other: &Path) {
     let e = c.git_pull(sid, rp, PullMode::Reset).await.unwrap_err();
     assert_eq!(e.id, "git-no-upstream");
 
-    c.delete_session(sid, true).await.unwrap();
+    c.delete_session(sid, true, true).await.unwrap();
     c.unregister_repo(&r.id).await.unwrap();
 }
 

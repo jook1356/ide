@@ -400,7 +400,8 @@ creating = Creating…
 
 delete-session-title = Delete session “{ $title }”?
 delete-session-body = The process is stopped and the session is removed from the list.
-delete-remove-worktree = Also remove its worktree and branch (uncommitted changes are lost)
+delete-remove-worktree = Also remove its worktree (uncommitted changes are lost)
+delete-branch = Also delete its branch (unpushed commits are lost; the base and main branches are kept)
 deleting = Deleting…
 
 ## Settings dialog
@@ -1175,7 +1176,7 @@ session-edit-delete-title = { $count ->
    *[other] Delete { $count } sessions
 }
 session-edit-delete-body = The selected sessions are stopped and removed from the list. Child sessions are deleted before their parents.
-session-edit-delete-warning = Uncommitted changes and unpushed commits are lost with the worktrees. To see what is left first, delete sessions one at a time.
+session-edit-delete-warning = Uncommitted changes and unpushed commits are lost with the worktrees and branches. To see what is left first, delete sessions one at a time.
 session-edit-delete-confirm = { $count ->
     [one] Delete 1
    *[other] Delete { $count }

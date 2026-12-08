@@ -294,9 +294,9 @@ async fn terminal_tools() {
     for t in [&tp.id, &tu.id] {
         c.uterm_remove(t).await.unwrap();
     }
-    c.delete_session(&s.id, true).await.unwrap();
-    c.delete_session(&p.id, true).await.unwrap();
-    c.delete_session(&u.id, true).await.unwrap();
+    c.delete_session(&s.id, true, true).await.unwrap();
+    c.delete_session(&p.id, true, true).await.unwrap();
+    c.delete_session(&u.id, true, true).await.unwrap();
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }

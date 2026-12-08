@@ -246,5 +246,5 @@ async fn browser_tools_ask_per_site() {
             break;
         }
     }
-    c.delete_session(&p.id, true).await.unwrap();
+    c.delete_session(&p.id, true, true).await.unwrap();
 }

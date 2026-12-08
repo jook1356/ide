@@ -160,7 +160,7 @@ async fn families() {
     assert_eq!((s.root.as_str(), s.repos[0].path.as_str()), (p.root.as_str(), p.repos[0].path.as_str()));
 
     // Rules.
-    assert_eq!(c.delete_session(&p.id, true).await.unwrap_err().id, "session-has-children");
+    assert_eq!(c.delete_session(&p.id, true, true).await.unwrap_err().id, "session-has-children");
     assert_eq!(c.detach_repo(&p.id, &id1).await.unwrap_err().id, "repo-used-by-children");
     assert_eq!(c.attach_repo(&s.id, &id2).await.unwrap_err().id, "shared-child-repos");
     assert_eq!(c.attach_repo(&a.id, &id2).await.unwrap_err().id, "repo-not-in-parent");
@@ -284,12 +284,12 @@ async fn families() {
     assert!(!bad && v["result"].as_str().unwrap().contains("not shared"), "{v}");
 
     // Children first, then the parent; a shared child's delete keeps the parent's folder.
-    c.delete_session(&s.id, true).await.unwrap();
+    c.delete_session(&s.id, true, true).await.unwrap();
     assert!(pw.is_dir(), "the shared folder stays");
     for id in [&g.id, &a.id, &b_id] {
-        c.delete_session(id, true).await.unwrap();
+        c.delete_session(id, true, true).await.unwrap();
     }
-    c.delete_session(&p.id, true).await.unwrap();
+    c.delete_session(&p.id, true, true).await.unwrap();
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -532,10 +532,10 @@ async fn send_modes_and_approvals() {
     drop(smux);
 
     // A deleted session takes the grants on it along.
-    c.delete_session(&s.id, true).await.unwrap();
+    c.delete_session(&s.id, true, true).await.unwrap();
     assert!(c.approval_list().await.unwrap().is_empty());
     assert!(!std::fs::read_to_string(dir.join("data").join("approvals.json")).unwrap().contains("session.interrupt"));
-    c.delete_session(&p.id, true).await.unwrap();
+    c.delete_session(&p.id, true, true).await.unwrap();
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -597,9 +597,9 @@ async fn wait_for_children() {
     assert_eq!(v["sessions"].as_array().unwrap().len(), 1, "ids are taken once");
     assert_eq!(v["sessions"][0]["state"], "not_running", "{v}");
 
-    c.delete_session(&s.id, true).await.unwrap();
-    c.delete_session(&p.id, true).await.unwrap();
-    c.delete_session(&other.id, true).await.unwrap();
+    c.delete_session(&s.id, true, true).await.unwrap();
+    c.delete_session(&p.id, true, true).await.unwrap();
+    c.delete_session(&other.id, true, true).await.unwrap();
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -650,9 +650,9 @@ async fn child_with_another_agent() {
     assert!(bad_call && v.as_str().unwrap().contains("no profile"), "{v}");
 
     for s in c.sessions().await.unwrap().iter().filter(|s| s.parent.as_deref() == Some(p.id.as_str())) {
-        c.delete_session(&s.id, true).await.unwrap();
+        c.delete_session(&s.id, true, true).await.unwrap();
     }
-    c.delete_session(&p.id, true).await.unwrap();
+    c.delete_session(&p.id, true, true).await.unwrap();
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -735,8 +735,8 @@ async fn handoff() {
     assert_eq!(stored.previous_conversations[0].provider, "shell");
 
     drop((mux, rx));
-    c.delete_session(&a.id, true).await.unwrap();
-    c.delete_session(&p.id, true).await.unwrap();
+    c.delete_session(&a.id, true, true).await.unwrap();
+    c.delete_session(&p.id, true, true).await.unwrap();
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }

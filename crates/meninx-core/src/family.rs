@@ -325,7 +325,7 @@ pub fn group_sessions(
         t => t.to_owned(),
     };
     let undo = |s: &Session| {
-        let _ = crate::workspace::remove_session_files(paths, s, repos, true);
+        let _ = crate::workspace::remove_session_files(paths, s, repos, true, true);
     };
     let parent = match plan.parent {
         Some(p) => {

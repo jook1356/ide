@@ -154,7 +154,7 @@ async fn check_after_restart(c: &Client, s: &SessionInfo, log: &Path) {
     assert!(wait_until(T, || log_has(log, "new-output")).await);
     assert!(log_has(log, "old-line-1"));
     c.stop_session(&s.id).await.unwrap();
-    c.delete_session(&s.id, true).await.unwrap();
+    c.delete_session(&s.id, true, true).await.unwrap();
     assert!(!log.exists(), "log removed with the session");
 }
 
