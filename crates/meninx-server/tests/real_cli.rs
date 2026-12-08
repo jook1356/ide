@@ -130,7 +130,7 @@ async fn real_cli_launch() {
             "{provider} still running (it did not exit on its arguments)"
         );
         c.stop_session(&s.id).await.unwrap();
-        c.delete_session(&s.id, true).await.unwrap();
+        c.delete_session(&s.id, true, true).await.unwrap();
         let files: Vec<String> = std::fs::read_dir(
             dir.join("data")
                 .join("accounts")

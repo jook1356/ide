@@ -2918,6 +2918,14 @@ impl ServerApp {
                             .text_size(13)
                             .boxed(),
                     );
+                    c = c.push(
+                        checkbox(f.delete_branch)
+                            .label(tr::delete_branch())
+                            .on_toggle_maybe(f.remove_worktree.then_some(Message::DeleteBranch))
+                            .size(16)
+                            .text_size(13)
+                            .boxed(),
+                    );
                 }
                 if let Some(s) = s {
                     let mut lines = vec![s.root.clone()];

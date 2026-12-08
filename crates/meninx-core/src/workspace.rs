@@ -13,7 +13,6 @@ use crate::base::{BasePlan, plan_base, repo_default_base, short_branch};
 use crate::registry::{RegisteredRepo, RepoId, RepoStore, detect_base};
 use crate::repo::{Repo, normalize_path};
 use crate::session::{AutoTitle, Session, SessionId, SessionMode, SessionTarget, SessionWorktree, WorkPath};
-use crate::worktree::BRANCH_PREFIX;
 
 /// Input of [`create_session`] (what the new-session dialog collects).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -477,7 +476,7 @@ pub fn detach_repo(paths: &Paths, s: &mut Session, repo: &RepoId, r: Option<&Reg
             name: r.map_or_else(|| repo.to_string(), |r| r.name.clone()),
         })?;
     let wt = s.worktrees[idx].clone();
-    remove_worktree(paths, &wt, r, false)?;
+    remove_worktree(paths, &wt, r, None)?;
     s.worktrees.remove(idx);
     s.bases.remove(repo);
     Ok(())
@@ -490,12 +489,14 @@ pub fn is_managed_path(paths: &Paths, p: &Path) -> bool {
 }
 
 /// Desk's `removeWorktree`: `git worktree remove --force` (folder delete inside managed dirs
-/// when git cannot), `worktree prune`, optionally `branch -D` of an `meninx/` branch.
+/// when git cannot), `worktree prune`, and with `delete_branch = Some(base)` `branch -D` of the
+/// worktree's branch, whatever its name, unless it is that base or the repository's main
+/// branch.
 fn remove_worktree(
     paths: &Paths,
     wt: &SessionWorktree,
     r: Option<&RegisteredRepo>,
-    delete_branch: bool,
+    delete_branch: Option<&str>,
 ) -> Result<()> {
     let repo = r.and_then(|r| Repo::open(&r.path).ok());
     if wt.path.exists() {
@@ -521,7 +522,10 @@ fn remove_worktree(
     }
     if let Some(repo) = &repo {
         let _ = repo.prune_worktrees();
-        if delete_branch && wt.branch.starts_with(BRANCH_PREFIX) && branch_exists(repo, &wt.branch)
+        if let Some(base) = delete_branch
+            && !wt.branch.is_empty()
+            && wt.branch != short_branch(base)
+            && branch_exists(repo, &wt.branch)
         {
             repo.delete_branch(&wt.branch, true)?;
         }
@@ -530,16 +534,18 @@ fn remove_worktree(
 }
 
 /// The disk part of deleting a session (Desk's `removeSession`): every worktree removed (and
-/// with `remove_worktrees` its `meninx/` branch deleted), then the session folder (only inside
-/// `workspaces/`) and `sessions/<id>/`. An original-repo session loses only its session folder
-/// and `sessions/<id>/`: its repositories are the user's own checkouts and are never touched.
-/// Login sessions only lose `sessions/<id>/`. Without `remove_worktrees` the worktrees and
-/// folder are kept.
+/// with `delete_branches` its branch too, see [`remove_worktree`]), then the session folder
+/// (only inside `workspaces/`) and `sessions/<id>/`. An original-repo session loses only its
+/// session folder and `sessions/<id>/`: its repositories are the user's own checkouts and are
+/// never touched. Login sessions only lose `sessions/<id>/`. Without `remove_worktrees` the
+/// worktrees, their branches and the folder are kept (`delete_branches` needs it: a branch a
+/// worktree has checked out cannot be deleted).
 pub fn remove_session_files(
     paths: &Paths,
     s: &Session,
     repos: &RepoStore,
     remove_worktrees: bool,
+    delete_branches: bool,
 ) -> Result<()> {
     // A bot's root is the parent of every workspace: it is never removed (`docs/bots.md`).
     let own_folder = s.is_workspace() || s.is_original_in_folder() || s.is_path();
@@ -549,7 +555,9 @@ pub fn remove_session_files(
     if remove_worktrees && own_folder && !s.is_bot() && !s.shared {
         if s.is_workspace() {
             for wt in &s.worktrees {
-                remove_worktree(paths, wt, repos.get(&wt.repo), true)?;
+                let r = repos.get(&wt.repo);
+                let base = delete_branches.then(|| s.base_of(r, wt));
+                remove_worktree(paths, wt, r, base.as_deref())?;
             }
         }
         if is_inside(&s.root, &paths.workspaces_dir()) && s.root.exists() {
@@ -832,7 +840,7 @@ mod tests {
         let mut store = SessionStore::open(&paths).unwrap();
         store.upsert(s.clone()).unwrap();
         assert_eq!(store.count_using_repo(&ra.id), 1);
-        remove_session_files(&paths, &s, &repos, true).unwrap();
+        remove_session_files(&paths, &s, &repos, true, true).unwrap();
     }
 
     #[test]
@@ -887,7 +895,7 @@ mod tests {
         assert!(worktree_exists(&s.worktree(&rc.id).unwrap().path));
 
         // Delete: worktrees, branches and the folder are gone; originals untouched.
-        remove_session_files(&paths, &s, &repos, true).unwrap();
+        remove_session_files(&paths, &s, &repos, true, true).unwrap();
         assert!(!s.root.exists());
         for d in [&a, &b, &c] {
             let repo = Repo::open(d).unwrap();
@@ -895,6 +903,45 @@ mod tests {
             assert_eq!(repo.list_worktrees().unwrap().len(), 1);
             assert!(d.join("README.md").is_file());
         }
+    }
+
+    #[test]
+    fn delete_keeps_or_deletes_branches() {
+        let t = TempDir::new("ws-del");
+        let paths = Paths::new(t.0.join("data"));
+        let a = t.0.join("app");
+        test_repo::init(&a);
+        let mut repos = RepoStore::open(&paths).unwrap();
+        let ra = repos.register(&a, false).unwrap();
+        let repo = Repo::open(&a).unwrap();
+        let make = || {
+            let (s, failures, _) =
+                create_session(&paths, &repos, &req(vec![ra.id.clone()]), |_| Ok(())).unwrap();
+            assert!(failures.is_empty());
+            s
+        };
+
+        // Worktree only: the branch stays.
+        let s = make();
+        remove_session_files(&paths, &s, &repos, true, false).unwrap();
+        assert!(!s.root.exists());
+        assert!(branch_exists(&repo, &s.id.branch()));
+        assert_eq!(repo.list_worktrees().unwrap().len(), 1);
+
+        // A renamed branch (the session follows it) is deleted under its new name.
+        let mut s = make();
+        let wt = s.worktrees[0].path.clone();
+        test_repo::run(&wt, &["branch", "-m", "feat/renamed"]);
+        s.worktrees[0].branch = "feat/renamed".into();
+        remove_session_files(&paths, &s, &repos, true, true).unwrap();
+        assert!(!branch_exists(&repo, "feat/renamed"));
+
+        // The base and the main branch are never deleted.
+        let mut s = make();
+        s.worktrees[0].branch = "main".into();
+        remove_session_files(&paths, &s, &repos, true, true).unwrap();
+        assert!(branch_exists(&repo, "main"));
+        assert!(repo.delete_branch("main", true).is_err());
     }
 
     #[test]
@@ -936,7 +983,7 @@ mod tests {
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].repo, rg.id);
         assert_eq!(s2.worktrees.len(), 1);
-        remove_session_files(&paths, &s2, &repos, true).unwrap();
+        remove_session_files(&paths, &s2, &repos, true, true).unwrap();
 
         // Original-repo mode: its own session folder as cwd, the repos recorded in place (no
         // worktree; same-named repos get distinct names); deleting removes only the folder.
@@ -974,7 +1021,7 @@ mod tests {
             attach_repo(&mut o2, &ra, None),
             Err(Error::NotAWorkspaceSession(_))
         ));
-        remove_session_files(&paths, &o, &repos, true).unwrap();
+        remove_session_files(&paths, &o, &repos, true, true).unwrap();
         assert!(!o.root.exists());
         for d in [&a, &b] {
             assert!(d.join("README.md").is_file());
@@ -1019,7 +1066,7 @@ mod tests {
         // Deleting removes only the session folder, also without "remove worktrees" (the app
         // shows no such choice for these sessions).
         std::fs::write(work.join("note.txt"), "x").unwrap();
-        remove_session_files(&paths, &s, &repos, false).unwrap();
+        remove_session_files(&paths, &s, &repos, false, false).unwrap();
         assert!(!s.root.exists() && work.join("note.txt").is_file());
 
         // This PC: every drive (`/` elsewhere than Windows).
@@ -1162,7 +1209,7 @@ mod tests {
         .unwrap();
         assert!(matches!(f[0].error, Error::BaseNoRemote), "{f:?}");
         for s in [&s1, &s2, &s3, &s4, &s5, &s6, &s7] {
-            remove_session_files(&paths, s, &repos, true).unwrap();
+            remove_session_files(&paths, s, &repos, true, true).unwrap();
         }
     }
 }

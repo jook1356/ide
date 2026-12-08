@@ -422,7 +422,7 @@ async fn pr_and_prompts_through_the_client() {
     );
 
     for id in [&s.id, &tui.id, &orig.id] {
-        c.delete_session(id, true).await.unwrap();
+        c.delete_session(id, true, true).await.unwrap();
     }
     drop(c);
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -474,7 +474,7 @@ async fn credential_token_first_in_a_server_child() {
     );
     assert_eq!(calls[0].1, "Bearer e2e-token");
     assert!(gh.calls().is_empty());
-    c.delete_session(&s.id, true).await.unwrap();
+    c.delete_session(&s.id, true, true).await.unwrap();
     drop(c);
 
     // No token: the fake gh.
@@ -486,7 +486,7 @@ async fn credential_token_first_in_a_server_child() {
     assert_eq!(c.pr_status(&s.id, &r.id).await.unwrap(), None);
     assert_eq!(gh.calls().len(), 1);
     assert_eq!(seen.lock().unwrap().len(), 1);
-    c.delete_session(&s.id, true).await.unwrap();
+    c.delete_session(&s.id, true, true).await.unwrap();
     drop(c);
 
     // Neither.
@@ -503,7 +503,7 @@ async fn credential_token_first_in_a_server_child() {
         (e.id.as_str(), e.get("host")),
         ("github-no-credentials", Some("github.com"))
     );
-    c.delete_session(&s.id, true).await.unwrap();
+    c.delete_session(&s.id, true, true).await.unwrap();
     drop(c);
     tokio::time::sleep(Duration::from_millis(500)).await;
     let _ = std::fs::remove_dir_all(&dir);

@@ -198,13 +198,13 @@ async fn registry_workspaces_attach_detach_delete() {
         "not-a-workspace-session"
     );
     // Deleting it removes the session folder only: the original repo stays as it was.
-    c.delete_session(&o.id, true).await.unwrap();
+    c.delete_session(&o.id, true, true).await.unwrap();
     assert!(!o_root.exists());
     assert!(extra.join("README.md").is_file());
     assert_eq!(git_out(&extra, &["worktree", "list"]), worktrees_before);
 
     // Delete: every worktree, branch and the folder go; the originals stay.
-    c.delete_session(&s.id, true).await.unwrap();
+    c.delete_session(&s.id, true, true).await.unwrap();
     assert!(!root.exists());
     for r in [&a, &b, &extra] {
         assert!(!branch_exists(r, &branch), "{}", r.display());
@@ -216,7 +216,7 @@ async fn registry_workspaces_attach_detach_delete() {
     // An empty workspace (no repos) is allowed.
     let (e, _) = c.create_session(shell(Vec::new())).await.unwrap();
     assert!(e.repos.is_empty() && Path::new(&e.root).is_dir());
-    c.delete_session(&e.id, true).await.unwrap();
+    c.delete_session(&e.id, true, true).await.unwrap();
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -387,7 +387,7 @@ async fn base_branches_fetch_offline_and_plain_folder_init() {
     made.push(s.id.clone());
 
     for id in made {
-        c.delete_session(&id, true).await.unwrap();
+        c.delete_session(&id, true, true).await.unwrap();
     }
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
@@ -479,7 +479,7 @@ async fn background_worktrees() {
     assert!(root.join("app").join("README.md").is_file());
     assert!(root.join("lib").join("README.md").is_file());
     assert!(!root.join(meninx_core::PENDING_MARKER).exists());
-    c.delete_session(&s.id, true).await.unwrap();
+    c.delete_session(&s.id, true, true).await.unwrap();
     assert!(!root.exists());
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);

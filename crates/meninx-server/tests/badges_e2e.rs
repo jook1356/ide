@@ -126,3 +126,53 @@ async fn badges_follow_edits_commits_and_merges() {
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A branch renamed in a terminal (`git branch -m`) becomes the session's branch: its list
+/// entry and its guidance name the new branch; deleting with 브랜치도 삭제 deletes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renamed_branch_becomes_the_sessions() {
+    let dir = tmp_dir("badges-rename");
+    let repo = dir.join("r");
+    init_repo(&repo);
+    let server = server(&dir.join("data"));
+    let opts = ClientOptions {
+        reconnect: false,
+        ..ClientOptions::default()
+    };
+    let c = Client::connect(memory(&server), opts).await.unwrap();
+    let seen = collect(&c, Arc::new(AtomicU64::new(0)));
+    let id = c.register_repo(&repo.display().to_string()).await.unwrap().id;
+    let (p, _) = c.create_session(shell_session(vec![id.clone()])).await.unwrap();
+    let pw = PathBuf::from(&p.repos[0].path);
+    wait_badge(&seen, &p.id, "first check", |b| b.dirty == Some(false)).await;
+
+    git(&pw, &["branch", "-m", "feat/새-기능"]);
+    let t = Instant::now();
+    let mut branch = String::new();
+    while t.elapsed() < QUICK {
+        let list = c.sessions().await.unwrap();
+        branch = list.into_iter().find(|s| s.id == p.id).unwrap().repos[0].branch.clone();
+        if branch == "feat/새-기능" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let ok = branch == "feat/새-기능";
+    eprintln!("rename followed after {:?}", t.elapsed());
+    assert!(ok, "the session's branch is still {branch}");
+    let guidance = std::fs::read_to_string(PathBuf::from(&p.root).join("CLAUDE.md"))
+        .or_else(|_| std::fs::read_to_string(PathBuf::from(&p.root).join("AGENTS.md")))
+        .unwrap_or_default();
+    assert!(guidance.is_empty() || guidance.contains("feat/새-기능"), "{guidance}");
+
+    c.delete_session(&p.id, true, true).await.unwrap();
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["branch", "--list", "feat/*"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).trim().is_empty(), "branch kept");
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}

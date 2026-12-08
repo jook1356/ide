@@ -305,7 +305,7 @@ mod tests {
         let other = paths.workspace_dir("someone");
         ensure_dir(&other).unwrap();
         let repos = crate::RepoStore::open(&paths).unwrap();
-        crate::remove_session_files(&paths, &s, &repos, true).unwrap();
+        crate::remove_session_files(&paths, &s, &repos, true, true).unwrap();
         assert!(other.is_dir());
         assert!(s.root.is_dir());
         assert!(!bot_home(&paths, s.id.as_str()).exists());

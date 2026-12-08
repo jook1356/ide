@@ -250,7 +250,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
                 .id,
             "account-in-use"
         );
-        c.delete_session(&s.id, true).await.unwrap();
+        c.delete_session(&s.id, true, true).await.unwrap();
         assert!(!scratch.exists(), "generated files removed with the session");
         assert!(!root.exists(), "the session folder removed with the session");
         assert_eq!(files(&repo), ["README.md"], "the repo is kept");
@@ -328,7 +328,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
         assert!(c.git_log(&s.id, &key, 0, 10).await.is_ok());
         c.fs_watch(&s.id, &key).await.unwrap();
         c.fs_unwatch(&s.id, &key).await.unwrap();
-        c.delete_session(&s.id, true).await.unwrap();
+        c.delete_session(&s.id, true, true).await.unwrap();
         assert!(!root.exists(), "the session folder removed with the session");
         assert!(work.join("a.txt").is_file() && work.join("notes").is_dir(), "the work folder is kept");
         // Windows keeps git's object files read-only: best effort.
@@ -362,7 +362,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
         assert!(!root.join(skills_dir).join("skills").join("review").exists());
         let all = format!("{:?} {:?}", spec.args, spec.env);
         assert!(!all.contains("docs.js") && !all.contains("Review only."), "{all}");
-        c.delete_session(&s.id, true).await.unwrap();
+        c.delete_session(&s.id, true, true).await.unwrap();
         let unknown = NewSession {
             provider: provider.into(),
             account: Some(acct.slug.clone()),
@@ -422,7 +422,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
         assert_eq!(add.len(), 1, "{:?}", spec.args);
         assert!(meninx_core::same_path(Path::new(add[0]), &repo.join(".git")));
         assert_eq!(files(Path::new(&s.repos[0].path)), ["README.md"]);
-        c.delete_session(&s.id, true).await.unwrap();
+        c.delete_session(&s.id, true, true).await.unwrap();
         assert!(!root.exists());
         c.delete_account(provider, "team", true).await.unwrap();
     }

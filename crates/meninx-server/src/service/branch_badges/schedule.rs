@@ -118,6 +118,13 @@ fn tips(refs: &Refs, root: &Path, git_dir: Option<&Path>, targets: &[(String, La
     }
 }
 
+/// The branch HEAD is on when it is not `recorded` (`None` when detached: a rebase, bisect or
+/// commit checkout keeps the recorded branch).
+fn head_moved<'a>(head: &'a Head, recorded: &str) -> Option<&'a str> {
+    let b = head.branch.as_deref()?.strip_prefix("refs/heads/")?;
+    (!b.is_empty() && b != recorded).then_some(b)
+}
+
 /// Whether a batch of changed paths (root-relative) touches anything git tracks: ignored
 /// files (build output, `node_modules`, test artifacts) do not make a `git status`.
 fn edits_matter(root: &Path, paths: &[String]) -> bool {
@@ -484,6 +491,8 @@ impl UserCtx {
         let list = self.session_list();
         let mut opened: HashMap<PathBuf, Refs> = HashMap::new();
         let mut found: Vec<(String, Option<Tips>)> = Vec::new();
+        // Worktrees whose HEAD is on another branch than the session records.
+        let mut moved: Vec<(Session, meninx_core::SessionWorktree, String)> = Vec::new();
         for RefsTodo { key: k, session, repo, root, git_dir, common } in todo {
             let Some(s) = list.iter().find(|s| s.id.as_str() == session) else { continue };
             let Some(wt) = s.worktrees.iter().find(|w| w.repo.as_str() == repo) else { continue };
@@ -493,7 +502,20 @@ impl UserCtx {
             };
             let targets = self.targets(&list, s, wt);
             let refs = opened.entry(common.clone()).or_insert_with(|| Refs::open(&common));
-            found.push((k, Some(tips(refs, &root, git_dir.as_deref(), &targets))));
+            let t = tips(refs, &root, git_dir.as_deref(), &targets);
+            if let Some(b) = head_moved(&t.head, &wt.branch)
+                && !s.preparing()
+            {
+                moved.push((s.clone(), wt.clone(), b.to_owned()));
+            }
+            found.push((k, Some(t)));
+        }
+        // The session follows its worktree's branch (a rename or checkout outside Meninx):
+        // its record, guidance and list say what git says (`docs/repos-and-workspaces.md`).
+        for (s, wt, b) in moved {
+            if let Err(e) = self.set_worktree_branch(&s, &wt, &b) {
+                tracing::warn!("branch badges: recording {b} for {}/{} failed: {e:?}", s.id, wt.repo);
+            }
         }
         let now = Instant::now();
         let mut work = self.branch_badges.work.lock().unwrap();
@@ -790,6 +812,26 @@ mod tests {
         // More than the sample: assumed to matter.
         let many: Vec<String> = (0..=IGNORE_SAMPLE).map(|i| format!("target/{i}.o")).collect();
         assert!(edits_matter(&repo, &many));
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn a_renamed_branch_is_followed() {
+        let t = tmp("badge-rename");
+        let repo = t.join("repo");
+        init_repo(&repo, &[("a.txt", "a")]);
+        let wt = t.join("wt");
+        git(&repo, &["worktree", "add", "-q", "-b", "meninx/w", wt.to_str().unwrap()]);
+        let common = crate::fsops::git_common_dir(&wt).unwrap();
+        let gd = crate::fsops::per_worktree_git_dir(&wt);
+        let head = || tips(&Refs::open(&common), &wt, gd.as_deref(), &[]).head;
+        assert_eq!(head_moved(&head(), "meninx/w"), None);
+        git(&wt, &["branch", "-m", "feat/새-기능"]);
+        assert_eq!(head_moved(&head(), "meninx/w"), Some("feat/새-기능"));
+        assert_eq!(head_moved(&head(), "feat/새-기능"), None);
+        // Detached (a rebase, a commit checkout): the recorded branch stays.
+        git(&wt, &["checkout", "-q", "--detach"]);
+        assert_eq!(head_moved(&head(), "feat/새-기능"), None);
         let _ = std::fs::remove_dir_all(&t);
     }
 

@@ -30,7 +30,7 @@
 //! sessions.upsert(session.clone())?;
 //! // `meninx-agents` turns (session, account, configuration) into a `LaunchSpec`.
 //! // ... later: stop the process, then
-//! remove_session_files(&paths, &session, &repos, true)?;
+//! remove_session_files(&paths, &session, &repos, true, true)?;
 //! sessions.remove(&session.id)?;
 //! # Ok(()) }
 //! ```

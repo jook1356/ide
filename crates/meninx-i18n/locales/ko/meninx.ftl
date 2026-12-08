@@ -357,7 +357,8 @@ creating = 만드는 중…
 
 delete-session-title = “{ $title }” 세션을 삭제할까요?
 delete-session-body = 프로세스를 중지하고 목록에서 세션을 지워요.
-delete-remove-worktree = worktree와 브랜치도 삭제 (커밋하지 않은 변경 사항은 사라져요)
+delete-remove-worktree = worktree도 삭제 (커밋하지 않은 변경 사항은 사라져요)
+delete-branch = 브랜치도 삭제 (push하지 않은 커밋은 사라져요. 기준·기본 브랜치는 남겨요)
 deleting = 삭제 중…
 
 ## Settings dialog
@@ -1045,7 +1046,7 @@ session-edit-more = 더 보기
 session-edit-done = 완료
 session-edit-delete-title = 세션 { $count }개 삭제
 session-edit-delete-body = 선택한 세션을 중지하고 목록에서 지워요. 하위 세션은 부모보다 먼저 삭제해요.
-session-edit-delete-warning = 워크트리와 함께 커밋하지 않은 변경과 push하지 않은 커밋도 사라져요. 남는 작업을 먼저 확인하려면 세션을 하나씩 삭제하세요.
+session-edit-delete-warning = 워크트리·브랜치와 함께 커밋하지 않은 변경과 push하지 않은 커밋도 사라져요. 남는 작업을 먼저 확인하려면 세션을 하나씩 삭제하세요.
 session-edit-delete-confirm = { $count }개 삭제
 list-edit-start = 목록 편집
 list-edit-none = 항목을 선택해 주세요

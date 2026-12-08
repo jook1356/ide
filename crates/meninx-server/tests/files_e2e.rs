@@ -450,7 +450,7 @@ async fn files_scenario(c: &Client, repo: &Path, root: &Path) {
         other => panic!("{other:?}"),
     }
 
-    c.delete_session(sid, true).await.unwrap();
+    c.delete_session(sid, true, true).await.unwrap();
     assert!(!Path::new(&s.root).exists());
     c.unregister_repo(&o.id).await.unwrap();
 }
@@ -478,7 +478,7 @@ async fn files_over_memory() {
     assert!(wait_until(Duration::from_secs(5), || ctx.watching(&s.id, &r) == 1).await);
     c.fs_unwatch(&s.id, &r).await.unwrap();
     assert_eq!(ctx.watching(&s.id, &r), 0);
-    c.delete_session(&s.id, true).await.unwrap();
+    c.delete_session(&s.id, true, true).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

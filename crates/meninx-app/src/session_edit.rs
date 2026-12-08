@@ -50,6 +50,7 @@ pub enum EditMsg {
     Group(Vec<String>),
     AskDelete,
     DeleteWorktrees(bool),
+    DeleteBranches(bool),
     DeleteConfirm,
 }
 
@@ -57,6 +58,8 @@ pub enum EditMsg {
 pub struct BulkDeleteForm {
     pub ids: Vec<String>,
     pub remove_worktree: bool,
+    /// Also delete the worktrees' branches (only with `remove_worktree`).
+    pub delete_branch: bool,
 }
 
 fn em(m: EditMsg) -> Message {
@@ -244,12 +247,19 @@ impl ServerApp {
                 let ids = delete_order(&picked, |id| self.depth_of(id));
                 self.modal = Some(Modal::BulkDelete(BulkDeleteForm {
                     ids,
-                    remove_worktree: true,
+                    remove_worktree: false,
+                    delete_branch: false,
                 }));
             }
             EditMsg::DeleteWorktrees(v) => {
                 if let Some(Modal::BulkDelete(f)) = &mut self.modal {
                     f.remove_worktree = v;
+                    f.delete_branch &= v;
+                }
+            }
+            EditMsg::DeleteBranches(v) => {
+                if let Some(Modal::BulkDelete(f)) = &mut self.modal {
+                    f.delete_branch = v && f.remove_worktree;
                 }
             }
             EditMsg::DeleteConfirm => {
@@ -257,9 +267,9 @@ impl ServerApp {
                     return Task::none();
                 };
                 // Children first (`delete_order`), in the background like a single delete.
-                let (ids, remove) = (f.ids.clone(), f.remove_worktree);
+                let (ids, remove, branch) = (f.ids.clone(), f.remove_worktree, f.delete_branch);
                 self.modal = None;
-                return self.start_delete(pc, ids, remove);
+                return self.start_delete(pc, ids, remove, branch);
             }
         }
         Task::none()
@@ -437,8 +447,16 @@ impl ServerApp {
                     .text_size(13)
                     .boxed(),
             );
+            c = c.push(
+                checkbox(f.delete_branch)
+                    .label(tr::delete_branch())
+                    .on_toggle_maybe(f.remove_worktree.then_some(|v| em(EditMsg::DeleteBranches(v))))
+                    .size(16)
+                    .text_size(13)
+                    .boxed(),
+            );
         }
-        if any_repos && f.remove_worktree {
+        if any_repos && f.delete_branch {
             c = c.push(
                 text(tr::session_edit_delete_warning())
                     .size(12)

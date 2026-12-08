@@ -325,7 +325,7 @@ where
 async fn delete_and_check(c: &Client, s: &SessionInfo) {
     let stopped = c.stop_session(&s.id).await.unwrap();
     assert_eq!(stopped.state, SessionState::Stopped);
-    c.delete_session(&s.id, true).await.unwrap();
+    c.delete_session(&s.id, true, true).await.unwrap();
     assert!(!Path::new(&s.repos[0].path).exists());
     assert!(!Path::new(&s.root).exists());
     assert!(c.sessions().await.unwrap().is_empty());

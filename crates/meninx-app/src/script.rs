@@ -3931,6 +3931,7 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 if let Some(sid) = sc.id(i) {
                     tasks.push(app.update(pc, Message::AskDelete(sid)));
                     tasks.push(app.update(pc, Message::DeleteWorktree(true)));
+                    tasks.push(app.update(pc, Message::DeleteBranch(true)));
                 }
             }
             Step::ConfirmDelete => tasks.push(app.update(pc, Message::DeleteConfirm)),
