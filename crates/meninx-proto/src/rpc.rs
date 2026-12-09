@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 36;
+pub const PROTO_VERSION: u32 = 37;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -675,6 +675,8 @@ pub enum Request {
         rows: u16,
     },
     ConfigurationList,
+    /// The common profile (`ConfigurationInfo::common`) -> `Configuration`. Protocol 37.
+    ConfigurationCommon,
     /// Create an empty configuration (slug derived from `name`).
     ConfigurationCreate {
         name: String,
@@ -721,6 +723,24 @@ pub enum Request {
     SecretDelete {
         slug: String,
         name: String,
+    },
+    /// The SSH passwords kept in this server's common profile (`docs/profile-editing.md`
+    /// "SSH passwords"), without their values -> `SshSecrets`. Protocol 37.
+    SshSecretList,
+    /// The same with their values, for the app's askpass broker on this PC (only asked of
+    /// Local) -> `SshSecretValues`.
+    SshSecretValues,
+    /// Keep `value` as the answer to ssh's question `prompt` (a prompt or a prompt key) when
+    /// connecting `who` (`ssh <host>`) -> `SshSecrets`.
+    SshSecretSet {
+        who: String,
+        prompt: String,
+        value: String,
+    },
+    /// Forget the answers of `who` (only `prompt`'s, when given) -> `SshSecrets`.
+    SshSecretDelete {
+        who: String,
+        prompt: Option<String>,
     },
     /// Skills a configuration owns (`<data>/configurations/<slug>/skills/<name>/`). Each
     /// change answers with the configuration (`Configuration`).
@@ -1629,6 +1649,7 @@ impl Request {
             Request::AccountUsage { .. } => "account.usage",
             Request::AccountLogin { .. } => "account.login",
             Request::ConfigurationList => "configuration.list",
+            Request::ConfigurationCommon => "configuration.common",
             Request::ConfigurationCreate { .. } => "configuration.create",
             Request::ConfigurationUpdate(_) => "configuration.update",
             Request::ConfigurationDelete { .. } => "configuration.delete",
@@ -1638,6 +1659,10 @@ impl Request {
             Request::SecretSet { .. } => "secret.set",
             Request::SecretImport { .. } => "secret.import",
             Request::SecretDelete { .. } => "secret.delete",
+            Request::SshSecretList => "ssh_secret.list",
+            Request::SshSecretValues => "ssh_secret.values",
+            Request::SshSecretSet { .. } => "ssh_secret.set",
+            Request::SshSecretDelete { .. } => "ssh_secret.delete",
             Request::SkillCreate { .. } => "skill.create",
             Request::SkillImport { .. } => "skill.import",
             Request::SkillRead { .. } => "skill.read",
@@ -1799,6 +1824,10 @@ pub enum Response {
     ConfigurationHistory(Vec<ConfigurationChange>),
     /// A configuration's secret names, sorted.
     SecretNames(Vec<String>),
+    /// The kept SSH passwords: `(who, prompt key)`, sorted.
+    SshSecrets(Vec<(String, String)>),
+    /// The kept SSH passwords with their values: `(who, prompt key, value)`.
+    SshSecretValues(Vec<(String, String, String)>),
     /// Where an attachment is stored on the server (`attach.put`): its file name and
     /// absolute path.
     AttachPath {

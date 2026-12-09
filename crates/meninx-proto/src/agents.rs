@@ -521,6 +521,11 @@ pub struct ConfigurationInfo {
     /// daemon, ignored by `configuration.update`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub renderers: Vec<RendererInfo>,
+    /// The common profile (공용, `docs/profile-editing.md` "Common profile"; protocol 37):
+    /// `configuration.common`, never in `configuration.list`; layered under every profile's
+    /// sessions, never a session's profile. Edited with the usual requests (its slug).
+    #[serde(default)]
+    pub common: bool,
 }
 
 /// A registered repository (`repo.list`).

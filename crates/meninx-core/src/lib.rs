@@ -72,7 +72,7 @@ pub mod write_guard;
 
 pub use account::{Account, AccountStore};
 pub use configuration::{
-    Configuration, ConfigurationStore, DEFAULT_CONFIGURATION, McpServer, SkillRef, WorkMode,
+    COMMON_CONFIGURATION, Configuration, ConfigurationStore, DEFAULT_CONFIGURATION, McpServer, SkillRef, WorkMode,
     validate_mcp_name,
 };
 pub use error::{Error, ErrorMessage, IoAction, NameRule, Result};
