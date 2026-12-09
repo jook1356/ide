@@ -803,14 +803,12 @@ fn ssh_guidance(s: &Session, host: &str, path: &str) -> String {
                  - To act on the host `{host}` itself (outside the prefix), pass `via: \"-\"`; \
                  paths are then the host's own (absolute), over SFTP and its login shell.\n"
             ),
-            format!(
-                "- Another folder the prefix's user may not reach: give the tools another `via` \
+            "- Another folder the prefix's user may not reach: give the tools another `via` \
                  (`docker exec -i -u <uid>:<gid> <container>`, `kubectl exec -i … --`, `sudo -n -u \
                  <user>`). `meninx_remote_containers` maps a host path to a container path and \
                  suggests the `via`. Writes and commands through a prefix other than this \
                  session's are asked once in Meninx; never change permissions (chmod, chown, \
-                 setfacl) to get around a refusal.\n"
-            ),
+                 setfacl) to get around a refusal.\n".to_owned(),
         ),
         None => (
             format!(

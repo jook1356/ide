@@ -107,7 +107,7 @@ async fn an_entered_folder_is_a_root_of_the_explorer() {
     assert_eq!(v.runner, ViaRunner::Local);
     assert_eq!(v.key.len(), 8);
     let info = c.sessions().await.unwrap().remove(0);
-    assert_eq!(info.via_roots, [v.clone()]);
+    assert_eq!(info.via_roots, std::slice::from_ref(&v));
     assert_eq!(info.repos.len(), 1, "the session's own repos are as before");
     // The same again: the same root, not a second one.
     let again = c.via_root_add(&s.id, ViaRunner::Local, &prefix, &root, None, false).await.unwrap();
@@ -190,7 +190,7 @@ async fn an_entered_folder_is_a_root_of_the_explorer() {
         prefix: "docker exec -i -u 10000:10000 gw".into(),
         path: "/opt/data".into(),
     };
-    assert_eq!(c.via_entries_set(vec![ssh.clone(), ssh.clone()]).await.unwrap(), [ssh.clone()]);
+    assert_eq!(c.via_entries_set(vec![ssh.clone(), ssh.clone()]).await.unwrap(), std::slice::from_ref(&ssh));
     assert_eq!(c.via_entries().await.unwrap(), [ssh]);
 
     // Detection where the server runs: every runtime answers something; nothing fails.

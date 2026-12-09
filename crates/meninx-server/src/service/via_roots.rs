@@ -180,6 +180,7 @@ impl UserCtx {
     }
 
     /// `via.*` requests; `Err(req)`: not one of them.
+    #[allow(clippy::result_large_err)] // the request goes back as it came, to the next handler
     pub(crate) fn handle_via(&self, req: Request) -> Result<Result<Response, ProtoError>, Request> {
         Ok(match req {
             Request::ViaRootAdd {
