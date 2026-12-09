@@ -517,9 +517,7 @@ impl ServerApp {
         } else if self.ssh_hosts.as_ref().is_some_and(Vec::is_empty) {
             c = c.push(text(tr::ssh_hosts_none()).size(11).color(style::FAINT).boxed());
         }
-        c = c.push(text(tr::ssh_path_label()).size(12).font(style::bold()).boxed());
-        c = c.push(row![path_in, container(browse).center_y(PATH_FIELD_H)].spacing(6).align_y(Alignment::Center).boxed());
-        // 새 세션: an optional password (else a key, or one saved in 설정 → 서버).
+        // 새 세션: an optional password before the folder (찾아보기… already needs it) (else a key, or one saved in 설정 → 서버).
         if let (WpTarget::New, Some(Modal::NewSession(f))) = (target, &self.modal) {
             let mut pw = text_input(tr::ssh_password_placeholder(), &f.ssh_password)
                 .secure(true)
@@ -540,6 +538,8 @@ impl ServerApp {
             c = c.push(text(tr::ssh_password_hint()).size(11).color(style::FAINT).wrapping(text::Wrapping::WordOrGlyph).boxed());
             c = c.push(save.boxed());
         }
+        c = c.push(text(tr::ssh_path_label()).size(12).font(style::bold()).boxed());
+        c = c.push(row![path_in, container(browse).center_y(PATH_FIELD_H)].spacing(6).align_y(Alignment::Center).boxed());
         c = c.push(
             container(text(tr::ssh_mode_warning()).size(11))
                 .padding(8)
