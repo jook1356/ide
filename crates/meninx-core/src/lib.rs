@@ -98,7 +98,7 @@ pub use repo::{GitOutput, Repo, git_raw, same_path};
 pub use session::{
     AutoTitle,
     PendingWorktree, PreviousConversation, Session, SessionId, SessionKind, SessionMode, SessionStatus, SessionStore,
-    SessionTarget, SessionWorktree, WorkPath, pc_roots, work_dir_key,
+    SessionTarget, SessionWorktree, WorkPath, pc_roots, remote_key, valid_ssh_target, work_dir_key,
 };
 pub use skill::{SKILL_FILE, SkillEntry};
 pub use slug::{slugify, validate_slug};

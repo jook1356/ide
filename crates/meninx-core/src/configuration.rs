@@ -34,6 +34,8 @@ pub enum WorkMode {
     Original,
     /// 지정 경로: no repository, a work folder or the whole PC.
     Path,
+    /// 원격(SSH): no repository; a folder on an SSH host (`docs/ssh-workspace.md`).
+    Ssh,
 }
 
 impl WorkMode {
@@ -109,6 +111,12 @@ pub struct Configuration {
     /// drive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_path: Option<String>,
+    /// The SSH host a 원격(SSH) session starts with (a `~/.ssh/config` Host or `user@host`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ssh_host: Option<String>,
+    /// The remote folder a 원격(SSH) session starts with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ssh_path: Option<String>,
     /// A bot profile (`docs/bots.md`): its bot settings; `None` = an ordinary profile. Fixed
     /// at creation ([`ConfigurationStore::create_kind`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,6 +190,8 @@ impl Configuration {
             default_repos: None,
             default_mode: WorkMode::Worktrees,
             default_path: None,
+            default_ssh_host: None,
+            default_ssh_path: None,
             bot: None,
             created_at: now_unix(),
         }
@@ -258,6 +268,10 @@ struct ProfileMeta {
     default_mode: WorkMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_ssh_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_ssh_path: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     disabled_skills: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -365,6 +379,8 @@ fn load_profile(paths: &Paths, slug: &str) -> Result<Option<Configuration>> {
         default_repos: meta.default_repos,
         default_mode: meta.default_mode,
         default_path: meta.default_path,
+        default_ssh_host: meta.default_ssh_host,
+        default_ssh_path: meta.default_ssh_path,
         bot,
         created_at: meta.created_at,
     }))
@@ -390,6 +406,8 @@ fn store_profile(paths: &Paths, c: &Configuration) -> Result<()> {
         default_repos: c.default_repos.clone(),
         default_mode: c.default_mode,
         default_path: c.default_path.clone(),
+        default_ssh_host: c.default_ssh_host.clone(),
+        default_ssh_path: c.default_ssh_path.clone(),
         disabled_skills: c.disabled_skills.clone(),
         renderers: c.renderers.clone(),
         bot: c.bot.clone(),
@@ -843,6 +861,8 @@ impl ConfigurationStore {
             config.default_repos = None;
             config.default_mode = WorkMode::default();
             config.default_path = None;
+            config.default_ssh_host = None;
+            config.default_ssh_path = None;
             config.bot = None;
         }
         // Skills are managed with the `skill_*` calls (their folder is the source).

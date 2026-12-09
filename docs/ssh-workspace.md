@@ -1,0 +1,139 @@
+# 원격(SSH) work folders
+
+Status: implemented (2026-12-09; protocol 37). Checked on Windows 11 with OpenSSH for Windows:
+the SFTP client against the local `sftp-server.exe` (unit tests) and against a real Linux host
+over `ssh` with a password login answered by the daemon's broker (`tests/ssh_remote.rs`). The app
+screens and the SSH terminal were not run in the app yet (see "Not done"). Code: `meninx-server/src/remote/` (`sftp.rs` the SFTP client,
+`mod.rs` the connections and file operations, `askpass.rs` the daemon's askpass broker),
+`meninx-server/src/service/remote_tools.rs` (agent tools), `service.rs` (`handle_remote_files`,
+`uterm_open_ssh`, `ssh.hosts`, `remote.browse`), `meninx-core/src/session.rs` (`WorkPath::Ssh`),
+`meninx-app/src/work_path_ui.rs` (`ssh_target_editor`).
+
+## What it is
+
+A fourth 작업 방식 beside 워크트리 / 원본 레포 / 지정 경로: **원격(SSH)**. The session (its agent
+CLI, its session folder, its guidance and skills) runs on the daemon's machine as always; only its
+work target is a folder on an SSH host, `host:/path`. Nothing is installed on the host — this is
+not the remote server of `docs/multi-server.md` / `docs/remote-install.md`, where a whole
+`meninx-server` runs there. Like VS Code Remote-SSH, the detail area's explorer and editor open and
+save the remote files directly (no local copy).
+
+- Login: the system `ssh` with `~/.ssh/config`, keys and ssh-agent as they are (no SSH library).
+  The session stores only `host` (a `~/.ssh/config` Host or `user@host`) and the absolute folder.
+- The daemon's machine is the one that connects: with a remote Meninx server, its `~/.ssh/config`
+  and keys count (the host suggestions come from the server, `ssh.hosts`).
+
+## Model
+
+- `meninx_core::WorkPath::Ssh { host, path }` on a 지정 경로 session (`SessionMode::Path`): the
+  session behaves like a 지정 경로 session without git (explorer only; no Changes, History, footer,
+  scripts, watching or search), except that `Session::work_dirs()` is empty (no local folder:
+  nothing goes to `--add-dir`, the write guard's free area or a canvas's area) and
+  `Session::remote()` gives the target. `valid_ssh_target`: a host without blanks, quotes or a
+  leading `-` (no ssh option injection) and a folder starting with `/`
+  (`ssh-target-invalid`).
+- `SessionInfo::remote` (`RemoteTarget { host, path }`) and one `SessionRepo` whose key is
+  `remote_key(host, path)` (`work_dir_key` of `ssh://host/path`), `path` `host:/path`, `git` false,
+  so `plain_path()` holds and the app shows only 탐색기 over it.
+- Profiles: `WorkMode::Ssh` (`default_mode`), `default_ssh_host`, `default_ssh_path` (protocol 37).
+
+## File requests
+
+`UserCtx::handle_files` first asks `handle_remote_files`: an `fs.*` request whose `(session, repo)`
+is an SSH session's remote key goes to `crate::remote::Remote` instead of `worktree_root` (which
+never resolves the remote key: git, `fs.watch`, `scripts.list`, definitions get
+`repo-not-attached` / `not-supported`; search finds no worktree).
+
+- **Connection**: one `ssh -T -o ConnectTimeout=20 -o ServerAliveInterval=15 -o
+  ServerAliveCountMax=3 -s -- <host> sftp` per host (`-F $MENINX_SSH_CONFIG` for tests), shared by
+  every session and tool on that host; requests are serialized on it. A connection that breaks
+  (I/O error) is dropped and made again once for the same request; a dead peer is noticed by ssh's
+  keep-alives (~45 s).
+- **SFTP**: a blocking SFTP v3 client written for this (`remote/sftp.rs`, ~500 lines, no new
+  crate): realpath, stat, lstat, opendir / readdir, open / read / write / close (64 KiB pieces, one
+  request in flight), mkdir, rmdir, remove, rename (`posix-rename@openssh.com` when asked to
+  replace). Chosen over a crate because the file requests are synchronous and need little; the
+  async crates (`russh-sftp`) would need a runtime bridge.
+- **Versions**: `s<size>-<mtime>` (hex; SFTP v3 has whole seconds). `fs.write` with
+  `expected_version` stats first and answers `fs-conflict` when it differs, as locally. Two writes
+  of the same size within one second are not told apart.
+- `fs.list` hides `.git`; no ignore rules or git badges. `fs.delete` deletes for good (no recycle
+  bin over SFTP; the app's delete dialog says so). `fs.copy` (drops from this PC) is
+  `not-supported`.
+- `remote.browse { host, dir }`: the folder picker (the app's `PickRootForm` with
+  `PickPurpose::NewSshPath` / `ProfileSshPath`); no `dir` = the login folder (`realpath .`).
+
+## Terminals
+
+A new terminal of an SSH session (`uterm.open` without `dir`, with no repo or the remote key) runs
+`ssh [-F …] -t -- <host> "cd '<folder>' && exec \"${SHELL:-/bin/sh}\" -l"` (a command: `cd … &&
+<command>`) in the session folder. ssh asks its own questions in the terminal (host key, password),
+so a terminal is also how a new host key is confirmed.
+
+## Agent tools
+
+Offered only to SSH sessions (`bridge::tools_for`, by the bridge's `agent.tools`), answered by the
+daemon on the same connection:
+
+| Tool | Args | What |
+|---|---|---|
+| `meninx_remote_list` | `{path?}` | entries, folders with `/`, files with their size |
+| `meninx_remote_read` | `{path, offset?, limit?}` | numbered lines (default 2000) and the file's `rev`; 8 MiB at most; binary refused |
+| `meninx_remote_write` | `{path, content, rev?}` | whole file; an existing file needs its `rev`; parents made |
+| `meninx_remote_edit` | `{path, old, new, rev?}` | `old` must occur exactly once; keeps the file's encoding |
+| `meninx_remote_exec` | `{command, cwd?, timeout?}` | `ssh -T -- <host> "cd '<cwd>' && { <command> }"`, its own process (SFTP cannot run commands; OpenSSH for Windows has no `ControlMaster`); 120 s default, 600 s at most; 256 KiB per stream; audited (`remote.exec`) |
+
+Paths are relative to the remote folder or absolute on the host. The session guidance
+(`workspace::ssh_guidance`, the provider's CLAUDE.md / AGENTS.md) names `host:/path`, says the
+agent's own file tools and shell act on this PC, and points at these tools; `meninx_session`
+answers `mode: "ssh"` with `remote: {host, path, target, tools}`.
+
+## Authentication
+
+Keys and ssh-agent first. When ssh asks (`SSH_ASKPASS`), the daemon answers by itself: it starts a
+broker of its own on first use (`remote::askpass::Broker`, loopback, random secret; the same wire
+format and helper as the app's, `docs/ssh-askpass.md`: `meninx-server` with `MENINX_ASKPASS` set).
+Every `ssh` it starts for this feature gets `SSH_ASKPASS=<meninx-server>`,
+`SSH_ASKPASS_REQUIRE=force` and a token. Answers:
+
+- a password / passphrase: `meninx_core::secrets::ssh_answer(paths, "ssh <host>", prompt)`, the
+  SSH passwords saved in Local's 공용 profile (`docs/profile-editing.md` "SSH passwords"; saved
+  from the app's askpass dialog or the server dialog). No answer, or the same
+  question again (a wrong saved answer): cancelled → `ssh-auth` ("use a key or save the SSH
+  password in the 공용 profile").
+- a host key question: `no` → `ssh-host-key` ("open a terminal of the session and confirm it").
+- `SSH_ASKPASS_PROMPT=none` (touch a security key): cancelled at once.
+
+Without the helper (a test binary, not `meninx-server`) ssh runs with `BatchMode=yes`. Other
+connection failures give `ssh-failed` with ssh's last stderr lines.
+
+## Tests
+
+- `cargo test -p meninx-server --lib remote` (with `MENINX_TEST_TMP`): the file operations,
+  conflicts, picker and a reconnect after the server process was killed, against a local
+  `sftp-server` started directly (Windows: `C:\Windows\System32\OpenSSH\sftp-server.exe`; Unix:
+  `/usr/lib/openssh/sftp-server` and friends; skipped when none); the askpass answers; ssh config
+  hosts.
+- `cargo test -p meninx-server --lib remote_tools`: path rules, numbered lines, tool schemas.
+- `cargo test -p meninx-server --test agents_e2e`: an SSH session's model, guidance, launch
+  arguments, refused watch / git, and an invalid target.
+- Real host, opt-in: `MENINX_SSH_TEST_HOST=<host> [MENINX_SSH_TEST_PASS_FILE=<file holding the
+  password>] cargo test -p meninx-server --test ssh_remote -- --ignored` (works under
+  `/tmp/meninx-ssh-test-<pid>` there and removes it): files, conflict, picker, exec (exit code,
+  stderr, time limit), reconnect, and with a password file the login through the broker and the
+  real `meninx-server` helper plus `ssh-auth` for a wrong / missing password. Passed 2026-12-09
+  against a Linux host (password login, OpenSSH for Windows' `ssh` first on `PATH`).
+
+## Not done
+
+- Not run in the app yet: the new-session dialog / profile page, the explorer and editor on an
+  SSH session, and its `ssh -t` terminal (the app script has no SSH-session pass); a host-key
+  question over the daemon's broker was not met (the test host was known).
+- Asking for a password / passphrase / host key **in the app's dialog** (like the server dialog,
+  `docs/ssh-askpass.md`): needs the daemon to forward the question to the app (a `Notify` and an
+  answer request) — out of scope here; today only saved answers and keys work.
+- Idle connections are not closed (they stay until the daemon exits or one breaks).
+- Pipelined reads / writes (large files are slow on high latency: one 64 KiB request at a time).
+- Remote search, git status, watching, go-to-definition; copying files from this PC to the host
+  (`fs.copy`); a recycle bin.
+- An agent's `--add-dir`-like access: the agent reaches the host only through the remote tools.

@@ -184,6 +184,9 @@ pub struct NewForm {
     pub mode: WorkMode,
     /// 지정 경로's folder (on the server); `None` = this PC (every drive).
     pub work_path: Option<String>,
+    /// 원격(SSH)'s host (a `~/.ssh/config` Host or `user@host`) and folder there.
+    pub ssh_host: String,
+    pub ssh_path: String,
     /// Checked repos (ids; pre-checked: the configuration's default repos).
     pub repos: Vec<String>,
     /// Desk's "기준 브랜치 최신화" (on each time the dialog opens).
@@ -211,6 +214,11 @@ pub enum PickPurpose {
     NewWorkPath,
     /// The profile page's 기본 작업 경로.
     ProfileWorkPath,
+    /// The new-session dialog's 원격(SSH) folder on host `.0` (listed over SFTP by the
+    /// server, `remote.browse`).
+    NewSshPath(String),
+    /// The profile page's 원격(SSH) folder on host `.0`.
+    ProfileSshPath(String),
     /// A canvas renderer to install (`renderers_ui.rs`): its folder, or (`true`) its `.zip`.
     Renderer(bool),
     /// A file to copy into the hooks folder of bot profile `.0`.
@@ -220,7 +228,18 @@ pub enum PickPurpose {
 impl PickPurpose {
     /// A whole drive (`C:\`, `/`) may be picked: a work folder, never a repository.
     pub fn takes_roots(&self) -> bool {
-        matches!(self, PickPurpose::NewWorkPath | PickPurpose::ProfileWorkPath)
+        matches!(
+            self,
+            PickPurpose::NewWorkPath | PickPurpose::ProfileWorkPath | PickPurpose::NewSshPath(_) | PickPurpose::ProfileSshPath(_)
+        )
+    }
+
+    /// The SSH host whose folders are listed (`remote.browse`), if any.
+    pub fn ssh_host(&self) -> Option<&str> {
+        match self {
+            PickPurpose::NewSshPath(h) | PickPurpose::ProfileSshPath(h) => Some(h),
+            _ => None,
+        }
     }
 
     /// Files with these extensions are listed (and only such a file may be picked); `*`:
@@ -614,6 +633,9 @@ pub struct ConfigEdit {
     pub default_mode: WorkMode,
     /// 기본 작업 경로 (`None` = this PC).
     pub default_path: Option<String>,
+    /// 원격(SSH)'s default host and folder.
+    pub default_ssh_host: String,
+    pub default_ssh_path: String,
     /// A bot profile's settings (`docs/bots.md`).
     pub bot: Option<meninx_client::BotInfo>,
     /// The saved profile changed elsewhere (e.g. a session's `meninx_profile_edit`) while this
@@ -633,6 +655,8 @@ impl ConfigEdit {
             default_repos: c.default_repos.clone(),
             default_mode: c.default_mode,
             default_path: c.default_path.clone(),
+            default_ssh_host: c.default_ssh_host.clone().unwrap_or_default(),
+            default_ssh_path: c.default_ssh_path.clone().unwrap_or_default(),
             mcp: c
                 .mcp_servers
                 .iter()
@@ -686,6 +710,8 @@ impl ConfigEdit {
                 .map(str::trim)
                 .filter(|p| !p.is_empty())
                 .map(str::to_owned),
+            default_ssh_host: Some(self.default_ssh_host.trim().to_owned()).filter(|p| !p.is_empty()),
+            default_ssh_path: Some(self.default_ssh_path.trim().to_owned()).filter(|p| !p.is_empty()),
             ..self.base.clone()
         }
     }
@@ -700,6 +726,8 @@ impl ConfigEdit {
             || i.default_repos != b.default_repos
             || i.default_mode != b.default_mode
             || i.default_path != b.default_path
+            || i.default_ssh_host != b.default_ssh_host
+            || i.default_ssh_path != b.default_ssh_path
             || !crate::bot_profile_ui::same_bot(i.bot.as_ref(), b.bot.as_ref())
     }
 }
@@ -1344,6 +1372,8 @@ pub struct ServerApp {
     /// The server's home folder and drives (`browse.pick_list` start list): the 지정 경로
     /// chips (`work_path_ui.rs`).
     pub pc_starts: Option<Vec<meninx_client::BrowseEntry>>,
+    /// The `Host` names of the server's `~/.ssh/config` (원격(SSH) host suggestions).
+    pub ssh_hosts: Option<Vec<String>>,
     pub sessions: Vec<Live>,
     pub selected: Option<String>,
     pub ui: ServerUi,
@@ -1530,6 +1560,7 @@ impl ServerApp {
             repos: Vec::new(),
             origin_branches: Default::default(),
             pc_starts: None,
+            ssh_hosts: None,
             sessions: Vec::new(),
             selected: None,
             ui,
@@ -2296,6 +2327,7 @@ impl ServerApp {
             ClientEvent::Connected(w) => {
                 // Another server (or the same, restarted): its drives are asked again.
                 self.pc_starts = None;
+                self.ssh_hosts = None;
                 self.server_outdated = false;
                 crate::script::log(&format!(
                     "connected: server {} (instance {}, resumed {})",
@@ -2826,7 +2858,10 @@ impl ServerApp {
                 let configuration = self.current_configuration();
                 let repos = self.default_repos_for(&configuration);
                 let (mode, work_path) = self.default_work_for(&configuration);
+                let (ssh_host, ssh_path) = self.default_ssh_for(&configuration);
                 self.modal = Some(Modal::NewSession(NewForm {
+                    ssh_host,
+                    ssh_path,
                     account: self.default_account(&provider),
                     provider,
                     configuration,
@@ -2846,6 +2881,7 @@ impl ServerApp {
                     self.load_repos(),
                     self.load_origin_branches(),
                     self.load_pc_starts(),
+                    self.load_ssh_hosts(),
                     self.check_new_work_path(work_path),
                 ])
             }
@@ -3061,12 +3097,15 @@ impl ServerApp {
                 // Desk: the agent's default repos are the first selection.
                 let repos = self.default_repos_for(&v);
                 let (mode, work_path) = self.default_work_for(&v);
+                let (ssh_host, ssh_path) = self.default_ssh_for(&v);
                 let check = self.check_new_work_path(work_path.clone());
                 let t = self.with_new(|f| {
                     f.configuration = v;
                     f.repos = repos;
                     f.mode = mode;
                     f.work_path = work_path;
+                    f.ssh_host = ssh_host;
+                    f.ssh_path = ssh_path;
                 });
                 Task::batch([t, check])
             }
@@ -4619,6 +4658,8 @@ impl ServerApp {
                     || b.default_repos != shown.default_repos
                     || b.default_mode != shown.default_mode
                     || b.default_path != shown.default_path
+                    || b.default_ssh_host != shown.default_ssh_host
+                    || b.default_ssh_path != shown.default_ssh_path
                     || !crate::bot_profile_ui::same_bot(b.bot.as_ref(), shown.bot.as_ref());
                 // The bot session and how its hook does are the server's, never an edit.
                 if let Some(now) = shown.bot.as_ref() {
@@ -4694,6 +4735,13 @@ impl ServerApp {
         f.dir = dir.clone();
         let seq = f.seq;
         let files = f.purpose.files();
+        // 원격(SSH): the host's folders, listed by the server over SFTP.
+        if let Some(host) = f.purpose.ssh_host().map(str::to_owned) {
+            return Task::perform(
+                async move { c.remote_browse(&host, dir.as_deref()).await },
+                move |r| Message::PickListed(seq, r),
+            );
+        }
         Task::perform(
             async move { c.browse_pick(dir.as_deref(), &files).await },
             move |r| Message::PickListed(seq, r),
@@ -4795,13 +4843,23 @@ impl ServerApp {
             return Task::none();
         }
         let original = f.mode == WorkMode::Original;
-        let path_mode = f.mode == WorkMode::Path;
+        let ssh = f.mode == WorkMode::Ssh;
+        let path_mode = f.mode == WorkMode::Path || ssh;
         if !path_mode && f.repos.is_empty() {
             f.error = Some(tr::err_choose_repo());
             return Task::none();
         }
-        // 지정 경로: no repository; an empty folder is this PC.
+        let (host, folder) = (f.ssh_host.trim(), f.ssh_path.trim());
+        if ssh && (host.is_empty() || !folder.starts_with('/')) {
+            f.error = Some(tr::err_ssh_choose_target());
+            return Task::none();
+        }
+        // 지정 경로: no repository; an empty folder is this PC. 원격(SSH): a folder on a host.
         let work_path = path_mode.then(|| match f.work_path.as_deref().map(str::trim) {
+            _ if ssh => meninx_client::WorkPath::Ssh {
+                host: host.to_owned(),
+                path: folder.to_owned(),
+            },
             Some(p) if !p.is_empty() => meninx_client::WorkPath::Dir(p.to_owned()),
             _ => meninx_client::WorkPath::Pc,
         });

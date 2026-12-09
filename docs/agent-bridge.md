@@ -264,6 +264,7 @@ start go to stderr.
 | `meninx_widget` | daemon (`guide`, `list`, `register`, `unregister`), app (`open`, `close`, the registration question) | widgets: `docs/widgets.md` |
 | `meninx_canvas` | daemon (checks and stores; `guide`, `list`), app (opens, reloads or closes the tab) | canvases: `docs/canvas.md` |
 | `meninx_terminal_list`, `meninx_terminal_read`, `meninx_terminal_input` | daemon (input: the user's approval through the app) | the user's terminals of this session (related sessions': read only): `docs/terminals.md` |
+| `meninx_remote_list`, `meninx_remote_read`, `meninx_remote_write`, `meninx_remote_edit`, `meninx_remote_exec` | daemon (SFTP / ssh to the session's host), offered only to 원격(SSH) sessions | the remote folder's files and commands: `docs/ssh-workspace.md` |
 | `meninx_browser_list`, `meninx_browser_open`, `meninx_browser_read`, `meninx_browser_act`, `meninx_browser_screenshot` | app (CEF pages through DevTools), after the daemon's per-site approval (`browser.act` / `browser.read`) | browser control: `docs/browser-control.md`; screenshots come back as MCP image content (`AgentToolResult.image`) |
 
 Base instructions (`bridge.rs::INSTRUCTIONS`, appended for every bridged session): Meninx manages

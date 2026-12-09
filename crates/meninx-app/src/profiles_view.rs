@@ -419,7 +419,16 @@ impl ServerApp {
             crate::work_path_ui::WpTarget::Profile,
             true,
         ));
-        if e.default_mode == meninx_client::WorkMode::Path {
+        if e.default_mode == meninx_client::WorkMode::Ssh {
+            repos = repos.push(space().height(6).boxed());
+            repos = repos.push(self.ssh_target_editor(
+                &e.default_ssh_host,
+                &e.default_ssh_path,
+                crate::work_path_ui::WpTarget::Profile,
+                true,
+            ));
+            repos = repos.push(text(tr::configuration_default_ssh_note()).size(11).color(style::FAINT).boxed());
+        } else if e.default_mode == meninx_client::WorkMode::Path {
             repos = repos.push(space().height(6).boxed());
             repos = repos.push(text(tr::configuration_default_path()).size(12).color(style::DIM).boxed());
             repos = repos.push(self.work_path_editor(

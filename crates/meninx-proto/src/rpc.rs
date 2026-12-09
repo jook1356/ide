@@ -395,6 +395,10 @@ pub struct SessionInfo {
     /// A handoff to a new conversation is running (`docs/session-handoff.md`).
     #[serde(default)]
     pub handoff: Option<HandoffStatus>,
+    /// A 원격(SSH) session's target (protocol 37; `docs/ssh-workspace.md`): its one entry in
+    /// `repos` is the remote folder (`path` = `host:folder`), served over SFTP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<crate::agents::RemoteTarget>,
 }
 
 impl SessionInfo {
@@ -1184,6 +1188,16 @@ pub enum Request {
     /// Folders anywhere the server's OS user can read, for choosing a repository to register. `None` = the start list: the drives (Windows) or
     /// `/` (Unix) plus the home dir, with the listing path `""`. Directories only, hidden and
     /// system folders skipped, sorted, capped ([`BrowseListing::truncated`]).
+    /// The `Host` names of the server's `~/.ssh/config` (protocol 37): suggestions for a
+    /// 원격(SSH) session's host.
+    SshHosts,
+    /// The sub-folders of `dir` on SSH host `host` (protocol 37; `None` / empty: the login
+    /// folder), for picking a 원격(SSH) session's folder. Answered with `Response::Browse`
+    /// (`entries` only folders; `is_git_repo` only for the listed folder).
+    RemoteBrowse {
+        host: String,
+        dir: Option<String>,
+    },
     BrowsePickList {
         abs_dir: Option<String>,
         /// Also list the files with these extensions (lowercase, no dot; protocol 31: a
@@ -1736,6 +1750,8 @@ impl Request {
             Request::FsWatch { .. } => "fs.watch",
             Request::FsUnwatch { .. } => "fs.unwatch",
             Request::BrowsePickList { .. } => "browse.pick_list",
+            Request::SshHosts => "ssh.hosts",
+            Request::RemoteBrowse { .. } => "remote.browse",
             Request::SearchText { .. } => "search.text",
             Request::SearchCancel { .. } => "search.cancel",
             Request::SearchFiles { .. } => "search.files",
@@ -1828,6 +1844,8 @@ pub enum Response {
     SshSecrets(Vec<(String, String)>),
     /// The kept SSH passwords with their values: `(who, prompt key, value)`.
     SshSecretValues(Vec<(String, String, String)>),
+    /// `ssh.hosts` (protocol 37).
+    SshHosts(Vec<String>),
     /// Where an attachment is stored on the server (`attach.put`): its file name and
     /// absolute path.
     AttachPath {
@@ -2188,6 +2206,8 @@ mod tests {
                     default_repos: Some(vec!["0a1b2c3d".into()]),
                     default_mode: crate::WorkMode::Path,
                     default_path: Some("D:/work".into()),
+                    default_ssh_host: Some("box".into()),
+                    default_ssh_path: Some("/srv/app".into()),
                     created_at: 1,
                     bot: Some(crate::BotInfo {
                         avatar: "eye".into(),

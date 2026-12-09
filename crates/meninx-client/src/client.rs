@@ -2005,6 +2005,30 @@ impl Client {
 
     /// `browse.pick_list`: folders anywhere the server's OS user can read, for choosing a
     /// repository to register (`None` = the start list: drives or `/`, plus the home dir; path `""`).
+    /// The `Host` names of the server's `~/.ssh/config` (protocol 37).
+    pub async fn ssh_hosts(&self) -> Result<Vec<String>, ProtoError> {
+        expect(self.call(Request::SshHosts).await, |r| match r {
+            Response::SshHosts(h) => Some(h),
+            _ => None,
+        })
+    }
+
+    /// The sub-folders of `dir` on SSH host `host` (`None`: the login folder), read by the
+    /// server over SFTP (protocol 37).
+    pub async fn remote_browse(&self, host: &str, dir: Option<&str>) -> Result<BrowseListing, ProtoError> {
+        expect(
+            self.call(Request::RemoteBrowse {
+                host: host.to_owned(),
+                dir: dir.map(str::to_owned),
+            })
+            .await,
+            |r| match r {
+                Response::Browse(b) => Some(b),
+                _ => None,
+            },
+        )
+    }
+
     pub async fn browse_pick_list(&self, abs_dir: Option<&str>) -> Result<BrowseListing, ProtoError> {
         self.browse_pick(abs_dir, &[]).await
     }

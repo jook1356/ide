@@ -2091,3 +2091,22 @@ configuration-default-work = Default work mode
 configuration-default-work-note = The work mode, repositories or folder the new-session dialog starts with. Each session can change them.
 configuration-default-path = Default work folder
 configuration-default-path-note = "This PC" is every drive of the server the session is created on. A folder the server does not have makes the dialog start with "This PC".
+
+## 원격(SSH) work mode (docs/ssh-workspace.md)
+session-kind-ssh = Remote (SSH)
+ssh-mode-note = No repository and nothing installed on the host: the agent runs on this server and its work target is a folder on an SSH host. The explorer and editor open and save the remote files directly over SSH; a new terminal connects with ssh.
+ssh-host-label = Host
+ssh-work-host-placeholder = A Host of ~/.ssh/config, or user@host
+ssh-hosts-none = No hosts in ~/.ssh/config: type user@host.
+ssh-path-label = Remote folder
+ssh-mode-warning = Login uses ~/.ssh/config, your keys and ssh-agent. A host Meninx has never connected to: open a terminal of the session once to confirm its host key. A password login needs the SSH password saved in the shared profile.
+configuration-default-ssh-note = The host and folder a Remote (SSH) session starts with in the new-session dialog.
+pick-ssh-title = Choose a folder on { $host }
+pick-ssh-note = Folders on the SSH host, listed over SSH (SFTP).
+err-ssh-choose-target = Enter the SSH host and an absolute remote folder (starting with /).
+err-ssh-failed = SSH connection to { $host } failed: { $detail }
+err-ssh-auth = Could not log in to { $host }. Use a key (ssh-agent) or save the SSH password in the shared profile.
+err-ssh-host-key = The host key of { $host } is not trusted yet. Open a terminal of the session (or run ssh { $host } in a terminal) and confirm it once.
+err-ssh-target-invalid = Not a valid SSH target: host "{ $host }", folder "{ $path }" (the folder must be absolute).
+err-ssh-missing = The ssh program was not found on the server.
+delete-remote-body = On an SSH host there is no recycle bin: this deletes for good.
