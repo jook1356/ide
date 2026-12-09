@@ -109,8 +109,9 @@ Files through a command prefix are a feature of their own, not of SSH: `docs/via
 this feature's ssh, askpass and all, `Remote::run_line`), a **prefix** what they go through; the
 file operations (list, stat, read, write, edit, delete, rename, mkdir, exec) are one code for both
 (`meninx-server/src/via/`). The agent tools above and the container detection use the SSH
-runner. The explorer enters folders through a prefix too (들어가기, `docs/via.md` "Explorer"): a
-button under a folder SFTP may not list ("컨테이너 안에서 열기…", when a container holds it), a
+runner. The explorer enters folders through a prefix too (들어가기, `docs/via.md` "Explorer"): 자세히
+beside a folder SFTP may not list (its popup offers "컨테이너 안에서 열기" when a container holds
+it), a
 들어가기 button in the explorer's header, and a session can be created inside a prefix (새 세션 →
 원격(SSH) → 들어가기 (선택); `WorkPath::Ssh.via`): its remote folder is then a folder behind the
 prefix, the explorer goes through the prefix instead of SFTP and the tools default `via` to it

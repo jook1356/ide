@@ -2125,7 +2125,7 @@ err-ssh-missing = The ssh program was not found on the server.
 delete-remote-body = On an SSH host there is no recycle bin: this deletes for good.
 # 들어가기: folders opened through a command prefix (docs/via.md)
 via-enter-tip = Enter a folder through a command prefix (a container, another user, WSL)
-via-open-inside = Open inside a container…
+via-open-inside = Open inside a container
 via-root-session = Session folder
 via-root-tip = { $runner } · { $prefix } · { $path }
 via-root-close = Close this entered folder
@@ -2144,7 +2144,7 @@ via-saved-label = Saved
 via-prefix-label = Command prefix
 via-prefix-placeholder = docker exec -i NAME
 via-path-label = Folder inside
-via-save-check = Save to this server's entries
+via-save-check = Save to this server's “Entries”
 via-enter = Enter
 via-entering = Entering…
 via-settings-title = Entries
@@ -2162,3 +2162,19 @@ via-new-none = None (SFTP)
 via-new-type = + Type a prefix
 via-new-note = The remote folder below is then a folder behind this prefix: the explorer and the agent's remote tools work inside it.
 delete-via-body = There is no recycle bin behind a command prefix: this deletes permanently.
+tree-error-details = Details
+fs-error-short-denied = No permission.
+fs-error-short = Could not be listed.
+via-detail-path = Path
+via-detail-owner = Owner
+via-detail-mode = Mode
+via-detail-account = Signed in as
+via-detail-mounted = { $count ->
+    [one] A running container mounts this folder: it can be opened inside it.
+   *[other] { $count } running containers mount this folder: it can be opened inside one of them.
+}
+via-pick-title = Where should “{ $name }” be opened?
+via-pick-mounted = Containers that mount this path
+via-pick-prefix = Or type a command prefix
+via-open = Open
+via-opening = Opening…

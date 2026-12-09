@@ -34,9 +34,13 @@ pub const VIA_PREFIX_ID: &str = "via-prefix";
 
 #[derive(Debug, Clone)]
 pub enum ViaMsg {
-    /// Open the dialog for a session; with a folder of the shown root that could not be listed
-    /// (root-relative), on that folder.
-    Enter(String, Option<String>),
+    /// Open the dialog for a session.
+    Enter(String),
+    /// 자세히 of a folder of the shown root that could not be listed (session, root-relative
+    /// folder): what went wrong, and a way in when a container holds the folder.
+    Details(String, String),
+    /// 컨테이너 안에서 열기 in that popup: the same popup becomes the choice of where to open.
+    Pick,
     /// The dialog's detection answered.
     Detected(Result<ViaDetection, ProtoError>),
     /// A detected target / a saved entry picked in the dialog.
@@ -71,9 +75,26 @@ pub enum ViaMsg {
     NewEntry(usize),
 }
 
+/// What the 들어가기 popup shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// The dialog of the explorer's 들어가기 button.
+    Enter,
+    /// Why a folder could not be listed.
+    Details,
+    /// Where to open that folder: the containers holding it.
+    Pick,
+}
+
 /// The 들어가기 dialog.
 pub struct ViaEnterForm {
     pub session: String,
+    pub stage: Stage,
+    /// The folder that could not be listed (repo, root-relative folder) and why.
+    pub at: Option<(String, String)>,
+    pub fs_error: Option<ProtoError>,
+    /// The target picked in [`Stage::Pick`].
+    pub target: Option<usize>,
     pub runner: ViaRunner,
     /// The folder that could not be opened (absolute on the host), when the dialog came from
     /// its padlock row.
@@ -139,6 +160,15 @@ fn join_abs(root: &str, rel: &str) -> String {
     }
 }
 
+/// A folder's listing error in a few words (the tree's row, the popup's title).
+pub(crate) fn short_error(e: Option<&ProtoError>) -> String {
+    if e.is_some_and(|e| e.id.starts_with("fs-permission")) {
+        tr::fs_error_short_denied()
+    } else {
+        tr::fs_error_short()
+    }
+}
+
 /// A small outlined badge (a root's user, a mount's 읽기 전용).
 fn badge<'a>(label: String, color: iced::Color) -> El<'a> {
     container(text(label).size(10).font(style::mono()).color(color).wrapping(text::Wrapping::None))
@@ -172,7 +202,7 @@ impl ServerApp {
     }
 
     /// A folder of a 원격(SSH) session could not be listed for lack of permission: ask the host
-    /// which containers mount it (the button under its padlock shows only then).
+    /// which containers mount it (자세히's popup offers a way in only then).
     pub(crate) fn via_probe_blocked(&self, sid: &str, repo: &str, dir: &str, e: &ProtoError) -> Task<Message> {
         if e.id != "fs-permission-owner" {
             return Task::none();
@@ -222,23 +252,19 @@ impl ServerApp {
 
     pub(crate) fn on_via(&mut self, pc: &mut Pc, m: ViaMsg) -> Task<Message> {
         match m {
-            ViaMsg::Enter(sid, dir) => {
+            ViaMsg::Enter(sid) => {
                 let Some(c) = self.online() else {
                     return Task::none();
                 };
                 let runner = self.via_runner(&sid);
-                let (blocked, known) = match (&dir, self.live(&sid), self.detail(&sid)) {
-                    (Some(dir), Some(live), Some(d)) => {
-                        let known = d.via_blocked.get(&qualify(&d.repo, dir)).cloned();
-                        let abs = live.info.remote.as_ref().filter(|r| r.via.is_none()).map(|r| join_abs(&r.path, dir));
-                        (abs.or_else(|| known.as_ref().and_then(|k| k.path.clone())), known)
-                    }
-                    _ => (None, None),
-                };
-                let mut form = ViaEnterForm {
+                let form = ViaEnterForm {
                     session: sid,
+                    stage: Stage::Enter,
+                    at: None,
+                    fs_error: None,
+                    target: None,
                     runner: runner.clone(),
-                    blocked: blocked.clone(),
+                    blocked: None,
                     detection: None,
                     prefix: String::new(),
                     path: String::new(),
@@ -246,19 +272,78 @@ impl ServerApp {
                     busy: false,
                     error: None,
                 };
-                let ask = match known {
-                    // Asked when the folder was refused: shown at once.
-                    Some(d) => {
-                        prefill(&mut form, &d);
-                        form.detection = Some(Ok(d));
-                        Task::none()
-                    }
-                    None => Task::perform(async move { c.via_detect(runner, blocked.as_deref()).await }, |r| {
-                        Message::Via(ViaMsg::Detected(r))
-                    }),
-                };
                 self.modal = Some(Modal::ViaEnter(form));
-                Task::batch([ask, iced::widget::operation::focus(VIA_PREFIX_ID)])
+                Task::batch([
+                    Task::perform(async move { c.via_detect(runner, None).await }, |r| Message::Via(ViaMsg::Detected(r))),
+                    iced::widget::operation::focus(VIA_PREFIX_ID),
+                ])
+            }
+            ViaMsg::Details(sid, dir) => {
+                let (Some(live), Some(d)) = (self.live(&sid), self.detail(&sid)) else {
+                    return Task::none();
+                };
+                let repo = d.repo.clone();
+                let q = qualify(&repo, &dir);
+                let Some(e) = d.tree_errors.get(&q).cloned() else {
+                    return Task::none();
+                };
+                let known = d.via_blocked.get(&q).cloned();
+                // The folder as the host names it: the session's own SFTP folder, else behind
+                // the prefix of the entered root.
+                let sftp = live.info.remote.as_ref().filter(|r| r.via.is_none() && live.info.repos.iter().any(|x| x.repo == repo));
+                let abs = match (sftp, root_of(live, &repo)) {
+                    (Some(r), _) => Some(join_abs(&r.path, &dir)),
+                    (None, Some(root)) => Some(join_abs(&root.path, &dir)),
+                    (None, None) => known.as_ref().and_then(|k| k.path.clone()),
+                };
+                // Still asked (the host answers once): the popup waits for it.
+                let asking = known.is_none() && sftp.is_some() && e.id == "fs-permission-owner";
+                let ask = match (asking, self.online(), sftp, &abs) {
+                    (true, Some(c), Some(r), Some(abs)) => {
+                        let (runner, abs) = (ViaRunner::Ssh { host: r.host.clone() }, abs.clone());
+                        let (s, rp, dr) = (sid.clone(), repo.clone(), dir.clone());
+                        Task::perform(async move { c.via_detect(runner, Some(&abs)).await }, move |r| {
+                            Message::Via(ViaMsg::Blocked(s.clone(), rp.clone(), dr.clone(), r))
+                        })
+                    }
+                    _ => Task::none(),
+                };
+                let runner = self.via_runner(&sid);
+                self.modal = Some(Modal::ViaEnter(ViaEnterForm {
+                    session: sid,
+                    stage: Stage::Details,
+                    at: Some((repo, dir)),
+                    fs_error: Some(e),
+                    target: None,
+                    runner,
+                    blocked: abs,
+                    detection: match known {
+                        Some(d) => Some(Ok(d)),
+                        None if asking => None,
+                        None => Some(Ok(ViaDetection::default())),
+                    },
+                    prefix: String::new(),
+                    path: String::new(),
+                    save: false,
+                    busy: false,
+                    error: None,
+                }));
+                ask
+            }
+            ViaMsg::Pick => {
+                if let Some(f) = self.via_form()
+                    && let Some(Ok(d)) = &f.detection
+                    && let Some(i) = d.targets.iter().position(|t| t.path.is_some())
+                {
+                    let t = &d.targets[i];
+                    f.prefix = t.via.clone();
+                    f.path = t.path.clone().unwrap_or_else(|| "/".into());
+                    f.target = Some(i);
+                    f.stage = Stage::Pick;
+                    f.error = None;
+                    return iced::widget::operation::focus(VIA_PREFIX_ID);
+                }
+                Task::none()
             }
             ViaMsg::Detected(r) => {
                 if let Some(f) = self.via_form() {
@@ -275,6 +360,7 @@ impl ServerApp {
                 if let Some(Ok(d)) = &f.detection
                     && let Some(t) = d.targets.get(i)
                 {
+                    f.target = Some(i);
                     f.prefix = t.via.clone();
                     if let Some(p) = &t.path {
                         f.path = p.clone();
@@ -385,18 +471,22 @@ impl ServerApp {
                 Task::batch([closed, self.sync_detail(pc)])
             }
             ViaMsg::Blocked(sid, repo, dir, r) => {
-                let Ok(d) = r else {
-                    return Task::none();
-                };
-                if d.matches().next().is_none() {
-                    return Task::none();
-                }
-                crate::script::log(&format!("via {sid}: {dir} is inside {} container(s)", d.matches().count()));
-                if let Some(detail) = self.detail_mut(&sid) {
-                    if detail.repo == repo {
-                        detail.tree.set_error_action(&dir, Some(tr::via_open_inside()));
+                // Not found out: the popup stops waiting, without a way in.
+                let d = r.unwrap_or_default();
+                let n = d.matches().count();
+                if n > 0 {
+                    crate::script::log(&format!("via {sid}: {dir} is inside {n} container(s)"));
+                    if let Some(detail) = self.detail_mut(&sid) {
+                        detail.via_blocked.insert(qualify(&repo, &dir), d.clone());
                     }
-                    detail.via_blocked.insert(qualify(&repo, &dir), d);
+                }
+                // The popup of that folder, when it is open.
+                if let Some(f) = self.via_form()
+                    && f.session == sid
+                    && f.stage == Stage::Details
+                    && f.at.as_ref().is_some_and(|(r, x)| *r == repo && *x == dir)
+                {
+                    f.detection = Some(Ok(d));
                 }
                 Task::none()
             }
@@ -577,7 +667,11 @@ fn target_row<'a>(t: &'a ViaTarget, on: bool, msg: Option<Message>) -> El<'a> {
         head = head.push(space().width(Fill).boxed());
     }
     if let Some(p) = &t.path {
-        head = head.push(text(format!("→ {p}")).size(11).font(style::mono()).color(style::TEXT).wrapping(text::Wrapping::None).boxed());
+        head = head.push(icons::icon(Icon::ArrowRight, 12.0, style::DIM));
+        head = head.push(text(p.as_str()).size(11).font(style::mono()).color(style::TEXT).wrapping(text::Wrapping::None).boxed());
+        if !t.user.is_empty() {
+            head = head.push(badge(t.user.clone(), if on { style::ACCENT_TEXT } else { style::DIM }));
+        }
         if !t.rw {
             head = head.push(badge(tr::via_mount_ro(), style::AMBER));
         }
@@ -636,7 +730,7 @@ impl ServerApp {
         svg_button(
             Icon::Package,
             style::DIM,
-            self.connected().then(|| Message::Via(ViaMsg::Enter(live.info.id.clone(), None))),
+            self.connected().then(|| Message::Via(ViaMsg::Enter(live.info.id.clone()))),
             tr::via_enter_tip(),
         )
     }
@@ -774,6 +868,11 @@ impl ServerApp {
     // ------------------------------------------------------------------ dialog
 
     pub(crate) fn via_enter_card<'a>(&'a self, f: &'a ViaEnterForm) -> El<'a> {
+        match f.stage {
+            Stage::Enter => {}
+            Stage::Details => return self.via_details_card(f),
+            Stage::Pick => return self.via_pick_card(f),
+        }
         let can = !f.busy;
         let note = match &f.runner {
             ViaRunner::Local => tr::via_dialog_note_local(),
@@ -877,6 +976,163 @@ impl ServerApp {
                     .style(style::secondary)
                     .on_press_maybe(can.then_some(Message::CloseModal)),
                 button(text(if f.busy { tr::via_entering() } else { tr::via_enter() }).size(13))
+                    .padding([6, 14])
+                    .style(style::primary)
+                    .on_press_maybe(ok.then_some(Message::Via(ViaMsg::Submit))),
+            ]
+            .spacing(8)
+            .boxed(),
+        );
+        c.width(560).boxed()
+    }
+
+    /// 자세히 of a folder that could not be listed: where it is, why, and (when a container
+    /// holds it) the way in.
+    fn via_details_card<'a>(&'a self, f: &'a ViaEnterForm) -> El<'a> {
+        let e = f.fs_error.as_ref();
+        let denied = e.is_some_and(|e| e.id.starts_with("fs-permission"));
+        let arg = |name: &str| e.and_then(|e| e.args.iter().find(|(k, _)| k == name)).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty());
+        let fact = |label: String, value: &'a str| -> El<'a> {
+            row![
+                text(label).size(12).color(style::DIM).width(96),
+                text(value).size(12).font(style::mono()).wrapping(text::Wrapping::WordOrGlyph).width(Fill),
+            ]
+            .spacing(8)
+            .boxed()
+        };
+        let mut facts: Column<El<'a>> = Column::new().spacing(6);
+        if let Some(p) = f.blocked.as_deref().or(arg("path")) {
+            facts = facts.push(fact(tr::via_detail_path(), p));
+        }
+        if let Some(v) = arg("owner") {
+            facts = facts.push(fact(tr::via_detail_owner(), v));
+        }
+        if let Some(v) = arg("mode") {
+            facts = facts.push(fact(tr::via_detail_mode(), v));
+        }
+        if let Some(v) = arg("me") {
+            facts = facts.push(fact(tr::via_detail_account(), v));
+        }
+        let mut c: Column<El<'a>> = column![
+            row![
+                icons::icon(if denied { Icon::Lock } else { Icon::AlertTriangle }, 18.0, style::RED),
+                text(short_error(e)).size(18).font(style::bold()),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .boxed(),
+            container(facts).padding(10).width(Fill).style(style::card).boxed(),
+        ]
+        .spacing(12);
+        // The whole message when it says more than the facts above.
+        if let Some(e) = e.filter(|e| e.id != "fs-permission-owner" && e.id != "fs-permission") {
+            c = c.push(text(i18n::proto_error(e)).size(12).color(style::DIM).wrapping(text::Wrapping::WordOrGlyph).boxed());
+        }
+        let matches = match &f.detection {
+            Some(Ok(d)) => d.matches().count(),
+            _ => 0,
+        };
+        if f.detection.is_none() {
+            c = c.push(text(tr::via_detecting()).size(11).color(style::FAINT).boxed());
+        } else if matches > 0 {
+            c = c.push(text(tr::via_detail_mounted(matches as i64)).size(12).color(style::DIM).wrapping(text::Wrapping::WordOrGlyph).boxed());
+        }
+        let mut buttons = row![
+            space().width(Fill),
+            button(text(tr::close()).size(13)).padding([6, 14]).style(style::secondary).on_press(Message::CloseModal),
+        ]
+        .spacing(8);
+        if matches > 0 {
+            buttons = buttons.push(
+                button(
+                    row![icons::icon(Icon::Package, 14.0, style::ON_ACCENT), text(tr::via_open_inside()).size(13)]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                )
+                .padding([6, 14])
+                .style(style::primary)
+                .on_press_maybe(self.connected().then_some(Message::Via(ViaMsg::Pick)))
+                .boxed(),
+            );
+        }
+        c.push(buttons.boxed()).width(520).boxed()
+    }
+
+    /// The same popup after 컨테이너 안에서 열기: which container to open the folder in.
+    fn via_pick_card<'a>(&'a self, f: &'a ViaEnterForm) -> El<'a> {
+        let can = !f.busy;
+        let name = f
+            .blocked
+            .as_deref()
+            .map(|p| p.trim_end_matches('/').rsplit('/').next().unwrap_or(p))
+            .filter(|n| !n.is_empty())
+            .unwrap_or("/");
+        let mut list: Column<El<'a>> = Column::new().spacing(4);
+        if let Some(Ok(d)) = &f.detection {
+            for (i, t) in d.targets.iter().enumerate().filter(|(_, t)| t.path.is_some()) {
+                let on = f.target == Some(i);
+                let mut line = row![
+                    icons::icon(Icon::Package, 15.0, if on { style::ACCENT_TEXT } else { style::DIM }),
+                    text(t.name.as_str())
+                        .size(13)
+                        .font(style::bold())
+                        .wrapping(text::Wrapping::None)
+                        .ellipsis(text::Ellipsis::End)
+                        .width(Fill),
+                    icons::icon(Icon::ArrowRight, 12.0, style::DIM),
+                    text(t.path.as_deref().unwrap_or("/")).size(12).font(style::mono()).wrapping(text::Wrapping::None),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+                if !t.user.is_empty() {
+                    line = line.push(badge(t.user.clone(), if on { style::ACCENT_TEXT } else { style::DIM }));
+                }
+                if !t.rw {
+                    line = line.push(badge(tr::via_mount_ro(), style::AMBER));
+                }
+                list = list.push(
+                    button(line)
+                        .padding([7, 10])
+                        .width(Fill)
+                        .style(style::choice(on))
+                        .on_press_maybe(can.then_some(Message::Via(ViaMsg::Target(i))))
+                        .boxed(),
+                );
+            }
+        }
+        let mut prefix = text_input(tr::via_prefix_placeholder(), &f.prefix)
+            .id(VIA_PREFIX_ID)
+            .size(12)
+            .font(style::mono())
+            .padding([6, 8])
+            .style(style::input)
+            .width(Fill);
+        let mut save = checkbox(f.save).label(tr::via_save_check()).size(14).text_size(12);
+        if can {
+            prefix = prefix.on_input(|v| Message::Via(ViaMsg::Prefix(v))).on_submit(Message::Via(ViaMsg::Submit));
+            save = save.on_toggle(|on| Message::Via(ViaMsg::Save(on)));
+        }
+        let mut c: Column<El<'a>> = column![
+            text(tr::via_pick_title(name)).size(18).font(style::bold()).wrapping(text::Wrapping::WordOrGlyph).boxed(),
+            label(tr::via_pick_mounted()),
+            scroll(list).height(crate::view::fit_up_to_room()).boxed(),
+            label(tr::via_pick_prefix()),
+            prefix.boxed(),
+            save.boxed(),
+        ]
+        .spacing(8);
+        if let Some(e) = &f.error {
+            c = c.push(error_box(e));
+        }
+        let ok = can && self.connected() && !f.prefix.trim().is_empty();
+        c = c.push(
+            row![
+                space().width(Fill),
+                button(text(tr::cancel()).size(13))
+                    .padding([6, 14])
+                    .style(style::secondary)
+                    .on_press_maybe(can.then_some(Message::CloseModal)),
+                button(text(if f.busy { tr::via_opening() } else { tr::via_open() }).size(13))
                     .padding([6, 14])
                     .style(style::primary)
                     .on_press_maybe(ok.then_some(Message::Via(ViaMsg::Submit))),
@@ -1125,6 +1381,7 @@ mod tests {
             via: format!("docker exec -i {name}"),
             path: path.map(str::to_owned),
             rw: true,
+            user: String::new(),
         };
         let d = ViaDetection {
             targets: vec![t("gw", Some("/opt/data")), t("web", None)],
@@ -1132,6 +1389,10 @@ mod tests {
         };
         let mut f = ViaEnterForm {
             session: "s".into(),
+            stage: Stage::Enter,
+            at: None,
+            fs_error: None,
+            target: None,
             runner: ViaRunner::Local,
             blocked: None,
             detection: None,

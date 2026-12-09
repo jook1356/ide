@@ -1844,7 +1844,7 @@ err-ssh-missing = 서버에서 ssh 프로그램을 찾지 못했어요.
 delete-remote-body = SSH 호스트에는 휴지통이 없어서 완전히 삭제돼요.
 # 들어가기: folders opened through a command prefix (docs/via.md)
 via-enter-tip = 실행 접두어로 폴더에 들어가기 (컨테이너, 다른 사용자, WSL)
-via-open-inside = 컨테이너 안에서 열기…
+via-open-inside = 컨테이너 안에서 열기
 via-root-session = 세션 폴더
 via-root-tip = { $runner } · { $prefix } · { $path }
 via-root-close = 들어간 폴더 닫기
@@ -1863,7 +1863,7 @@ via-saved-label = 저장한 들어가기
 via-prefix-label = 실행 접두어
 via-prefix-placeholder = docker exec -i 이름
 via-path-label = 안쪽 폴더
-via-save-check = 이 서버의 들어가기에 저장
+via-save-check = 이 서버의 “들어가기”에 저장
 via-enter = 들어가기
 via-entering = 들어가는 중…
 via-settings-title = 들어가기
@@ -1881,3 +1881,18 @@ via-new-none = 없음 (SFTP)
 via-new-type = + 접두어 입력
 via-new-note = 아래의 원격 폴더는 이 접두어 안쪽의 폴더가 돼요: 탐색기와 에이전트의 원격 도구가 그 안에서 동작해요.
 delete-via-body = 실행 접두어 안쪽에는 휴지통이 없어서 완전히 삭제돼요.
+tree-error-details = 자세히
+fs-error-short-denied = 권한이 없어요.
+fs-error-short = 불러오지 못했어요.
+via-detail-path = 경로
+via-detail-owner = 주인
+via-detail-mode = 권한
+via-detail-account = 접속 계정
+via-detail-mounted = { $count ->
+   *[other] 이 폴더를 마운트한 실행 중인 컨테이너가 { $count }개 있어요. 그 안에서 열 수 있어요.
+}
+via-pick-title = { $name } 폴더를 어디서 열까요?
+via-pick-mounted = 이 경로를 마운트한 컨테이너
+via-pick-prefix = 또는 접두어 직접 입력
+via-open = 열기
+via-opening = 여는 중…
