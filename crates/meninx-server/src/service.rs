@@ -757,8 +757,10 @@ impl UserCtx {
                     Err(e) => return Some(err(e.to_string())),
                 };
                 let full = format!(
-                    "[Meninx] Message from session \"{}\" ({}):\n{message}",
-                    s.title, s.id
+                    "{}\"{}\" ({}):\n{message}",
+                    wait::MESSAGE_HEADER,
+                    s.title,
+                    s.id
                 );
                 let busy = matches!(
                     self.bridge.activity(tid),
@@ -813,7 +815,8 @@ impl UserCtx {
                     "woken": woken,
                     "message_id": id,
                     "note": note.unwrap_or(if queued {
-                        "queued: delivered when its current turn ends (see meninx_sent_messages)"
+                        "queued: delivered when its current turn ends, or at once in its \
+                         meninx_wait_session result when it waits for you (see meninx_sent_messages)"
                     } else {
                         "typed into its terminal"
                     }),

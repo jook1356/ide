@@ -1059,6 +1059,11 @@ pub enum Request {
         tool: String,
         args: String,
     },
+    /// Agent bridge connections only: the agent's CLI cancelled the running call (`Unit`; the
+    /// bridge does not wait for the answer). The daemon stops a running `meninx_wait_session`,
+    /// so it takes no message meant for an agent that no longer waits. Older daemons answer
+    /// it with an error.
+    AgentCancel,
     /// Agent bridge connections only: a hook of the agent CLI (`AgentHookDecision`).
     AgentHook {
         event: AgentHookEvent,
@@ -1747,6 +1752,7 @@ impl Request {
             Request::AccountIntegration { .. } => "account.integration",
             Request::AgentTools => "agent.tools",
             Request::AgentCall { .. } => "agent.call",
+            Request::AgentCancel => "agent.cancel",
             Request::AgentReply { .. } => "agent.reply",
             Request::AgentHook { .. } => "agent.hook",
             Request::TermAttach { .. } => "term.attach",

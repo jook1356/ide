@@ -94,10 +94,10 @@ A bot's related sessions are every other agent session, and a bot's worker also 
 | `meninx_list_related_sessions` | any | parent, siblings, children: id, title, mode, activity, repos / branches |
 | `meninx_create_child_session` | depth allows | `{title?, shared?, repos?, prompt?, agent?, account?, profile?}`: create, start, send the first prompt. `agent`: a provider id or name (default: the caller's); `account`: an account slug or name of it, `default` = the CLI's own login (default: the caller's for the same provider, else that provider's first account); `profile`: a configuration slug or name (default: the caller's) |
 | `meninx_group_sessions` | any | `{sessions, title?, prompt?, agent?, account?, profile?}`: top-level sessions (ids or exact titles) under a new parent (above); other sessions than the caller are asked |
-| `meninx_send_to_session` | related | `{session, message, mode?}`, prefixed with the sender. `queue` (default): at once when the target is idle, else when its turn ends. `steer`: typed in now, also during its turn (providers that steer: Claude Code, Codex (a)). `interrupt`: the provider's interrupt keys (Esc), then queued. `steer` / `interrupt` of a busy target ask the user (`docs/approvals.md`); of an idle one they act like `queue`. An agent target that is not running (waiting to be resumed after a server restart, `SessionInfo::resume_on_open`, `docs/agent-providers.md`; its CLI exited by itself; stopped by the user; a bot) is started by the message (`session.wake` audit record, `woken: true` in the result) and gets it queued until its CLI is ready; only a start that fails is an error |
+| `meninx_send_to_session` | related | `{session, message, mode?}`, prefixed with the sender. `queue` (default): at once when the target is idle, else when its turn ends; a target in a `meninx_wait_session` for the sender gets it in that wait's result instead (below). `steer`: typed in now, also during its turn (providers that steer: Claude Code, Codex (a)). `interrupt`: the provider's interrupt keys (Esc), then queued. `steer` / `interrupt` of a busy target ask the user (`docs/approvals.md`); of an idle one they act like `queue`. An agent target that is not running (waiting to be resumed after a server restart, `SessionInfo::resume_on_open`, `docs/agent-providers.md`; its CLI exited by itself; stopped by the user; a bot) is started by the message (`session.wake` audit record, `woken: true` in the result) and gets it queued until its CLI is ready; only a start that fails is an error |
 | `meninx_sent_messages` | any | `{action: list / cancel, id?}`: this session's messages still waiting (id, target, text), or drop one |
 | `meninx_read_session` | related | `{session, limit?}`: the last N entries (default 30, at most 200) of its stored conversation: user prompts, answers, tool calls and results (shortened). Claude Code: `<config home>/projects/*/<conversation>.jsonl` (subagent and meta records left out); Codex: `<CODEX_HOME>/sessions/**/rollout-*-<thread>.jsonl` (`response_item` records; Codex's own context and reasoning left out; a start placeholder is resolved as a resume does); other CLIs: not supported yet |
-| `meninx_wait_session` | related | `{sessions, mode?, timeout?}`: wait until the sessions are done with their turn (below) -> `{done, timed_out, waited_seconds, sessions: [{id, title, state, done, queued_messages}], note?}` |
+| `meninx_wait_session` | related | `{sessions, mode?, timeout?}`: wait until the sessions are done with their turn (below) -> `{done, timed_out, waited_seconds, sessions: [{id, title, state, done, queued_messages}], messages: [{id, from, from_title, at, text}], note?}` |
 | `meninx_merge_child` | parent | `{child, squash?}` -> per repo result |
 | `meninx_sync_from_parent` | separate child | per repo result |
 
@@ -122,10 +122,28 @@ family tools); checks every 0.5 s.
   may end tool calls sooner (`AgentProvider::mcp_call_limit`: Codex's `tool_timeout_sec`,
   60 s by default (d)): the wait then ends 5 s before that, with a `note` to call again.
 - Ids are taken once; every one must be related (else an error, nothing waited).
+- **Reports come in the result** (`messages`): a message a waited-for session sent the caller
+  (`meninx_send_to_session`, queued because the caller was in its turn, also one queued
+  before the wait began) ends the wait at once (`done` says whether the sessions are done
+  too; `timed_out` false) and is taken out of the caller's queue (`BridgeState::take_from`),
+  so it reaches the agent once, as a tool result, never typed in again. `text` is the message
+  without the `[Meninx] Message from session ...` header. Messages of other senders stay
+  queued. Why: a CLI keeps a turn with a running call working (Claude Code moves a long call
+  to the background and counts it as background work), so a queued report was typed in only
+  after the wait ended; the agent first reported from the wait (reading the child with
+  `meninx_read_session`, Claude Code only), then got the same report again, late, one step
+  behind when it had started the next wait. A tool result is the one channel every agent CLI
+  takes the same way (a Codex wait that ends at 55 s too).
 - The bridge's MCP loop keeps reading during a call (`bridge.rs::serve_mcp`): `ping` is
   answered at once, `notifications/cancelled` (the user stopped the agent's turn) drops the
-  call, so a long wait never holds back the next tool call. The daemon's side runs on until
-  its own time limit (nothing is held).
+  call, so a long wait never holds back the next tool call. The bridge then sends
+  `agent.cancel` (`Request::AgentCancel`, not waited for) and the daemon aborts the wait
+  (`conn.rs::serve_agent`): a wait nobody waits on must not take a report. The daemon also
+  aborts a running wait when the same bridge makes its next call (a bridge runs one call at a
+  time; covers bridges older than `agent.cancel`) and when the bridge disconnects. Other
+  calls run on until they end by themselves. Messages are taken with no await before the
+  answer, so an aborted wait has taken none; left: a cancel that crosses the answer on the
+  way loses that answer's messages.
 
 ## App
 
