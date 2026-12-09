@@ -1597,11 +1597,17 @@ impl ServerApp {
                 meninx_client::WorkMode::Worktrees => tr::use_worktrees_note(),
                 meninx_client::WorkMode::Original => tr::original_repos_note(),
                 meninx_client::WorkMode::Path => tr::work_path_note(),
+                meninx_client::WorkMode::Ssh => tr::ssh_mode_note(),
             })
             .size(11)
             .color(style::FAINT),
         ]
         .spacing(6);
+        // 원격(SSH): the host and the folder there instead of the repos.
+        if f.mode == meninx_client::WorkMode::Ssh {
+            c = c.push(self.ssh_target_editor(&f.ssh_host, &f.ssh_path, WpTarget::New, !f.busy));
+            return container(c).padding(10).width(Fill).style(style::card).boxed();
+        }
         // 지정 경로: the folder instead of the repos.
         if f.mode == meninx_client::WorkMode::Path {
             c = c.push(text(tr::work_path_label()).size(12).font(style::bold()).boxed());
@@ -2094,6 +2100,8 @@ impl ServerApp {
                 tr::renderer_pick_folder_title()
             } else if hook {
                 tr::pick_hook_title()
+            } else if let Some(h) = f.purpose.ssh_host() {
+                tr::pick_ssh_title(h)
             } else if f.purpose.takes_roots() {
                 tr::pick_work_path_title()
             } else {
@@ -2101,7 +2109,15 @@ impl ServerApp {
             })
             .size(18)
             .font(style::bold()),
-            text(if hook { tr::pick_hook_note() } else if f.purpose.files().is_empty() { tr::pick_root_note() } else { tr::pick_file_note() })
+            text(if hook {
+                tr::pick_hook_note()
+            } else if f.purpose.ssh_host().is_some() {
+                tr::pick_ssh_note()
+            } else if f.purpose.files().is_empty() {
+                tr::pick_root_note()
+            } else {
+                tr::pick_file_note()
+            })
                 .size(12)
                 .color(style::DIM),
             text_input(tr::pick_path_placeholder(), &f.path)
@@ -3058,7 +3074,10 @@ impl ServerApp {
                     })
                     .size(18)
                     .font(style::bold()),
-                    text(if many {
+                    text(if self.live(&f.session).is_some_and(|l| l.info.remote.is_some()) {
+                        // No recycle bin over SFTP.
+                        tr::delete_remote_body()
+                    } else if many {
                         tr::delete_many_body()
                     } else if f.is_dir {
                         tr::delete_folder_body()

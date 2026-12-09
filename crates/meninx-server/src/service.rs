@@ -42,6 +42,7 @@ mod renderer_install;
 mod handoff;
 mod integrations;
 mod profile;
+pub(crate) mod remote_tools;
 mod signal_hook;
 mod signals;
 mod wait;
@@ -329,6 +330,8 @@ pub struct UserCtx {
     launch_env: LaunchEnv,
     watchers: Watchers,
     write_lock: Mutex<()>,
+    /// 원격(SSH) sessions' SFTP connections (`docs/ssh-workspace.md`), made on first use.
+    remote: std::sync::OnceLock<crate::remote::Remote>,
     github: GithubSetup,
     /// The agent bridge: sessions' tokens, app calls in flight.
     bridge: crate::bridge::BridgeState,
@@ -424,6 +427,7 @@ impl UserCtx {
             launch_env,
             watchers: Watchers::default(),
             write_lock: Mutex::new(()),
+            remote: std::sync::OnceLock::new(),
             github,
             bridge: crate::bridge::BridgeState::new(bridge),
             grants: Mutex::new(grants),
@@ -1080,6 +1084,9 @@ impl UserCtx {
         if let Some(r) = self.profile_tool(session, tool, args).await {
             return r;
         }
+        if let Some(r) = self.remote_tool(session, tool, args).await {
+            return r;
+        }
         if meninx_proto::browser::TOOLS.contains(&tool) {
             return self.browser_tool(session, tool, args).await;
         }
@@ -1719,11 +1726,21 @@ impl UserCtx {
                 SessionMode::Path => meninx_proto::SessionMode::Path,
             },
             root: s.root.display().to_string(),
-            // A 지정 경로 session's work folders are browsed like repositories (by their key).
+            // A 지정 경로 session's work folders are browsed like repositories (by their key);
+            // a 원격(SSH) session's remote folder too.
             repos: s
-                .work_dirs()
+                .remote()
+                .map(|(host, path)| SessionRepo {
+                    repo: meninx_core::remote_key(host, path),
+                    name: remote_name(host, path),
+                    folder: String::new(),
+                    path: format!("{host}:{path}"),
+                    branch: String::new(),
+                    base: String::new(),
+                    git: false,
+                })
                 .into_iter()
-                .map(|d| SessionRepo {
+                .chain(s.work_dirs().into_iter().map(|d| SessionRepo {
                     repo: meninx_core::work_dir_key(&d),
                     name: work_dir_name(&d),
                     folder: String::new(),
@@ -1731,7 +1748,7 @@ impl UserCtx {
                     branch: String::new(),
                     base: String::new(),
                     git: git_dir.as_deref() == Some(d.as_path()),
-                })
+                }))
                 .chain(s.worktrees.iter().map(|w| SessionRepo {
                     repo: w.repo.to_string(),
                     name: repos
@@ -1768,7 +1785,83 @@ impl UserCtx {
                 && !host.as_ref().is_some_and(|h| h.is_running()),
             branch: self.branch_badges.get(s.id.as_str()),
             handoff: self.handoff_status(s.id.as_str()),
+            remote: s.remote().map(|(host, path)| meninx_proto::RemoteTarget {
+                host: host.to_owned(),
+                path: path.to_owned(),
+            }),
         }
+    }
+
+    /// The daemon's SFTP connections (made on first use, with the askpass broker).
+    pub fn remote(&self) -> &crate::remote::Remote {
+        self.remote
+            .get_or_init(|| crate::remote::Remote::new(crate::remote::askpass::Broker::start(self.paths.clone())))
+    }
+
+    /// A 원격(SSH) session's (host, remote folder) when `repo` is its remote folder's key.
+    fn remote_root(&self, session: &str, repo: &str) -> Result<Option<(String, String)>, ProtoError> {
+        let s = self.resolve_session(session)?;
+        Ok(s.remote()
+            .filter(|(h, p)| meninx_core::remote_key(h, p) == repo)
+            .map(|(h, p)| (h.to_owned(), p.to_owned())))
+    }
+
+    /// The file requests of a 원격(SSH) session's remote folder, over SFTP
+    /// (`docs/ssh-workspace.md`); `None`: not such a request.
+    fn handle_remote_files(&self, req: &Request) -> Option<Result<Response, ProtoError>> {
+        let (session, repo) = match req {
+            Request::FsList { session, repo, .. }
+            | Request::FsStat { session, repo, .. }
+            | Request::FsRead { session, repo, .. }
+            | Request::FsWrite { session, repo, .. }
+            | Request::FsCreateFile { session, repo, .. }
+            | Request::FsCreateDir { session, repo, .. }
+            | Request::FsRename { session, repo, .. }
+            | Request::FsDelete { session, repo, .. }
+            | Request::FsCopy { session, repo, .. } => (session, repo),
+            _ => return None,
+        };
+        let (host, root) = match self.remote_root(session, repo) {
+            Ok(Some(r)) => r,
+            Ok(None) => return None,
+            Err(e) => return Some(Err(e)),
+        };
+        let r = self.remote();
+        let out = match req {
+            Request::FsList { dir, .. } => r.list(&host, &root, dir).map(Response::Entries),
+            Request::FsStat { path, .. } => r.stat(&host, &root, path).map(Response::Stat),
+            Request::FsRead { path, max_bytes, .. } => r.read(&host, &root, path, *max_bytes).map(Response::File),
+            Request::FsWrite {
+                path,
+                content,
+                expected_version,
+                encoding,
+                ..
+            } => r
+                .write(&host, &root, path, content, expected_version.as_deref(), encoding.as_ref())
+                .inspect(|_| self.audit_fs("fs.write", session, repo, path))
+                .map(|version| Response::Written { version }),
+            Request::FsCreateFile { path, content, .. } => r
+                .create_file(&host, &root, path, content)
+                .inspect(|_| self.audit_fs("fs.create_file", session, repo, path))
+                .map(|version| Response::Written { version }),
+            Request::FsCreateDir { path, .. } => r
+                .create_dir(&host, &root, path)
+                .inspect(|_| self.audit_fs("fs.create_dir", session, repo, path))
+                .map(|_| Response::Unit),
+            Request::FsRename { from, to, .. } => r
+                .rename(&host, &root, from, to)
+                .inspect(|_| self.audit_fs("fs.rename", session, repo, &format!("{from} -> {to}")))
+                .map(|_| Response::Unit),
+            // No recycle bin over SFTP: 삭제 removes for good (the app says so for remote
+            // folders).
+            Request::FsDelete { path, recursive, trash, .. } => r
+                .delete(&host, &root, path, *recursive || *trash)
+                .inspect(|_| self.audit_fs("fs.delete", session, repo, path))
+                .map(|_| Response::Unit),
+            _ => Err(ProtoError::new("not-supported").arg("what", req.method())),
+        };
+        Some(out)
     }
 
     fn repo_info(&self, r: &RegisteredRepo) -> RepoInfo {
@@ -2658,6 +2751,21 @@ impl UserCtx {
                     list.into_iter().map(|c| self.with_bot_session(c)).collect(),
                 ))
             }
+            Request::ConfigurationCommon => {
+                let c = {
+                    let store = self.configs.lock().unwrap();
+                    configuration_info(&store, store.common())
+                };
+                Ok(Response::Configuration(c))
+            }
+            Request::SshSecretList => self.ssh_secret_list().map(Response::SshSecrets),
+            Request::SshSecretValues => self.ssh_secret_values().map(Response::SshSecretValues),
+            Request::SshSecretSet { who, prompt, value } => {
+                self.ssh_secret_set(&who, &prompt, &value).map(Response::SshSecrets)
+            }
+            Request::SshSecretDelete { who, prompt } => {
+                self.ssh_secret_delete(&who, prompt.as_deref()).map(Response::SshSecrets)
+            }
             Request::ConfigurationCreate { name, bot } => {
                 let settings = bot.then(|| self.default_bot_settings());
                 let c = {
@@ -2988,6 +3096,8 @@ impl UserCtx {
     /// guidance) regenerated now (a running agent sees them on its next start), and clients
     /// reload the list. A bot session takes the profile's new name.
     fn configuration_changed(&self, slug: &str) {
+        // The common profile is under every profile: every session with one gets it.
+        let common = slug == meninx_core::COMMON_CONFIGURATION;
         let name = self.configs.lock().unwrap().get(slug).map(|c| c.name.clone());
         if let (Some(b), Some(name)) = (self.bot_session_of(slug), name)
             && b.title != name
@@ -3001,7 +3111,7 @@ impl UserCtx {
             .unwrap()
             .list()
             .iter()
-            .filter(|s| s.configuration == slug)
+            .filter(|s| s.configuration == slug || (common && !s.configuration.is_empty()))
             .cloned()
             .collect();
         for s in &users {
@@ -3346,7 +3456,18 @@ impl UserCtx {
     /// Phase 2 requests: files, folder picker, file search, git, go-to-definition. Every
     /// session request is confined to the worktree of `repo` in `session`.
     fn handle_files(&self, req: Request) -> Result<Response, ProtoError> {
+        if let Some(r) = self.handle_remote_files(&req) {
+            return r;
+        }
         match req {
+            Request::SshHosts => Ok(Response::SshHosts(crate::remote::ssh_hosts())),
+            Request::RemoteBrowse { host, dir } => {
+                let host = host.trim();
+                if !meninx_core::valid_ssh_target(host, "/") {
+                    return Err(ProtoError::new("ssh-target-invalid").arg("host", host).arg("path", ""));
+                }
+                self.remote().browse(host, dir.as_deref()).map(Response::Browse)
+            }
             Request::FsList {
                 session,
                 repo,
@@ -3744,6 +3865,10 @@ impl UserCtx {
         }
         // An empty configuration: a session without a profile (프로필 없음).
         if !t.configuration.is_empty() {
+            // The common profile is layered under every profile, never one of its own.
+            if t.configuration == meninx_core::COMMON_CONFIGURATION {
+                return Err(core(meninx_core::Error::ConfigurationNotFound(t.configuration.clone())));
+            }
             self.configs
                 .lock()
                 .unwrap()
@@ -3761,6 +3886,13 @@ impl UserCtx {
             configuration: req.configuration.clone(),
         };
         let p = self.check_target(&target)?;
+        if let Some(meninx_proto::WorkPath::Ssh { host, path }) = &req.work_path
+            && !meninx_core::valid_ssh_target(host.trim(), path.trim())
+        {
+            return Err(ProtoError::new("ssh-target-invalid")
+                .arg("host", host.trim())
+                .arg("path", path.trim()));
+        }
         // Only registered repositories (the registry is the scope of what sessions reach).
         let repo_ids = req
             .repos
@@ -3777,6 +3909,10 @@ impl UserCtx {
             work_path: req.work_path.as_ref().map(|w| match w {
                 meninx_proto::WorkPath::Pc => meninx_core::WorkPath::Pc,
                 meninx_proto::WorkPath::Dir(d) => meninx_core::WorkPath::Dir(PathBuf::from(d.trim())),
+                meninx_proto::WorkPath::Ssh { host, path } => meninx_core::WorkPath::Ssh {
+                    host: host.trim().to_owned(),
+                    path: path.trim().to_owned(),
+                },
             }),
             refresh_base: req.refresh_base && !req.original && req.work_path.is_none(),
             bases: req
@@ -4191,7 +4327,9 @@ impl UserCtx {
             let mut store = self.configs.lock().unwrap();
             // Picks up skill folders changed on disk since the last skill.* call.
             let _ = store.skills(&s.configuration);
-            store.require(&s.configuration).map_err(core)?.clone()
+            let _ = store.skills(meninx_core::COMMON_CONFIGURATION);
+            // With the common profile under it (`docs/profile-editing.md` "Common profile").
+            store.layered(&s.configuration).map_err(core)?
         };
         let family = {
             let sessions = self.sessions.lock().unwrap();
@@ -4581,6 +4719,14 @@ fn support(s: meninx_agents::Support) -> Support {
 
 /// The name a 지정 경로 session's work folder is shown with: its folder name, or the drive
 /// (`C:`, `/`) for the top of one.
+/// The name a remote folder is shown by: its last part, else the host.
+fn remote_name(host: &str, path: &str) -> String {
+    match path.trim_end_matches('/').rsplit('/').next() {
+        Some(n) if !n.is_empty() => n.to_owned(),
+        _ => host.to_owned(),
+    }
+}
+
 fn work_dir_name(d: &std::path::Path) -> String {
     match d.file_name() {
         Some(n) => n.to_string_lossy().into_owned(),
@@ -4628,12 +4774,16 @@ fn configuration_info(
             meninx_core::WorkMode::Worktrees => meninx_proto::WorkMode::Worktrees,
             meninx_core::WorkMode::Original => meninx_proto::WorkMode::Original,
             meninx_core::WorkMode::Path => meninx_proto::WorkMode::Path,
+            meninx_core::WorkMode::Ssh => meninx_proto::WorkMode::Ssh,
         },
         default_path: c.default_path.clone(),
+        default_ssh_host: c.default_ssh_host.clone(),
+        default_ssh_path: c.default_ssh_path.clone(),
         created_at: c.created_at,
         bot: c.bot.as_ref().map(bot_info),
         // `UserCtx::with_bot_session` fills them in.
         renderers: Vec::new(),
+        common: c.is_common(),
     }
 }
 
@@ -4668,8 +4818,11 @@ fn configuration_from_info(i: ConfigurationInfo) -> meninx_core::Configuration {
             meninx_proto::WorkMode::Worktrees => meninx_core::WorkMode::Worktrees,
             meninx_proto::WorkMode::Original => meninx_core::WorkMode::Original,
             meninx_proto::WorkMode::Path => meninx_core::WorkMode::Path,
+            meninx_proto::WorkMode::Ssh => meninx_core::WorkMode::Ssh,
         },
         default_path: i.default_path.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()),
+        default_ssh_host: i.default_ssh_host.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()),
+        default_ssh_path: i.default_ssh_path.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()),
         created_at: i.created_at,
         bot: i.bot.map(bot_from_info),
     }
@@ -4989,6 +5142,22 @@ impl UserCtx {
         } else {
             Some(self.resolve_session(session)?)
         };
+        // A 원격(SSH) session's terminal: `ssh -t <host>` in its remote folder
+        // (`docs/ssh-workspace.md`); the local process runs in the session folder.
+        let remote = match (&s, &dir) {
+            (Some(s), None) => s
+                .remote()
+                .filter(|(h, p)| repo.as_deref().is_none_or(|r| r == meninx_core::remote_key(h, p)))
+                .map(|(h, p)| (h.to_owned(), p.to_owned())),
+            _ => None,
+        };
+        if let (Some((host, path)), Some(s)) = (&remote, &s) {
+            let folder = match folder.as_deref().filter(|f| !f.is_empty()) {
+                Some(f) => crate::remote::join(path, &normalize_rel(f)?),
+                None => path.clone(),
+            };
+            return self.uterm_open_ssh(s, host, &folder, command, title);
+        }
         let cwd = match (&dir, &repo) {
             (Some(d), _) => {
                 if !d.is_dir() {
@@ -5081,6 +5250,68 @@ impl UserCtx {
         u.list.push(entry);
         drop(u);
         // A terminal id given again (after a restart) is a new terminal: no grants carry over.
+        self.approvals_forget_target(&id);
+        self.audit("uterm.open", &format!("{id} {}", info.command));
+        self.notify(Notify::UTermsChanged {
+            session: session.to_owned(),
+        });
+        Ok(info)
+    }
+
+    /// A user terminal of 원격(SSH) session `s`: `ssh -t <host>` that changes to `folder` and
+    /// starts the login shell there, or runs `command`. ssh asks its questions (host key,
+    /// password) in the terminal itself.
+    fn uterm_open_ssh(
+        &self,
+        s: &Session,
+        host: &str,
+        folder: &str,
+        command: Option<String>,
+        title: Option<String>,
+    ) -> Result<UserTerm, ProtoError> {
+        let program = meninx_core::launch::which("ssh").ok_or_else(|| ProtoError::new("ssh-missing"))?;
+        let command = command.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+        let line = match &command {
+            Some(c) => format!("cd {} && {c}", crate::remote::sh_quote(folder)),
+            None => format!("cd {} && exec \"${{SHELL:-/bin/sh}}\" -l", crate::remote::sh_quote(folder)),
+        };
+        let mut args: Vec<String> = Vec::new();
+        if let Some(f) = std::env::var_os("MENINX_SSH_CONFIG").filter(|v| !v.is_empty()) {
+            args.extend(["-F".to_owned(), f.to_string_lossy().into_owned()]);
+        }
+        args.extend(["-t".to_owned(), "--".to_owned(), host.to_owned(), line]);
+        let session = s.id.as_str();
+        let mut u = self.uterms.lock().unwrap();
+        u.seq += 1;
+        let id = format!("{}:t{}", s.id, u.seq);
+        let title = title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| match &command {
+            Some(c) => c.clone(),
+            None => {
+                let n = u
+                    .list
+                    .iter()
+                    .filter(|t| t.session == session && t.shell.as_deref() == Some("ssh"))
+                    .count();
+                format!("{host} {}", n + 1)
+            }
+        });
+        let host_term = TermHost::with_scrollback(&id, DEFAULT_COLS, DEFAULT_ROWS, self.events.clone(), terminals::SCROLLBACK);
+        self.uterm_spawn(session, &host_term, &program, &args, &s.root)?;
+        let entry = UTermEntry {
+            id: id.clone(),
+            session: session.to_owned(),
+            title,
+            command: command.clone().unwrap_or_else(|| format!("ssh {host}")),
+            program,
+            args,
+            cwd: s.root.clone(),
+            shell: command.is_none().then(|| "ssh".to_owned()),
+            admin: false,
+            host: host_term,
+        };
+        let info = Self::uterm_info(&entry);
+        u.list.push(entry);
+        drop(u);
         self.approvals_forget_target(&id);
         self.audit("uterm.open", &format!("{id} {}", info.command));
         self.notify(Notify::UTermsChanged {

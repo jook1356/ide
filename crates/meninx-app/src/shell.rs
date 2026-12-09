@@ -315,7 +315,40 @@ impl Shell {
     }
 
     fn on_ask(&mut self, m: crate::askpass_ui::AskMsg) -> Task<ShellMsg> {
-        self.pc.ask.update(m).map(ShellMsg::Ask)
+        let t = self.pc.ask.update(m).map(ShellMsg::Ask);
+        let store = self.pc.ask.take_store();
+        if store.is_empty() {
+            return t;
+        }
+        Task::batch([t, self.store_ssh_secrets(store)])
+    }
+
+    /// Save or forget SSH passwords in Local's common profile (`docs/profile-editing.md`
+    /// "SSH passwords"); Local's lists follow (`ConfigurationsChanged`), and with them the broker.
+    pub(crate) fn store_ssh_secrets(&self, store: Vec<crate::askpass_ui::Store>) -> Task<ShellMsg> {
+        use crate::askpass_ui::{AskMsg, Store};
+        let Some(c) = self
+            .slots
+            .iter()
+            .find(|s| s.app.server_id == LOCAL_SERVER)
+            .and_then(|s| s.app.client())
+        else {
+            tracing::warn!("SSH password not stored: Local is not connected");
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                for s in store {
+                    let r = match s {
+                        Store::Save { who, prompt, value } => c.ssh_secret_set(&who, &prompt, &value).await,
+                        Store::Forget { who, key } => c.ssh_secret_delete(&who, Some(&key)).await,
+                    };
+                    r.map_err(|e| format!("{e:?}"))?;
+                }
+                Ok(())
+            },
+            |r| ShellMsg::Ask(AskMsg::Stored(r)),
+        )
     }
 
     /// The server names of connection `who` (`ssh <host>`), else `who` (a server being added).

@@ -615,6 +615,48 @@ impl Client {
         )
     }
 
+    /// `configuration.common`: the common profile (공용).
+    pub async fn common_configuration(&self) -> Result<ConfigurationInfo, ProtoError> {
+        expect_configuration(self.call(Request::ConfigurationCommon).await)
+    }
+
+    /// `ssh_secret.list`: the kept SSH passwords, `(who, prompt key)`.
+    pub async fn ssh_secrets(&self) -> Result<Vec<(String, String)>, ProtoError> {
+        expect_ssh_secrets(self.call(Request::SshSecretList).await)
+    }
+
+    /// `ssh_secret.values`: the kept SSH passwords with their values (Local only: the app's
+    /// askpass broker).
+    pub async fn ssh_secret_values(&self) -> Result<Vec<(String, String, String)>, ProtoError> {
+        expect(self.call(Request::SshSecretValues).await, |r| match r {
+            Response::SshSecretValues(v) => Some(v),
+            _ => None,
+        })
+    }
+
+    /// `ssh_secret.set`.
+    pub async fn ssh_secret_set(&self, who: &str, prompt: &str, value: &str) -> Result<Vec<(String, String)>, ProtoError> {
+        expect_ssh_secrets(
+            self.call(Request::SshSecretSet {
+                who: who.into(),
+                prompt: prompt.into(),
+                value: value.into(),
+            })
+            .await,
+        )
+    }
+
+    /// `ssh_secret.delete`.
+    pub async fn ssh_secret_delete(&self, who: &str, prompt: Option<&str>) -> Result<Vec<(String, String)>, ProtoError> {
+        expect_ssh_secrets(
+            self.call(Request::SshSecretDelete {
+                who: who.into(),
+                prompt: prompt.map(Into::into),
+            })
+            .await,
+        )
+    }
+
     /// `attach.put`: store `data` as an attachment of `session` (in pieces of
     /// [`meninx_proto::ATTACH_CHUNK`]); returns its absolute path on the server.
     pub async fn attach_file(
@@ -1963,6 +2005,30 @@ impl Client {
 
     /// `browse.pick_list`: folders anywhere the server's OS user can read, for choosing a
     /// repository to register (`None` = the start list: drives or `/`, plus the home dir; path `""`).
+    /// The `Host` names of the server's `~/.ssh/config` (protocol 37).
+    pub async fn ssh_hosts(&self) -> Result<Vec<String>, ProtoError> {
+        expect(self.call(Request::SshHosts).await, |r| match r {
+            Response::SshHosts(h) => Some(h),
+            _ => None,
+        })
+    }
+
+    /// The sub-folders of `dir` on SSH host `host` (`None`: the login folder), read by the
+    /// server over SFTP (protocol 37).
+    pub async fn remote_browse(&self, host: &str, dir: Option<&str>) -> Result<BrowseListing, ProtoError> {
+        expect(
+            self.call(Request::RemoteBrowse {
+                host: host.to_owned(),
+                dir: dir.map(str::to_owned),
+            })
+            .await,
+            |r| match r {
+                Response::Browse(b) => Some(b),
+                _ => None,
+            },
+        )
+    }
+
     pub async fn browse_pick_list(&self, abs_dir: Option<&str>) -> Result<BrowseListing, ProtoError> {
         self.browse_pick(abs_dir, &[]).await
     }
@@ -2989,6 +3055,13 @@ fn expect_account(r: Result<Response, ProtoError>) -> Result<AccountInfo, ProtoE
 fn expect_configuration(r: Result<Response, ProtoError>) -> Result<ConfigurationInfo, ProtoError> {
     expect(r, |r| match r {
         Response::Configuration(c) => Some(c),
+        _ => None,
+    })
+}
+
+fn expect_ssh_secrets(r: Result<Response, ProtoError>) -> Result<Vec<(String, String)>, ProtoError> {
+    expect(r, |r| match r {
+        Response::SshSecrets(v) => Some(v),
         _ => None,
     })
 }

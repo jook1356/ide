@@ -512,6 +512,12 @@ pub struct ConfigurationInfo {
     /// The work folder a 지정 경로 session starts with; `None` = this PC (every drive).
     #[serde(default)]
     pub default_path: Option<String>,
+    /// The SSH host a 원격(SSH) session starts with (protocol 37).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ssh_host: Option<String>,
+    /// The remote folder a 원격(SSH) session starts with (protocol 37).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ssh_path: Option<String>,
     /// Unix seconds.
     pub created_at: u64,
     /// A bot profile's settings; `None` = an ordinary profile (fixed at creation).
@@ -521,6 +527,11 @@ pub struct ConfigurationInfo {
     /// daemon, ignored by `configuration.update`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub renderers: Vec<RendererInfo>,
+    /// The common profile (공용, `docs/profile-editing.md` "Common profile"; protocol 37):
+    /// `configuration.common`, never in `configuration.list`; layered under every profile's
+    /// sessions, never a session's profile. Edited with the usual requests (its slug).
+    #[serde(default)]
+    pub common: bool,
 }
 
 /// A registered repository (`repo.list`).
@@ -600,6 +611,9 @@ pub enum WorkMode {
     Original,
     /// 지정 경로: no repository; the agent works under a folder (or this whole PC).
     Path,
+    /// 원격(SSH): no repository; a folder on an SSH host (protocol 37,
+    /// `docs/ssh-workspace.md`).
+    Ssh,
 }
 
 /// The folder of a 지정 경로 session.
@@ -609,6 +623,18 @@ pub enum WorkPath {
     Pc,
     /// One folder (absolute, on the server).
     Dir(String),
+    /// A folder on an SSH host (protocol 37, `docs/ssh-workspace.md`): `host` a
+    /// `~/.ssh/config` Host or `user@host`, `path` absolute there.
+    Ssh { host: String, path: String },
+}
+
+/// A 원격(SSH) session's target (protocol 37).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RemoteTarget {
+    /// The SSH host.
+    pub host: String,
+    /// The remote folder (absolute).
+    pub path: String,
 }
 
 /// One repository attached to a session.

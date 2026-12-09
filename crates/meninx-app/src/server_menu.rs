@@ -471,7 +471,7 @@ impl Pc {
 }
 
 /// The server dialog's state (`Modal::Server`).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct ServerForm {
     /// The entry edited (`""` = a new one).
     pub id: String,
@@ -494,6 +494,22 @@ pub struct ServerForm {
     pub routes: crate::ui_state::BrowserRoutes,
     pub route_input: String,
     pub route_error: Option<String>,
+    /// SSH: a password typed before connecting (answers this connection's password questions;
+    /// kept in memory until the app exits) and whether to save it on this PC.
+    pub password: String,
+    pub save_password: bool,
+}
+
+impl std::fmt::Debug for ServerForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Never the password.
+        f.debug_struct("ServerForm")
+            .field("id", &self.id)
+            .field("via", &self.via)
+            .field("host", &self.host)
+            .field("test", &self.test)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The dialog's connection check (`docs/remote-install.md`).
@@ -776,6 +792,18 @@ impl ServerForm {
     }
 
     /// The edited server (`Err` = localized validation message).
+    /// The typed SSH password: remembered for this connection until the app exits, and
+    /// returned to be saved on this PC when asked (`(who, value)`).
+    pub(crate) fn use_password(&self) -> Option<(String, String)> {
+        if self.via != crate::connections::SSH || self.password.is_empty() {
+            return None;
+        }
+        let remote = crate::connections::remote_for(&self.pref().ok()?).ok()?;
+        let who = meninx_client::Transport::describe(&remote);
+        meninx_client::askpass::remember(&who, meninx_client::askpass::PASSWORD_KEY, &self.password);
+        self.save_password.then(|| (who, self.password.clone()))
+    }
+
     pub(crate) fn pref(&self) -> Result<ServerPref, String> {
         let host = self.host.trim();
         let ssh = self.via == crate::connections::SSH;
@@ -1004,6 +1032,29 @@ pub(crate) fn server_dialog<'a>(f: &'a ServerForm) -> El<'a> {
             input(tr::ssh_command_placeholder(), &f.command, Message::SettingsSshCommand).boxed(),
             None,
         ));
+    }
+    // SSH: an optional password (else a key, or ssh asks when it connects).
+    if conn.id == crate::connections::SSH {
+        c = c.push(field(
+            tr::server_password_label(),
+            text_input(tr::server_password_placeholder(), &f.password)
+                .secure(true)
+                .on_input(Message::ServerFormPassword)
+                .on_submit(Message::SettingsApplyServer)
+                .size(13)
+                .padding([6, 9])
+                .style(style::input)
+                .boxed(),
+            Some(tr::server_password_hint()),
+        ));
+        c = c.push(
+            iced::widget::checkbox(f.save_password)
+                .label(tr::server_password_save())
+                .on_toggle(Message::ServerFormSavePassword)
+                .size(15)
+                .text_size(13)
+                .boxed(),
+        );
     }
     c = c.push(
         iced::widget::checkbox(f.auto_connect)

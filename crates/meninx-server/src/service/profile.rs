@@ -173,6 +173,15 @@ impl UserCtx {
                 .into_iter()
                 .map(|m| serde_json::json!({ "path": m.path(), "description": m.description }))
                 .collect();
+        // What the common profile adds (read-only here: the user edits it on the profiles page).
+        let common = store.common();
+        let common_skills: Vec<String> = store
+            .skill_list(&common.slug)
+            .into_iter()
+            .filter(|k| k.enabled)
+            .map(|k| k.name)
+            .collect();
+        let common_mcp: Vec<&str> = common.mcp_servers.iter().map(|m| m.name.as_str()).collect();
         ok(serde_json::json!({
             "profile": { "slug": c.slug, "name": c.name },
             "instructions": instructions,
@@ -180,6 +189,12 @@ impl UserCtx {
             "mcp_servers": mcp,
             "memory": memory,
             "files": files,
+            "common_profile": {
+                "has_instructions": !common.instructions.trim().is_empty(),
+                "skills": common_skills,
+                "mcp_servers": common_mcp,
+                "note": "The common profile (공용) is layered under every profile: its instructions come first, its skills, MCP servers and secrets are added (this profile's win on the same name). Only the user changes it, on the profiles page.",
+            },
             "note": "Changes go through meninx_profile_edit and reach sessions when they start next.",
         }))
     }
@@ -252,11 +267,66 @@ impl UserCtx {
         if slug.is_empty() {
             return Vec::new();
         }
-        let file = self.paths.configuration_secrets_file(slug);
-        meninx_core::secrets::load(&file).unwrap_or_else(|e| {
-            tracing::warn!("profile {slug}: secrets not read: {e}");
+        // The common profile's first, the profile's own replacing the same names
+        // (`docs/profile-editing.md` "Common profile").
+        let read = |slug: &str| {
+            meninx_core::secrets::load(&self.paths.configuration_secrets_file(slug)).unwrap_or_else(|e| {
+                tracing::warn!("profile {slug}: secrets not read: {e}");
+                Vec::new()
+            })
+        };
+        let mut out = if slug == meninx_core::COMMON_CONFIGURATION {
             Vec::new()
-        })
+        } else {
+            read(meninx_core::COMMON_CONFIGURATION)
+        };
+        for (k, v) in read(slug) {
+            match out.iter_mut().find(|(n, _)| *n == k) {
+                Some(slot) => slot.1 = v,
+                None => out.push((k, v)),
+            }
+        }
+        out
+    }
+
+    /// `ssh_secret.list`: the SSH passwords kept in the common profile, without values.
+    pub(crate) fn ssh_secret_list(&self) -> Result<Vec<(String, String)>, ProtoError> {
+        let _g = self.configs.lock().unwrap();
+        meninx_core::secrets::ssh_list(&meninx_core::secrets::ssh_file(&self.paths))
+            .map_err(|e| super::core_error(&e))
+    }
+
+    /// `ssh_secret.values`: the same with the values (the app's askpass broker on this PC).
+    pub(crate) fn ssh_secret_values(&self) -> Result<Vec<(String, String, String)>, ProtoError> {
+        let _g = self.configs.lock().unwrap();
+        meninx_core::secrets::ssh_all(&meninx_core::secrets::ssh_file(&self.paths))
+            .map_err(|e| super::core_error(&e))
+    }
+
+    /// `ssh_secret.set`: audited with the connection only.
+    pub(crate) fn ssh_secret_set(&self, who: &str, prompt: &str, value: &str) -> Result<Vec<(String, String)>, ProtoError> {
+        let file = meninx_core::secrets::ssh_file(&self.paths);
+        {
+            let _g = self.configs.lock().unwrap();
+            meninx_core::secrets::ssh_set(&file, who, prompt, value).map_err(|e| secret_error(&e))?;
+        }
+        self.audit("ssh_secret.set", &format!("{who}: {}", meninx_core::secrets::ssh_prompt_key(prompt)));
+        self.notify(Notify::ConfigurationsChanged);
+        self.ssh_secret_list()
+    }
+
+    /// `ssh_secret.delete`.
+    pub(crate) fn ssh_secret_delete(&self, who: &str, prompt: Option<&str>) -> Result<Vec<(String, String)>, ProtoError> {
+        let file = meninx_core::secrets::ssh_file(&self.paths);
+        let removed = {
+            let _g = self.configs.lock().unwrap();
+            meninx_core::secrets::ssh_remove(&file, who, prompt).map_err(|e| super::core_error(&e))?
+        };
+        if removed {
+            self.audit("ssh_secret.delete", who);
+            self.notify(Notify::ConfigurationsChanged);
+        }
+        self.ssh_secret_list()
     }
 
     /// The names of profile `slug`'s secrets (`secret.list`, the tool's `list`).

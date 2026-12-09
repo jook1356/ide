@@ -224,7 +224,7 @@ impl ServerApp {
                     s.error = err;
                 }
                 if let Ok(info) = r {
-                    if let Some(c) = self.configs.iter_mut().find(|c| c.slug == info.slug) {
+                    if let Some(c) = self.profile_by_slug_mut(&info.slug) {
                         c.skills = info.skills.clone();
                     }
                     if let Some(e) = self.settings.cfg_edit.as_mut()

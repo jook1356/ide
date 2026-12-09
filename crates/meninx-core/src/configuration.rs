@@ -17,6 +17,12 @@ use crate::slug::{slugify, validate_slug};
 /// Slug of the configuration created on first run.
 pub const DEFAULT_CONFIGURATION: &str = "default";
 
+/// Slug of the common profile (공용; `docs/profile-editing.md` "Common profile"): its
+/// instructions, skills, MCP servers and secrets go into every session of every profile of
+/// this server. Not a valid slug of an ordinary profile (those start with a letter or digit),
+/// never in `configurations.json`, never a session's profile, never deleted.
+pub const COMMON_CONFIGURATION: &str = "_common";
+
 /// How a new session works (the new-session dialog's 작업 방식; a profile's default).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -28,6 +34,8 @@ pub enum WorkMode {
     Original,
     /// 지정 경로: no repository, a work folder or the whole PC.
     Path,
+    /// 원격(SSH): no repository; a folder on an SSH host (`docs/ssh-workspace.md`).
+    Ssh,
 }
 
 impl WorkMode {
@@ -103,6 +111,12 @@ pub struct Configuration {
     /// drive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_path: Option<String>,
+    /// The SSH host a 원격(SSH) session starts with (a `~/.ssh/config` Host or `user@host`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ssh_host: Option<String>,
+    /// The remote folder a 원격(SSH) session starts with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_ssh_path: Option<String>,
     /// A bot profile (`docs/bots.md`): its bot settings; `None` = an ordinary profile. Fixed
     /// at creation ([`ConfigurationStore::create_kind`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,6 +127,39 @@ pub struct Configuration {
 }
 
 impl Configuration {
+    /// The common profile ([`COMMON_CONFIGURATION`]).
+    pub fn is_common(&self) -> bool {
+        self.slug == COMMON_CONFIGURATION
+    }
+
+    /// This profile with the common profile `common` under it, as a session gets it: the
+    /// common instructions first, then this profile's; skills and MCP servers of both, this
+    /// profile's winning on the same name (skill folder; MCP name ignoring case). Memory,
+    /// renderers and the rest stay this profile's.
+    pub fn layered_on(&self, common: &Configuration) -> Configuration {
+        let mut c = self.clone();
+        c.instructions = match (common.instructions.trim(), self.instructions.trim()) {
+            ("", _) => self.instructions.clone(),
+            (_, "") => common.instructions.clone(),
+            (a, b) => format!("{a}\n\n{b}"),
+        };
+        let own: Vec<std::ffi::OsString> =
+            self.skills.iter().filter_map(|s| s.path.file_name().map(|n| n.to_owned())).collect();
+        c.skills.extend(
+            common
+                .skills
+                .iter()
+                .filter(|s| s.path.file_name().is_none_or(|n| !own.iter().any(|o| o == n)))
+                .cloned(),
+        );
+        for m in &common.mcp_servers {
+            if !c.mcp_servers.iter().any(|x| x.name.eq_ignore_ascii_case(&m.name)) {
+                c.mcp_servers.push(m.clone());
+            }
+        }
+        c
+    }
+
     /// Desk's `defaultReposFor`: the saved defaults that are still registered (in `registered`
     /// order), or every registered repository when none were saved.
     pub fn default_repos_for(
@@ -143,6 +190,8 @@ impl Configuration {
             default_repos: None,
             default_mode: WorkMode::Worktrees,
             default_path: None,
+            default_ssh_host: None,
+            default_ssh_path: None,
             bot: None,
             created_at: now_unix(),
         }
@@ -151,7 +200,9 @@ impl Configuration {
     /// Check names: display name, MCP server names (format, uniqueness ignoring case: each is
     /// a file `mcp/<name>.json`), env keys.
     pub fn validate(&self) -> Result<()> {
-        validate_slug(&self.slug)?;
+        if !self.is_common() {
+            validate_slug(&self.slug)?;
+        }
         clean_name(&self.name)?;
         let mut seen: Vec<String> = Vec::new();
         for m in &self.mcp_servers {
@@ -217,6 +268,10 @@ struct ProfileMeta {
     default_mode: WorkMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_ssh_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_ssh_path: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     disabled_skills: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -324,6 +379,8 @@ fn load_profile(paths: &Paths, slug: &str) -> Result<Option<Configuration>> {
         default_repos: meta.default_repos,
         default_mode: meta.default_mode,
         default_path: meta.default_path,
+        default_ssh_host: meta.default_ssh_host,
+        default_ssh_path: meta.default_ssh_path,
         bot,
         created_at: meta.created_at,
     }))
@@ -349,6 +406,8 @@ fn store_profile(paths: &Paths, c: &Configuration) -> Result<()> {
         default_repos: c.default_repos.clone(),
         default_mode: c.default_mode,
         default_path: c.default_path.clone(),
+        default_ssh_host: c.default_ssh_host.clone(),
+        default_ssh_path: c.default_ssh_path.clone(),
         disabled_skills: c.disabled_skills.clone(),
         renderers: c.renderers.clone(),
         bot: c.bot.clone(),
@@ -406,11 +465,22 @@ impl ConfigurationStore {
                 }
             }
         }
+        // The common profile: always first in `configs`, never listed by `list`.
+        configs.retain(|c| !c.is_common());
+        let common = match load_profile(paths, COMMON_CONFIGURATION)? {
+            Some(c) => c,
+            None => {
+                dirty = true;
+                Configuration::empty(COMMON_CONFIGURATION, "Common")
+            }
+        };
+        let ordinary = configs.len();
+        configs.insert(0, common);
         let mut store = Self {
             paths: paths.clone(),
             configs,
         };
-        if store.configs.is_empty() {
+        if ordinary == 0 {
             store.configs.push(Configuration::empty(
                 DEFAULT_CONFIGURATION,
                 DEFAULT_CONFIGURATION,
@@ -702,9 +772,24 @@ impl ConfigurationStore {
         Ok(slugs)
     }
 
-    /// All configurations in creation order.
+    /// All configurations in creation order (not the common profile: [`Self::common`]).
     pub fn list(&self) -> &[Configuration] {
-        &self.configs
+        &self.configs[1..]
+    }
+
+    /// The common profile ([`COMMON_CONFIGURATION`]).
+    pub fn common(&self) -> &Configuration {
+        &self.configs[0]
+    }
+
+    /// Configuration `slug` as a session gets it: layered on the common profile
+    /// ([`Configuration::layered_on`]).
+    pub fn layered(&self, slug: &str) -> Result<Configuration> {
+        let c = self.require(slug)?;
+        if c.is_common() {
+            return Ok(c.clone());
+        }
+        Ok(c.layered_on(self.common()))
     }
 
     /// Look up a configuration.
@@ -770,6 +855,16 @@ impl ConfigurationStore {
             .position(|c| c.slug == config.slug)
             .ok_or_else(|| Error::ConfigurationNotFound(config.slug.clone()))?;
         config.created_at = self.configs[idx].created_at;
+        if self.configs[idx].is_common() {
+            // Only its instructions and MCP servers are edited (skills and secrets elsewhere).
+            config.name = self.configs[idx].name.clone();
+            config.default_repos = None;
+            config.default_mode = WorkMode::default();
+            config.default_path = None;
+            config.default_ssh_host = None;
+            config.default_ssh_path = None;
+            config.bot = None;
+        }
         // Skills are managed with the `skill_*` calls (their folder is the source).
         config.disabled_skills = std::mem::take(&mut self.configs[idx].disabled_skills);
         // So are renderers (`renderer_set_enabled`).
@@ -800,7 +895,7 @@ impl ConfigurationStore {
         let slugs: Vec<String> = self
             .configs
             .iter_mut()
-            .filter(|c| c.default_repos.is_none())
+            .filter(|c| c.default_repos.is_none() && !c.is_common())
             .map(|c| {
                 c.default_repos = Some(before.to_vec());
                 c.slug.clone()
@@ -819,9 +914,13 @@ impl ConfigurationStore {
             .iter()
             .position(|c| c.slug == slug)
             .ok_or_else(|| Error::ConfigurationNotFound(slug.to_owned()))?;
+        // The common profile stays (it has no sessions of its own to block a delete).
+        if self.configs[idx].is_common() {
+            return Err(Error::ConfigurationNotFound(slug.to_owned()));
+        }
         // New sessions need an ordinary profile: the last one stays (bots do not count).
         if self.configs[idx].bot.is_none()
-            && self.configs.iter().filter(|c| c.bot.is_none()).count() == 1
+            && self.configs.iter().filter(|c| c.bot.is_none() && !c.is_common()).count() == 1
         {
             return Err(Error::LastConfiguration(self.configs[idx].name.clone()));
         }
@@ -856,7 +955,7 @@ impl ConfigurationStore {
         write_json(
             &self.paths.configurations_file(),
             &Out {
-                configurations: self.configs.iter().map(|c| Entry { slug: &c.slug }).collect(),
+                configurations: self.list().iter().map(|c| Entry { slug: &c.slug }).collect(),
             },
         )
     }
@@ -1154,5 +1253,51 @@ mod tests {
             store.delete("nope"),
             Err(Error::ConfigurationNotFound(_))
         ));
+    }
+
+    #[test]
+    fn common_profile() {
+        let t = TempDir::new("cfg-common");
+        let paths = Paths::new(&t.0);
+        let mut store = ConfigurationStore::open(&paths).unwrap();
+        // Made on open, kept apart from the list, never in configurations.json.
+        assert_eq!(store.common().slug, COMMON_CONFIGURATION);
+        assert!(store.list().iter().all(|c| !c.is_common()));
+        assert_eq!(store.list().len(), 1);
+        assert!(paths.configuration_dir(COMMON_CONFIGURATION).join(".git").is_dir());
+        assert!(!std::fs::read_to_string(paths.configurations_file()).unwrap().contains("_common"));
+        // Edited like a profile; its fixed parts stay.
+        let mut c = store.common().clone();
+        c.name = "Renamed".into();
+        c.instructions = "Answer in Korean.".into();
+        c.mcp_servers = vec![mcp("docs"), mcp("shared")];
+        c.default_mode = WorkMode::Path;
+        store.update(c).unwrap();
+        assert_eq!(store.common().name, "Common");
+        assert_eq!(store.common().default_mode, WorkMode::Worktrees);
+        store.skill_create(COMMON_CONFIGURATION, "lint", "").unwrap();
+        store.skill_create(COMMON_CONFIGURATION, "deploy", "").unwrap();
+        // Layered under a profile: its instructions first, the profile's names win.
+        let mut own = store.get(DEFAULT_CONFIGURATION).unwrap().clone();
+        own.instructions = "Use pnpm.".into();
+        own.mcp_servers = vec![McpServer { command: "mine".into(), ..mcp("DOCS") }];
+        store.update(own).unwrap();
+        store.skill_create(DEFAULT_CONFIGURATION, "lint", "").unwrap();
+        let l = store.layered(DEFAULT_CONFIGURATION).unwrap();
+        assert_eq!(l.instructions, "Answer in Korean.\n\nUse pnpm.");
+        let names: Vec<&str> = l.mcp_servers.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["DOCS", "shared"]);
+        assert_eq!(l.mcp_servers[0].command, "mine");
+        let skills: Vec<PathBuf> = l.skills.iter().map(|s| s.path.clone()).collect();
+        assert_eq!(skills.len(), 2, "{skills:?}");
+        assert!(skills[0].starts_with(paths.configuration_skills_dir(DEFAULT_CONFIGURATION)));
+        assert!(skills[1].ends_with("deploy"));
+        // Never deleted; the last ordinary profile still counts as the last.
+        assert!(store.delete(COMMON_CONFIGURATION).is_err());
+        assert!(matches!(store.delete(DEFAULT_CONFIGURATION), Err(Error::LastConfiguration(_))));
+        // Read back.
+        let again = ConfigurationStore::open(&paths).unwrap();
+        assert_eq!(again.common().instructions, "Answer in Korean.");
+        assert_eq!(again.list().len(), 1);
     }
 }

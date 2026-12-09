@@ -16,7 +16,7 @@ async fn next_open(rx: &mut UnboundedReceiver<AskEvent>) -> askpass::Prompt {
     loop {
         match tokio::time::timeout(Duration::from_secs(30), rx.recv()).await.expect("a prompt").unwrap() {
             AskEvent::Open(p) => return p,
-            AskEvent::Closed(_) => {}
+            AskEvent::Closed(_) | AskEvent::SavedWrong { .. } => {}
         }
     }
 }

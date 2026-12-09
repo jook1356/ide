@@ -14,8 +14,12 @@
 //! again) until [`unmute`] (the user retries). A host-key question is answered `no` when
 //! cancelled: ssh repeats it for any other answer.
 //!
-//! Secrets are not kept unless the user asks: then in memory until the app exits (never on
-//! disk), and dropped when ssh asks the same question again in the same process (it was wrong).
+//! Secrets are not kept unless the user asks: then in memory until the app exits, and dropped
+//! when ssh asks the same question again in the same process (it was wrong). Answers the user
+//! saved on this PC (Local's common profile, `docs/profile-editing.md` "SSH passwords") are
+//! given to the broker by the app ([`set_saved`]); a saved one that was wrong is reported
+//! ([`AskEvent::SavedWrong`]) so the app forgets it there too. Questions are matched by their
+//! key ([`prompt_key`]): every password question of a connection is one.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -64,6 +68,22 @@ pub enum AskEvent {
     Open(Prompt),
     /// Answered, cancelled, timed out, or its `ssh` ended: no longer to be shown.
     Closed(u64),
+    /// The saved answer to `(who, prompt key)` was wrong (ssh asked again): forget it.
+    SavedWrong { who: String, key: String },
+}
+
+/// The prompt key of every password question: one saved password answers them all.
+pub const PASSWORD_KEY: &str = "*password";
+
+/// The key a question is remembered and saved under (as `meninx_core::secrets::ssh_prompt_key`):
+/// [`PASSWORD_KEY`] for a password, else the text trimmed.
+pub fn prompt_key(prompt: &str) -> String {
+    let t = prompt.trim();
+    if t.to_lowercase().ends_with("password:") {
+        PASSWORD_KEY.to_owned()
+    } else {
+        t.to_owned()
+    }
 }
 
 /// The user's answer.
@@ -116,8 +136,10 @@ struct State {
     next: u64,
     spawns: HashMap<u64, SpawnState>,
     pending: HashMap<u64, Pending>,
-    /// `(who, prompt)` -> the answer, kept on request until the app exits.
+    /// `(who, prompt key)` -> the answer, kept on request until the app exits.
     remembered: HashMap<(String, String), String>,
+    /// `(who, prompt key)` -> the answer the user saved on this PC ([`set_saved`]).
+    saved: HashMap<(String, String), String>,
     /// Connections whose prompt was cancelled: their next `ssh` processes do not ask.
     muted: HashSet<String>,
 }
@@ -217,6 +239,21 @@ pub fn unmute(who: &str) {
 pub fn forget() {
     if let Some(b) = broker() {
         b.state.lock().unwrap().remembered.clear();
+    }
+}
+
+/// The answers saved on this PC (`(who, prompt key, value)`): replaces the earlier set.
+pub fn set_saved(entries: Vec<(String, String, String)>) {
+    if let Some(b) = broker() {
+        b.state.lock().unwrap().saved = entries.into_iter().map(|(w, k, v)| ((w, k), v)).collect();
+    }
+}
+
+/// Remember `value` as the answer to question `prompt` (a prompt or a key) of connection `who`
+/// until the app exits: a password typed before connecting (the server dialog).
+pub fn remember(who: &str, prompt: &str, value: &str) {
+    if let Some(b) = broker() {
+        b.state.lock().unwrap().remembered.insert((who.to_owned(), prompt_key(prompt)), value.to_owned());
     }
 }
 
@@ -382,16 +419,27 @@ async fn serve(b: Arc<Broker>, mut sock: tokio::net::TcpStream) {
             None => Decide::Reply(cancel()),
             Some(s) if s.cancelled || st.muted.contains(&s.who) => Decide::Reply(cancel()),
             Some(s) => {
-                let key = (s.who.clone(), text.clone());
-                match st.remembered.get(&key) {
-                    Some(a) if !s.used.contains(&text) => {
-                        s.used.insert(text.clone());
-                        Decide::Reply(Reply::Ok(a.clone()))
+                let pk = prompt_key(&text);
+                let key = (s.who.clone(), pk.clone());
+                // Remembered in this run first, then saved on this PC (secrets only).
+                let secret = matches!(kind, PromptKind::Secret { .. });
+                let found = st
+                    .remembered
+                    .get(&key)
+                    .map(|a| (a.clone(), false))
+                    .or_else(|| st.saved.get(&key).filter(|_| secret).map(|a| (a.clone(), true)));
+                match found {
+                    Some((a, _)) if !s.used.contains(&pk) => {
+                        s.used.insert(pk.clone());
+                        Decide::Reply(Reply::Ok(a))
                     }
                     found => {
-                        if found.is_some() {
-                            // Asked again after the remembered answer: it was wrong.
+                        if let Some((_, saved)) = found {
+                            // Asked again after the remembered / saved answer: it was wrong.
                             st.remembered.remove(&key);
+                            if saved && st.saved.remove(&key).is_some() {
+                                let _ = b.events.send(AskEvent::SavedWrong { who: key.0.clone(), key: pk.clone() });
+                            }
                         }
                         st.next += 1;
                         let id = st.next;
@@ -431,9 +479,10 @@ async fn serve(b: Arc<Broker>, mut sock: tokio::net::TcpStream) {
             match answer {
                 Answer::Text { text: a, remember } => {
                     if remember && matches!(kind, PromptKind::Secret { remember: true }) {
-                        st.remembered.insert((who, text.clone()), a.clone());
+                        let pk = prompt_key(&text);
+                        st.remembered.insert((who, pk.clone()), a.clone());
                         if let Some(s) = st.spawns.get_mut(&spawn) {
-                            s.used.insert(text.clone());
+                            s.used.insert(pk);
                         }
                     }
                     Reply::Ok(a)
@@ -494,7 +543,7 @@ mod tests {
         loop {
             match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap() {
                 AskEvent::Open(p) => return p,
-                AskEvent::Closed(_) => {}
+                AskEvent::Closed(_) | AskEvent::SavedWrong { .. } => {}
             }
         }
     }
@@ -609,6 +658,32 @@ mod tests {
         let r = limit(Some(&sp5), Duration::from_millis(200), tokio::time::sleep(Duration::from_secs(5))).await;
         assert!(r.is_err(), "no prompt: the limit holds (plus the earlier wait)");
         assert!(limit(None, Duration::from_millis(100), tokio::time::sleep(Duration::from_secs(5))).await.is_err());
+        // Saved on this PC: answered without asking; one that was wrong is reported once.
+        set_saved(vec![("ssh f".into(), PASSWORD_KEY.into(), "saved".into())]);
+        let mut cmd6 = tokio::process::Command::new("ssh");
+        let sp6 = prepare(&mut cmd6, "ssh f").unwrap();
+        let t6 = format!("{secret}-{}", sp6.id);
+        assert_eq!(join(ask(&t6, "root@f's password: ")).await, Reply::Ok("saved".into()));
+        let h = ask(&t6, "root@f's password: ");
+        let mut wrong = false;
+        let p = loop {
+            match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap() {
+                AskEvent::SavedWrong { who, key } => {
+                    assert_eq!((who.as_str(), key.as_str()), ("ssh f", PASSWORD_KEY));
+                    wrong = true;
+                }
+                AskEvent::Open(p) => break p,
+                AskEvent::Closed(_) => {}
+            }
+        };
+        assert!(wrong);
+        answer(p.id, Answer::Text { text: "right".into(), remember: false });
+        assert_eq!(join(h).await, Reply::Ok("right".into()));
+        // Typed before connecting (the server dialog): any password question of it.
+        remember("ssh g", PASSWORD_KEY, "typed");
+        let mut cmd7 = tokio::process::Command::new("ssh");
+        let sp7 = prepare(&mut cmd7, "ssh g").unwrap();
+        assert_eq!(join(ask(&format!("{secret}-{}", sp7.id), "me@g's password: ")).await, Reply::Ok("typed".into()));
         // The env of a prepared ssh.
         let envs: HashMap<String, String> = cmd5
             .as_std()

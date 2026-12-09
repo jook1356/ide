@@ -141,6 +141,15 @@ pub fn create_session(
                 ));
             }
         }
+        if let WorkPath::Ssh { host, path } = w
+            && !crate::session::valid_ssh_target(host, path)
+        {
+            return Err(Error::io(
+                IoAction::Reading,
+                Path::new(&format!("{host}:{path}")),
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "not an SSH host and absolute folder"),
+            ));
+        }
         s.work_path = Some(w.clone());
         precheck(&s)?;
         if root.exists() {
@@ -582,6 +591,9 @@ pub fn session_guidance(s: &Session, repos: &RepoStore) -> Option<String> {
     if s.is_original_in_folder() {
         return Some(original_guidance(s, repos));
     }
+    if let Some((host, path)) = s.remote() {
+        return Some(ssh_guidance(s, host, path));
+    }
     if s.is_path() {
         return Some(path_guidance(s));
     }
@@ -761,6 +773,36 @@ fn path_guidance(s: &Session) -> String {
          - Before working in a repository or project folder, read its own AGENTS.md / CLAUDE.md \
          / README if present: they are not loaded automatically, because this folder is the \
          working folder.\n\
+         - Git repositories there are the user's own checkouts: do not switch branches, reset, \
+         stash, or discard changes you did not make, unless the user asks.\n",
+        id = s.id,
+    )
+}
+
+/// The guidance of a 원격(SSH) session (`docs/ssh-workspace.md`): the session folder is the
+/// local cwd; the work is on `host:path`, reached only through Meninx's remote tools.
+fn ssh_guidance(s: &Session, host: &str, path: &str) -> String {
+    let root = s.root.display().to_string().replace('\\', "/");
+    format!(
+        "# Session workspace {id}\n\n\
+         This folder is this session's private workspace on this PC. **The work target of this \
+         session is the remote folder `{host}:{path}`** on the SSH host `{host}`. Nothing of \
+         Meninx is installed there; this PC reaches it over SSH.\n\n\
+         Rules:\n\
+         - Do remote work with the Meninx tools `meninx_remote_list`, `meninx_remote_read`, \
+         `meninx_remote_write`, `meninx_remote_edit` and `meninx_remote_exec` (a shell command \
+         run on `{host}`, in `{path}` unless it changes folder). Remote paths are relative to \
+         `{path}` or absolute on the host.\n\
+         - Your own file tools and shell act on this PC, not on the remote host: do not look \
+         for the remote files here.\n\
+         - Edit a remote file by reading it first (`meninx_remote_read` gives its `rev`) and \
+         then `meninx_remote_edit` (one exact replacement) or `meninx_remote_write` with that \
+         `rev`: a file changed meanwhile is refused instead of overwritten.\n\
+         - Session output that is not part of the remote work (analysis notes, reports, plans, \
+         scratch files, e.g. `analysis/`) goes in this folder, written by absolute path: \
+         `{root}/analysis/…`.\n\
+         - Before working in a remote project, read its own AGENTS.md / CLAUDE.md / README if \
+         present.\n\
          - Git repositories there are the user's own checkouts: do not switch branches, reset, \
          stash, or discard changes you did not make, unless the user asks.\n",
         id = s.id,

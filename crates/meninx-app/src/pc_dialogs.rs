@@ -116,6 +116,8 @@ impl Shell {
             | Message::ServerFormVia(_)
             | Message::ServerFormAdvanced
             | Message::ServerFormAuto(_)
+            | Message::ServerFormPassword(_)
+            | Message::ServerFormSavePassword(_)
             | Message::ServerFormBrowser
             | Message::ServerFormRouteInput(_)
             | Message::ServerFormRouteAdd
@@ -123,7 +125,12 @@ impl Shell {
             | Message::ServerFormRouteAll(_)
             | Message::ServerTest
             | Message::ServerInstall
-            | Message::SettingsApplyServer) => return Ok(pc.on_server_form(m).map(ShellMsg::Pc)),
+            | Message::SettingsApplyServer) => {
+                let t = pc.on_server_form(m).map(ShellMsg::Pc);
+                // A password to save on this PC goes to Local's daemon.
+                let store = self.pc.ask.take_store();
+                return Ok(if store.is_empty() { t } else { Task::batch([t, self.store_ssh_secrets(store)]) });
+            }
             Message::SetBrowserRoutes(id, routes) => return Ok(self.set_routes(id, routes)),
             // Settings -> 이 PC: stop a server (its `ServerApp` has the client).
             Message::AskStopServer(id) => {
@@ -498,6 +505,8 @@ impl Pc {
             }
             Message::ServerFormAdvanced => f.advanced = !f.advanced,
             Message::ServerFormAuto(on) => f.auto_connect = on,
+            Message::ServerFormPassword(v) => f.password = v,
+            Message::ServerFormSavePassword(on) => f.save_password = on,
             Message::ServerFormBrowser => f.browser = !f.browser,
             Message::ServerFormRouteInput(v) => {
                 f.route_input = v;
@@ -543,6 +552,13 @@ impl Pc {
                     _ => None,
                 };
                 f.test = if install.is_some() { ServerTest::Installing(n) } else { ServerTest::Running(n) };
+                if let Some((who, value)) = f.use_password() {
+                    pc.ask.push_store(crate::askpass_ui::Store::Save {
+                        who,
+                        prompt: meninx_client::askpass::PASSWORD_KEY.into(),
+                        value,
+                    });
+                }
                 return Task::perform(check_server(pref, install), move |(t, c)| Message::ServerTested(n, t, c));
             }
             Message::SettingsApplyServer => {
@@ -558,6 +574,13 @@ impl Pc {
                     n => n.to_owned(),
                 };
                 let (id, auto_connect) = (f.id.clone(), f.auto_connect);
+                if let Some((who, value)) = f.use_password() {
+                    pc.ask.push_store(crate::askpass_ui::Store::Save {
+                        who,
+                        prompt: meninx_client::askpass::PASSWORD_KEY.into(),
+                        value,
+                    });
+                }
                 crate::script::log(&format!("server list: {id:?} = {name} {pref:?}"));
                 // A text still in the add field counts when it is valid.
                 let mut routes = f.routes.clone();
