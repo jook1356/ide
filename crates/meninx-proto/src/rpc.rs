@@ -2177,6 +2177,8 @@ mod tests {
                     default_repos: Some(vec!["0a1b2c3d".into()]),
                     default_mode: crate::WorkMode::Path,
                     default_path: Some("D:/work".into()),
+                    default_ssh_host: Some("box".into()),
+                    default_ssh_path: Some("/srv/app".into()),
                     created_at: 1,
                     bot: Some(crate::BotInfo {
                         avatar: "eye".into(),

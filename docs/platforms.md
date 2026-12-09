@@ -105,6 +105,14 @@ touch the app's drag code, after two preparations:
 
 ## Linux: to do
 
+- [ ] **원격(SSH) work folders** (`meninx-server/src/remote/`, `docs/ssh-workspace.md`): unchecked
+  on Linux. Assumptions: `ssh` is on `PATH`; the askpass helper is the daemon's own
+  `meninx-server` (`current_exe`), with `DISPLAY=:0` added when unset (OpenSSH before 8.4); the
+  terminal runs `ssh -t` in a PTY like on Windows; the unit tests find `sftp-server` at
+  `/usr/lib/openssh/sftp-server` (Debian / Ubuntu) or `/usr/libexec/...`. Check: `cargo test -p
+  meninx-server --lib remote` on Linux (not skipped), then an SSH session against a host: browse,
+  open / save a file, a terminal, `meninx_remote_exec`.
+
 - [ ] **Cross-window tab drag** (`meninx-web/src/drag.rs`): Windows
   only; `pointer_state` / `top_window_at` / `client_origin` return `None` and the ghost calls do
   nothing, so a tab cannot be dragged out of / into another window. Assumption for a port: on X11
@@ -312,6 +320,10 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   terminals work, opening a browser tab shows the error instead of crashing.
 
 ### 2. Needs checking on a Mac (code exists, untested)
+
+- [ ] **원격(SSH) work folders** (`meninx-server/src/remote/`, `docs/ssh-workspace.md`): as on
+  Linux (see there); macOS's `sftp-server` is `/usr/libexec/sftp-server`, and the system `ssh`
+  honours `SSH_ASKPASS_REQUIRE` (OpenSSH 8.4+). Check: the same as on Linux.
 
 - [ ] **Cross-window tab drag** (`meninx-web/src/drag.rs`): not built on macOS; every query returns
   `None` and the ghost calls do nothing. Assumption for a port: `NSEvent.mouseLocation` (points,
@@ -529,6 +541,9 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   Check: run it once; fix what it finds, then make clippy blocking.
 
 ## Log
+- 2026-12-09: 원격(SSH) work folders (`docs/ssh-workspace.md`): the daemon runs the system `ssh`
+  (`-s sftp`, `-t` terminals, commands) and answers its askpass itself; checked on Windows against
+  the local `sftp-server.exe` only. macOS / Linux assumed (to do in both lists).
 - 2026-12-03: porting plan for the cross-window tab drag recorded ("Cross-window tab drag:
   porting plan"): an OS-neutral window handle and a capability query first, then one `imp` per
   OS; Wayland stays in-window for good.

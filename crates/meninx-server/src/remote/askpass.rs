@@ -52,11 +52,15 @@ struct Inner {
     spawns: HashMap<u64, Spawn>,
 }
 
+/// Where the answers come from: `(who, prompt)` -> the saved answer.
+pub type Answers = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
+
 /// The broker (started on first use; lives as long as the daemon).
 #[derive(Clone)]
 pub struct Broker {
     inner: Arc<Mutex<Inner>>,
     helper: PathBuf,
+    answers: Answers,
 }
 
 /// The environment of one `ssh` process (drop it when the process ended).
@@ -100,6 +104,11 @@ impl Broker {
         if stem != "meninx-server" {
             return None;
         }
+        Self::start_with(helper, Arc::new(move |who: &str, prompt: &str| ssh_answer(&paths, who, prompt)))
+    }
+
+    /// [`Broker::start`] with another helper binary (`meninx-server`) and answer source (tests).
+    pub fn start_with(helper: PathBuf, answers: Answers) -> Option<Broker> {
         let listener = TcpListener::bind("127.0.0.1:0").ok()?;
         let addr = listener.local_addr().ok()?.to_string();
         let secret = random_secret();
@@ -111,14 +120,15 @@ impl Broker {
                 spawns: HashMap::new(),
             })),
             helper,
+            answers,
         };
         let b = broker.clone();
         std::thread::Builder::new()
             .name("ssh-askpass".into())
             .spawn(move || {
                 for conn in listener.incoming().flatten() {
-                    let (b, paths) = (b.clone(), paths.clone());
-                    std::thread::spawn(move || b.serve(conn, &paths));
+                    let b = b.clone();
+                    std::thread::spawn(move || b.serve(conn));
                 }
             })
             .ok()?;
@@ -155,7 +165,7 @@ impl Broker {
         }
     }
 
-    fn serve(&self, conn: TcpStream, paths: &meninx_core::Paths) {
+    fn serve(&self, conn: TcpStream) {
         let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(10)));
         let Ok(mut out) = conn.try_clone() else { return };
         let mut r = BufReader::new(conn.take(MAX_REQUEST as u64));
@@ -167,14 +177,14 @@ impl Broker {
             return;
         };
         let prompt = unescape(&prompt);
-        let reply = self.answer(&token, &hint, &prompt, paths);
+        let reply = self.answer(&token, &hint, &prompt);
         if let Some(reply) = reply {
             let _ = out.write_all(reply.encode().as_bytes());
         }
     }
 
     /// The reply to one question; `None` for a wrong token (not answered).
-    fn answer(&self, token: &str, hint: &str, prompt: &str, paths: &meninx_core::Paths) -> Option<Reply> {
+    fn answer(&self, token: &str, hint: &str, prompt: &str) -> Option<Reply> {
         let (secret, id) = token.rsplit_once('-')?;
         let id: u64 = id.parse().ok()?;
         let host = {
@@ -209,7 +219,7 @@ impl Broker {
             set(Outcome::WrongSecret);
             return Some(Reply::Cancel);
         }
-        match ssh_answer(paths, &format!("ssh {host}"), prompt) {
+        match (self.answers)(&format!("ssh {host}"), prompt) {
             Some(a) => Some(Reply::Ok(a)),
             None => {
                 set(Outcome::NoSecret);
@@ -249,31 +259,30 @@ mod tests {
                 spawns: HashMap::new(),
             })),
             helper: PathBuf::from("meninx-server"),
+            answers: Arc::new(|_: &str, _: &str| None),
         }
     }
 
     #[test]
     fn answers_and_outcomes() {
-        let t = meninx_core::TempDir::new("askpass");
-        let paths = meninx_core::Paths::new(&t.0);
         let b = broker();
         let k = b.ticket("box");
         let token = k.env.iter().find(|(n, _)| n == ENV_TOKEN).unwrap().1.clone();
         // Wrong token: not answered.
-        assert_eq!(b.answer("x-1", "", "pw:", &paths), None);
+        assert_eq!(b.answer("x-1", "", "pw:"), None);
         // Host key: refused, remembered as such.
         assert_eq!(
-            b.answer(&token, "", "ED25519 key fingerprint is SHA256:x.\nAre you sure (yes/no/[fingerprint])?", &paths),
+            b.answer(&token, "", "ED25519 key fingerprint is SHA256:x.\nAre you sure (yes/no/[fingerprint])?"),
             Some(Reply::Ok("no".into()))
         );
         assert_eq!(k.outcome(), Outcome::HostKey);
         // No saved password (the stub): cancelled.
         let k2 = b.ticket("box");
         let token2 = k2.env.iter().find(|(n, _)| n == ENV_TOKEN).unwrap().1.clone();
-        assert_eq!(b.answer(&token2, "", "me@box's password: ", &paths), Some(Reply::Cancel));
+        assert_eq!(b.answer(&token2, "", "me@box's password: "), Some(Reply::Cancel));
         assert_eq!(k2.outcome(), Outcome::NoSecret);
         // A dropped ticket is no longer answered.
         drop(k2);
-        assert_eq!(b.answer(&token2, "", "me@box's password: ", &paths), None);
+        assert_eq!(b.answer(&token2, "", "me@box's password: "), None);
     }
 }

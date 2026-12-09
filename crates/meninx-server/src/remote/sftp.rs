@@ -419,7 +419,7 @@ impl<R: Read, W: Write> Sftp<R, W> {
             };
             if t == DATA {
                 match Cur(&rest).bytes() {
-                    Ok(d) if d.is_empty() => break Ok(()),
+                    Ok([]) => break Ok(()),
                     Ok(d) => out.extend_from_slice(d),
                     Err(e) => break Err(e),
                 }

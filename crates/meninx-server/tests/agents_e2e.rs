@@ -334,6 +334,71 @@ async fn claude_and_codex_specs_from_a_configuration() {
         // Windows keeps git's object files read-only: best effort.
         let _ = std::fs::remove_dir_all(&work);
 
+        // 원격(SSH): a session folder as cwd and a folder on an SSH host (nothing connects
+        // until a file request; `docs/ssh-workspace.md`). The guidance names the target and
+        // the remote tools; no remote folder is passed with --add-dir.
+        let bad = c
+            .create_session(NewSession {
+                provider: provider.into(),
+                account: Some(acct.slug.clone()),
+                configuration: cfg.slug.clone(),
+                repos: Vec::new(),
+                original: false,
+                work_path: Some(meninx_client::WorkPath::Ssh {
+                    host: "-oProxyCommand=x".into(),
+                    path: "/srv".into(),
+                }),
+                refresh_base: false,
+                background: false,
+                bases: Default::default(),
+                title: String::new(),
+                start: false,
+                cols: 80,
+                rows: 24,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(bad.id, "ssh-target-invalid");
+        let (s, _) = c
+            .create_session(NewSession {
+                provider: provider.into(),
+                account: Some(acct.slug.clone()),
+                configuration: cfg.slug.clone(),
+                repos: vec![repo_id.clone()],
+                original: false,
+                work_path: Some(meninx_client::WorkPath::Ssh {
+                    host: " box ".into(),
+                    path: "/srv/app".into(),
+                }),
+                refresh_base: true,
+                background: false,
+                bases: Default::default(),
+                title: String::new(),
+                start: false,
+                cols: 80,
+                rows: 24,
+            })
+            .await
+            .unwrap();
+        assert_eq!(s.mode, SessionMode::Path);
+        let remote = s.remote.clone().expect("remote target");
+        assert_eq!((remote.host.as_str(), remote.path.as_str()), ("box", "/srv/app"));
+        assert_eq!(s.repos.len(), 1);
+        assert_eq!(s.repos[0].repo, meninx_core::remote_key("box", "/srv/app"));
+        assert_eq!(s.repos[0].path, "box:/srv/app");
+        assert!(!s.repos[0].git && s.plain_path());
+        let session = ctx.resolve_session(&s.id).unwrap();
+        let spec = ctx.launch_spec(&session).unwrap();
+        let root = PathBuf::from(&s.root);
+        let g = std::fs::read_to_string(root.join(guide)).unwrap();
+        assert!(g.contains("`box:/srv/app`") && g.contains("meninx_remote_exec"), "{g}");
+        assert!(!spec.args.iter().any(|a| a.contains("srv")), "{:?}", spec.args);
+        // Watching and git requests are refused for the remote folder.
+        assert!(c.fs_watch(&s.id, &s.repos[0].repo).await.is_err());
+        assert!(c.git_status(&s.id, &s.repos[0].repo, None).await.is_err());
+        c.delete_session(&s.id, true, true).await.unwrap();
+        assert!(!root.exists(), "the session folder removed with the session");
+
         // 프로필 없음 (an empty configuration): the session starts without a profile's skills,
         // MCP servers and instructions; an unknown profile is still refused.
         let (s, _) = c

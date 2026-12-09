@@ -350,7 +350,7 @@ impl Remote {
         expected: Option<&str>,
         exclusive: bool,
     ) -> Result<String, ProtoError> {
-        let outcome = self.with(
+        self.with(
             host,
             |s| {
                 if let Some(exp) = expected {
@@ -377,8 +377,7 @@ impl Remote {
                 }
                 e => fs_error(shown, e, host),
             },
-        )?;
-        outcome
+        )?
     }
 
     pub fn write(
