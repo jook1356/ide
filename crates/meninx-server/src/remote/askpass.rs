@@ -17,8 +17,11 @@ use meninx_proto::askpass::{ENV_ADDR, ENV_TOKEN, MAX_REQUEST, Reply, unescape};
 /// The saved answer to ssh's `prompt` for connection `who` (`ssh <host>`, as
 /// `Transport::describe` names it): the SSH passwords kept in the 공용 profile
 /// (`meninx_core::secrets`; every `…password:` prompt shares one saved value).
+///
+/// Looked up by the account ssh reaches ([`meninx_proto::askpass::ssh_account`]), the key it was
+/// saved under.
 pub fn ssh_answer(paths: &meninx_core::Paths, who: &str, prompt: &str) -> Option<String> {
-    meninx_core::secrets::ssh_answer(paths, who, prompt)
+    meninx_core::secrets::ssh_answer(paths, &meninx_proto::askpass::ssh_account(who), prompt)
 }
 
 /// What happened to the questions of one `ssh` process.

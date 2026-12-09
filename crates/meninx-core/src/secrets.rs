@@ -437,6 +437,30 @@ fn ssh_save(file: &Path, all: &[(String, String, String)]) -> Result<()> {
     )
 }
 
+/// Give every saved answer the key `account(who)` (the account ssh reaches); on the same key the
+/// later entry wins. Whether the file changed.
+pub fn ssh_rekey(file: &Path, account: impl Fn(&str) -> String) -> Result<bool> {
+    let all = ssh_all(file)?;
+    let mut out: Vec<(String, String, String)> = Vec::with_capacity(all.len());
+    let mut changed = false;
+    for (w, k, v) in all {
+        let a = account(&w);
+        if a.is_empty() || a.contains(['\t', '\n', '\r']) {
+            out.push((w, k, v));
+            continue;
+        }
+        changed |= a != w;
+        match out.iter_mut().find(|(ow, ok, _)| *ow == a && *ok == k) {
+            Some(slot) => slot.2 = v,
+            None => out.push((a, k, v)),
+        }
+    }
+    if changed {
+        ssh_save(file, &out)?;
+    }
+    Ok(changed)
+}
+
 /// Save the answer `value` to question `prompt` (a prompt or a prompt key) of connection `who`.
 pub fn ssh_set(file: &Path, who: &str, prompt: &str, value: &str) -> std::result::Result<(), SecretError> {
     let who = who.trim();
@@ -559,6 +583,14 @@ mod tests {
         assert_eq!(ssh_answer(&paths, "ssh box", "me@box's password:"), None);
         assert!(ssh_remove(&f, "ssh box", None).unwrap());
         assert_eq!(ssh_list(&f).unwrap(), [("ssh other".to_owned(), SSH_PASSWORD.to_owned())]);
+        // Re-keyed by account: an alias joins its user@host entry (the later one wins).
+        ssh_set(&f, "ssh me@10.0.0.5", SSH_PASSWORD, "old").unwrap();
+        ssh_set(&f, "ssh box", SSH_PASSWORD, "new").unwrap();
+        let account = |w: &str| if w == "ssh box" { "ssh me@10.0.0.5".to_owned() } else { w.to_owned() };
+        assert!(ssh_rekey(&f, account).unwrap());
+        assert!(!ssh_rekey(&f, account).unwrap(), "already keyed");
+        assert_eq!(ssh_answer(&paths, "ssh me@10.0.0.5", "a's password:").as_deref(), Some("new"));
+        assert_eq!(ssh_list(&f).unwrap().len(), 2);
         // The profile secrets of the same folder share the key.
         set(&paths.configuration_secrets_file("p"), &[("A".into(), "b".into())]).unwrap();
         assert_eq!(load(&paths.configuration_secrets_file("p")).unwrap().len(), 1);

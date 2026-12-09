@@ -19,6 +19,57 @@ pub const ENV_TOKEN: &str = "MENINX_ASKPASS_TOKEN";
 /// The longest request the broker reads.
 pub const MAX_REQUEST: usize = 64 * 1024;
 
+/// The key an SSH password is saved and looked up under (`docs/profile-editing.md` "SSH
+/// passwords"): for `ssh <host>` (`Transport::describe`) the account ssh reaches,
+/// `ssh user@hostname` (`:port` unless 22) as `ssh -G` resolves it, so a `~/.ssh/config` alias
+/// and its `user@hostname` are one entry. Anything else, or a host ssh cannot resolve, as given.
+pub fn ssh_account(who: &str) -> String {
+    let who = who.trim();
+    match who.strip_prefix("ssh ").and_then(|h| ssh_resolve(h.trim())) {
+        Some(account) => format!("ssh {account}"),
+        None => who.to_owned(),
+    }
+}
+
+/// `user@hostname` (`:port` unless 22) of `host` as `ssh -G` resolves it (config and
+/// defaults), cached for a minute; `None` when ssh cannot say.
+pub fn ssh_resolve(host: &str) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    type Resolved = HashMap<String, (Instant, Option<String>)>;
+    static CACHE: Mutex<Option<Resolved>> = Mutex::new(None);
+    if host.is_empty() || host.starts_with('-') || host.contains(char::is_whitespace) {
+        return None;
+    }
+    if let Some((at, v)) = CACHE.lock().unwrap().get_or_insert_with(HashMap::new).get(host)
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return v.clone();
+    }
+    let mut cmd = std::process::Command::new("ssh");
+    cmd.args(["-G", "--", host])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let v = cmd.output().ok().filter(|o| o.status.success()).and_then(|o| {
+        let text = String::from_utf8_lossy(&o.stdout);
+        let get = |k: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix(' ')))
+                .map(|v| v.trim().to_lowercase())
+        };
+        let (user, host, port) = (get("user")?, get("hostname")?, get("port")?);
+        Some(if port == "22" { format!("{user}@{host}") } else { format!("{user}@{host}:{port}") })
+    });
+    CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(host.to_owned(), (Instant::now(), v.clone()));
+    v
+}
+
 pub fn escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\r', "").replace('\n', "\\n")
 }
@@ -119,5 +170,19 @@ mod tests {
         assert_eq!(Reply::decode(&Reply::Ok(String::new()).encode()), Reply::Ok(String::new()));
         assert_eq!(Reply::decode(&Reply::Cancel.encode()), Reply::Cancel);
         assert_eq!(Reply::decode(""), Reply::Cancel);
+    }
+
+    /// Resolution through the system `ssh -G` (skipped without ssh). Only what needs no
+    /// `~/.ssh/config`: `user@host` is its own key, the port shows unless 22.
+    #[test]
+    fn ssh_account_by_resolution() {
+        assert_eq!(ssh_account("tailscale ssh box"), "tailscale ssh box");
+        assert_eq!(ssh_account("ssh -oProxyCommand=x"), "ssh -oProxyCommand=x");
+        if ssh_resolve("me@10.9.8.7").is_none() {
+            return; // no ssh here
+        }
+        assert_eq!(ssh_account("ssh me@10.9.8.7"), "ssh me@10.9.8.7");
+        assert_eq!(ssh_account(" ssh  me@10.9.8.7 "), "ssh me@10.9.8.7");
+        assert_eq!(ssh_account("ssh ssh://me@10.9.8.7:2222"), "ssh me@10.9.8.7:2222");
     }
 }

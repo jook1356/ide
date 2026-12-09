@@ -216,10 +216,16 @@ answers without asking (`docs/ssh-askpass.md`). Kept in `secrets/_common.ssh` be
 profile's secrets, sealed the same way, never given to sessions as environment variables and
 never listed by `secret.list` or `meninx_profile_secret`.
 
-- An entry is `(who, prompt key)`: the connection as `Transport::describe` names it
-  (`ssh myhost`) and the question's key, `*password` for every password question
+- An entry is `(who, prompt key)`: the account ssh reaches, `ssh user@hostname` (`:port`
+  unless 22) as `ssh -G` resolves the connection's host (`meninx_proto::askpass::ssh_account`;
+  as given when ssh cannot resolve it, and for other connections), and the question's key, `*password` for every password question
   (`me@host's password:`), else ssh's text trimmed (`Enter passphrase for key '…':`). Lines are
   `base64url(who \t key)=v2:…`.
+- **One key for saving and asking:** the daemon keys what it saves (`ssh_secret.set` / `.delete`)
+  and what its broker asks (원격(SSH) folders) by the account, and the app's broker looks a
+  connection up by it too, so a `~/.ssh/config` alias (`Host box`, `HostName 10.0.0.5`,
+  `User me`) and `me@10.0.0.5` are one entry. Entries saved under another name (before this,
+  or a config that changed) are re-keyed when the list is read (`secrets::ssh_rekey`).
 - **Saved** from the askpass dialog (이 PC에 저장) or the server dialog (비밀번호 + 이 PC에 저장), through
   Local's daemon (`ssh_secret.set`). Without 저장 the server dialog's password is only
   remembered until the app exits.
