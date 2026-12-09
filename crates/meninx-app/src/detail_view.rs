@@ -1006,7 +1006,7 @@ impl ServerApp {
                 )
             };
             let glyph: El<'a> = if f.dir {
-                icons::folder_icon(false, style::DIM)
+                icons::folder_icon(file_name(&label), false)
             } else {
                 icons::file_icon(file_name(&label))
             };
