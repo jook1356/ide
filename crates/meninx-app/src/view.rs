@@ -3007,10 +3007,13 @@ impl ServerApp {
                 let s = self.live(&f.id).map(|l| &l.info);
                 let title = s.map(|s| s.title.as_str()).unwrap_or("?");
                 // Only a worktree session has worktrees and branches of its own: 원본 레포,
-                // bot and 지정 경로 sessions get no choice (a 지정 경로 session's folder always
-                // goes, its work folder stays; the original checkout is never touched).
-                let no_worktrees =
-                    s.is_some_and(|s| s.mode != meninx_client::SessionMode::Workspace);
+                // bot, 지정 경로 and login-terminal sessions get no choice (a 지정 경로 session's
+                // folder always goes, its work folder stays; the original checkout is never
+                // touched).
+                let no_worktrees = s.is_some_and(|s| {
+                    s.mode != meninx_client::SessionMode::Workspace
+                        || s.kind == meninx_client::SessionKind::Login
+                });
                 let mut c = column![
                     text(tr::delete_session_title(title))
                         .size(18)
