@@ -13,6 +13,29 @@ use super::{UserCtx, core_error};
 use crate::via::fs::ViaFs;
 use crate::via::{Prefix, Runner, Via};
 
+/// The agent tool that opens a folder behind a prefix in its session's explorer (`docs/via.md`
+/// "세션에 맡기기"): the user's `via.root_add`, asked first.
+pub const TOOL_EXPLORER_OPEN: &str = "meninx_explorer_open_via";
+/// An agent opening a folder in the explorer: asked per session, target `<where> · <prefix>`
+/// and action `<path>`.
+pub(crate) const CAP_EXPLORER_VIA: &str = "explorer.via";
+
+pub fn tools() -> Vec<meninx_proto::AgentTool> {
+    vec![meninx_proto::AgentTool {
+        name: TOOL_EXPLORER_OPEN.into(),
+        description: "Open a folder in this session's explorer (the app's file tree) through a \
+                      command prefix, so the user can browse and edit it there with the prefix's \
+                      permissions: for a folder the explorer could not list. `via`: the prefix \
+                      (`docker exec -i -u <uid>:<gid> <container>`, `kubectl exec -i … --`, `sudo \
+                      -n -u <user>`), run on the session's SSH host (원격(SSH) session) or on this \
+                      PC; `path`: the folder as seen behind the prefix (absolute; inside a \
+                      container: the container path). Check first that the prefix lists the \
+                      folder. The user is asked in Meninx; a refusal fails the call."
+            .into(),
+        input_schema: r#"{"type":"object","properties":{"via":{"type":"string","description":"The command prefix to go through."},"path":{"type":"string","description":"Absolute folder path behind the prefix."},"name":{"type":"string","description":"Optional short name shown for the root (default: from the prefix)."}},"required":["via","path"],"additionalProperties":false}"#.into(),
+    }]
+}
+
 /// How many targets holding a path get their user named (one process each).
 const NAMED_TARGETS: usize = 6;
 
@@ -67,6 +90,82 @@ pub(crate) fn root_info(r: &ViaRoot) -> meninx_proto::ViaRootInfo {
 }
 
 impl UserCtx {
+    /// `meninx_explorer_open_via`; `None`: another tool. The user is asked first (nothing runs
+    /// through the prefix before); then it is `via.root_add`, audited as the agent's.
+    pub(crate) async fn explorer_tool(
+        self: &std::sync::Arc<Self>,
+        session: &str,
+        tool: &str,
+        args: &str,
+    ) -> Option<meninx_proto::AgentToolResult> {
+        if tool != TOOL_EXPLORER_OPEN {
+            return None;
+        }
+        let res = |text: String, is_error: bool| Some(meninx_proto::AgentToolResult { text, is_error, image: None });
+        let args: serde_json::Value = match serde_json::from_str(if args.trim().is_empty() { "{}" } else { args }) {
+            Ok(v) => v,
+            Err(e) => return res(format!("invalid arguments: {e}"), true),
+        };
+        let arg = |k: &str| args.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty());
+        let (Some(via), Some(path)) = (arg("via"), arg("path")) else {
+            return res("`via` and `path` are required".into(), true);
+        };
+        let prefix = match Prefix::parse(via) {
+            Ok(p) => p.text(),
+            Err(e) => return res(format!("invalid via: {}", e.id), true),
+        };
+        let path = if path.len() > 1 { path.trim_end_matches('/') } else { path };
+        if !meninx_core::via::valid_via_path(path) {
+            return res(format!("invalid path `{path}`: give the absolute path of the folder behind the prefix"), true);
+        }
+        let s = match self.resolve_session(session) {
+            Ok(s) => s,
+            Err(e) => return res(format!("session not available: {}", e.id), true),
+        };
+        // Where the prefix runs: the session's SSH host, else this machine.
+        let runner = match s.remote() {
+            Some((host, _)) => meninx_proto::ViaRunner::Ssh { host: host.to_owned() },
+            None => meninx_proto::ViaRunner::Local,
+        };
+        let (place, place_words) = match &runner {
+            meninx_proto::ViaRunner::Ssh { host } => (host.clone(), format!("on {host}")),
+            meninx_proto::ViaRunner::Local => ("local".to_owned(), "on this server's machine".to_owned()),
+        };
+        let target = format!("{place} · {prefix}");
+        let detail = format!(
+            "Open the folder\n  {path}\nin this session's explorer through the command prefix\n  {prefix}\n({place_words}). Files there can then be read and changed in the explorer with the permissions of the prefix's user."
+        );
+        if let Err(why) = self.approve_action(session, CAP_EXPLORER_VIA, &target, path, &detail).await {
+            return res(why, true);
+        }
+        self.audit("explorer.via.open", &format!("{session} {target} {path}"));
+        let (me, sid, path, name) = (self.clone(), session.to_owned(), path.to_owned(), arg("name").map(str::to_owned));
+        // Blocking: the prefix is run to check the folder.
+        let r = tokio::task::spawn_blocking(move || me.via_root_add(&sid, &runner, &prefix, &path, name.as_deref(), false)).await;
+        match r {
+            Ok(Ok(Response::ViaRoot(root))) => res(
+                format!(
+                    "opened {} in the session's explorer as `{}` (through {}; root {})",
+                    root.path, root.name, root.prefix, root.key
+                ),
+                false,
+            ),
+            Ok(Err(e)) => {
+                let args: Vec<String> = e.args.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+                res(
+                    format!(
+                        "could not open it ({}{}{}): check with the other tools that the prefix runs and lists the folder, or tell the user why it cannot be opened",
+                        e.id,
+                        if args.is_empty() { "" } else { "; " },
+                        args.join(", ")
+                    ),
+                    true,
+                )
+            }
+            _ => res("the tool failed".into(), true),
+        }
+    }
+
     /// The session whose entered folders `s` shows: the owner of its folder (a shared child
     /// shows its parent's, like the rest of the detail area).
     fn via_owner(&self, s: &Session) -> Session {

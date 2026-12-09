@@ -844,6 +844,12 @@ fn ssh_guidance(s: &Session, host: &str, path: &str) -> String {
          then `meninx_remote_edit` (one exact replacement) or `meninx_remote_write` with that \
          `rev`: a file changed meanwhile is refused instead of overwritten.\n\
          {via}\
+         - When the user asks you to diagnose a folder the explorer could not open: find where \
+         it is reachable (`meninx_remote_containers` for its host path), check that the `via` \
+         lists it (`meninx_remote_list` with that `via`), then open it in the explorer with \
+         `meninx_explorer_open_via` (`via`, the path behind it); the user is asked in Meninx. If \
+         no prefix works (no `sh` behind it, no permission to use docker, nothing mounts the \
+         folder), do not force it: answer the user with the reason.\n\
          - Session output that is not part of the remote work (analysis notes, reports, plans, \
          scratch files, e.g. `analysis/`) goes in this folder, written by absolute path: \
          `{root}/analysis/…`.\n\

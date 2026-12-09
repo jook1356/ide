@@ -1091,6 +1091,9 @@ impl UserCtx {
         if let Some(r) = self.remote_tool(session, tool, args).await {
             return r;
         }
+        if let Some(r) = self.explorer_tool(session, tool, args).await {
+            return r;
+        }
         if meninx_proto::browser::TOOLS.contains(&tool) {
             return self.browser_tool(session, tool, args).await;
         }

@@ -37,6 +37,9 @@ impl UserCtx {
         } else if capability == super::remote_tools::CAP_REMOTE_VIA {
             // `<host> · <prefix>` (`docs/via.md`).
             target.to_owned()
+        } else if capability == super::via_roots::CAP_EXPLORER_VIA {
+            // `<where> · <prefix> · <folder>` (`docs/via.md`).
+            format!("{target} · {action}")
         } else if capability == CAP_RENDERER {
             // A renderer of the requester's profile, allowed for one version of its files.
             format!("{target} · {action}")
