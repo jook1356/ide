@@ -13,6 +13,9 @@ use super::{UserCtx, core_error};
 use crate::via::fs::ViaFs;
 use crate::via::{Prefix, Runner, Via};
 
+/// How many targets holding a path get their user named (one process each).
+const NAMED_TARGETS: usize = 6;
+
 /// What a session's `(session, repo)` file requests reach when it is not a local folder.
 pub(crate) enum RemoteFs {
     /// A 원격(SSH) session's folder over SFTP.
@@ -312,7 +315,24 @@ impl UserCtx {
 
     fn via_detect(&self, runner: &meninx_proto::ViaRunner, path: Option<&str>) -> Result<meninx_proto::ViaDetection, ProtoError> {
         let path = path.map(str::trim).filter(|p| !p.is_empty());
-        match runner_from_proto(runner)? {
+        let runner = runner_from_proto(runner)?;
+        let mut d = self.via_detect_raw(&runner, path)?;
+        // Who each prefix holding the path runs as (`id -un` behind it; a few targets only).
+        for t in d.targets.iter_mut().filter(|t| t.path.is_some()).take(NAMED_TARGETS) {
+            let written = Prefix::parse(&t.via).ok().and_then(|p| meninx_core::via::prefix_user(p.words()));
+            let name = self
+                .with_via(&runner, &t.via, |v| v.exec(None, "id -un 2>/dev/null", std::time::Duration::from_secs(15), 256))
+                .ok()
+                .filter(|x| x.code == Some(0))
+                .map(|x| x.stdout.lines().next().unwrap_or_default().trim().to_owned())
+                .unwrap_or_default();
+            t.user = crate::via::detect::user_label(written.as_deref(), &name);
+        }
+        Ok(d)
+    }
+
+    fn via_detect_raw(&self, runner: &ViaRunner, path: Option<&str>) -> Result<meninx_proto::ViaDetection, ProtoError> {
+        match runner.clone() {
             ViaRunner::Local => Ok(crate::via::detect::local(path)),
             ViaRunner::Ssh { host } => {
                 if let Some(p) = path

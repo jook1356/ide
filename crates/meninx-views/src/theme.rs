@@ -270,19 +270,13 @@ pub fn row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     }
 }
 
-/// A small outlined button inside a list (the action under a tree's error row).
-pub fn action(_: &Theme, status: button::Status) -> button::Style {
-    let bg = match status {
-        button::Status::Hovered | button::Status::Pressed => Some(HOVER),
-        _ => None,
+/// A text button that reads as a link (자세히 beside a tree's error): no box.
+pub fn link(_: &Theme, status: button::Status) -> button::Style {
+    let color = match status {
+        button::Status::Hovered | button::Status::Pressed => TEXT,
+        _ => ACCENT,
     };
-    let mut s = flat(bg, TEXT);
-    s.border = iced::Border {
-        color: ACCENT,
-        width: 1.0,
-        radius: 4.0.into(),
-    };
-    s
+    flat(None, color)
 }
 
 /// Menu item in a context menu card.

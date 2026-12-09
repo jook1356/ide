@@ -71,6 +71,10 @@ pub struct ViaTarget {
     /// The mount holding the path is writable.
     #[serde(default)]
     pub rw: bool,
+    /// Who the prefix runs as there, for a target holding the path: `name (uid)` when the name
+    /// is known behind the prefix, else the prefix's user as written; empty: not known.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user: String,
 }
 
 /// `via.detect`'s answer.
