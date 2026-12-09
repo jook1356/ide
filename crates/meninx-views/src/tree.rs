@@ -971,8 +971,10 @@ impl FileTree {
             .boxed(),
             RowKind::Error(e) => row![
                 space().width(pad + 16.0),
+                lock_icon(),
                 text(e.clone()).size(12).color(theme::GIT_DELETED).wrapping(text::Wrapping::None)
             ]
+            .spacing(4)
             .height(ROW_H)
             .align_y(Alignment::Center)
             .boxed(),
@@ -1139,6 +1141,18 @@ fn reveal_os_label() -> String {
         tr::item_reveal_files()
     }
 }
+/// The padlock before a folder that could not be opened.
+fn lock_icon<'a>() -> Element<'a, TreeMessage> {
+    use std::sync::LazyLock;
+    static LOCK: LazyLock<iced::widget::svg::Handle> = LazyLock::new(|| {
+        iced::widget::svg::Handle::from_memory(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#ff8787" d="M5 7V5a3 3 0 0 1 6 0v2h.5A1.5 1.5 0 0 1 13 8.5v5a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 3 13.5v-5A1.5 1.5 0 0 1 4.5 7zm1.5 0h3V5a1.5 1.5 0 0 0-3 0z"/></svg>"##
+                .as_slice(),
+        )
+    });
+    iced::widget::svg(LOCK.clone()).width(12).height(12).boxed()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(unused_must_use)]

@@ -42,6 +42,11 @@ save the remote files directly (no local copy).
 
 ## File requests
 
+A folder that cannot be read (SFTP permission denied) answers `fs-permission-owner`: its owner
+(`uid:gid`), mode and the login account (`id`, asked once per host), e.g. `10000:10000`,
+`0700`, `mzcadm(1000)`. The explorer shows it under the folder with a padlock (any listing error
+shows there instead of 불러오는 중; expanding again asks again).
+
 `UserCtx::handle_files` first asks `handle_remote_files`: an `fs.*` request whose `(session, repo)`
 is an SSH session's remote key goes to `crate::remote::Remote` instead of `worktree_root` (which
 never resolves the remote key: git, `fs.watch`, `scripts.list`, definitions get

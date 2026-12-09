@@ -735,6 +735,7 @@ err-path-invalid = 올바르지 않은 경로예요: { $path }
 err-fs-not-found = 찾을 수 없어요: { $path }
 err-fs-exists = 이미 있어요: { $path }
 err-fs-permission = 권한이 없어요: { $path }
+err-fs-permission-owner = 권한이 없어요: { $path } · 주인 { $owner }, 권한 { $mode }, 접속 계정 { $me }
 err-fs-dir-not-empty = 폴더가 비어 있지 않아요: { $path }
 err-fs-not-a-dir = 폴더가 아니에요: { $path }
 err-fs-is-a-dir = 파일이 아니라 폴더예요: { $path }
