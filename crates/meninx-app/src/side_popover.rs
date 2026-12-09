@@ -228,3 +228,183 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Aligned<'_, Messa
             .overlay(tree, layout, renderer, &whole, shifted, window)
     }
 }
+
+/// `content` drawn as an iced overlay above every pop-over (its own layout, where the layout
+/// puts it): a menu at window level (the item menu) shows over an open pop-over (열린 항목)
+/// instead of under it. Its base takes no events and draws nothing; the overlay does.
+pub fn on_top<'a, Message: 'a>(content: Element<'a, Message>) -> Element<'a, Message> {
+    OnTop { content }.boxed()
+}
+
+/// `content` that ignores the pointer while `inert` (drawn as before, without hover): an open
+/// pop-over under a menu opened over it lets the menu and its backdrop have the clicks.
+pub fn inert<'a, Message: 'a>(content: Element<'a, Message>, inert: bool) -> Element<'a, Message> {
+    if inert { Inert { content }.boxed() } else { content }
+}
+
+struct OnTop<'a, Message> {
+    content: Element<'a, Message>,
+}
+
+impl<Message> widget::Meta for OnTop<'_, Message> {}
+
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for OnTop<'_, Message> {
+    fn size(&self) -> Size<Length> {
+        self.content.size()
+    }
+
+    fn tag(&self) -> widget::tree::Tag {
+        self.content.tag()
+    }
+
+    fn state(&self) -> widget::tree::State {
+        self.content.state()
+    }
+
+    fn diff(&mut self, tree: &mut Tree) {
+        self.content.diff(tree);
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) {
+        self.content.layout(tree, renderer, limits);
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        _renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        _layout: Layout,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout,
+        _renderer: &iced::Renderer,
+        _viewport: &Rectangle,
+        translation: Vector,
+        window: Size,
+    ) -> Vec<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        let layout = layout.move_to(layout.position() + translation);
+        vec![overlay::Element::new(Box::new(TopOverlay {
+            content: &mut self.content,
+            tree,
+            layout,
+            viewport: Rectangle::with_size(window),
+            window,
+        }))]
+    }
+}
+
+struct TopOverlay<'b, 'a, Message> {
+    content: &'b mut Element<'a, Message>,
+    tree: &'b mut Tree,
+    layout: Layout,
+    viewport: Rectangle,
+    window: Size,
+}
+
+impl<Message> overlay::Overlay<Message, iced::Theme, iced::Renderer> for TopOverlay<'_, '_, Message> {
+    fn update(
+        &mut self,
+        event: &Event,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        shell: &mut Shell<'_, Message>,
+    ) {
+        self.content
+                        .update(self.tree, event, self.layout, cursor, renderer, shell, &self.viewport);
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        cursor: mouse::Cursor,
+    ) {
+        self.content
+                        .draw(self.tree, renderer, theme, style, self.layout, cursor, &self.viewport);
+    }
+
+    fn mouse_interaction(&self, cursor: mouse::Cursor, renderer: &iced::Renderer) -> mouse::Interaction {
+        if !cursor.is_over(self.layout.bounds()) {
+            return mouse::Interaction::None;
+        }
+        self.content
+                        .mouse_interaction(self.tree, self.layout, cursor, &self.viewport, renderer)
+    }
+
+    fn operate(&mut self, renderer: &iced::Renderer, operation: &mut dyn Operation) {
+        self.content
+                        .operate(self.tree, self.layout, &self.viewport, renderer, operation);
+    }
+
+    fn overlay<'c>(&'c mut self, renderer: &iced::Renderer) -> Vec<overlay::Element<'c, Message, iced::Theme, iced::Renderer>> {
+        self.content
+                        .overlay(self.tree, self.layout, renderer, &self.viewport, Vector::ZERO, self.window)
+    }
+
+    /// Above pop-overs (iced's are 2.0).
+    fn index(&self) -> f32 {
+        3.0
+    }
+}
+
+struct Inert<'a, Message> {
+    content: Element<'a, Message>,
+}
+
+impl<Message> widget::Meta for Inert<'_, Message> {}
+
+impl<Message> Widget<Message, iced::Theme, iced::Renderer> for Inert<'_, Message> {
+    fn size(&self) -> Size<Length> {
+        self.content.size()
+    }
+
+    fn tag(&self) -> widget::tree::Tag {
+        self.content.tag()
+    }
+
+    fn state(&self) -> widget::tree::State {
+        self.content.state()
+    }
+
+    fn diff(&mut self, tree: &mut Tree) {
+        self.content.diff(tree);
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) {
+        self.content.layout(tree, renderer, limits);
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout,
+        viewport: &Rectangle,
+        renderer: &iced::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content.operate(tree, layout, viewport, renderer, operation);
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout,
+        _cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content
+            .draw(tree, renderer, theme, style, layout, mouse::Cursor::Unavailable, viewport);
+    }
+}

@@ -1374,6 +1374,10 @@ impl ServerApp {
                 return self.show_in_window(pc, n, (owner, key));
             }
         }
+        // One of the shown session's own tabs replaces another session's 공통 tab there.
+        if self.shown_live().is_some_and(|l| l.id() == self.workspace_owner(sid)) {
+            self.main_common = None;
+        }
         let Some(d) = self.detail_mut(sid) else {
             return Task::none();
         };
@@ -1445,6 +1449,42 @@ impl ServerApp {
             _ => Task::none(),
         };
         Task::batch([act, jump])
+    }
+
+    /// The tabs `CloseSome(set)` closes in the list of `host`: the menus enable 다른 항목 닫기 /
+    /// 작업 중 아닌 항목 닫기 / 탭 모두 닫기 only when this is not empty.
+    pub(crate) fn close_some_keys(&self, sid: &str, set: &CloseSet, host: crate::detail_hosts::Host) -> Vec<ItemKey> {
+        let mut keys = self
+            .detail(sid)
+            .map(|d| d.close_set(set))
+            .unwrap_or_default();
+        // Desk: exited terminals go too, except with 탭 모두 닫기 (terminals stay).
+        if *set != CloseSet::All
+            && let Some(l) = self.live(sid)
+        {
+            let keep = match set {
+                CloseSet::Others(k) => Some(k),
+                _ => None,
+            };
+            keys.extend(
+                l.uterms
+                    .iter()
+                    .filter(|t| t.info.state != meninx_client::SessionState::Running)
+                    .map(|t| ItemKey::Terminal(t.info.id.clone()))
+                    .filter(|k| Some(k) != keep),
+            );
+            // 다른 항목 닫기 also closes the session's browser tabs.
+            if keep.is_some() {
+                keys.extend(
+                    l.browsers
+                        .iter()
+                        .map(|b| ItemKey::Browser(b.id))
+                        .filter(|k| Some(k) != keep),
+                );
+            }
+        }
+        keys.retain(|k| self.host_of(&self.entry_owner(sid, k), k) == host);
+        keys
     }
 
     /// Close `keys`: asks once first when some are files with unsaved edits (Desk's
@@ -1680,12 +1720,24 @@ impl ServerApp {
         match m {
             DetailMsg::Activate(k) => {
                 self.open_items = false;
-                // An item of another folder (a 공통 tab): that session is shown first.
-                if self
+                let other = self
                     .selected
                     .as_deref()
-                    .is_none_or(|s| self.workspace_owner(s) != self.workspace_owner(sid))
-                {
+                    .is_none_or(|s| self.workspace_owner(s) != self.workspace_owner(sid));
+                let owner = self.entry_owner(sid, &k);
+                // A tab in a detached window is shown there: the app window stays as it is.
+                if other && self.host_of(&owner, &k) == crate::detail_hosts::Host::Main {
+                    // Another session's 공통 tab: the app window's pane shows it, the session
+                    // shown stays (`main_common`).
+                    if self.is_common(sid, &k)
+                        && let Some(shown) = self.shown_live().map(|l| l.id().to_owned())
+                    {
+                        let task = self.activate(pc, sid, k.clone());
+                        self.main_common = Some((shown, (sid.to_owned(), k)));
+                        self.sync_web(pc);
+                        return task;
+                    }
+                    // Any other item of another folder: that session is shown first.
                     self.selected = Some(sid.to_owned());
                     self.save_ui();
                     let shown = self.activate(pc, sid, k);
@@ -1695,39 +1747,9 @@ impl ServerApp {
             }
             DetailMsg::Close(k) => self.close_keys(pc, sid, vec![k]),
             DetailMsg::CloseSome(set) => {
-                let mut keys = self
-                    .detail(sid)
-                    .map(|d| d.close_set(&set))
-                    .unwrap_or_default();
-                // Desk: exited terminals go too, except with 탭 모두 닫기 (terminals stay).
-                if set != CloseSet::All
-                    && let Some(l) = self.live(sid)
-                {
-                    let keep = match &set {
-                        CloseSet::Others(k) => Some(k),
-                        _ => None,
-                    };
-                    keys.extend(
-                        l.uterms
-                            .iter()
-                            .filter(|t| t.info.state != meninx_client::SessionState::Running)
-                            .map(|t| ItemKey::Terminal(t.info.id.clone()))
-                            .filter(|k| Some(k) != keep),
-                    );
-                    // 다른 항목 닫기 also closes the session's browser tabs.
-                    if keep.is_some() {
-                        keys.extend(
-                            l.browsers
-                                .iter()
-                                .map(|b| ItemKey::Browser(b.id))
-                                .filter(|k| Some(k) != keep),
-                        );
-                    }
-                }
                 // Only the items of the list it was asked from (the app window's pane or a
                 // detached window: `detail_hosts.rs`).
-                let host = self.ui_host;
-                keys.retain(|k| self.host_of(&self.entry_owner(sid, k), k) == host);
+                let keys = self.close_some_keys(sid, &set, self.ui_host);
                 self.close_keys(pc, sid, keys)
             }
             DetailMsg::Side(tab) => {

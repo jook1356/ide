@@ -54,9 +54,7 @@ impl ServerApp {
     /// remember its area for its kind (`PcPrefs::kind_places`).
     pub(crate) fn note_focus(&mut self, pc: &mut Pc) {
         let e = match self.ui_host {
-            Host::Main => self
-                .shown_live()
-                .map(|l| (self.entry_owner(l.id(), &l.detail.active), l.detail.active.clone())),
+            Host::Main => self.area_active(Host::Main),
             Host::Win(n) => self.win_active(n),
         };
         let Some(e) = e.filter(|(_, k)| *k != ItemKey::Nothing) else {

@@ -235,7 +235,9 @@ alone), see
   reference / page address, not terminals; while the session runs), copy paths,
   Explore / file manager / VS Code (local server only), commit SHA / subject, web reload / copy /
   external browser, terminal command / stop, 닫기 / 다른 항목 닫기 / 작업 중 아닌 항목 닫기 /
-  탭 모두 닫기), drag within a group (`meninx_views::Reorder`; the order is the session's item order,
+  탭 모두 닫기, each on only when it would close a tab of that list: `close_some_keys`; the menu
+  stays in the window it was opened in and is drawn above the 열린 항목 pop-over, which stays open
+  under it: `side_popover::on_top` / `inert`), drag within a group (`meninx_views::Reorder`; the order is the session's item order,
   kept in `servers/<id>/ui.json`), one 저장하지 않은 변경 question for all unsaved files, user terminals and
   "+ 새로 열기" (the "+" joined to 열린 항목 in the header, its menu below and right-aligned; in tabs mode the
   tab list's last row, its menu to the right; `uterm.rs`: 이 세션 | 공용 (Alt+click / Alt+Enter: 공용), the server's shells with
@@ -245,7 +247,9 @@ alone), see
   folder, 즐겨찾기 with rename / delete, the address field), browser tabs (`browser.rs`: the page's favicon as the tab icon via `WebEvent::FaviconChanged`, the globe until then; Desk's
   `addressToUrl`, a page's new window opens a tab, ☆ in the header), 공용 items (no session; server
   terminals `g:t<n>` in the home folder) and 공통 tabs (pinned from the item menu, grouped by
-  their session at the top; clicking one of another session switches to it). Not ported:
+  their session at the top; clicking one of another session shows it in place, the main screen
+  stays on its session: the app window's pane shows it from that session (`main_common`) until
+  one of the shown session's own tabs is shown, and a detached window just shows it). Not ported:
   agent processes,
   persisting browser tabs and 공통 tabs across restarts, the drag's dimming
   of other groups.
