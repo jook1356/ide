@@ -592,6 +592,9 @@ impl Script {
         let only_servers = only == "servers";
         // `MENINX_APP_SCRIPT_ONLY=secrets`: startup, the profile secrets section and the server stop.
         let only_secrets = only == "secrets";
+        // `MENINX_APP_SCRIPT_ONLY=common`: startup, the common profile (공용) page, the server
+        // dialog's password and an SSH password saved on this PC, and the server stop.
+        let only_common = only == "common";
         // `MENINX_APP_SCRIPT_ONLY=bots`: startup, a bot profile (add dialog, page, face popup) and
         // the server stop.
         let only_bots = only == "bots";
@@ -671,6 +674,8 @@ impl Script {
                     steps_servers_only()
                 } else if only_secrets {
                     steps_secrets_only()
+                } else if only_common {
+                    steps_common_only()
                 } else if only_bots {
                     steps_bots_only()
                 } else if only_new_repos {
@@ -1563,6 +1568,70 @@ fn steps_secrets_only() -> Vec<Step> {
         WaitDaemonGone(10_000),
         Exit,
     ]
+}
+
+/// Startup, the common profile (공용) and the server stop (`MENINX_APP_SCRIPT_ONLY=common`): its
+/// row and page (instructions saved, a secret), the server dialog with a password saved on this
+/// PC (an unreachable host: the check fails, the password is stored), then the 공용 page lists it
+/// under SSH 비밀번호; Korean.
+fn steps_common_only() -> Vec<Step> {
+    use crate::profile_secrets_ui::SecretsMsg as S;
+    use Step::*;
+    let sec = |m: S| App(Message::ProfileSecrets(m));
+    let common = || App(Message::CfgEdit(meninx_core_common().into()));
+    vec![
+        Log("--- startup (common profile only)"),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        WaitReady(30_000),
+        MarkDaemon,
+        GoPage(Page::Configurations),
+        Wait(800),
+        common(),
+        Wait(800),
+        Shot("common_01_page"),
+        sec(S::Name("SHARED_TOKEN".into())),
+        sec(S::Value("t0ken".into())),
+        sec(S::Set),
+        Wait(1500),
+        SnapTo(crate::app::PROFILE_PAGE_ID, 1.0),
+        Wait(300),
+        Shot("common_02_secret_and_ssh_empty"),
+        App(Message::ServerEdit(Some(String::new()))),
+        Wait(500),
+        App(Message::SettingsSshHost("tester@box.invalid".into())),
+        App(Message::ServerFormPassword("pw-123".into())),
+        App(Message::ServerFormSavePassword(true)),
+        Wait(300),
+        Shot("common_03_server_dialog_password"),
+        App(Message::ServerTest),
+        Wait(3000),
+        App(Message::ServerEdit(None)),
+        Wait(1500),
+        common(),
+        Wait(800),
+        SnapTo(crate::app::PROFILE_PAGE_ID, 1.0),
+        Wait(300),
+        Shot("common_04_ssh_saved"),
+        sec(S::SshDeleteArm(Some(("ssh tester@box.invalid".into(), "*password".into())))),
+        Wait(300),
+        Shot("common_05_ssh_delete_confirm"),
+        sec(S::SshDelete("ssh tester@box.invalid".into(), "*password".into())),
+        Wait(1500),
+        sec(S::Delete("SHARED_TOKEN".into())),
+        Wait(1500),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+        GoPage(Page::Settings),
+        AskStopServer,
+        ConfirmStopServer,
+        WaitDisconnected(15_000),
+        WaitDaemonGone(10_000),
+        Exit,
+    ]
+}
+
+/// The common profile's slug (the app does not use `meninx-core`; the daemon's constant).
+fn meninx_core_common() -> &'static str {
+    "_common"
 }
 
 /// Startup, a bot profile in Korean (the add dialog with 봇 picked, the new profile's page, its
