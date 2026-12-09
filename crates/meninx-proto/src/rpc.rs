@@ -2206,6 +2206,7 @@ mod tests {
                         guide: true,
                         ..Default::default()
                     }],
+                    common: false,
                 }),
             },
             RpcMessage::Response {
