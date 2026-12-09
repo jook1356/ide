@@ -71,6 +71,14 @@ pub(super) enum VStep {
     ExpectDetails(usize),
     /// The same popup is the choice of where to open, the first container picked.
     ExpectBlockedDialog,
+    /// The session's provider as the app knows it (the popup's 세션에 맡기기 follows it).
+    Provider(&'static str),
+    /// The open popup offers 세션에 맡기기 (or not).
+    ExpectAsk(bool),
+    /// The daemon asks whether the agent may open a folder in the explorer.
+    AskApproval,
+    /// That question is shown (or gone).
+    ExpectApproval(bool),
     /// ✕ on the shown root.
     CloseShown,
     /// 새 세션 → 원격(SSH) shows the host's entry as a chip; pick it.
@@ -258,9 +266,20 @@ pub(super) fn steps_only() -> Vec<Step> {
         Wait(500),
         v(ExpectDetails(2)),
         Shot("via_16_details"),
+        // 세션에 맡기기 shows only where an agent runs (this session is a shell: the provider
+        // is changed in the app's own copy for the shots; nothing is sent to anyone).
+        v(ExpectAsk(false)),
+        v(Provider("claude")),
+        v(ExpectAsk(true)),
+        Wait(300),
+        Shot("via_16_details_agent"),
         via(ViaMsg::Pick),
         Wait(500),
         v(ExpectBlockedDialog),
+        Shot("via_17_pick_agent"),
+        v(Provider("shell")),
+        v(ExpectAsk(false)),
+        Wait(300),
         Shot("via_17_pick"),
         via(ViaMsg::Target(1)),
         Wait(300),
@@ -287,6 +306,19 @@ pub(super) fn steps_only() -> Vec<Step> {
         v(WaitRoots(1, false, 60_000)),
         Wait(800),
         Shot("via_21_root_closed"),
+        // The agent's meninx_explorer_open_via asks the user (the question as the daemon hands
+        // it over; closing it refuses).
+        v(AskApproval),
+        Wait(400),
+        v(ExpectApproval(true)),
+        Shot("via_21_approval_explorer"),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+        Wait(400),
+        Shot("en_via_21_approval_explorer"),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        CloseModal,
+        Wait(300),
+        v(ExpectApproval(false)),
         // ---- 새 세션 → 원격(SSH): the host's saved entry as a chip.
         App(Message::OpenNew),
         Wait(800),
@@ -659,6 +691,40 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
                 }
                 _ => sc.check(false, "the popup stays open for the choice"),
             }
+            true
+        }
+        VStep::Provider(p) => {
+            if let Some(l) = app.live_mut(&sid) {
+                l.info.provider = p.to_owned();
+            }
+            true
+        }
+        VStep::ExpectAsk(want) => {
+            let open = matches!(&app.modal, Some(Modal::ViaEnter(f)) if f.stage != crate::via_ui::Stage::Enter);
+            let agent = app.live(&sid).is_some_and(|l| crate::via_ui::has_agent(&l.info.provider));
+            sc.check(open && agent == want, &format!("세션에 맡기기 offered: {agent} (want {want}), popup open: {open}"));
+            if let Some(Modal::ViaEnter(f)) = &app.modal {
+                crate::script::log(&format!("세션에 맡기기 would send: {}", crate::via_ui::ask_prompt(f)));
+            }
+            true
+        }
+        VStep::AskApproval => {
+            let prefix = "docker exec -i -u 10000:10000 sw-hermes-gateway";
+            let args = serde_json::json!({
+                "capability": "explorer.via",
+                "requester": sid,
+                "requester_title": "via",
+                "target": format!("mzcadm@192.168.1.248 · {prefix}"),
+                "target_title": format!("mzcadm@192.168.1.248 · {prefix} · /opt/data"),
+                "detail": format!("Open the folder\n  /opt/data\nin this session's explorer through the command prefix\n  {prefix}\n(on mzcadm@192.168.1.248). Files there can then be read and changed in the explorer with the permissions of the prefix's user."),
+            });
+            // The answer goes to an unknown request: ignored by the server.
+            task = app.on_agent_request(pc, u64::MAX - 77, sid.clone(), meninx_client::APPROVAL_REQUEST.into(), args.to_string());
+            true
+        }
+        VStep::ExpectApproval(want) => {
+            let shown = matches!(&app.modal, Some(Modal::Approval(f)) if f.capability == "explorer.via");
+            sc.check(shown == want, &format!("the explorer.via question is shown: {shown} (want {want})"));
             true
         }
         VStep::CloseShown => {

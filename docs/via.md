@@ -156,6 +156,20 @@ App (`meninx-app/src/via_ui.rs`):
   (filled with the picked container's), "이 서버의 “들어가기”에 저장", 취소 / 열기.
   `ViaTarget.user` is that user: the server runs `id -un` behind each matching prefix (at most 6)
   and answers `name (uid)`, else the prefix's `-u` as written.
+- **세션에 맡기기** (the popup of a refused folder and its choice screen; only in a session
+  whose provider is an agent, hidden in a Shell session; offered whether containers were found
+  or not): the popup closes and the session's agent gets a request through
+  `session.send_prompt`, like the footer's requests: the folder, the SSH host or this PC, the
+  prefix it is behind (an entered root), owner / mode / login account when the refusal named
+  them, the containers found, and what to do (`via_ui.rs::ask_prompt`, strings `via-ask-*`; a
+  unit test checks the text). The agent then opens the folder with the tool
+  **`meninx_explorer_open_via {via, path, name?}`** (offered to every session; the prefix runs
+  on the session's SSH host, else on the server's machine): it is `via.root_add`, but **asked
+  first** (capability `explorer.via`, target `<host|local> · <prefix>`, action `<path>`;
+  nothing runs through the prefix before the answer; refused: the call fails), and audited
+  (`approval`, `explorer.via.open`, `via.root.add`). The 원격(SSH) guidance tells the agent the
+  flow (`meninx_remote_containers` → list with the `via` → the tool) and to answer the user
+  with the reason when no prefix works. No protocol change (tool, capability and prompt only).
 - Not there for entered roots: OS clipboard copy / paste, 파일 관리자에서 보기, attaching to the
   agent, git remote URL (a toast says so); moving inside the tree and copying paths work.
 
@@ -194,7 +208,10 @@ App (`meninx-app/src/via_ui.rs`):
   save, a conflicting save, new file / folder, rename, permanent delete (each checked behind the
   prefix), a folder that may not be listed (its one line, 자세히's popup without and with
   containers holding it: the detection is injected, the choice in the same popup), a second
-  root as `root` with 저장, ✕, 새 세션's chips. 56 checks passed 2026-12-09.
+  root as `root` with 저장, ✕, 새 세션's chips. the 세션에 맡기기 button
+  (shown / hidden by provider; nothing is sent) and the `explorer.via` question. 61 checks passed
+  2026-12-09. `via_e2e.rs` `an_agent_opens_a_folder_in_the_explorer_only_when_allowed`: the tool
+  refused and allowed, with the local runner.
 - `tests/agents_e2e.rs`: an invalid `via` is refused, a `via` exec asks first (no app: refused
   before ssh).
 - Real host, opt-in: `MENINX_SSH_TEST_HOST=<host> [MENINX_SSH_TEST_DATA_DIR=<a Meninx data

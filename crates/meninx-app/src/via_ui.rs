@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use iced::widget::{Column, button, checkbox, column, container, row, space, text, text_input};
+use iced::widget::{Column, Row, button, checkbox, column, container, row, space, text, text_input};
 use iced::{Alignment, Border, Element, Fill, Task, Widget as _};
 use meninx_client::{ProtoError, ViaDetection, ViaEntry, ViaRootInfo, ViaRunner, ViaTarget};
 use meninx_views::scroll;
@@ -41,6 +41,11 @@ pub enum ViaMsg {
     Details(String, String),
     /// 컨테이너 안에서 열기 in that popup: the same popup becomes the choice of where to open.
     Pick,
+    /// 세션에 맡기기 in that popup: it closes and the session's agent is asked to find a way in
+    /// (`ask_prompt`; the agent opens the folder with `meninx_explorer_open_via`).
+    AskAgent,
+    /// The request was handed to the session (or why not).
+    Asked(String, Result<(), ProtoError>),
     /// The dialog's detection answered.
     Detected(Result<ViaDetection, ProtoError>),
     /// A detected target / a saved entry picked in the dialog.
@@ -93,6 +98,8 @@ pub struct ViaEnterForm {
     /// The folder that could not be listed (repo, root-relative folder) and why.
     pub at: Option<(String, String)>,
     pub fs_error: Option<ProtoError>,
+    /// The prefix of the entered root the folder is in (its path is then the one behind it).
+    pub inside: Option<String>,
     /// The target picked in [`Stage::Pick`].
     pub target: Option<usize>,
     pub runner: ViaRunner,
@@ -158,6 +165,46 @@ fn join_abs(root: &str, rel: &str) -> String {
     } else {
         format!("{}/{rel}", root.trim_end_matches('/'))
     }
+}
+
+/// Does a session of this provider run an agent (not a plain shell)?
+pub(crate) fn has_agent(provider: &str) -> bool {
+    !provider.is_empty() && provider != "shell"
+}
+
+/// What 세션에 맡기기 asks the session's agent: the folder, where it is, what is known of the
+/// refusal and of the containers holding it, and what to do. One line (a prompt).
+pub(crate) fn ask_prompt(f: &ViaEnterForm) -> String {
+    let e = f.fs_error.as_ref();
+    let arg = |name: &str| e.and_then(|e| e.args.iter().find(|(k, _)| k == name)).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty());
+    let path = f.blocked.as_deref().or(arg("path")).unwrap_or("/");
+    let mut out = vec![match &f.runner {
+        ViaRunner::Ssh { host } => tr::via_ask_blocked_ssh(path, host),
+        ViaRunner::Local => tr::via_ask_blocked_local(path),
+    }];
+    if let Some(p) = &f.inside {
+        out.push(tr::via_ask_inside(p));
+    }
+    if let Some(v) = arg("owner") {
+        out.push(tr::via_ask_owner(v));
+    }
+    if let Some(v) = arg("mode") {
+        out.push(tr::via_ask_mode(v));
+    }
+    if let Some(v) = arg("me") {
+        out.push(tr::via_ask_account(v));
+    }
+    if let Some(e) = e.filter(|e| !e.id.starts_with("fs-permission")) {
+        out.push(tr::via_ask_error(&i18n::proto_error(e)));
+    }
+    if let Some(Ok(d)) = &f.detection {
+        let names: Vec<&str> = d.matches().map(|t| t.name.as_str()).collect();
+        if !names.is_empty() {
+            out.push(tr::via_ask_found(&names.join(", ")));
+        }
+    }
+    out.push(tr::via_ask_do());
+    out.join(" ")
 }
 
 /// A folder's listing error in a few words (the tree's row, the popup's title).
@@ -262,6 +309,7 @@ impl ServerApp {
                     stage: Stage::Enter,
                     at: None,
                     fs_error: None,
+                    inside: None,
                     target: None,
                     runner: runner.clone(),
                     blocked: None,
@@ -309,11 +357,16 @@ impl ServerApp {
                     _ => Task::none(),
                 };
                 let runner = self.via_runner(&sid);
+                let inside = match sftp {
+                    Some(_) => None,
+                    None => root_of(live, &repo).map(|r| r.prefix.clone()).or_else(|| live.info.remote.as_ref().and_then(|r| r.via.clone())),
+                };
                 self.modal = Some(Modal::ViaEnter(ViaEnterForm {
                     session: sid,
                     stage: Stage::Details,
                     at: Some((repo, dir)),
                     fs_error: Some(e),
+                    inside,
                     target: None,
                     runner,
                     blocked: abs,
@@ -342,6 +395,29 @@ impl ServerApp {
                     f.stage = Stage::Pick;
                     f.error = None;
                     return iced::widget::operation::focus(VIA_PREFIX_ID);
+                }
+                Task::none()
+            }
+            ViaMsg::AskAgent => {
+                let Some(c) = self.online() else {
+                    return Task::none();
+                };
+                let Some(Modal::ViaEnter(f)) = self.modal.take() else {
+                    return Task::none();
+                };
+                let text = ask_prompt(&f);
+                crate::script::log(&format!("via {}: 세션에 맡기기 ({} chars)", f.session, text.chars().count()));
+                let (s, s2) = (f.session.clone(), f.session);
+                Task::perform(async move { c.send_prompt(&s, &text).await }, move |r| Message::Via(ViaMsg::Asked(s2.clone(), r)))
+            }
+            ViaMsg::Asked(sid, r) => {
+                let (tone, msg) = match r {
+                    Ok(()) => (crate::notices::Tone::Success, tr::via_ask_sent()),
+                    Err(e) => (crate::notices::Tone::Error, tr::foot_prompt_failed(&i18n::proto_error(&e))),
+                };
+                crate::script::log(&format!("via {sid}: {msg}"));
+                if let Some(d) = self.detail_mut(&sid) {
+                    d.toast(tone, msg);
                 }
                 Task::none()
             }
@@ -1037,11 +1113,14 @@ impl ServerApp {
         } else if matches > 0 {
             c = c.push(text(tr::via_detail_mounted(matches as i64)).size(12).color(style::DIM).wrapping(text::Wrapping::WordOrGlyph).boxed());
         }
-        let mut buttons = row![
-            space().width(Fill),
-            button(text(tr::close()).size(13)).padding([6, 14]).style(style::secondary).on_press(Message::CloseModal),
-        ]
-        .spacing(8);
+        let mut buttons = Row::new().spacing(8);
+        // A refusal the session's agent may find a way around, containers found or not.
+        if denied && let Some(b) = self.via_ask_button(f) {
+            buttons = buttons.push(b);
+        }
+        buttons = buttons
+            .push(space().width(Fill).boxed())
+            .push(button(text(tr::close()).size(13)).padding([6, 14]).style(style::secondary).on_press(Message::CloseModal).boxed());
         if matches > 0 {
             buttons = buttons.push(
                 button(
@@ -1125,22 +1204,46 @@ impl ServerApp {
             c = c.push(error_box(e));
         }
         let ok = can && self.connected() && !f.prefix.trim().is_empty();
+        let mut buttons = Row::new().spacing(8);
+        if let Some(b) = self.via_ask_button(f) {
+            buttons = buttons.push(b);
+        }
         c = c.push(
-            row![
-                space().width(Fill),
-                button(text(tr::cancel()).size(13))
-                    .padding([6, 14])
-                    .style(style::secondary)
-                    .on_press_maybe(can.then_some(Message::CloseModal)),
-                button(text(if f.busy { tr::via_opening() } else { tr::via_open() }).size(13))
-                    .padding([6, 14])
-                    .style(style::primary)
-                    .on_press_maybe(ok.then_some(Message::Via(ViaMsg::Submit))),
-            ]
-            .spacing(8)
-            .boxed(),
+            buttons
+                .push(space().width(Fill).boxed())
+                .push(
+                    button(text(tr::cancel()).size(13))
+                        .padding([6, 14])
+                        .style(style::secondary)
+                        .on_press_maybe(can.then_some(Message::CloseModal))
+                        .boxed(),
+                )
+                .push(
+                    button(text(if f.busy { tr::via_opening() } else { tr::via_open() }).size(13))
+                        .padding([6, 14])
+                        .style(style::primary)
+                        .on_press_maybe(ok.then_some(Message::Via(ViaMsg::Submit)))
+                        .boxed(),
+                )
+                .boxed(),
         );
         c.width(560).boxed()
+    }
+
+    /// 세션에 맡기기: only where an agent runs (a Shell session has nobody to ask).
+    fn via_ask_button<'a>(&'a self, f: &'a ViaEnterForm) -> Option<El<'a>> {
+        let agent = self.live(&f.session).is_some_and(|l| has_agent(&l.info.provider));
+        agent.then(|| {
+            button(
+                row![icons::icon(Icon::Robot, 14.0, style::TEXT), text(tr::via_ask_agent()).size(13)]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+            )
+            .padding([6, 14])
+            .style(style::secondary)
+            .on_press_maybe((!f.busy && self.connected()).then_some(Message::Via(ViaMsg::AskAgent)))
+            .boxed()
+        })
     }
 
     // ------------------------------------------------------------------ 설정 → 서버
@@ -1348,6 +1451,81 @@ impl ServerApp {
 pub type Blocked = HashMap<String, ViaDetection>;
 
 #[cfg(test)]
+mod ask_tests {
+    use super::*;
+
+    fn form(runner: ViaRunner, e: ProtoError, found: &[&str]) -> ViaEnterForm {
+        ViaEnterForm {
+            session: "s".into(),
+            stage: Stage::Details,
+            at: Some(("r".into(), "state".into())),
+            fs_error: Some(e),
+            inside: None,
+            target: None,
+            runner,
+            blocked: Some("/home/mzcadm/hermes/state".into()),
+            detection: Some(Ok(ViaDetection {
+                targets: found
+                    .iter()
+                    .map(|n| ViaTarget {
+                        runtime: "docker".into(),
+                        name: (*n).into(),
+                        image: String::new(),
+                        via: format!("docker exec -i {n}"),
+                        path: Some("/opt/data".into()),
+                        rw: true,
+                        user: String::new(),
+                    })
+                    .collect(),
+                ..Default::default()
+            })),
+            prefix: String::new(),
+            path: String::new(),
+            save: false,
+            busy: false,
+            error: None,
+        }
+    }
+
+    /// What 세션에 맡기기 sends: the folder, the host, what the refusal said, the containers
+    /// found, the tool to open it with; one line.
+    #[test]
+    fn the_request_to_the_agent_names_the_folder_and_what_is_known() {
+        meninx_i18n::set_language(meninx_i18n::Lang::Ko);
+        let e = ProtoError::new("fs-permission-owner")
+            .arg("path", "/home/mzcadm/hermes/state")
+            .arg("owner", "10000:10000")
+            .arg("mode", "0700")
+            .arg("me", "mzcadm (1000)");
+        let ssh = ViaRunner::Ssh { host: "mzcadm@192.168.1.248".into() };
+        let t = ask_prompt(&form(ssh.clone(), e.clone(), &["sw-hermes-gateway", "sw-hermes-dashboard"]));
+        for want in [
+            "`/home/mzcadm/hermes/state`",
+            "mzcadm@192.168.1.248",
+            "10000:10000",
+            "0700",
+            "mzcadm (1000)",
+            "sw-hermes-gateway, sw-hermes-dashboard",
+            "meninx_explorer_open_via",
+        ] {
+            assert!(t.contains(want), "{want} missing: {t}");
+        }
+        assert!(!t.contains('\n') && !t.contains('\u{2068}'), "{t:?}");
+        // Nothing found, on this PC, behind a root's prefix: said as such, without a host.
+        let mut f = form(ViaRunner::Local, ProtoError::new("fs-permission").arg("path", "/x"), &[]);
+        f.inside = Some("wsl -u nobody -e".into());
+        let t = ask_prompt(&f);
+        assert!(t.contains("`wsl -u nobody -e`") && !t.contains("192.168") && !t.contains("sw-hermes"), "{t}");
+        assert!(t.contains("meninx_explorer_open_via"), "{t}");
+        // Another error: its message goes along.
+        let t = ask_prompt(&form(ssh, ProtoError::new("fs-io").arg("path", "/x").arg("detail", "stale handle"), &[]));
+        assert!(t.contains("stale handle"), "{t}");
+        // A shell has nobody to ask.
+        assert!(has_agent("claude") && has_agent("codex") && !has_agent("shell") && !has_agent(""));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1392,6 +1570,7 @@ mod tests {
             stage: Stage::Enter,
             at: None,
             fs_error: None,
+            inside: None,
             target: None,
             runner: ViaRunner::Local,
             blocked: None,

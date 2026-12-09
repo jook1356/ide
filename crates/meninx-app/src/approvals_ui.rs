@@ -70,6 +70,8 @@ fn question(f: &ApprovalForm) -> String {
         "renderer.tools" => tr::approval_renderer_tools(who, whom),
         // The target is `<host> · <prefix>` (`docs/via.md`).
         "remote.via" => tr::approval_remote_via(who, whom),
+        // The target is `<where> · <prefix> · <folder>` (`docs/via.md`).
+        "explorer.via" => tr::approval_explorer_via(who, whom),
         other => tr::approval_other(who, other, whom),
     }
 }
@@ -96,6 +98,7 @@ fn capability_text(c: &str) -> String {
         meninx_proto::browser::CAP_READ => tr::approval_cap_browser_read(),
         "renderer.tools" => tr::approval_cap_renderer_tools(),
         "remote.via" => tr::approval_cap_remote_via(),
+        "explorer.via" => tr::approval_cap_explorer_via(),
         other => other.to_owned(),
     }
 }
