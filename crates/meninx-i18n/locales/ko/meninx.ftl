@@ -1796,3 +1796,22 @@ configuration-default-work = 기본 작업 방식
 configuration-default-work-note = 새 세션 팝업에서 처음 선택되는 작업 방식과 레포·경로입니다. 세션마다 바꿀 수 있습니다.
 configuration-default-path = 기본 작업 경로
 configuration-default-path-note = "이 PC"는 세션을 만드는 서버 PC의 모든 드라이브예요. 지정한 폴더가 그 서버에 없으면 새 세션 팝업은 "이 PC"로 시작해요.
+
+## 원격(SSH) work mode (docs/ssh-workspace.md)
+session-kind-ssh = 원격(SSH)
+ssh-mode-note = 레포 없이, 원격에 아무것도 설치하지 않아요. 에이전트는 이 서버에서 돌고 작업 대상은 SSH 호스트의 폴더예요. 탐색기와 편집기가 원격 파일을 SSH로 바로 열고 저장하고, 새 터미널은 ssh로 접속해요.
+ssh-host-label = 호스트
+ssh-work-host-placeholder = ~/.ssh/config의 Host 또는 user@host
+ssh-hosts-none = ~/.ssh/config에 호스트가 없어요. user@host를 입력하세요.
+ssh-path-label = 원격 폴더
+ssh-mode-warning = 로그인은 ~/.ssh/config, 키, ssh-agent를 그대로 써요. 처음 접속하는 호스트라면 세션의 터미널을 한 번 열어 호스트 키를 확인하세요. 비밀번호로 로그인하려면 공용 프로필에 SSH 비밀번호를 저장해야 해요.
+configuration-default-ssh-note = 새 세션 팝업에서 원격(SSH) 세션이 처음 보여 줄 호스트와 폴더예요.
+pick-ssh-title = { $host } 폴더 선택
+pick-ssh-note = SSH 호스트의 폴더를 SSH(SFTP)로 읽어 보여 줘요.
+err-ssh-choose-target = SSH 호스트와 /로 시작하는 원격 폴더를 입력하세요.
+err-ssh-failed = { $host } SSH 연결에 실패했어요: { $detail }
+err-ssh-auth = { $host } 호스트에 로그인하지 못했어요. 키(ssh-agent)를 쓰거나 공용 프로필에 SSH 비밀번호를 저장하세요.
+err-ssh-host-key = { $host } 호스트 키를 아직 신뢰하지 않아요. 세션의 터미널을 열거나 터미널에서 ssh { $host }를 실행해 한 번 확인하세요.
+err-ssh-target-invalid = 올바른 SSH 대상이 아니에요: 호스트 "{ $host }", 폴더 "{ $path }" (폴더는 절대 경로여야 해요).
+err-ssh-missing = 서버에서 ssh 프로그램을 찾지 못했어요.
+delete-remote-body = SSH 호스트에는 휴지통이 없어서 완전히 삭제돼요.

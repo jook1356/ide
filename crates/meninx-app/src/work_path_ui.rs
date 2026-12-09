@@ -44,7 +44,20 @@ pub enum WpMsg {
     /// Whether the profile's default folder exists on this server (the dialog falls back to
     /// 이 PC when it does not).
     Checked(String, bool),
+    /// 원격(SSH)'s host typed or picked from the suggestions.
+    SshHost(WpTarget, String),
+    /// 원격(SSH)'s folder typed.
+    SshPath(WpTarget, String),
+    /// 찾아보기… on the SSH host (the server lists its folders over SFTP).
+    SshBrowse(WpTarget),
+    /// The server's `~/.ssh/config` hosts.
+    SshHosts(Result<Vec<String>, ProtoError>),
 }
+
+/// Id of the dialog's SSH host input.
+pub const NEW_SSH_HOST_ID: &str = "new-ssh-host";
+/// Most host suggestions shown under the field.
+const MAX_HOST_CHIPS: usize = 12;
 
 /// Id of the dialog's path input (focused when the badge is pressed).
 pub const NEW_PATH_ID: &str = "new-work-path";
@@ -55,7 +68,11 @@ impl ServerApp {
     pub(crate) fn on_work_path(&mut self, m: WpMsg) -> Task<Message> {
         match m {
             WpMsg::Mode(WpTarget::New, mode) => {
-                let starts = (mode == WorkMode::Path).then(|| self.load_pc_starts());
+                let starts = match mode {
+                    WorkMode::Path => Some(self.load_pc_starts()),
+                    WorkMode::Ssh => Some(Task::batch([self.load_ssh_hosts(), iced::widget::operation::focus(NEW_SSH_HOST_ID)])),
+                    _ => None,
+                };
                 let t = self.with_new(|f| {
                     f.mode = mode;
                     f.error = None;
@@ -63,7 +80,11 @@ impl ServerApp {
                 Task::batch([t, starts.unwrap_or_else(Task::none)])
             }
             WpMsg::Mode(WpTarget::Profile, mode) => {
-                let starts = (mode == WorkMode::Path).then(|| self.load_pc_starts());
+                let starts = match mode {
+                    WorkMode::Path => Some(self.load_pc_starts()),
+                    WorkMode::Ssh => Some(self.load_ssh_hosts()),
+                    _ => None,
+                };
                 let t = self.with_cfg(|e| e.default_mode = mode);
                 Task::batch([t, starts.unwrap_or_else(Task::none)])
             }
@@ -116,6 +137,52 @@ impl ServerApp {
                 }
                 Task::none()
             }
+            WpMsg::SshHost(WpTarget::New, h) => self.with_new(|f| {
+                f.ssh_host = h;
+                f.error = None;
+            }),
+            WpMsg::SshHost(WpTarget::Profile, h) => self.with_cfg(|e| e.default_ssh_host = h),
+            WpMsg::SshPath(WpTarget::New, p) => self.with_new(|f| {
+                f.ssh_path = p;
+                f.error = None;
+            }),
+            WpMsg::SshPath(WpTarget::Profile, p) => self.with_cfg(|e| e.default_ssh_path = p),
+            WpMsg::SshHosts(r) => {
+                match r {
+                    Ok(h) => self.ssh_hosts = Some(h),
+                    Err(e) => crate::script::log(&format!("ssh hosts: {e}")),
+                }
+                Task::none()
+            }
+            WpMsg::SshBrowse(target) => {
+                if self.online().is_none() {
+                    return Task::none();
+                }
+                let (host, start) = match target {
+                    WpTarget::New => match &self.modal {
+                        Some(Modal::NewSession(f)) => (f.ssh_host.trim().to_owned(), f.ssh_path.trim().to_owned()),
+                        _ => return Task::none(),
+                    },
+                    WpTarget::Profile => match &self.settings.cfg_edit {
+                        Some(e) => (e.default_ssh_host.trim().to_owned(), e.default_ssh_path.trim().to_owned()),
+                        None => return Task::none(),
+                    },
+                };
+                if host.is_empty() {
+                    return Task::none();
+                }
+                let (purpose, back) = match target {
+                    WpTarget::New => (PickPurpose::NewSshPath(host), self.modal.take().map(Box::new)),
+                    WpTarget::Profile => (PickPurpose::ProfileSshPath(host), None),
+                };
+                self.modal = Some(Modal::PickRoot(PickRootForm {
+                    purpose,
+                    back,
+                    ..PickRootForm::default()
+                }));
+                // The typed folder, else the login folder.
+                self.pick_go(Some(start).filter(|s| s.starts_with('/')))
+            }
             WpMsg::Checked(path, ok) => {
                 if !ok {
                     // The profile's folder is not on this server: start from 이 PC.
@@ -148,6 +215,31 @@ impl ServerApp {
             .find(|c| c.slug == configuration)
             .filter(|c| c.bot.is_none())
             .map_or((WorkMode::Worktrees, None), |c| (c.default_mode, c.default_path.clone()))
+    }
+
+    /// The profile's 원격(SSH) host and folder for the new-session dialog.
+    pub(crate) fn default_ssh_for(&self, configuration: &str) -> (String, String) {
+        self.configs
+            .iter()
+            .find(|c| c.slug == configuration)
+            .map(|c| {
+                (
+                    c.default_ssh_host.clone().unwrap_or_default(),
+                    c.default_ssh_path.clone().unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    /// Load the server's `~/.ssh/config` hosts once (the 원격(SSH) suggestions).
+    pub(crate) fn load_ssh_hosts(&mut self) -> Task<Message> {
+        if self.ssh_hosts.is_some() {
+            return Task::none();
+        }
+        let Some(c) = self.online() else {
+            return Task::none();
+        };
+        Task::perform(async move { c.ssh_hosts().await }, |r| Message::WorkPath(WpMsg::SshHosts(r)))
     }
 
     /// Load the server's home folder and drives once (the 지정 경로 chips).
@@ -186,6 +278,8 @@ impl ServerApp {
         self.modal = back.map(|b| *b);
         match purpose {
             PickPurpose::NewWorkPath => self.set_work_path(WpTarget::New, Some(path)),
+            PickPurpose::NewSshPath(_) => self.on_work_path(WpMsg::SshPath(WpTarget::New, path)),
+            PickPurpose::ProfileSshPath(_) => self.on_work_path(WpMsg::SshPath(WpTarget::Profile, path)),
             _ => self.set_work_path(WpTarget::Profile, Some(path)),
         }
     }
@@ -209,6 +303,7 @@ impl ServerApp {
             pick(WorkMode::Worktrees, Icon::GitBranch, tr::session_kind_worktrees()),
             pick(WorkMode::Original, Icon::Folder, tr::session_kind_original()),
             pick(WorkMode::Path, Icon::FolderOpen, tr::session_kind_path()),
+            pick(WorkMode::Ssh, Icon::Server, tr::session_kind_ssh()),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
@@ -327,6 +422,71 @@ impl ServerApp {
         iced::widget::column![line, chips.wrap().vertical_spacing(4)]
             .spacing(7)
             .boxed()
+    }
+}
+
+impl ServerApp {
+    /// 원격(SSH): the host field with the server's `~/.ssh/config` hosts as chips, and the
+    /// folder there (typed, or picked with 찾아보기…, listed by the server over SFTP).
+    pub(crate) fn ssh_target_editor<'a>(&'a self, host: &'a str, path: &'a str, target: WpTarget, enabled: bool) -> El<'a> {
+        let mut host_in = text_input(tr::ssh_work_host_placeholder(), host).size(12).font(style::mono()).padding([6, 8]).width(Fill);
+        if target == WpTarget::New {
+            host_in = host_in.id(NEW_SSH_HOST_ID);
+        }
+        if enabled {
+            host_in = host_in.on_input(move |v| Message::WorkPath(WpMsg::SshHost(target, v)));
+        }
+        let typed = host.trim().to_lowercase();
+        let mut chips = row![].spacing(6);
+        let mut shown = 0;
+        for h in self.ssh_hosts.iter().flatten() {
+            if !typed.is_empty() && !h.to_lowercase().contains(&typed) {
+                continue;
+            }
+            shown += 1;
+            if shown > MAX_HOST_CHIPS {
+                break;
+            }
+            let on = h.eq_ignore_ascii_case(host.trim());
+            chips = chips.push(
+                button(text(h.clone()).size(11).font(style::mono()))
+                    .padding([2, 9])
+                    .style(style::choice(on))
+                    .on_press_maybe(enabled.then(|| Message::WorkPath(WpMsg::SshHost(target, h.clone())))),
+            );
+        }
+        let mut path_in = text_input("/home/me/project", path).size(12).font(style::mono()).padding([6, 8]).width(Fill);
+        if enabled {
+            path_in = path_in.on_input(move |v| Message::WorkPath(WpMsg::SshPath(target, v)));
+        }
+        let browse = button(container(text(tr::work_path_browse()).size(12)).center_y(Fill))
+            .padding([0, 12])
+            .height(PATH_FIELD_H)
+            .style(style::secondary)
+            .on_press_maybe(
+                (enabled && self.connected() && !host.trim().is_empty())
+                    .then_some(Message::WorkPath(WpMsg::SshBrowse(target))),
+            );
+        let mut c: iced::widget::Column<El<'a>> = iced::widget::column![
+            text(tr::ssh_host_label()).size(12).font(style::bold()).boxed(),
+            host_in.boxed(),
+        ]
+        .spacing(6);
+        if shown > 0 {
+            c = c.push(chips.wrap().vertical_spacing(4).boxed());
+        } else if self.ssh_hosts.as_ref().is_some_and(Vec::is_empty) {
+            c = c.push(text(tr::ssh_hosts_none()).size(11).color(style::FAINT).boxed());
+        }
+        c = c.push(text(tr::ssh_path_label()).size(12).font(style::bold()).boxed());
+        c = c.push(row![path_in, container(browse).center_y(PATH_FIELD_H)].spacing(6).align_y(Alignment::Center).boxed());
+        c = c.push(
+            container(text(tr::ssh_mode_warning()).size(11))
+                .padding(8)
+                .width(Fill)
+                .style(style::warn_box)
+                .boxed(),
+        );
+        c.boxed()
     }
 }
 
