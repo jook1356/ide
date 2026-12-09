@@ -1009,30 +1009,8 @@ pub(crate) fn server_dialog<'a>(f: &'a ServerForm) -> El<'a> {
             input(name_placeholder, &f.name, Message::SettingsSshName).boxed(),
             Some(tr::server_name_hint()),
         ),
-        button(
-            row![
-                icons::icon(
-                    if f.advanced { Icon::ChevronDown } else { Icon::ChevronRight },
-                    12.0,
-                    style::DIM
-                ),
-                text(tr::server_advanced()).size(12).color(style::DIM),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center),
-        )
-        .padding([2, 0])
-        .style(style::ghost_choice(false))
-        .on_press(Message::ServerFormAdvanced),
     ]
     .spacing(12);
-    if f.advanced {
-        c = c.push(field(
-            tr::server_command_label(),
-            input(tr::ssh_command_placeholder(), &f.command, Message::SettingsSshCommand).boxed(),
-            None,
-        ));
-    }
     // SSH: an optional password (else a key, or ssh asks when it connects).
     if conn.id == crate::connections::SSH {
         c = c.push(field(
@@ -1064,6 +1042,32 @@ pub(crate) fn server_dialog<'a>(f: &'a ServerForm) -> El<'a> {
             .text_size(13)
             .boxed(),
     );
+    // The folded sections last, below the password: 고급 (server command), then 브라우저 경로.
+    c = c.push(
+        button(
+            row![
+                icons::icon(
+                    if f.advanced { Icon::ChevronDown } else { Icon::ChevronRight },
+                    12.0,
+                    style::DIM
+                ),
+                text(tr::server_advanced()).size(12).color(style::DIM),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .padding([2, 0])
+        .style(style::ghost_choice(false))
+        .on_press(Message::ServerFormAdvanced)
+        .boxed(),
+    );
+    if f.advanced {
+        c = c.push(field(
+            tr::server_command_label(),
+            input(tr::ssh_command_placeholder(), &f.command, Message::SettingsSshCommand).boxed(),
+            None,
+        ));
+    }
     if !new {
         c = c.push(server_browser_section(f));
     }
