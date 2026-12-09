@@ -921,6 +921,10 @@ pub enum Message {
     /// The server dialog's 고급 (server command) unfolded / folded.
     ServerFormAdvanced,
     ServerFormAuto(bool),
+    /// The server dialog's SSH password (optional; used for this connection's password
+    /// questions) and whether to save it on this PC (`docs/profile-editing.md` "SSH passwords").
+    ServerFormPassword(String),
+    ServerFormSavePassword(bool),
     /// The server dialog's 브라우저 경로 section (`docs/remote-browser.md` D): unfolded /
     /// folded, the add field, add, remove one, 모든 주소를 서버로.
     ServerFormBrowser,
@@ -1330,6 +1334,9 @@ pub struct ServerApp {
     pub providers: Vec<ProviderInfo>,
     pub accounts: Vec<AccountInfo>,
     pub configs: Vec<ConfigurationInfo>,
+    /// The common profile (공용, `docs/profile-editing.md` "Common profile"); `None` from a
+    /// server without one (protocol before 37).
+    pub common_config: Option<ConfigurationInfo>,
     /// Registered repositories (Hermes Desk's `ws.repos`).
     pub repos: Vec<RepoInfo>,
     /// origin's branches per repo id, as of the last fetch (base pickers).
@@ -1519,6 +1526,7 @@ impl ServerApp {
             providers: Vec::new(),
             accounts: Vec::new(),
             configs: Vec::new(),
+            common_config: None,
             repos: Vec::new(),
             origin_branches: Default::default(),
             pc_starts: None,
@@ -2050,16 +2058,27 @@ impl ServerApp {
         let generation = self.link_gen;
         let seq = self.lists_asked.get() + 1;
         self.lists_asked.set(seq);
-        Task::perform(
+        let lists = Task::perform(
             async move {
                 // At once, not one after the other: a slow or failing list (providers run
                 // detection on the server) must not keep the session list from showing.
-                let (p, a, k, s) =
-                    futures::join!(c.providers(false), c.accounts(), c.configurations(), c.sessions());
+                let (p, a, k, s, common) = futures::join!(
+                    c.providers(false),
+                    c.accounts(),
+                    c.configurations(),
+                    c.sessions(),
+                    c.common_configuration(),
+                );
+                // The common profile rides along at the end (an older server has none).
+                let k = k.map(|mut v| {
+                    v.extend(common.ok());
+                    v
+                });
                 Ok((p, a, k, s?))
             },
             move |r| Message::Lists(generation, seq, r),
-        )
+        );
+        Task::batch([lists, self.load_ssh_secrets()])
     }
 
     /// Every login of the agents whose provider has `pick`: each provider's default login
@@ -2114,7 +2133,11 @@ impl ServerApp {
             Err(e) => failed = Some(e),
         }
         match configs {
-            Ok(v) => self.configs = v,
+            Ok(v) => {
+                let (common, ordinary): (Vec<_>, Vec<_>) = v.into_iter().partition(|c| c.common);
+                self.configs = ordinary;
+                self.common_config = common.into_iter().next();
+            }
             Err(e) => failed = Some(e),
         }
         if let Some(e) = failed.filter(|e| e.id != "disconnected") {
@@ -4522,6 +4545,8 @@ impl ServerApp {
             | Message::ServerFormVia(_)
             | Message::ServerFormAdvanced
             | Message::ServerFormAuto(_)
+            | Message::ServerFormPassword(_)
+            | Message::ServerFormSavePassword(_)
             | Message::ServerFormBrowser
             | Message::ServerFormRouteInput(_)
             | Message::ServerFormRouteAdd
@@ -4557,8 +4582,24 @@ impl ServerApp {
     /// The profile shown on the profiles page: the picked one, else the first.
     pub(crate) fn profile_shown(&self) -> Option<&ConfigurationInfo> {
         let sel = self.settings.profile_sel.as_deref();
-        sel.and_then(|s| self.configs.iter().find(|c| c.slug == s))
+        sel.and_then(|s| self.profile_by_slug(s))
             .or_else(|| self.configs.first())
+    }
+
+    /// Profile `slug`: an ordinary one or the common profile.
+    pub(crate) fn profile_by_slug(&self, slug: &str) -> Option<&ConfigurationInfo> {
+        self.configs
+            .iter()
+            .chain(self.common_config.iter())
+            .find(|c| c.slug == slug)
+    }
+
+    /// [`Self::profile_by_slug`], to change.
+    pub(crate) fn profile_by_slug_mut(&mut self, slug: &str) -> Option<&mut ConfigurationInfo> {
+        self.configs
+            .iter_mut()
+            .chain(self.common_config.iter_mut())
+            .find(|c| c.slug == slug)
     }
 
     /// Keep the editor on the shown profile: (re)created from the saved profile when there is

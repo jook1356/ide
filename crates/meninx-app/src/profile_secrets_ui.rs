@@ -32,6 +32,13 @@ pub enum SecretsMsg {
     Delete(String),
     /// A change answered: the profile, the names after it, and what to tell the user.
     Done(String, Result<Vec<String>, ProtoError>, Done),
+    /// The SSH passwords saved in Local's common profile (`(who, prompt key)`; the values went
+    /// to the askpass broker, never into a message).
+    SshLoaded(Result<Vec<(String, String)>, ProtoError>),
+    /// Arm the inline confirm of forgetting one (`None` = cancel).
+    SshDeleteArm(Option<(String, String)>),
+    SshDelete(String, String),
+    SshDone(Result<Vec<(String, String)>, ProtoError>),
 }
 
 /// What a change did (for its notice).
@@ -56,6 +63,9 @@ pub struct SecretsState {
     pub busy: bool,
     /// The last refused change.
     pub error: Option<String>,
+    /// The SSH passwords saved on this PC (Local's 공용 page): `(who, prompt key)`.
+    pub ssh: Option<Result<Vec<(String, String)>, String>>,
+    pub ssh_delete_armed: Option<(String, String)>,
 }
 
 impl ServerApp {
@@ -82,10 +92,32 @@ impl ServerApp {
         let client = self.online();
         let st = &mut self.settings.secrets;
         match m {
+            SecretsMsg::SshLoaded(r) | SecretsMsg::SshDone(r) => {
+                st.busy = false;
+                st.ssh = Some(r.map_err(|e| i18n::proto_error(&e)));
+                Task::none()
+            }
+            SecretsMsg::SshDeleteArm(k) => {
+                st.ssh_delete_armed = k;
+                Task::none()
+            }
+            SecretsMsg::SshDelete(who, key) => {
+                let Some(c) = client else {
+                    return Task::none();
+                };
+                st.busy = true;
+                st.ssh_delete_armed = None;
+                Task::perform(
+                    async move { c.ssh_secret_delete(&who, Some(&key)).await },
+                    |r| Message::ProfileSecrets(SecretsMsg::SshDone(r)),
+                )
+            }
             SecretsMsg::Loaded(s, r) => {
                 if st.list.as_ref().is_none_or(|(old, _)| *old != s) {
                     // Another profile: nothing typed for the last one carries over.
+                    let ssh = st.ssh.take();
                     *st = SecretsState::default();
+                    st.ssh = ssh;
                 }
                 st.list = Some((s, r.map_err(|e| i18n::proto_error(&e))));
                 Task::none()
@@ -193,6 +225,88 @@ impl ServerApp {
                 Task::none()
             }
         }
+    }
+
+    /// Load the SSH passwords saved on this PC (Local only): their values go to the askpass
+    /// broker, their names to the 공용 page.
+    pub(crate) fn load_ssh_secrets(&self) -> Task<Message> {
+        if self.server_id != crate::ui_state::LOCAL_SERVER {
+            return Task::none();
+        }
+        let Some(c) = self.client() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                c.ssh_secret_values().await.map(|v| {
+                    let names = v.iter().map(|(w, k, _)| (w.clone(), k.clone())).collect();
+                    meninx_client::askpass::set_saved(v);
+                    names
+                })
+            },
+            |r| Message::ProfileSecrets(SecretsMsg::SshLoaded(r)),
+        )
+    }
+
+    /// The "SSH 비밀번호" section's body (Local's 공용 page): the saved answers, each with 삭제.
+    pub(crate) fn ssh_secrets_view(&self, online: bool) -> El<'_> {
+        let st = &self.settings.secrets;
+        let can = online && !st.busy;
+        let mut c: Column<El<'_>> = Column::new().spacing(8);
+        match &st.ssh {
+            None => c = c.push(text("…").size(11).color(style::FAINT).boxed()),
+            Some(Err(e)) => c = c.push(text(tr::secrets_failed(e)).size(11).color(style::RED).boxed()),
+            Some(Ok(list)) if list.is_empty() => {
+                c = c.push(text(tr::ssh_secrets_none()).size(11).color(style::FAINT).boxed());
+            }
+            Some(Ok(list)) => {
+                for (who, key) in list {
+                    let kind = if key == meninx_client::askpass::PASSWORD_KEY {
+                        tr::ssh_secret_password()
+                    } else {
+                        key.clone()
+                    };
+                    let entry = (who.clone(), key.clone());
+                    let action: El<'_> = if st.ssh_delete_armed.as_ref() == Some(&entry) {
+                        row![
+                            text(tr::secret_delete_question()).size(11).color(style::DIM),
+                            button(text(tr::delete()).size(11))
+                                .padding([3, 10])
+                                .style(style::danger)
+                                .on_press_maybe(can.then(|| {
+                                    Message::ProfileSecrets(SecretsMsg::SshDelete(who.clone(), key.clone()))
+                                })),
+                            button(text(tr::cancel()).size(11))
+                                .padding([3, 10])
+                                .style(style::secondary)
+                                .on_press(Message::ProfileSecrets(SecretsMsg::SshDeleteArm(None))),
+                        ]
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .boxed()
+                    } else {
+                        button(text(tr::delete()).size(11))
+                            .padding([3, 10])
+                            .style(style::secondary)
+                            .on_press_maybe(can.then(|| Message::ProfileSecrets(SecretsMsg::SshDeleteArm(Some(entry)))))
+                            .boxed()
+                    };
+                    c = c.push(
+                        row![
+                            text(who.as_str()).size(12).font(style::mono()),
+                            text(kind).size(11).color(style::DIM).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End),
+                            text("••••••").size(12).color(style::FAINT),
+                            space().width(Fill),
+                            action,
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center)
+                        .boxed(),
+                    );
+                }
+            }
+        }
+        c.boxed()
     }
 
     /// The "비밀값" section's body for profile `slug`.
