@@ -518,3 +518,15 @@ fn local_paths_as_mount_sources_and_wsl_paths() {
     assert_eq!(detect::parse_wsl_list(&utf16), ["Ubuntu", "한글 distro"]);
     assert_eq!(detect::parse_wsl_list(b"Debian\n"), ["Debian"]);
 }
+
+#[test]
+fn a_target_user_is_named_when_known() {
+    use detect::user_label;
+    assert_eq!(user_label(Some("10000:10000"), "hermes\n"), "hermes (10000)");
+    assert_eq!(user_label(Some("10000:10000"), ""), "10000:10000");
+    assert_eq!(user_label(Some("postgres"), "postgres"), "postgres");
+    assert_eq!(user_label(Some("0"), "root"), "root (0)");
+    assert_eq!(user_label(None, "root"), "root");
+    assert_eq!(user_label(None, ""), "");
+}
+

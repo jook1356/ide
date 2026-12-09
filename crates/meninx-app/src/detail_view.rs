@@ -802,17 +802,20 @@ impl ServerApp {
                 match &d.tree_error {
                     _ if d.search.active() && entered.is_none() => self.explore_results(live),
                     // The session's folder itself may not be listed, and a container holds it.
-                    Some(e) if d.via_blocked.contains_key(&crate::detail::qualify(&d.repo, "")) => column![
-                        message_body(e.clone(), true),
-                        container(
-                            button(text(tr::via_open_inside()).size(12))
-                                .padding([4, 12])
-                                .style(style::secondary)
-                                .on_press(Message::Via(crate::via_ui::ViaMsg::Enter(sid.clone(), Some(String::new())))),
-                        )
-                        .center_x(Fill)
-                        .padding(8),
-                    ]
+                    // The folder itself could not be listed: a few words, the rest behind 자세히.
+                    Some(e) if d.tree_errors.contains_key(&crate::detail::qualify(&d.repo, "")) => container(
+                        row![
+                            text(e.clone()).size(12).color(style::RED),
+                            button(text(tr::tree_error_details()).size(12))
+                                .padding([0, 4])
+                                .style(meninx_views::theme::link)
+                                .on_press(Message::Via(crate::via_ui::ViaMsg::Details(sid.clone(), String::new()))),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .center_x(Fill)
+                    .padding(16)
                     .boxed(),
                     Some(e) => message_body(e.clone(), true),
                     None => {

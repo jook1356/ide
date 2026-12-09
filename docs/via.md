@@ -143,11 +143,33 @@ App (`meninx-app/src/via_ui.rs`):
   then `name:/path` with the prefix's user as a badge and ✕); picking one shows its tree
   (탐색기 only: no 변경 사항 / 히스토리 / footer / scripts / search). Files open in the editor with
   a badge of the root beside the title; the subtitle is `name:/absolute/folder`.
-- A folder SFTP may not list (`fs-permission-owner`): the app asks `via.detect` for it; when a
-  container holds it, a button "컨테이너 안에서 열기…" appears under the padlock row
-  (`meninx-views` `FileTree::set_error_action` / `TreeEvent::ErrorAction`; for the session's
-  root itself under the error text) and opens the dialog on that folder with the first match
-  filled in. Only for the session's own SFTP folder.
+- A folder that could not be listed is **one line** in the tree: a padlock (a refusal) or a
+  warning sign, a few words (권한이 없어요. / 불러오지 못했어요.) and the text button 자세히
+  (`meninx-views` `FileTree::set_error(dir, summary, denied)` / `TreeEvent::ErrorDetails`; the
+  session's root itself: the same line in place of the tree). The whole error is kept in the
+  app (`Detail::tree_errors`). 자세히 opens a popup (`Modal::ViaEnter`, `Stage::Details`): the
+  path, and for SFTP's `fs-permission-owner` the owner (`uid:gid`), the mode and the login
+  account. For the session's own SFTP folder the app asks `via.detect` for the path; only when a
+  running container mounts it the popup has 컨테이너 안에서 열기, which turns **the same popup**
+  into the choice (`Stage::Pick`): "<folder> 폴더를 어디서 열까요?", the containers that mount the
+  path (name, the path inside, who the prefix runs as, 읽기 전용), the prefix to type instead
+  (filled with the picked container's), "이 서버의 “들어가기”에 저장", 취소 / 열기.
+  `ViaTarget.user` is that user: the server runs `id -un` behind each matching prefix (at most 6)
+  and answers `name (uid)`, else the prefix's `-u` as written.
+- **세션에 맡기기** (the popup of a refused folder and its choice screen; only in a session
+  whose provider is an agent, hidden in a Shell session; offered whether containers were found
+  or not): the popup closes and the session's agent gets a request through
+  `session.send_prompt`, like the footer's requests: the folder, the SSH host or this PC, the
+  prefix it is behind (an entered root), owner / mode / login account when the refusal named
+  them, the containers found, and what to do (`via_ui.rs::ask_prompt`, strings `via-ask-*`; a
+  unit test checks the text). The agent then opens the folder with the tool
+  **`meninx_explorer_open_via {via, path, name?}`** (offered to every session; the prefix runs
+  on the session's SSH host, else on the server's machine): it is `via.root_add`, but **asked
+  first** (capability `explorer.via`, target `<host|local> · <prefix>`, action `<path>`;
+  nothing runs through the prefix before the answer; refused: the call fails), and audited
+  (`approval`, `explorer.via.open`, `via.root.add`). The 원격(SSH) guidance tells the agent the
+  flow (`meninx_remote_containers` → list with the `via` → the tool) and to answer the user
+  with the reason when no prefix works. No protocol change (tool, capability and prompt only).
 - Not there for entered roots: OS clipboard copy / paste, 파일 관리자에서 보기, attaching to the
   agent, git remote URL (a toast says so); moving inside the tree and copying paths work.
 
@@ -184,8 +206,12 @@ App (`meninx-app/src/via_ui.rs`):
   `wsl -e`; needs a user `nobody` behind it): 설정's list (add, refused prefix, detection, delete
   confirm), the dialog (detected, a missing folder refused, a saved entry), a root's tree, open,
   save, a conflicting save, new file / folder, rename, permanent delete (each checked behind the
-  prefix), a folder that may not be listed with the button (the detection is injected) and its
-  dialog, a second root as `root` with 저장, ✕, 새 세션's chips. 54 checks passed 2026-12-09.
+  prefix), a folder that may not be listed (its one line, 자세히's popup without and with
+  containers holding it: the detection is injected, the choice in the same popup), a second
+  root as `root` with 저장, ✕, 새 세션's chips. the 세션에 맡기기 button
+  (shown / hidden by provider; nothing is sent) and the `explorer.via` question. 61 checks passed
+  2026-12-09. `via_e2e.rs` `an_agent_opens_a_folder_in_the_explorer_only_when_allowed`: the tool
+  refused and allowed, with the local runner.
 - `tests/agents_e2e.rs`: an invalid `via` is refused, a `via` exec asks first (no app: refused
   before ssh).
 - Real host, opt-in: `MENINX_SSH_TEST_HOST=<host> [MENINX_SSH_TEST_DATA_DIR=<a Meninx data

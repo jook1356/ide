@@ -1070,6 +1070,8 @@ pub fn tools() -> Vec<AgentTool> {
     all.extend(crate::service::browser::tools());
     // 원격(SSH) sessions' remote files and commands (`docs/ssh-workspace.md`).
     all.extend(crate::service::remote_tools::tools());
+    // A folder behind a prefix opened in the explorer, with the user's approval (`docs/via.md`).
+    all.extend(crate::service::via_roots::tools());
     all
 }
 

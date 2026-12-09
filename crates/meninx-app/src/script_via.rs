@@ -64,10 +64,21 @@ pub(super) enum VStep {
     WaitTreeError(&'static str, u64),
     /// A container holds the folder that could not be listed (what the host would answer).
     InjectBlocked(&'static str),
-    /// The button under the folder's error row is there; press it.
+    /// The folder's error row is there; press its 자세히.
     PressBlocked(&'static str),
-    /// The dialog is open on the blocked folder with the container's prefix filled in.
+    /// The popup shows why the folder could not be listed, with this many containers holding it
+    /// (0: no way in is offered).
+    ExpectDetails(usize),
+    /// The same popup is the choice of where to open, the first container picked.
     ExpectBlockedDialog,
+    /// The session's provider as the app knows it (the popup's 세션에 맡기기 follows it).
+    Provider(&'static str),
+    /// The open popup offers 세션에 맡기기 (or not).
+    ExpectAsk(bool),
+    /// The daemon asks whether the agent may open a folder in the explorer.
+    AskApproval,
+    /// That question is shown (or gone).
+    ExpectApproval(bool),
     /// ✕ on the shown root.
     CloseShown,
     /// 새 세션 → 원격(SSH) shows the host's entry as a chip; pick it.
@@ -239,17 +250,44 @@ pub(super) fn steps_only() -> Vec<Step> {
         v(Click("locked")),
         v(WaitTreeError("locked", 60_000)),
         Wait(300),
-        Shot("via_14_blocked_plain"),
-        v(InjectBlocked("locked")),
-        Wait(400),
-        Shot("via_15_blocked_button"),
+        Shot("via_14_blocked_row"),
+        // 자세히: the popup with the path and why; nothing holds the folder, so no way in.
         v(PressBlocked("locked")),
-        Wait(600),
+        Wait(500),
+        v(ExpectDetails(0)),
+        Shot("via_15_details_plain"),
+        CloseModal,
+        Wait(300),
+        // Containers holding it (what the host would answer, injected): the popup offers
+        // 컨테이너 안에서 열기, which turns the same popup into the choice of where to open.
+        v(InjectBlocked("locked")),
+        Wait(300),
+        v(PressBlocked("locked")),
+        Wait(500),
+        v(ExpectDetails(2)),
+        Shot("via_16_details"),
+        // 세션에 맡기기 shows only where an agent runs (this session is a shell: the provider
+        // is changed in the app's own copy for the shots; nothing is sent to anyone).
+        v(ExpectAsk(false)),
+        v(Provider("claude")),
+        v(ExpectAsk(true)),
+        Wait(300),
+        Shot("via_16_details_agent"),
+        via(ViaMsg::Pick),
+        Wait(500),
         v(ExpectBlockedDialog),
-        Shot("via_16_blocked_dialog"),
+        Shot("via_17_pick_agent"),
+        v(Provider("shell")),
+        v(ExpectAsk(false)),
+        Wait(300),
+        Shot("via_17_pick"),
+        via(ViaMsg::Target(1)),
+        Wait(300),
+        Shot("via_18_pick_second"),
+        via(ViaMsg::Target(0)),
         SetLang(LanguagePref::Fixed(Lang::En)),
         Wait(500),
-        Shot("en_via_16_blocked_dialog"),
+        Shot("en_via_17_pick"),
         SetLang(LanguagePref::Fixed(Lang::Ko)),
         Wait(300),
         // The same folder as root (the dialog's 저장 keeps the prefix): a second root with its
@@ -257,17 +295,30 @@ pub(super) fn steps_only() -> Vec<Step> {
         v(Fill("-u root", "/var/tmp/meninx-via-app-script/locked")),
         via(ViaMsg::Save(true)),
         Wait(300),
-        Shot("via_17_dialog_save"),
+        Shot("via_19_pick_save"),
         via(ViaMsg::Submit),
         v(WaitRoots(2, true, 30_000)),
         v(WaitEntries(3, 10_000)),
         Wait(1500),
-        Shot("via_18_two_roots"),
+        Shot("via_20_two_roots"),
         // ✕: the root goes; the session's own folder is shown again.
         v(CloseShown),
         v(WaitRoots(1, false, 60_000)),
         Wait(800),
-        Shot("via_19_root_closed"),
+        Shot("via_21_root_closed"),
+        // The agent's meninx_explorer_open_via asks the user (the question as the daemon hands
+        // it over; closing it refuses).
+        v(AskApproval),
+        Wait(400),
+        v(ExpectApproval(true)),
+        Shot("via_21_approval_explorer"),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+        Wait(400),
+        Shot("en_via_21_approval_explorer"),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        CloseModal,
+        Wait(300),
+        v(ExpectApproval(false)),
         // ---- 새 세션 → 원격(SSH): the host's saved entry as a chip.
         App(Message::OpenNew),
         Wait(800),
@@ -279,16 +330,16 @@ pub(super) fn steps_only() -> Vec<Step> {
         ))),
         Wait(400),
         v(ExpectNewVia(None, "")),
-        Shot("via_20_new_session_none"),
+        Shot("via_22_new_session_none"),
         v(PickNewEntry("gateway")),
         Wait(400),
         v(ExpectNewVia(Some("docker exec -i -u hermes sw-hermes-gateway"), "/opt/data")),
-        Shot("via_21_new_session_entry"),
+        Shot("via_23_new_session_entry"),
         via(ViaMsg::NewVia(Some(String::new()))),
         via(ViaMsg::NewVia(Some("sudo -n -u postgres".into()))),
         Wait(400),
         v(ExpectNewVia(Some("sudo -n -u postgres"), "/opt/data")),
-        Shot("via_22_new_session_typed"),
+        Shot("via_24_new_session_typed"),
         via(ViaMsg::NewVia(None)),
         Wait(200),
         v(ExpectNewVia(None, "/opt/data")),
@@ -300,7 +351,7 @@ pub(super) fn steps_only() -> Vec<Step> {
         Wait(1200),
         SnapTo(crate::app::PAGE_SCROLL_ID, 1.0),
         Wait(300),
-        Shot("via_23_settings_saved_from_dialog"),
+        Shot("via_25_settings_saved_from_dialog"),
         via(ViaMsg::SetDelete(2)),
         v(WaitEntries(2, 10_000)),
         v(Sh("chmod 700 /var/tmp/meninx-via-app-script/locked; rm -rf /var/tmp/meninx-via-app-script; ls /var/tmp | grep -c meninx-via-app-script; echo done")),
@@ -437,7 +488,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
             wait(sc, matches!(app.via.detect, Some(Ok(_))), ms, &what)
         }
         VStep::OpenDialog => {
-            task = app.update(pc, Message::Via(ViaMsg::Enter(sid, None)));
+            task = app.update(pc, Message::Via(ViaMsg::Enter(sid)));
             true
         }
         VStep::WaitDialogDetected(ms) => {
@@ -551,8 +602,9 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
             wait(sc, ok, ms, &what)
         }
         VStep::WaitTreeError(dir, ms) => {
-            let e = app.detail(&sid).and_then(|d| d.tree.error_of(dir).map(|(e, b)| (e.to_owned(), b)));
-            wait(sc, matches!(&e, Some((_, false))), ms, &format!("{dir} could not be listed, no button yet: {e:?}"))
+            let e = app.detail(&sid).and_then(|d| d.tree.error_of(dir).map(str::to_owned));
+            let short = meninx_i18n::tr::fs_error_short_denied();
+            wait(sc, e.as_deref() == Some(short.as_str()), ms, &format!("{dir} could not be listed, its row says so in a few words: {e:?}"))
         }
         VStep::InjectBlocked(dir) => {
             let repo = app.detail(&sid).map(|d| d.repo.clone()).unwrap_or_default();
@@ -571,6 +623,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
                         via: prefix_with("-u root"),
                         path: Some(abs.clone()),
                         rw: true,
+                        user: "hermes (10000)".into(),
                     },
                     ViaTarget {
                         runtime: "docker".into(),
@@ -579,6 +632,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
                         via: "docker exec -i sw-hermes-dashboard".into(),
                         path: Some("/data".into()),
                         rw: false,
+                        user: "10000:10000".into(),
                     },
                     ViaTarget {
                         runtime: "docker".into(),
@@ -587,6 +641,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
                         via: "docker exec -i unrelated".into(),
                         path: None,
                         rw: true,
+                        user: String::new(),
                     },
                 ],
                 path: Some(abs),
@@ -596,30 +651,80 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
             true
         }
         VStep::PressBlocked(dir) => {
-            let e = app.detail(&sid).and_then(|d| d.tree.error_of(dir).map(|(e, b)| (e.to_owned(), b)));
-            sc.check(matches!(&e, Some((_, true))), &format!("the button is under {dir}'s error: {e:?}"));
-            task = app.on_tree_event(pc, &sid, TreeEvent::ErrorAction(dir.to_owned()));
+            let row = app.detail(&sid).is_some_and(|d| d.tree.error_of(dir).is_some());
+            sc.check(row, &format!("{dir} has its error row with 자세히"));
+            task = app.on_tree_event(pc, &sid, TreeEvent::ErrorDetails(dir.to_owned()));
+            true
+        }
+        VStep::ExpectDetails(n) => {
+            match &app.modal {
+                Some(Modal::ViaEnter(f)) => {
+                    let found = match &f.detection {
+                        Some(Ok(d)) => d.matches().count(),
+                        _ => usize::MAX,
+                    };
+                    sc.check(
+                        f.stage == crate::via_ui::Stage::Details && f.blocked.as_deref() == Some(&format!("{DIR}/locked")) && found == n,
+                        &format!(
+                            "자세히 shows {:?} ({:?}), {found} container(s) hold it (want {n}): stage {:?}",
+                            f.blocked,
+                            f.fs_error.as_ref().map(|e| e.id.as_str()),
+                            f.stage
+                        ),
+                    );
+                }
+                _ => sc.check(false, "자세히 opens the popup"),
+            }
             true
         }
         VStep::ExpectBlockedDialog => {
             match &app.modal {
                 Some(Modal::ViaEnter(f)) => {
                     sc.check(
-                        f.blocked.as_deref() == Some(&format!("{DIR}/locked")),
-                        &format!("the dialog is on the folder that could not be listed: {:?}", f.blocked),
+                        f.stage == crate::via_ui::Stage::Pick && f.blocked.as_deref() == Some(&format!("{DIR}/locked")),
+                        &format!("the same popup asks where to open the folder: {:?} {:?}", f.stage, f.blocked),
                     );
                     sc.check(
-                        f.prefix == prefix_with("-u root") && f.path == format!("{DIR}/locked"),
-                        &format!("the first container holding it is filled in: {:?} {:?}", f.prefix, f.path),
+                        f.target == Some(0) && f.prefix == prefix_with("-u root") && f.path == format!("{DIR}/locked"),
+                        &format!("the first container holding it is picked, its prefix filled in: {:?} {:?} {:?}", f.target, f.prefix, f.path),
                     );
-                    let shown = match &f.detection {
-                        Some(Ok(d)) => d.matches().count(),
-                        _ => 0,
-                    };
-                    sc.check(shown == 2, &format!("only the containers holding the folder are offered: {shown}"));
                 }
-                _ => sc.check(false, "the button opens the 들어가기 dialog"),
+                _ => sc.check(false, "the popup stays open for the choice"),
             }
+            true
+        }
+        VStep::Provider(p) => {
+            if let Some(l) = app.live_mut(&sid) {
+                l.info.provider = p.to_owned();
+            }
+            true
+        }
+        VStep::ExpectAsk(want) => {
+            let open = matches!(&app.modal, Some(Modal::ViaEnter(f)) if f.stage != crate::via_ui::Stage::Enter);
+            let agent = app.live(&sid).is_some_and(|l| crate::via_ui::has_agent(&l.info.provider));
+            sc.check(open && agent == want, &format!("세션에 맡기기 offered: {agent} (want {want}), popup open: {open}"));
+            if let Some(Modal::ViaEnter(f)) = &app.modal {
+                crate::script::log(&format!("세션에 맡기기 would send: {}", crate::via_ui::ask_prompt(f)));
+            }
+            true
+        }
+        VStep::AskApproval => {
+            let prefix = "docker exec -i -u 10000:10000 sw-hermes-gateway";
+            let args = serde_json::json!({
+                "capability": "explorer.via",
+                "requester": sid,
+                "requester_title": "via",
+                "target": format!("mzcadm@192.168.1.248 · {prefix}"),
+                "target_title": format!("mzcadm@192.168.1.248 · {prefix} · /opt/data"),
+                "detail": format!("Open the folder\n  /opt/data\nin this session's explorer through the command prefix\n  {prefix}\n(on mzcadm@192.168.1.248). Files there can then be read and changed in the explorer with the permissions of the prefix's user."),
+            });
+            // The answer goes to an unknown request: ignored by the server.
+            task = app.on_agent_request(pc, u64::MAX - 77, sid.clone(), meninx_client::APPROVAL_REQUEST.into(), args.to_string());
+            true
+        }
+        VStep::ExpectApproval(want) => {
+            let shown = matches!(&app.modal, Some(Modal::Approval(f)) if f.capability == "explorer.via");
+            sc.check(shown == want, &format!("the explorer.via question is shown: {shown} (want {want})"));
             true
         }
         VStep::CloseShown => {

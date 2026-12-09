@@ -241,3 +241,93 @@ async fn an_entered_folder_is_a_root_of_the_explorer() {
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `meninx_explorer_open_via` (`docs/via.md` "세션에 맡기기"): the agent's tool asks the user;
+/// refused, nothing is opened and the call fails; allowed, the folder is a root of the
+/// session's explorer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_opens_a_folder_in_the_explorer_only_when_allowed() {
+    use std::sync::{Arc, Mutex};
+    let Some(prefix) = local_prefix() else { return };
+    let dir = tmp_dir("via-tool");
+    let repo = dir.join("repo");
+    init_repo(&repo);
+    let server = Server::new(ServerConfig::for_paths(Paths::new(dir.join("data"))));
+    let c = Client::connect(memory(&server), opts()).await.unwrap();
+    let ctx = server.authorize(server.user()).unwrap();
+    let r = c.register_repo(&repo.display().to_string()).await.unwrap();
+    let (s, _) = c.create_session(new_session(None, vec![r.id.clone()])).await.unwrap();
+    let root = format!("/tmp/meninx-via-tool-{}", std::process::id());
+    sh(&prefix, &format!("rm -rf {root} && mkdir -p {root}/in && printf x > {root}/in/a.txt"));
+    assert!(meninx_server::bridge::tools_for(false).iter().any(|t| t.name == "meninx_explorer_open_via"));
+    let call = |args: serde_json::Value| {
+        let (ctx, sid) = (ctx.clone(), s.id.clone());
+        async move { ctx.agent_call(&sid, "meninx_explorer_open_via", &args.to_string()).await }
+    };
+
+    // What is refused before the user is asked: no arguments, a prefix that is not one, a
+    // relative path.
+    let r = call(serde_json::json!({})).await;
+    assert!(r.is_error && r.text.contains("required"), "{}", r.text);
+    let r = call(serde_json::json!({"via": "wsl -e; rm -rf /", "path": root})).await;
+    assert!(r.is_error && r.text.contains("invalid via"), "{}", r.text);
+    let r = call(serde_json::json!({"via": prefix, "path": "relative"})).await;
+    assert!(r.is_error && r.text.contains("invalid path"), "{}", r.text);
+
+    // The app answers the questions: refuses the first, allows the next ones once.
+    let asked = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let mut events = c.events().unwrap();
+    let (c2, asked2) = (c.clone(), asked.clone());
+    let answering = tokio::spawn(async move {
+        while let Some(e) = events.next().await {
+            if let meninx_client::ClientEvent::Notify(meninx_proto::Notify::AgentRequest { request, tool, args, .. }) = e
+                && tool == meninx_proto::APPROVAL_REQUEST
+            {
+                let first = {
+                    let mut a = asked2.lock().unwrap();
+                    a.push(serde_json::from_str(&args).unwrap());
+                    a.len() == 1
+                };
+                let _ = c2.agent_reply(request, if first { Err("refused".into()) } else { Ok("once".into()) }).await;
+            }
+        }
+    });
+    let args = serde_json::json!({"via": format!(" {prefix} "), "path": format!("{root}/in/"), "name": "상자"});
+    let r = call(args.clone()).await;
+    assert!(r.is_error && r.text.contains("did not allow"), "{}", r.text);
+    assert!(c.sessions().await.unwrap()[0].via_roots.is_empty(), "refused: nothing opened");
+    {
+        let a = asked.lock().unwrap();
+        let q = &a[0];
+        assert_eq!(q["capability"].as_str(), Some("explorer.via"));
+        assert_eq!(q["target"].as_str(), Some(format!("local · {prefix}").as_str()));
+        assert_eq!(q["target_title"].as_str(), Some(format!("local · {prefix} · {root}/in").as_str()));
+        assert!(q["detail"].as_str().unwrap().contains(&format!("{root}/in")), "{q}");
+    }
+
+    // Allowed: the folder is a root, as if the user had entered it.
+    let r = call(args.clone()).await;
+    assert!(!r.is_error && r.text.contains(&format!("opened {root}/in")), "{}", r.text);
+    let info = c.sessions().await.unwrap().remove(0);
+    assert_eq!(info.via_roots.len(), 1);
+    let v = &info.via_roots[0];
+    assert_eq!((v.name.as_str(), v.path.as_str(), v.prefix.as_str()), ("상자", format!("{root}/in").as_str(), prefix.as_str()));
+    assert_eq!(v.runner, ViaRunner::Local);
+    let names: Vec<String> = c.fs_list(&s.id, &v.key, "", false).await.unwrap().into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["a.txt"]);
+    // Allowed once: asked again (the same root answers, no second one); a folder that is not
+    // there fails after the user's leave, with the reason.
+    let r = call(args).await;
+    assert!(!r.is_error, "{}", r.text);
+    assert_eq!(c.sessions().await.unwrap()[0].via_roots.len(), 1);
+    let r = call(serde_json::json!({"via": prefix, "path": format!("{root}/missing")})).await;
+    assert!(r.is_error && r.text.contains("fs-not-found"), "{}", r.text);
+    assert_eq!(asked.lock().unwrap().len(), 4);
+    answering.abort();
+    // The audit names the agent's opening.
+    let audit = std::fs::read_to_string(dir.join("data").join("audit.log")).unwrap_or_default();
+    assert!(audit.contains("explorer.via.open") && audit.contains("via.root.add"), "{audit}");
+
+    sh(&prefix, &format!("rm -rf {root}"));
+    c.delete_session(&s.id, true, true).await.unwrap();
+}

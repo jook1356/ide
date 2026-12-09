@@ -230,6 +230,18 @@ fn reason(d: &Detection) -> Option<String> {
     None
 }
 
+/// How a target's user is shown: `name (uid)` when `id -un` behind the prefix named the prefix's
+/// numeric user, else the prefix's user as written, else the name alone.
+pub fn user_label(prefix_user: Option<&str>, name: &str) -> String {
+    let name = name.trim();
+    let uid = prefix_user.map(|u| u.split(':').next().unwrap_or(u));
+    match (uid, name.is_empty()) {
+        (Some(uid), false) if uid != name && uid.bytes().all(|b| b.is_ascii_digit()) => format!("{name} ({uid})"),
+        (Some(_), _) => prefix_user.unwrap_or_default().to_owned(),
+        (None, _) => name.to_owned(),
+    }
+}
+
 /// What the app's dialogs show (`via.detect`): every container as something to enter, the ones
 /// holding the asked path first with where it is inside them.
 pub fn to_proto(d: &Detection) -> meninx_proto::ViaDetection {
@@ -248,6 +260,7 @@ pub fn to_proto(d: &Detection) -> meninx_proto::ViaDetection {
                 },
                 path: m.map(|m| m.container_path.clone()),
                 rw: m.is_some_and(|m| m.rw),
+                user: String::new(),
             }
         })
         .collect();
@@ -390,6 +403,7 @@ pub fn local(path: Option<&str>) -> meninx_proto::ViaDetection {
                         image: String::new(),
                         path: inside.clone(),
                         rw: inside.is_some(),
+                        user: String::new(),
                     });
                 }
             }

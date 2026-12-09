@@ -388,6 +388,9 @@ pub struct Detail {
     pub scripts: crate::scripts_view::ScriptsUi,
     /// Folders the login account may not list and the containers holding them (`via_ui.rs`).
     pub via_blocked: crate::via_ui::Blocked,
+    /// Why folders of the shown repos could not be listed, by [`qualify`]d folder (the tree and
+    /// [`Detail::tree_error`] show a few words; 자세히 opens the rest, `via_ui.rs`).
+    pub tree_errors: HashMap<String, ProtoError>,
 }
 
 impl Detail {
@@ -444,6 +447,7 @@ impl Detail {
             acts: Default::default(),
             scripts: Default::default(),
             via_blocked: Default::default(),
+            tree_errors: Default::default(),
         }
     }
 
@@ -1822,6 +1826,7 @@ impl ServerApp {
                     d.root_loading = false;
                 }
                 d.via_blocked.remove(&qualify(&repo, &dir));
+                d.tree_errors.remove(&qualify(&repo, &dir));
                 match r {
                     Ok(entries) => {
                         let entries = entries
@@ -1844,13 +1849,15 @@ impl ServerApp {
                     // No permission: a container may hold the folder (the button under the
                     // error, once the host answered; `via_ui.rs`).
                     Err(e) if dir.is_empty() => {
-                        d.tree_error = Some(i18n::proto_error(&e));
+                        d.tree_error = Some(crate::via_ui::short_error(Some(&e)));
+                        d.tree_errors.insert(qualify(&repo, &dir), e.clone());
                         return self.via_probe_blocked(sid, &repo, &dir, &e);
                     }
                     // Not readable (no permission, a lost connection ...): say so under it
                     // instead of 불러오는 중; expanding it again asks again.
                     Err(e) if e.id != "fs-not-found" => {
-                        d.tree.set_error(&dir, i18n::proto_error(&e));
+                        d.tree.set_error(&dir, crate::via_ui::short_error(Some(&e)), e.id.starts_with("fs-permission"));
+                        d.tree_errors.insert(qualify(&repo, &dir), e.clone());
                         return self.via_probe_blocked(sid, &repo, &dir, &e);
                     }
                     Err(_) => {
@@ -2298,9 +2305,9 @@ impl ServerApp {
         match ev {
             TreeEvent::Expand(dir) => self.list_dirs(sid, vec![dir]),
             TreeEvent::Collapse(_) | TreeEvent::Select(_) => Task::none(),
-            // The button under a folder that could not be listed: open it inside a container.
-            TreeEvent::ErrorAction(dir) => {
-                Task::done(Message::Via(crate::via_ui::ViaMsg::Enter(sid.to_owned(), Some(dir))))
+            // 자세히 of a folder that could not be listed: why, and a way in (`via_ui.rs`).
+            TreeEvent::ErrorDetails(dir) => {
+                Task::done(Message::Via(crate::via_ui::ViaMsg::Details(sid.to_owned(), dir)))
             }
             TreeEvent::Open(path) => self.open_file_at(pc, sid, &qualify(&r, &path), 0, 0),
             // Explore's menu and drag actions (`explore_actions.rs`).
