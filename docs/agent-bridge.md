@@ -150,7 +150,12 @@ For what a CLI can only be told in its config home. Only on the user's request (
   The file is written next to itself and moved over (Claude Code rewrites it while running).
   Needs no hook program and no approval in the CLI (`integration_hooks` = false), so registering
   a repository brings installed (outdated) integrations up to date by itself
-  (`integration_follows_folders`, `refresh_integrations`). It is not a write guard
+  (`integration_follows_folders`, `refresh_integrations`). A running Claude Code writes back
+  its whole in-memory copy of `.claude.json` and so can drop entries written meanwhile (seen
+  2026-12-09: a repository registered while a session ran lost its trust, and the next start
+  asked "Adding a new directory" again); so every agent start also brings its own account's
+  integration up to date first, if it is installed (`refresh_integration_for`, in the server's
+  `assemble`): the CLI reads the trust when it starts. It is not a write guard
   integration: Claude's sessions are never `unguarded` for it. Claude's trust auto answers
   (`docs/auto-answers.md`) are disabled since.
 
