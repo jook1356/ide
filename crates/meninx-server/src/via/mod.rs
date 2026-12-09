@@ -9,6 +9,7 @@
 //! changes a file's mode or owner (a replaced file keeps its mode through `cp -p`).
 
 pub mod detect;
+pub mod fs;
 pub mod process;
 
 use std::process::Command;

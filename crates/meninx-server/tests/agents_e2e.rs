@@ -347,6 +347,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
                 work_path: Some(meninx_client::WorkPath::Ssh {
                     host: "-oProxyCommand=x".into(),
                     path: "/srv".into(),
+                    via: None,
                 }),
                 refresh_base: false,
                 background: false,
@@ -369,6 +370,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
                 work_path: Some(meninx_client::WorkPath::Ssh {
                     host: " box ".into(),
                     path: "/srv/app".into(),
+                    via: None,
                 }),
                 refresh_base: true,
                 background: false,

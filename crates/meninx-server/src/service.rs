@@ -45,6 +45,7 @@ mod profile;
 pub(crate) mod remote_tools;
 mod signal_hook;
 mod signals;
+pub(crate) mod via_roots;
 mod wait;
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1710,6 +1711,7 @@ impl UserCtx {
     fn info(&self, s: &Session) -> SessionInfo {
         let unguarded = self.unguarded(s);
         let host = self.existing_host(s.id.as_str());
+        let via_roots = self.via_root_infos(s);
         let repos = self.repos.lock().unwrap();
         let git_dir = s.git_work_dir();
         SessionInfo {
@@ -1791,7 +1793,9 @@ impl UserCtx {
             remote: s.remote().map(|(host, path)| meninx_proto::RemoteTarget {
                 host: host.to_owned(),
                 path: path.to_owned(),
+                via: s.remote_via().map(str::to_owned),
             }),
+            via_roots,
         }
     }
 
@@ -1801,16 +1805,9 @@ impl UserCtx {
             .get_or_init(|| crate::remote::Remote::new(crate::remote::askpass::Broker::start(self.paths.clone())))
     }
 
-    /// A 원격(SSH) session's (host, remote folder) when `repo` is its remote folder's key.
-    fn remote_root(&self, session: &str, repo: &str) -> Result<Option<(String, String)>, ProtoError> {
-        let s = self.resolve_session(session)?;
-        Ok(s.remote()
-            .filter(|(h, p)| meninx_core::remote_key(h, p) == repo)
-            .map(|(h, p)| (h.to_owned(), p.to_owned())))
-    }
-
     /// The file requests of a 원격(SSH) session's remote folder, over SFTP
-    /// (`docs/ssh-workspace.md`); `None`: not such a request.
+    /// (`docs/ssh-workspace.md`), and of folders behind a command prefix (`docs/via.md`: an
+    /// entered root, or a 원격(SSH) session made with 들어가기); `None`: not such a request.
     fn handle_remote_files(&self, req: &Request) -> Option<Result<Response, ProtoError>> {
         let (session, repo) = match req {
             Request::FsList { session, repo, .. }
@@ -1824,8 +1821,11 @@ impl UserCtx {
             | Request::FsCopy { session, repo, .. } => (session, repo),
             _ => return None,
         };
-        let (host, root) = match self.remote_root(session, repo) {
-            Ok(Some(r)) => r,
+        let (host, root) = match self.remote_fs(session, repo) {
+            Ok(Some(via_roots::RemoteFs::Sftp { host, root })) => (host, root),
+            Ok(Some(via_roots::RemoteFs::Via { runner, prefix, root })) => {
+                return Some(self.handle_via_files(req, session, &runner, &prefix, &root));
+            }
             Ok(None) => return None,
             Err(e) => return Some(Err(e)),
         };
@@ -3467,6 +3467,10 @@ impl UserCtx {
         if let Some(r) = self.handle_remote_files(&req) {
             return r;
         }
+        let req = match self.handle_via(req) {
+            Ok(r) => return r,
+            Err(req) => req,
+        };
         match req {
             Request::SshHosts => {
                 // `~/.ssh/config`'s, then the hosts sessions were made with (newest first:
@@ -3904,12 +3908,17 @@ impl UserCtx {
             configuration: req.configuration.clone(),
         };
         let p = self.check_target(&target)?;
-        if let Some(meninx_proto::WorkPath::Ssh { host, path }) = &req.work_path
-            && !meninx_core::valid_ssh_target(host.trim(), path.trim())
-        {
-            return Err(ProtoError::new("ssh-target-invalid")
-                .arg("host", host.trim())
-                .arg("path", path.trim()));
+        let mut ssh_via = None;
+        if let Some(meninx_proto::WorkPath::Ssh { host, path, via }) = &req.work_path {
+            if !meninx_core::valid_ssh_target(host.trim(), path.trim()) {
+                return Err(ProtoError::new("ssh-target-invalid")
+                    .arg("host", host.trim())
+                    .arg("path", path.trim()));
+            }
+            // 들어가기: kept as the prefix reads once parsed (what runs is what is shown).
+            if let Some(v) = via.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                ssh_via = Some(crate::via::Prefix::parse(v)?.text());
+            }
         }
         // Only registered repositories (the registry is the scope of what sessions reach).
         let repo_ids = req
@@ -3927,9 +3936,10 @@ impl UserCtx {
             work_path: req.work_path.as_ref().map(|w| match w {
                 meninx_proto::WorkPath::Pc => meninx_core::WorkPath::Pc,
                 meninx_proto::WorkPath::Dir(d) => meninx_core::WorkPath::Dir(PathBuf::from(d.trim())),
-                meninx_proto::WorkPath::Ssh { host, path } => meninx_core::WorkPath::Ssh {
+                meninx_proto::WorkPath::Ssh { host, path, .. } => meninx_core::WorkPath::Ssh {
                     host: host.trim().to_owned(),
                     path: path.trim().to_owned(),
+                    via: ssh_via.clone(),
                 },
             }),
             refresh_base: req.refresh_base && !req.original && req.work_path.is_none(),
@@ -5297,9 +5307,15 @@ impl UserCtx {
     ) -> Result<UserTerm, ProtoError> {
         let program = meninx_core::launch::which("ssh").ok_or_else(|| ProtoError::new("ssh-missing"))?;
         let command = command.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+        // 들어가기 (`docs/via.md`): the session's folder is behind a prefix, not on the host;
+        // its terminal is the host's own shell, in the login folder.
+        let cd = match s.remote_via() {
+            Some(_) => String::new(),
+            None => format!("cd {} && ", crate::remote::sh_quote(folder)),
+        };
         let line = match &command {
-            Some(c) => format!("cd {} && {c}", crate::remote::sh_quote(folder)),
-            None => format!("cd {} && exec \"${{SHELL:-/bin/sh}}\" -l", crate::remote::sh_quote(folder)),
+            Some(c) => format!("{cd}{c}"),
+            None => format!("{cd}exec \"${{SHELL:-/bin/sh}}\" -l"),
         };
         let mut args: Vec<String> = Vec::new();
         if let Some(f) = std::env::var_os("MENINX_SSH_CONFIG").filter(|v| !v.is_empty()) {

@@ -625,7 +625,14 @@ pub enum WorkPath {
     Dir(String),
     /// A folder on an SSH host (protocol 37, `docs/ssh-workspace.md`): `host` a
     /// `~/.ssh/config` Host or `user@host`, `path` absolute there.
-    Ssh { host: String, path: String },
+    /// `via` (protocol 39, `docs/via.md`): 들어가기, a command prefix on the host the files are
+    /// reached through instead of SFTP; `path` is then the folder behind it.
+    Ssh {
+        host: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<String>,
+    },
 }
 
 /// A 원격(SSH) session's target (protocol 37).
@@ -633,8 +640,11 @@ pub enum WorkPath {
 pub struct RemoteTarget {
     /// The SSH host.
     pub host: String,
-    /// The remote folder (absolute).
+    /// The remote folder (absolute; behind `via` when there is one).
     pub path: String,
+    /// 들어가기 (protocol 39): the command prefix the folder is behind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 /// One repository attached to a session.

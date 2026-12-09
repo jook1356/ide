@@ -66,6 +66,7 @@ pub mod signal_hook;
 pub mod skill;
 pub mod slug;
 pub mod ssh_recent;
+pub mod via;
 pub mod widget;
 pub mod workspace;
 pub mod worktree;
@@ -102,6 +103,7 @@ pub use session::{
     SessionTarget, SessionWorktree, WorkPath, pc_roots, remote_key, valid_ssh_target, work_dir_key,
 };
 pub use skill::{SKILL_FILE, SkillEntry};
+pub use via::{ViaEntry, ViaRoot, ViaRunner, via_key};
 pub use slug::{slugify, validate_slug};
 // --- pull requests and agent prompts
 pub use prompts::{commit_prompt, pr_file_path, pr_prompt};
