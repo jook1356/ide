@@ -5,7 +5,7 @@
 //! icon in one of eight colours, picked in a popup under "변경". The sidebar's 봇 block lists the
 //! started bots; their row menu's 봇 설정 opens the profile.
 
-use iced::widget::{Column, Row, button, checkbox, column, container, pick_list, row, space, text, text_input};
+use iced::widget::{Column, Row, button, checkbox, column, container, pick_list, row, scrollable, space, text, text_input};
 use iced::{Alignment, Border, Color, Element, Fill, Task, Widget as _};
 
 use meninx_client::{
@@ -70,6 +70,8 @@ pub enum BotMsg {
     HookTick(bool),
     /// The hook command shown as a field to type in (직접 고치기) or not.
     HookTyping(bool),
+    /// The 훅 입출력 안내 dialog.
+    HookHelp,
     /// Pick a file (on the server) to copy into the hooks folder and run; the picked file of
     /// profile `.0`; the server's answer for the file named `.0`.
     HookAdd,
@@ -179,6 +181,10 @@ impl ServerApp {
             BotMsg::Signals(g) => self.with_bot(|b| b.signals = g),
             BotMsg::HookCommand(v) => self.with_bot(|b| b.hook.command = v),
             BotMsg::HookTick(v) => self.with_bot(|b| b.hook.tick = v),
+            BotMsg::HookHelp => {
+                self.modal = Some(crate::app::Modal::HookHelp);
+                Task::none()
+            }
             BotMsg::HookTyping(v) => {
                 self.settings.hook_typing = v;
                 Task::none()
@@ -630,7 +636,19 @@ impl ServerApp {
                 .boxed()
         };
         let command = b.hook.command.trim();
-        let mut hook = column![label(tr::bot_hook_label()), text(tr::bot_hook_note()).size(11).color(style::DIM)].spacing(6);
+        let help = crate::view::tip(
+            button(icons::icon(Icon::HelpCircle, 14.0, style::DIM))
+                .padding(2)
+                .style(style::icon)
+                .on_press(Message::Bot(BotMsg::HookHelp))
+                .boxed(),
+            tr::bot_hook_help(),
+        );
+        let mut hook = column![
+            row![label(tr::bot_hook_label()), help].spacing(4).align_y(Alignment::Center),
+            text(tr::bot_hook_note()).size(11).color(style::DIM)
+        ]
+        .spacing(6);
         if command.is_empty() && !self.settings.hook_typing {
             hook = hook.push(
                 container(
@@ -909,5 +927,106 @@ pub(crate) fn kind_picker<'a>(bot: bool) -> El<'a> {
             .color(style::DIM),
     ]
     .spacing(6)
+    .boxed()
+}
+
+/// The hook help's scroll area (the script scrolls it).
+pub(crate) const HOOK_HELP_ID: &str = "hook-help";
+
+/// The hook help's samples: JSON and code, shown as they are (not translated).
+const HELP_INPUT: &str = r##"{
+  "version": 1,
+  "time": 1765432100,
+  "tick": false,
+  "bot": {"session": "0mx…", "title": "Watcher", "profile": "watcher"},
+  "sessions": [
+    {"id": "0my…", "title": "API", "parent": null, "worker": true, "state": "idle",
+     "folder": "…", "repos": [{"name": "api", "path": "…", "branch": "meninx/0my…", "base": "main"}]}
+  ],
+  "events": [
+    {"index": 0, "type": "checks_failed", "session": "0my…", "title": "API",
+     "subject": "#12 in api", "detail": "test, lint", "code": null, "minutes": null,
+     "target": null, "text": "session \"API\" (0my…) has failed checks on pull request #12 in api: test, lint"}
+  ]
+}"##;
+
+const HELP_TYPES: &str = "answer_done, needs_input, exited, approval_asked, pr_opened, pr_merged, pr_closed, \
+pr_conflict, pr_approved, pr_changes_requested, pr_comments, checks_passed, checks_failed, created, deleted, \
+prepared, stuck, pushed, landed, merge_conflicts, terminal_exited";
+
+const HELP_EXAMPLE: &str = r#"import json, sys
+
+data = json.load(sys.stdin)
+keep = [e["index"] for e in data["events"]
+        if e["type"] in ("checks_failed", "pr_conflict", "needs_input")]
+print(json.dumps({"deliver": keep}))"#;
+
+/// The 훅 입출력 안내 dialog: when the hook runs, what it reads, what it writes in which case,
+/// what failing does and its environment (`docs/bots.md` "Hook").
+pub(crate) fn hook_help_card<'a>() -> El<'a> {
+    let head = |t: String| -> El<'a> { text(t).size(14).font(style::bold()).boxed() };
+    let body = |t: String| -> El<'a> { text(t).size(12).color(style::TEXT).boxed() };
+    let code = |t: &'static str| -> El<'a> {
+        container(text(t).size(11).font(style::mono()))
+            .padding([8, 10])
+            .width(Fill)
+            .style(item_box)
+            .boxed()
+    };
+    let case = |json: &'static str, t: String| -> El<'a> {
+        row![
+            container(text(json).size(11).font(style::mono())).width(300),
+            text(t).size(12).width(Fill),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .boxed()
+    };
+    let content = column![
+        head(tr::bot_hook_help_when_title()),
+        body(tr::bot_hook_help_when()),
+        head(tr::bot_hook_help_output_title()),
+        body(tr::bot_hook_help_output()),
+        container(
+            column![
+                case(r#"{"deliver": true}"#, tr::bot_hook_help_case_all()),
+                case(r#"{"deliver": [0, 2]}"#, tr::bot_hook_help_case_pick()),
+                case(r#"{"deliver": [{"event": 2, "text": "…"}]}"#, tr::bot_hook_help_case_text()),
+                case(r#"{"deliver": ["…"]}"#, tr::bot_hook_help_case_line()),
+                case(r#"{}"#, tr::bot_hook_help_case_none()),
+            ]
+            .spacing(8),
+        )
+        .padding([8, 10])
+        .width(Fill)
+        .style(item_box),
+        text(tr::bot_hook_help_limits()).size(11).color(style::DIM),
+        head(tr::bot_hook_help_input_title()),
+        body(tr::bot_hook_help_input()),
+        code(HELP_INPUT),
+        text(tr::bot_hook_help_types()).size(11).color(style::DIM),
+        text(HELP_TYPES).size(11).font(style::mono()).color(style::DIM),
+        head(tr::bot_hook_help_fail_title()),
+        body(tr::bot_hook_help_fail()),
+        head(tr::bot_hook_help_env_title()),
+        body(tr::bot_hook_help_env()),
+        head(tr::bot_hook_help_example_title()),
+        code(HELP_EXAMPLE),
+    ]
+    .spacing(8)
+    .padding(iced::Padding { right: 14.0, ..Default::default() });
+    column![
+        text(tr::bot_hook_help_title()).size(18).font(style::bold()),
+        scrollable(content).id(HOOK_HELP_ID).height(iced::Length::Fixed(560.0)),
+        row![
+            space().width(Fill),
+            button(text(tr::close()).size(13))
+                .padding([6, 14])
+                .style(style::secondary)
+                .on_press(Message::CloseModal),
+        ],
+    ]
+    .spacing(12)
+    .width(720)
     .boxed()
 }

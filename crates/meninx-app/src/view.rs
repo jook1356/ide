@@ -2966,6 +2966,7 @@ impl ServerApp {
             Modal::Footer(f) => self.footer_modal_card(f),
             Modal::SkillEdit(f) => self.skill_modal_card(f),
             Modal::AddProfile => self.add_profile_card(),
+            Modal::HookHelp => crate::bot_profile_ui::hook_help_card(),
             Modal::NewChild(f) => self.child_card(f),
             Modal::Group(f) => self.group_card(f),
             Modal::Handoff(f) => self.handoff_card(f),

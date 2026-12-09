@@ -316,7 +316,10 @@ every signal its profile asks for, as before.
   minutes; 10 and 30 minutes, 1 and 2 hours), 주기적으로 깨우기 (added at every hour; 15 and 30
   minutes, 1, 3, 6, 12 and 24 hours), 매일 이 시각에 깨우기 (added at 09:00 of this PC; each hour of
   the day); with no trigger on it says the bot only moves when talked to; 대상 세션 (내 워커만 /
-  모든 세션) shows only while a session trigger is on (`bot_profile_ui::Trigger`). Then 훅: without
+  모든 세션) shows only while a session trigger is on (`bot_profile_ui::Trigger`). Then 훅 with a
+  (?) button that opens 훅 입출력 안내 (`Modal::HookHelp`, `bot_profile_ui::hook_help_card`: when it
+  runs, the output cases, the input, failing, the environment and a Python example, from "Hook"
+  above; keep the two in step): without
   a command a row 훅이 없어요 with **파일 선택** (the folder picker with `PickPurpose::HookFile`:
   `browse.pick_list` with `files: ["*"]` lists a folder's files after its folders, and a file is
   what is picked: double-click, Enter or 이 파일 선택); the picked file is copied into the hooks
