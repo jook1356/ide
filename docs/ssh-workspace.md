@@ -1,8 +1,9 @@
 # 원격(SSH) work folders
 
 Status: implemented (2026-12-09; protocol 37). Checked on Windows 11 with OpenSSH for Windows:
-the SFTP client against the local `sftp-server.exe` (unit tests). **Not yet checked against a real
-host over `ssh`** (see "Tests"). Code: `meninx-server/src/remote/` (`sftp.rs` the SFTP client,
+the SFTP client against the local `sftp-server.exe` (unit tests) and against a real Linux host
+over `ssh` with a password login answered by the daemon's broker (`tests/ssh_remote.rs`). The app
+screens and the SSH terminal were not run in the app yet (see "Not done"). Code: `meninx-server/src/remote/` (`sftp.rs` the SFTP client,
 `mod.rs` the connections and file operations, `askpass.rs` the daemon's askpass broker),
 `meninx-server/src/service/remote_tools.rs` (agent tools), `service.rs` (`handle_remote_files`,
 `uterm_open_ssh`, `ssh.hosts`, `remote.browse`), `meninx-core/src/session.rs` (`WorkPath::Ssh`),
@@ -116,11 +117,18 @@ connection failures give `ssh-failed` with ssh's last stderr lines.
 - `cargo test -p meninx-server --lib remote_tools`: path rules, numbered lines, tool schemas.
 - `cargo test -p meninx-server --test agents_e2e`: an SSH session's model, guidance, launch
   arguments, refused watch / git, and an invalid target.
+- Real host, opt-in: `MENINX_SSH_TEST_HOST=<host> [MENINX_SSH_TEST_PASS_FILE=<file holding the
+  password>] cargo test -p meninx-server --test ssh_remote -- --ignored` (works under
+  `/tmp/meninx-ssh-test-<pid>` there and removes it): files, conflict, picker, exec (exit code,
+  stderr, time limit), reconnect, and with a password file the login through the broker and the
+  real `meninx-server` helper plus `ssh-auth` for a wrong / missing password. Passed 2026-12-09
+  against a Linux host (password login, OpenSSH for Windows' `ssh` first on `PATH`).
 
 ## Not done
 
-- **Checked against a real host over ssh** (connect, askpass, terminal, exec). Needs a test host
-  (a local OpenSSH server or sshd in WSL).
+- Not run in the app yet: the new-session dialog / profile page, the explorer and editor on an
+  SSH session, and its `ssh -t` terminal (the app script has no SSH-session pass); a host-key
+  question over the daemon's broker was not met (the test host was known).
 - Asking for a password / passphrase / host key **in the app's dialog** (like the server dialog,
   `docs/ssh-askpass.md`): needs the daemon to forward the question to the app (a `Notify` and an
   answer request) — out of scope here; today only saved answers and keys work.
