@@ -452,7 +452,10 @@ async fn serve_agent(
         };
         match req {
             Request::Ping => send(id, Ok(Response::Pong)),
-            Request::AgentTools => send(id, Ok(Response::AgentTools(crate::bridge::tools()))),
+            Request::AgentTools => {
+                let remote = ctx.resolve_session(&agent.session).is_ok_and(|s| s.remote().is_some());
+                send(id, Ok(Response::AgentTools(crate::bridge::tools_for(remote))))
+            }
             Request::AgentHook { event } => {
                 use meninx_proto::AgentHookEvent as E;
                 if matches!(event, E::PreEdit { .. } | E::PreShell { .. }) {

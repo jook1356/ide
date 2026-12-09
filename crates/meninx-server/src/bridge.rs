@@ -1046,6 +1046,17 @@ pub fn tools() -> Vec<AgentTool> {
     let mut all = core_tools();
     // Browser control (`docs/browser-control.md`).
     all.extend(crate::service::browser::tools());
+    // 원격(SSH) sessions' remote files and commands (`docs/ssh-workspace.md`).
+    all.extend(crate::service::remote_tools::tools());
+    all
+}
+
+/// The tools offered to one session's agent: the remote tools only to a 원격(SSH) session.
+pub fn tools_for(remote: bool) -> Vec<AgentTool> {
+    let mut all = tools();
+    if !remote {
+        all.retain(|t| !crate::service::remote_tools::ALL.contains(&t.name.as_str()));
+    }
     all
 }
 
@@ -1357,6 +1368,25 @@ fn err(text: impl Into<String>) -> AgentToolResult {
 
 /// `meninx_session`'s answer.
 pub fn session_json(s: &SessionInfo) -> String {
+    // A 원격(SSH) session: its work target is a folder on an SSH host.
+    if let Some(r) = &s.remote {
+        let v = serde_json::json!({
+            "id": s.id,
+            "title": s.title,
+            "agent": s.provider,
+            "mode": "ssh",
+            "folder": s.root,
+            "remote": {
+                "host": r.host,
+                "path": r.path,
+                "target": format!("{}:{}", r.host, r.path),
+                "tools": crate::service::remote_tools::ALL,
+                "note": "The work target is on the SSH host: use the meninx_remote_* tools for its files and commands; this PC's file tools and shell do not reach it.",
+            },
+            "repositories": [],
+        });
+        return serde_json::to_string_pretty(&v).expect("json");
+    }
     // A 지정 경로 session: its `repos` are its work folders.
     if s.mode == meninx_proto::SessionMode::Path {
         let dirs: Vec<&str> = s.repos.iter().map(|r| r.path.as_str()).collect();
