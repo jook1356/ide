@@ -1791,6 +1791,9 @@ impl ServerApp {
                         d.loaded_dirs.insert(dir);
                     }
                     Err(e) if dir.is_empty() => d.tree_error = Some(i18n::proto_error(&e)),
+                    // Not readable (no permission, a lost connection ...): say so under it
+                    // instead of 불러오는 중; expanding it again asks again.
+                    Err(e) if e.id != "fs-not-found" => d.tree.set_error(&dir, i18n::proto_error(&e)),
                     Err(_) => {
                         // The folder is gone (deleted / renamed): forget it.
                         d.tree.forget(&dir);
