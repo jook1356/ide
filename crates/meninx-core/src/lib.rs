@@ -65,6 +65,7 @@ pub mod signal;
 pub mod signal_hook;
 pub mod skill;
 pub mod slug;
+pub mod ssh_recent;
 pub mod widget;
 pub mod workspace;
 pub mod worktree;

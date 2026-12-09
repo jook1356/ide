@@ -383,6 +383,8 @@ async fn claude_and_codex_specs_from_a_configuration() {
         assert_eq!(s.mode, SessionMode::Path);
         let remote = s.remote.clone().expect("remote target");
         assert_eq!((remote.host.as_str(), remote.path.as_str()), ("box", "/srv/app"));
+        // The host is offered as a chip next time (not in any ~/.ssh/config).
+        assert!(c.ssh_hosts().await.unwrap().iter().any(|h| h.name == "box"), "recent SSH host");
         assert_eq!(s.repos.len(), 1);
         assert_eq!(s.repos[0].repo, meninx_core::remote_key("box", "/srv/app"));
         assert_eq!(s.repos[0].path, "box:/srv/app");

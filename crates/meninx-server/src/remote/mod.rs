@@ -666,9 +666,16 @@ pub fn ssh_hosts() -> Vec<String> {
     out
 }
 
-/// [`ssh_hosts`] with the account each reaches (`ssh -G`, resolved side by side).
-pub fn ssh_host_accounts() -> Vec<meninx_proto::rpc::SshHost> {
-    let names = ssh_hosts();
+/// [`ssh_hosts`], then `extra` (hosts sessions were made with) not already there, with the
+/// account each reaches (`ssh -G`, resolved side by side).
+pub fn ssh_host_accounts(extra: Vec<String>) -> Vec<meninx_proto::rpc::SshHost> {
+    let mut names = ssh_hosts();
+    for h in extra {
+        let h = h.trim();
+        if !h.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(h)) {
+            names.push(h.to_owned());
+        }
+    }
     let accounts: Vec<Option<String>> = std::thread::scope(|s| {
         let jobs: Vec<_> = names
             .iter()
