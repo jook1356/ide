@@ -34,6 +34,9 @@ impl UserCtx {
     fn target_title(&self, capability: &str, target: &str, action: &str) -> String {
         if capability == super::write_guard::CAP_WRITE {
             if action.is_empty() { target.to_owned() } else { format!("{target} · {action}") }
+        } else if capability == super::remote_tools::CAP_REMOTE_VIA {
+            // `<host> · <prefix>` (`docs/via.md`).
+            target.to_owned()
         } else if capability == CAP_RENDERER {
             // A renderer of the requester's profile, allowed for one version of its files.
             format!("{target} · {action}")

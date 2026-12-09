@@ -393,11 +393,40 @@ async fn claude_and_codex_specs_from_a_configuration() {
         let spec = ctx.launch_spec(&session).unwrap();
         let root = PathBuf::from(&s.root);
         let g = std::fs::read_to_string(root.join(guide)).unwrap();
-        assert!(g.contains("`box:/srv/app`") && g.contains("meninx_remote_exec"), "{g}");
+        assert!(g.contains("`box:/srv/app`") && g.contains("meninx_remote_exec") && g.contains("`via`"), "{g}");
         assert!(!spec.args.iter().any(|a| a.contains("srv")), "{:?}", spec.args);
         // Watching and git requests are refused for the remote folder.
         assert!(c.fs_watch(&s.id, &s.repos[0].repo).await.is_err());
         assert!(c.git_status(&s.id, &s.repos[0].repo, None).await.is_err());
+        // Through a command prefix (`docs/via.md`): an invalid prefix is refused at once; a
+        // write asks the user first (no app connected: refused before anything reaches ssh).
+        let r = ctx
+            .agent_call(&s.id, "meninx_remote_write", r#"{"path":"/x","content":"y","via":"docker exec box; rm -rf /"}"#)
+            .await;
+        assert!(r.is_error && r.text.contains("invalid via"), "{}", r.text);
+        // The app refuses the question (and records it).
+        let asked = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let mut events = c.events().unwrap();
+        let (c2, asked2) = (c.clone(), asked.clone());
+        let answering = tokio::spawn(async move {
+            while let Some(e) = events.next().await {
+                if let meninx_client::ClientEvent::Notify(meninx_proto::Notify::AgentRequest { request, tool, args, .. }) = e
+                    && tool == meninx_proto::APPROVAL_REQUEST
+                {
+                    asked2.lock().unwrap().push(serde_json::from_str(&args).unwrap());
+                    let _ = c2.agent_reply(request, Err("refused".into())).await;
+                }
+            }
+        });
+        let r = ctx
+            .agent_call(&s.id, "meninx_remote_exec", r#"{"command":"id","via":"docker exec -i box"}"#)
+            .await;
+        assert!(r.is_error && r.text.contains("did not allow"), "{}", r.text);
+        answering.abort();
+        let q = asked.lock().unwrap().pop().expect("asked");
+        assert_eq!((q["capability"].as_str(), q["target"].as_str()), (Some("remote.via"), Some("box · docker exec -i box")));
+        assert_eq!(q["target_title"].as_str(), Some("box · docker exec -i box"));
+        assert!(q["detail"].as_str().unwrap().contains("run: id"), "{q}");
         c.delete_session(&s.id, true, true).await.unwrap();
         assert!(!root.exists(), "the session folder removed with the session");
 
