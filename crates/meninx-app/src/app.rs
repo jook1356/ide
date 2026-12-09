@@ -444,6 +444,9 @@ pub struct SettingsForm {
     pub cfg_bot: bool,
     /// The bot face popup of the profile page (`bot_profile_ui.rs`).
     pub face: crate::bot_profile_ui::FacePicker,
+    /// The profile page's hook command is shown as a field to type in (직접 고치기), not only
+    /// as the picked file's command.
+    pub hook_typing: bool,
     /// Profiles page (Desk's agents page): the profile picked in the list beside the rail
     /// (`None` = the first) and the armed delete of the title row.
     pub profile_sel: Option<String>,
@@ -593,6 +596,8 @@ pub enum Modal {
     Approval(crate::approvals_ui::ApprovalForm),
     /// Profiles page: 렌더러 설치 (`renderers_ui.rs`).
     RendererInstall(Box<crate::renderers_ui::InstallForm>),
+    /// Profiles page: what a bot's hook reads and writes (`bot_profile_ui.rs`).
+    HookHelp,
 }
 
 /// The configuration editor of the configurations page (plain fields; the user will redesign it).

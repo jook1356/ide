@@ -400,6 +400,27 @@ pub struct BotHookInfo {
     pub ran_at: u64,
 }
 
+/// A command line that runs the hook file `name` (in the hooks folder), by its extension:
+/// what a profile's empty hook command becomes when its first file is added, and what the
+/// profile page sets when a file is picked to run.
+pub fn suggested_hook_command(name: &str) -> String {
+    let file = if name.contains(' ') { format!("\"{name}\"") } else { name.to_owned() };
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    let runner = match ext.as_str() {
+        "py" => "python",
+        "js" | "mjs" | "cjs" => "node",
+        "ts" => "npx tsx",
+        "sh" => "sh",
+        "rb" => "ruby",
+        "php" => "php",
+        "pl" => "perl",
+        "lua" => "lua",
+        "ps1" => "powershell -NoProfile -ExecutionPolicy Bypass -File",
+        _ => return file,
+    };
+    format!("{runner} {file}")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BotHookState {
@@ -620,4 +641,18 @@ pub enum SessionKind {
     Agent,
     /// An account's login command (no repository).
     Login,
+}
+
+#[cfg(test)]
+mod hook_command_tests {
+    use super::suggested_hook_command;
+
+    #[test]
+    fn hook_command_suggestions() {
+        assert_eq!(suggested_hook_command("on_signal.py"), "python on_signal.py");
+        assert_eq!(suggested_hook_command("Hook.MJS"), "node Hook.MJS");
+        assert_eq!(suggested_hook_command("my hook.ps1"), "powershell -NoProfile -ExecutionPolicy Bypass -File \"my hook.ps1\"");
+        assert_eq!(suggested_hook_command("hook.exe"), "hook.exe");
+        assert_eq!(suggested_hook_command("run"), "run");
+    }
 }

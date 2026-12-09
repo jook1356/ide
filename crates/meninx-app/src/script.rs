@@ -1566,7 +1566,7 @@ fn steps_secrets_only() -> Vec<Step> {
 }
 
 /// Startup, a bot profile in Korean (the add dialog with 봇 picked, the new profile's page, its
-/// face popup: all, searched, picked) and the server stop (`MENINX_APP_SCRIPT_ONLY=bots`).
+/// face popup: all, searched, picked; its 자동화 section: empty, triggers added, the hook) and the server stop (`MENINX_APP_SCRIPT_ONLY=bots`).
 fn steps_bots_only() -> Vec<Step> {
     use crate::bot_profile_ui::BotMsg as B;
     use Step::*;
@@ -1596,6 +1596,33 @@ fn steps_bots_only() -> Vec<Step> {
         bot(B::Avatar("bug".into())),
         Wait(300),
         Shot("bots_05_face_picked"),
+        // 자동화: empty, then triggers added (a timed one too), then a hook command.
+        SnapTo(crate::app::PROFILE_PAGE_ID, 0.5),
+        Wait(400),
+        Shot("bots_07_automation_empty"),
+        bot(B::Signals(meninx_client::BotSignalsInfo {
+            answer_done: true,
+            pr: true,
+            stuck_minutes: 30,
+            daily_at: Some(0),
+            ..Default::default()
+        })),
+        bot(B::HookCommand("python on_signal.py".into())),
+        Wait(300),
+        SnapTo(crate::app::PROFILE_PAGE_ID, 0.5),
+        Wait(400),
+        Shot("bots_08_automation_triggers"),
+        bot(B::HookTyping(true)),
+        Wait(300),
+        Shot("bots_09_automation_hook_typing"),
+        bot(B::HookTyping(false)),
+        bot(B::HookHelp),
+        Wait(400),
+        Shot("bots_10_hook_help"),
+        SnapTo(crate::bot_profile_ui::HOOK_HELP_ID, 1.0),
+        Wait(300),
+        Shot("bots_11_hook_help_end"),
+        App(Message::CloseModal),
         App(Message::CfgEdit("default".into())),
         Wait(500),
         Shot("bots_06_default_profile"),

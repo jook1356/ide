@@ -190,11 +190,11 @@ every signal its profile asks for, as before.
   the system's shell runs (`cmd /D /S /C` on Windows, `sh -c` elsewhere) in the profile's
   `hooks/` folder, e.g. `python on_signal.py` or `node hook.js`; `tick`: run it every minute
   as well, with no events, for schedules of its own (which weekday, which hour).
-- Files: `bot.hook_import {configuration, path}` (protocol 34; the profile page's **파일 추가**)
+- Files: `bot.hook_import {configuration, path}` (protocol 34; the profile page's **파일 선택**)
   copies a text file of the server (at most 256 KiB) into the profile's `hooks/` folder under
   its own name, replacing one of that name, as a change of the profile (`Add hook file …` in
   its history). A profile without a command gets one that runs the file by its extension
-  (`signal_hook::suggested_command`: `python x.py`, `node x.js`, `sh x.sh`, …, else the file
+  (`meninx_proto::agents::suggested_hook_command`: `python x.py`, `node x.js`, `sh x.sh`, …, else the file
   itself). Adding a file allows nothing: the hook waits for 승인 as after every change. The
   folder's files are `BotHookInfo.files`.
 - The signals' checkboxes still say what is watched (a profile without `pr` asks GitHub
@@ -311,8 +311,24 @@ every signal its profile asks for, as before.
   and **▶ 봇 시작** (then **대화 열기 →**, which opens the bot's session); before the first start a
   banner says what to do. Sections 봇 (face, name), 하는 일 (the
   profile's instructions), 실행 (agent, account, autostart), 권한 (읽기만 / 매번 물어보기 / 묻지 않고
-  허용), 자동화 (the signals: seven checkboxes, 세션이 한 턴에 오래 머물 때 with 끔, 10 and 30 minutes, 1 and 2 hours, 내 워커만 / 모든 세션, 주기적으로 깨우기 with 끔, 15
-  and 30 minutes, 1, 3, 6, 12 and 24 hours, 매일 이 시각에 깨우기 with 끔 and each hour of the day, then 훅 명령: **파일 추가** (the folder picker with `PickPurpose::HookFile`: `browse.pick_list` with `files: ["*"]` lists a folder's files after its folders, and a file is what is picked: double-click, Enter or 이 파일 추가), the folder's files, the command, and once there is one 1분마다 실행하기 and, for the saved command, the hooks folder on the server and how the hook does: 승인됨, or 승인이 필요해요 with the command and the files that differ and **승인**, or the last run's error; "Signals" and "Hook" above), then the ordinary 스킬 / MCP / 비밀값 / 변경 이력 (no 기본 / 기본 레포).
+  허용), 자동화 (깨우는 조건: a list of the triggers that are on, each with ✕ to remove it, and a
+  **+ 조건 추가** menu of the others: the seven signals, 세션이 한 턴에 오래 머물 때 (added at 30
+  minutes; 10 and 30 minutes, 1 and 2 hours), 주기적으로 깨우기 (added at every hour; 15 and 30
+  minutes, 1, 3, 6, 12 and 24 hours), 매일 이 시각에 깨우기 (added at 09:00 of this PC; each hour of
+  the day); with no trigger on it says the bot only moves when talked to; 대상 세션 (내 워커만 /
+  모든 세션) shows only while a session trigger is on (`bot_profile_ui::Trigger`). Then 훅 with a
+  (?) button that opens 훅 입출력 안내 (`Modal::HookHelp`, `bot_profile_ui::hook_help_card`: when it
+  runs, the output cases, the input, failing, the environment and a Python example, from "Hook"
+  above; keep the two in step): without
+  a command a row 훅이 없어요 with **파일 선택** (the folder picker with `PickPurpose::HookFile`:
+  `browse.pick_list` with `files: ["*"]` lists a folder's files after its folders, and a file is
+  what is picked: double-click, Enter or 이 파일 선택); the picked file is copied into the hooks
+  folder and the page's command becomes the one that runs it (`suggested_hook_command`, saved with
+  저장). With a command: the command, **다른 파일** (the picker again), ✎ 명령 직접 고치기 (a field
+  for arguments, 완료 closes it) and ✕ 훅 빼기 (empties the command); then the folder's files, 1분마다
+  실행하기 and, for the saved command, the hooks folder on the server and how the hook does:
+  승인됨, or 승인이 필요해요 with the command and the files that differ and **승인**, or the last
+  run's error; "Signals" and "Hook" above), then the ordinary 스킬 / MCP / 비밀값 / 변경 이력 (no 기본 / 기본 레포).
   Edits wait for 저장 like the rest of the profile.
 - The face: the icon in its colour on a tint of it (`bot_profile_ui::face`). "변경" opens a popup
   under it with a search box (Tabler names and Korean words, `icons::AVATARS`), the 32 icons and

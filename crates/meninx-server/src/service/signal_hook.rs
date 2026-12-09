@@ -18,7 +18,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use meninx_core::signal::Signal;
-use meninx_core::signal_hook::{self, BotHook, ChangeKind, HOOKS_DIR, Trust};
+use meninx_core::signal_hook::{BotHook, ChangeKind, HOOKS_DIR, Trust};
 use meninx_proto::{BotHookChange, BotHookChangeKind, BotHookInfo, BotHookState, Notify, ProtoError};
 use sha2::{Digest, Sha256};
 
@@ -257,7 +257,7 @@ impl UserCtx {
                 Err(e) => return Err(super::core_error(&e)),
             }
             if bot.hook.command().is_none() {
-                let hook = BotHook { command: signal_hook::suggested_command(&name), ..bot.hook.clone() };
+                let hook = BotHook { command: meninx_proto::agents::suggested_hook_command(&name), ..bot.hook.clone() };
                 let c = store.require(slug).map_err(|e| super::core_error(&e))?.clone();
                 store
                     .update(meninx_core::Configuration { bot: Some(meninx_core::BotSettings { hook, ..bot }), ..c })
