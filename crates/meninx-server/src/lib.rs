@@ -26,6 +26,7 @@ pub mod pr;
 pub mod ports;
 pub mod pty;
 pub mod refs;
+pub mod remote;
 pub mod ring;
 pub mod runner;
 pub mod scripts;
