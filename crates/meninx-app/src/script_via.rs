@@ -301,6 +301,12 @@ pub(super) fn steps_only() -> Vec<Step> {
         v(WaitEntries(3, 10_000)),
         Wait(1500),
         Shot("via_20_two_roots"),
+        // The roots dropdown: the session folder and both entered folders (✕ each).
+        via(ViaMsg::RootsMenu(true)),
+        Wait(400),
+        Shot("via_20_roots_dropdown"),
+        via(ViaMsg::RootsMenu(false)),
+        Wait(200),
         // ✕: the root goes; the session's own folder is shown again.
         v(CloseShown),
         v(WaitRoots(1, false, 60_000)),
