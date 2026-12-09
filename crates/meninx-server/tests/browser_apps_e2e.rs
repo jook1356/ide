@@ -49,6 +49,7 @@ async fn agent(server: &Arc<Server>, session: &str) -> (Mux, RpcReceiver) {
         agent: Some(AgentHello {
             session: session.into(),
             token,
+            concurrent: false,
         }),
     });
     mux.send_rpc(&RpcMessage::Request { id: 1, req: hello }.encode()).unwrap();

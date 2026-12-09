@@ -105,6 +105,7 @@ async fn agent_conn(
         agent: Some(AgentHello {
             session: session.into(),
             token: token.into(),
+            concurrent: false,
         }),
     });
     mux.send_rpc(&RpcMessage::Request { id: 1, req }.encode())

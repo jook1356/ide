@@ -69,6 +69,11 @@ fn opts() -> ClientOptions {
 }
 
 async fn agent(server: &Arc<Server>, session: &str) -> (Mux, RpcReceiver) {
+    agent_as(server, session, false).await
+}
+
+/// `concurrent`: as a bridge that runs its calls side by side (`AgentHello::concurrent`).
+async fn agent_as(server: &Arc<Server>, session: &str, concurrent: bool) -> (Mux, RpcReceiver) {
     let ctx = server.authorize(server.user()).unwrap();
     let spec = ctx.launch_spec(&ctx.resolve_session(session).unwrap()).unwrap();
     let token = spec.env.iter().find(|(k, _)| k == TOKEN_ENV).unwrap().1.clone();
@@ -84,6 +89,7 @@ async fn agent(server: &Arc<Server>, session: &str) -> (Mux, RpcReceiver) {
         agent: Some(AgentHello {
             session: session.into(),
             token,
+            concurrent,
         }),
     });
     mux.send_rpc(&RpcMessage::Request { id: 1, req: hello }.encode()).unwrap();
@@ -623,6 +629,44 @@ async fn wait_for_children() {
     // A wait with nothing to report keeps an empty list.
     let (_, v) = tool(&mux, &mut rx, 19, "meninx_wait_session", serde_json::json!({"sessions": [s.id], "timeout": 1})).await;
     assert!(v["timed_out"] == true && v["messages"].as_array().unwrap().is_empty(), "{v}");
+
+    // A bridge that runs its calls side by side (the agent's CLI moved the wait to the
+    // background and calls on): the wait runs on while the next call is answered, and a
+    // cancel stops the one wait it names.
+    let (cmux, mut crx) = agent_as(&server, &p.id, true).await;
+    let wait = |id: u64| {
+        let req = Request::AgentCall {
+            tool: "meninx_wait_session".into(),
+            args: serde_json::json!({"sessions": [s.id], "timeout": 30}).to_string(),
+        };
+        cmux.send_rpc(&RpcMessage::Request { id, req }.encode()).unwrap();
+    };
+    wait(30);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let started = std::time::Instant::now();
+    let (bad, v) = tool(&cmux, &mut crx, 31, "meninx_session", serde_json::json!({})).await;
+    assert!(!bad && v["id"] == p.id.as_str(), "{v}");
+    assert!(started.elapsed() < Duration::from_secs(2), "not held back by the wait");
+    wait(32);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    cmux.send_rpc(&RpcMessage::Request { id: 33, req: Request::AgentCancelCall { call: 30 } }.encode()).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (bad, _) = tool(&smux, &mut srx, 43, "meninx_send_to_session", serde_json::json!({"session": p.id, "message": "side"})).await;
+    assert!(!bad);
+    let v = loop {
+        let m = tokio::time::timeout(Duration::from_secs(10), crx.recv()).await.expect("the other wait runs on").unwrap();
+        match RpcMessage::decode(&m).unwrap() {
+            RpcMessage::Response { id: 32, result } => {
+                let Ok(Response::AgentResult(r)) = result else { panic!("{result:?}") };
+                break serde_json::from_str::<serde_json::Value>(&r.text).unwrap();
+            }
+            RpcMessage::Response { id, .. } => assert_ne!(id, 30, "a cancelled wait answers nothing"),
+            _ => {}
+        }
+    };
+    assert_eq!(v["messages"][0]["text"], "side", "{v}");
+    assert_eq!(ctx.queued(&p.id), 0);
+    drop(cmux);
 
     // A cancelled wait (the user stopped it) takes nothing: the report stays queued for the
     // parent and is typed in when its turn ends.
