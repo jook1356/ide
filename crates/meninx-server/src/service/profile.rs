@@ -292,6 +292,7 @@ impl UserCtx {
     /// `ssh_secret.list`: the SSH passwords kept in the common profile, without values.
     pub(crate) fn ssh_secret_list(&self) -> Result<Vec<(String, String)>, ProtoError> {
         let _g = self.configs.lock().unwrap();
+        self.ssh_secret_rekey();
         meninx_core::secrets::ssh_list(&meninx_core::secrets::ssh_file(&self.paths))
             .map_err(|e| super::core_error(&e))
     }
@@ -299,12 +300,25 @@ impl UserCtx {
     /// `ssh_secret.values`: the same with the values (the app's askpass broker on this PC).
     pub(crate) fn ssh_secret_values(&self) -> Result<Vec<(String, String, String)>, ProtoError> {
         let _g = self.configs.lock().unwrap();
+        self.ssh_secret_rekey();
         meninx_core::secrets::ssh_all(&meninx_core::secrets::ssh_file(&self.paths))
             .map_err(|e| super::core_error(&e))
     }
 
-    /// `ssh_secret.set`: audited with the connection only.
+    /// Give entries saved under another name (before keys were accounts, or a config that
+    /// changed) the account key; logged, never fatal. Under the store's lock.
+    pub(crate) fn ssh_secret_rekey(&self) {
+        let file = meninx_core::secrets::ssh_file(&self.paths);
+        match meninx_core::secrets::ssh_rekey(&file, meninx_proto::askpass::ssh_account) {
+            Ok(true) => tracing::info!("SSH passwords re-keyed by account"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("SSH passwords not re-keyed: {e}"),
+        }
+    }
+
+    /// `ssh_secret.set`: kept under the account ssh reaches (`ssh_account`), audited with it only.
     pub(crate) fn ssh_secret_set(&self, who: &str, prompt: &str, value: &str) -> Result<Vec<(String, String)>, ProtoError> {
+        let who = &meninx_proto::askpass::ssh_account(who);
         let file = meninx_core::secrets::ssh_file(&self.paths);
         {
             let _g = self.configs.lock().unwrap();
@@ -317,6 +331,7 @@ impl UserCtx {
 
     /// `ssh_secret.delete`.
     pub(crate) fn ssh_secret_delete(&self, who: &str, prompt: Option<&str>) -> Result<Vec<(String, String)>, ProtoError> {
+        let who = &meninx_proto::askpass::ssh_account(who);
         let file = meninx_core::secrets::ssh_file(&self.paths);
         let removed = {
             let _g = self.configs.lock().unwrap();

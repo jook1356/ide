@@ -117,6 +117,8 @@ pub fn fingerprint(text: &str) -> Option<&str> {
 
 struct SpawnState {
     who: String,
+    /// The key its saved answers are under ([`meninx_proto::askpass::ssh_account`]).
+    account: String,
     /// The user cancelled one of its prompts: the rest are cancelled too.
     cancelled: bool,
     /// Remembered answers it was given (asked again = wrong: forget).
@@ -265,6 +267,8 @@ pub fn remembered(who: &str) -> usize {
 /// Let `cmd` (an `ssh` of connection `who`) ask through the app. `None` without a broker.
 pub fn prepare(cmd: &mut tokio::process::Command, who: &str) -> Option<Spawn> {
     let b = broker()?;
+    // Before the lock: `ssh -G` may take a moment.
+    let account = meninx_proto::askpass::ssh_account(who);
     let id = {
         let mut st = b.state.lock().unwrap();
         st.next += 1;
@@ -273,6 +277,7 @@ pub fn prepare(cmd: &mut tokio::process::Command, who: &str) -> Option<Spawn> {
             id,
             SpawnState {
                 who: who.to_owned(),
+                account: account.clone(),
                 cancelled: false,
                 used: HashSet::new(),
                 open: 0,
@@ -421,22 +426,15 @@ async fn serve(b: Arc<Broker>, mut sock: tokio::net::TcpStream) {
             Some(s) => {
                 let pk = prompt_key(&text);
                 let key = (s.who.clone(), pk.clone());
+                // Saved answers are kept under the account, not the name typed.
+                let saved_key = (s.account.clone(), pk.clone());
                 // Remembered in this run first, then saved on this PC (secrets only).
                 let secret = matches!(kind, PromptKind::Secret { .. });
                 let found = st
                     .remembered
                     .get(&key)
-                    .map(|a| (a.clone(), None))
-                    .or_else(|| {
-                        // Saved under this name, else under another name of the same account
-                        // (a `~/.ssh/config` alias and its `user@hostname`).
-                        let saved = st.saved.get_key_value(&key).or_else(|| {
-                            st.saved.iter().find(|((w, k), _)| {
-                                *k == pk && meninx_proto::askpass::same_ssh_target(&s.who, w)
-                            })
-                        });
-                        saved.filter(|_| secret).map(|(k, a)| (a.clone(), Some(k.clone())))
-                    });
+                    .map(|a| (a.clone(), false))
+                    .or_else(|| st.saved.get(&saved_key).filter(|_| secret).map(|a| (a.clone(), true)));
                 match found {
                     Some((a, _)) if !s.used.contains(&pk) => {
                         s.used.insert(pk.clone());
@@ -446,10 +444,8 @@ async fn serve(b: Arc<Broker>, mut sock: tokio::net::TcpStream) {
                         if let Some((_, saved)) = found {
                             // Asked again after the remembered / saved answer: it was wrong.
                             st.remembered.remove(&key);
-                            if let Some(sk) = saved
-                                && st.saved.remove(&sk).is_some()
-                            {
-                                let _ = b.events.send(AskEvent::SavedWrong { who: sk.0, key: sk.1 });
+                            if saved && st.saved.remove(&saved_key).is_some() {
+                                let _ = b.events.send(AskEvent::SavedWrong { who: saved_key.0, key: pk.clone() });
                             }
                         }
                         st.next += 1;
@@ -670,7 +666,7 @@ mod tests {
         assert!(r.is_err(), "no prompt: the limit holds (plus the earlier wait)");
         assert!(limit(None, Duration::from_millis(100), tokio::time::sleep(Duration::from_secs(5))).await.is_err());
         // Saved on this PC: answered without asking; one that was wrong is reported once.
-        set_saved(vec![("ssh f".into(), PASSWORD_KEY.into(), "saved".into())]);
+        set_saved(vec![(meninx_proto::askpass::ssh_account("ssh f"), PASSWORD_KEY.into(), "saved".into())]);
         let mut cmd6 = tokio::process::Command::new("ssh");
         let sp6 = prepare(&mut cmd6, "ssh f").unwrap();
         let t6 = format!("{secret}-{}", sp6.id);
@@ -680,7 +676,7 @@ mod tests {
         let p = loop {
             match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap() {
                 AskEvent::SavedWrong { who, key } => {
-                    assert_eq!((who.as_str(), key.as_str()), ("ssh f", PASSWORD_KEY));
+                    assert_eq!((who, key.as_str()), (meninx_proto::askpass::ssh_account("ssh f"), PASSWORD_KEY));
                     wrong = true;
                 }
                 AskEvent::Open(p) => break p,

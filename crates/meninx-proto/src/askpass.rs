@@ -19,25 +19,20 @@ pub const ENV_TOKEN: &str = "MENINX_ASKPASS_TOKEN";
 /// The longest request the broker reads.
 pub const MAX_REQUEST: usize = 64 * 1024;
 
-/// Whether two connection names (`ssh <host>`, as `Transport::describe` gives them) reach the
-/// same account: the same text, or for `ssh` the same user, host name and port as `ssh -G`
-/// resolves them, so a password saved for `me@10.0.0.5` answers a `~/.ssh/config` alias `box`
-/// with `HostName 10.0.0.5` and `User me` (`docs/profile-editing.md` "SSH passwords").
-pub fn same_ssh_target(a: &str, b: &str) -> bool {
-    if a == b {
-        return true;
-    }
-    let (Some(ha), Some(hb)) = (a.strip_prefix("ssh "), b.strip_prefix("ssh ")) else {
-        return false;
-    };
-    match (ssh_resolve(ha.trim()), ssh_resolve(hb.trim())) {
-        (Some(x), Some(y)) => x == y,
-        _ => false,
+/// The key an SSH password is saved and looked up under (`docs/profile-editing.md` "SSH
+/// passwords"): for `ssh <host>` (`Transport::describe`) the account ssh reaches,
+/// `ssh user@hostname` (`:port` unless 22) as `ssh -G` resolves it, so a `~/.ssh/config` alias
+/// and its `user@hostname` are one entry. Anything else, or a host ssh cannot resolve, as given.
+pub fn ssh_account(who: &str) -> String {
+    let who = who.trim();
+    match who.strip_prefix("ssh ").and_then(|h| ssh_resolve(h.trim())) {
+        Some(account) => format!("ssh {account}"),
+        None => who.to_owned(),
     }
 }
 
-/// `user@hostname:port` of `host` as `ssh -G` resolves it (config and defaults), cached for a
-/// minute; `None` when ssh cannot say.
+/// `user@hostname` (`:port` unless 22) of `host` as `ssh -G` resolves it (config and
+/// defaults), cached for a minute; `None` when ssh cannot say.
 pub fn ssh_resolve(host: &str) -> Option<String> {
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -68,7 +63,8 @@ pub fn ssh_resolve(host: &str) -> Option<String> {
                 .find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix(' ')))
                 .map(|v| v.trim().to_lowercase())
         };
-        Some(format!("{}@{}:{}", get("user")?, get("hostname")?, get("port")?))
+        let (user, host, port) = (get("user")?, get("hostname")?, get("port")?);
+        Some(if port == "22" { format!("{user}@{host}") } else { format!("{user}@{host}:{port}") })
     });
     CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(host.to_owned(), (Instant::now(), v.clone()));
     v
@@ -177,18 +173,16 @@ mod tests {
     }
 
     /// Resolution through the system `ssh -G` (skipped without ssh). Only what needs no
-    /// `~/.ssh/config`: `user@host` resolves to itself, another user is another account.
+    /// `~/.ssh/config`: `user@host` is its own key, the port shows unless 22.
     #[test]
-    fn same_ssh_target_by_resolution() {
-        assert!(same_ssh_target("ssh box", "ssh box"));
-        assert!(!same_ssh_target("ssh box", "tailscale ssh box"));
+    fn ssh_account_by_resolution() {
+        assert_eq!(ssh_account("tailscale ssh box"), "tailscale ssh box");
+        assert_eq!(ssh_account("ssh -oProxyCommand=x"), "ssh -oProxyCommand=x");
         if ssh_resolve("me@10.9.8.7").is_none() {
             return; // no ssh here
         }
-        assert_eq!(ssh_resolve("me@10.9.8.7").as_deref(), Some("me@10.9.8.7:22"));
-        assert!(same_ssh_target("ssh me@10.9.8.7", "ssh me@10.9.8.7 "));
-        assert!(!same_ssh_target("ssh me@10.9.8.7", "ssh you@10.9.8.7"));
-        assert!(!same_ssh_target("ssh -oProxyCommand=x", "ssh x"));
+        assert_eq!(ssh_account("ssh me@10.9.8.7"), "ssh me@10.9.8.7");
+        assert_eq!(ssh_account(" ssh  me@10.9.8.7 "), "ssh me@10.9.8.7");
+        assert_eq!(ssh_account("ssh ssh://me@10.9.8.7:2222"), "ssh me@10.9.8.7:2222");
     }
-
 }

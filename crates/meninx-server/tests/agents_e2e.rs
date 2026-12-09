@@ -648,13 +648,15 @@ async fn common_profile_under_every_session() {
 
     // SSH passwords: listed without values, given to the app's broker with them.
     assert!(c.ssh_secrets().await.unwrap().is_empty());
+    // Kept under the account ssh reaches (`ssh <user>@box` here), whatever name it was saved by.
+    let account = meninx_proto::askpass::ssh_account("ssh box");
     let listed = c.ssh_secret_set("ssh box", "me@box's password: ", "pw").await.unwrap();
-    assert_eq!(listed, [("ssh box".to_owned(), "*password".to_owned())]);
+    assert_eq!(listed, [(account.clone(), "*password".to_owned())]);
     assert_eq!(
         c.ssh_secret_values().await.unwrap(),
-        [("ssh box".to_owned(), "*password".to_owned(), "pw".to_owned())]
+        [(account.clone(), "*password".to_owned(), "pw".to_owned())]
     );
-    assert_eq!(meninx_core::secrets::ssh_answer(&Paths::new(&data), "ssh box", "root@box's password:").as_deref(), Some("pw"));
+    assert_eq!(meninx_core::secrets::ssh_answer(&Paths::new(&data), &account, "root@box's password:").as_deref(), Some("pw"));
     let ssh_raw = std::fs::read_to_string(data.join("secrets").join("_common.ssh")).unwrap();
     assert!(!ssh_raw.contains("pw\n") && !ssh_raw.contains("box"), "{ssh_raw}");
     assert!(c.ssh_secret_delete("ssh box", None).await.unwrap().is_empty());
