@@ -589,6 +589,63 @@ async fn wait_for_children() {
     assert!(started.elapsed() >= Duration::from_secs(2), "idle must hold before it counts");
     assert!(started.elapsed() < Duration::from_secs(10));
 
+    // The child's report ends the wait at once and comes in its result, only there: taken out
+    // of the parent's queue (the parent is in its turn, so it was queued), never typed in.
+    let (smux, mut srx) = agent(&server, &s.id).await;
+    ctx.agent_hook(&p.id, AgentHookEvent::PromptSubmitted { prompt: None });
+    ctx.agent_hook(&s.id, AgentHookEvent::PromptSubmitted { prompt: None });
+    let (mux2, sid) = (smux.clone(), p.id.clone());
+    let report = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let req = Request::AgentCall {
+            tool: "meninx_send_to_session".into(),
+            args: serde_json::json!({"session": sid, "message": "done: abc123"}).to_string(),
+        };
+        mux2.send_rpc(&RpcMessage::Request { id: 40, req }.encode()).unwrap();
+    });
+    let started = std::time::Instant::now();
+    let (bad, v) = tool(&mux, &mut rx, 17, "meninx_wait_session", serde_json::json!({"sessions": [s.id], "timeout": 30})).await;
+    report.await.unwrap();
+    assert!(!bad && v["done"] == false && v["timed_out"] == false, "{v}");
+    assert!(started.elapsed() < Duration::from_secs(2), "a report needs no settle time");
+    assert_eq!(v["sessions"][0]["state"], "working", "{v}");
+    assert_eq!(v["messages"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["messages"][0]["from"], s.id.as_str(), "{v}");
+    assert_eq!((v["messages"][0]["from_title"].as_str(), v["messages"][0]["text"].as_str()), (Some("S"), Some("done: abc123")), "{v}");
+    assert_eq!(ctx.queued(&p.id), 0, "handed over: not typed in later");
+
+    // A report sent before the wait began: returned at once.
+    let (bad, v) = tool(&smux, &mut srx, 41, "meninx_send_to_session", serde_json::json!({"session": p.id, "message": "early"})).await;
+    assert!(!bad && v["delivered"] == false, "{v}");
+    let (bad, v) = tool(&mux, &mut rx, 18, "meninx_wait_session", serde_json::json!({"sessions": [s.id], "timeout": 30})).await;
+    assert!(!bad && v["messages"][0]["text"] == "early", "{v}");
+    assert_eq!(ctx.queued(&p.id), 0);
+    // A wait with nothing to report keeps an empty list.
+    let (_, v) = tool(&mux, &mut rx, 19, "meninx_wait_session", serde_json::json!({"sessions": [s.id], "timeout": 1})).await;
+    assert!(v["timed_out"] == true && v["messages"].as_array().unwrap().is_empty(), "{v}");
+
+    // A cancelled wait (the user stopped it) takes nothing: the report stays queued for the
+    // parent and is typed in when its turn ends.
+    let req = Request::AgentCall {
+        tool: "meninx_wait_session".into(),
+        args: serde_json::json!({"sessions": [s.id], "timeout": 30}).to_string(),
+    };
+    mux.send_rpc(&RpcMessage::Request { id: 20, req }.encode()).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    mux.send_rpc(&RpcMessage::Request { id: 21, req: Request::AgentCancel }.encode()).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (bad, _) = tool(&smux, &mut srx, 42, "meninx_send_to_session", serde_json::json!({"session": p.id, "message": "late"})).await;
+    assert!(!bad);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(ctx.queued(&p.id), 1, "the stopped wait must not take it");
+    // No answer came for the cancelled call.
+    while let Ok(Some(m)) = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+        if let Ok(RpcMessage::Response { id, .. }) = RpcMessage::decode(&m) {
+            assert_ne!(id, 20, "a cancelled wait answers nothing");
+        }
+    }
+    drop(smux);
+
     // Stopped: done at once.
     ctx.agent_hook(&s.id, AgentHookEvent::PromptSubmitted { prompt: None });
     c.stop_session(&s.id).await.unwrap();

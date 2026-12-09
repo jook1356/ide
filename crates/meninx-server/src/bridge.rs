@@ -729,6 +729,28 @@ impl BridgeState {
         self.queue.lock().unwrap().get_mut(session)?.pop_front()
     }
 
+    /// Whether a message of one of `from` waits for `session`.
+    pub fn has_from(&self, session: &str, from: &[String]) -> bool {
+        self.queue.lock().unwrap().get(session).is_some_and(|q| {
+            q.iter()
+                .any(|m| m.from.as_ref().is_some_and(|f| from.contains(f)))
+        })
+    }
+
+    /// Take the messages of `from` waiting for `session` out of its queue, oldest first (they
+    /// go to its agent another way: `meninx_wait_session`'s result); the others stay.
+    pub fn take_from(&self, session: &str, from: &[String]) -> Vec<Queued> {
+        let mut all = self.queue.lock().unwrap();
+        let Some(q) = all.get_mut(session) else {
+            return Vec::new();
+        };
+        let (taken, kept): (Vec<Queued>, Vec<Queued>) = q
+            .drain(..)
+            .partition(|m| m.from.as_ref().is_some_and(|f| from.contains(f)));
+        q.extend(kept);
+        taken
+    }
+
     /// Put a message back at the front (it could not be typed yet).
     pub fn requeue(&self, session: &str, msg: Queued) {
         self.queue
@@ -1133,7 +1155,8 @@ fn core_tools() -> Vec<AgentTool> {
             description: "Send a message to a related session (parent, child or sibling; see \
                           meninx_list_related_sessions), marked as coming from this session. \
                           `mode`: `queue` (default) types it in at once when that agent is \
-                          idle, else when its current turn ends; `steer` types it in now, \
+                          idle, else when its current turn ends; when that session waits for \
+                          you (meninx_wait_session), its wait returns with the message instead; `steer` types it in now, \
                           also during its turn (its agent sees it while working); `interrupt` \
                           stops its current turn first, then types it in. `steer` and \
                           `interrupt` ask the user for approval first. A session that is not \
@@ -1176,7 +1199,13 @@ fn core_tools() -> Vec<AgentTool> {
                           returns when every session is done, `any` when the first one is. \
                           `timeout` in seconds (default 600, at most 1800; shorter when your \
                           CLI ends tool calls sooner): on `timed_out` call again to keep \
-                          waiting. Then read the result with meninx_read_session."
+                          waiting. A message one of these sessions sends you \
+                          (meninx_send_to_session) ends the wait at once and comes in the \
+                          result's `messages`, also one sent before the wait began: it is \
+                          their report, and it is given to you only there, never typed in \
+                          again. A session still working after its message (`done` false) \
+                          may send more: wait again for it. meninx_read_session shows more \
+                          of what a session did."
                 .into(),
             input_schema: r#"{"type":"object","properties":{"sessions":{"type":"array","minItems":1,"items":{"type":"string"},"description":"Related session ids (meninx_list_related_sessions)."},"mode":{"type":"string","enum":["all","any"],"description":"Default all."},"timeout":{"type":"integer","description":"Seconds, default 600, at most 1800."}},"required":["sessions"],"additionalProperties":false}"#
                 .into(),
@@ -1880,6 +1909,7 @@ pub async fn run_mcp_stdio() -> anyhow::Result<()> {
         BufReader::new(tokio::io::stdin()),
         tokio::io::stdout(),
         move |msg| handle_mcp(link, msg),
+        || link.cancel(),
     )
     .await
 }
@@ -1887,9 +1917,11 @@ pub async fn run_mcp_stdio() -> anyhow::Result<()> {
 /// The MCP message loop: one message handled at a time (the daemon link pairs one request
 /// with one answer), but while a call runs (a wait, a question to the user) stdin is still
 /// read: `ping` is answered at once, `notifications/cancelled` for the running call drops it
-/// (no answer, as MCP asks), other messages wait their turn. Returns when stdin closes.
-async fn serve_mcp<R, W, F, Fut>(input: R, mut out: W, handle: F) -> anyhow::Result<()>
+/// (no answer, as MCP asks; `cancelled` tells the daemon, which stops a running wait), other
+/// messages wait their turn. Returns when stdin closes.
+async fn serve_mcp<R, W, F, Fut, C>(input: R, mut out: W, handle: F, cancelled: C) -> anyhow::Result<()>
 where
+    C: Fn(),
     R: tokio::io::AsyncBufRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
     F: Fn(serde_json::Value) -> Fut,
@@ -1955,6 +1987,7 @@ where
                             if id.is_some()
                                 && m.pointer("/params/requestId") == id.as_ref() =>
                         {
+                            cancelled();
                             break None;
                         }
                         Some("ping") if m.get("id").is_some() => {
@@ -2115,6 +2148,17 @@ impl AgentLink {
         }
     }
 
+    /// The agent's CLI cancelled the running call: tell the daemon (it stops a wait there).
+    /// Not waited for: the answer is skipped like the cancelled call's (`request`).
+    fn cancel(&self) {
+        use meninx_proto::RpcMessage;
+        if let Ok((mux, _)) = &self.conn {
+            let id = self.next.fetch_add(1, Ordering::Relaxed);
+            let req = meninx_proto::Request::AgentCancel;
+            let _ = mux.send_rpc(&RpcMessage::Request { id, req }.encode());
+        }
+    }
+
     async fn tools(&self) -> Result<Vec<AgentTool>, String> {
         match self.request(meninx_proto::Request::AgentTools).await? {
             meninx_proto::Response::AgentTools(t) => Ok(t),
@@ -2225,7 +2269,7 @@ mod tests {
             }
             Some(serde_json::json!({"jsonrpc": "2.0", "id": id, "result": "done"}))
         };
-        let server = tokio::spawn(serve_mcp(BufReader::new(server_in), server_out, handle));
+        let server = tokio::spawn(serve_mcp(BufReader::new(server_in), server_out, handle, || {}));
         let mut answers = BufReader::new(client_out).lines();
         let mut say = async |v: serde_json::Value| {
             client_in.write_all(format!("{v}\n").as_bytes()).await.unwrap();

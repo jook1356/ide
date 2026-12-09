@@ -123,6 +123,18 @@ impl Settle {
     }
 }
 
+/// A queued message without the header `meninx_send_to_session` puts on it (the result says
+/// who sent it).
+pub(crate) fn message_body(text: &str) -> &str {
+    match text.split_once('\n') {
+        Some((head, body)) if head.starts_with(MESSAGE_HEADER) => body,
+        _ => text,
+    }
+}
+
+/// How a message from another session starts (`service.rs`, `meninx_send_to_session`).
+pub(crate) const MESSAGE_HEADER: &str = "[Meninx] Message from session ";
+
 fn result(v: serde_json::Value, is_error: bool) -> AgentToolResult {
     AgentToolResult {
         text: if is_error {
@@ -236,11 +248,31 @@ impl UserCtx {
             } else {
                 states.iter().all(|(_, _, d)| *d)
             };
-            if finished || start.elapsed() >= limit {
+            // A report of a waited-for session ends the wait too: it is what the caller waits
+            // for, and the caller cannot get it otherwise while it waits (`docs/session-family.md`).
+            let arrived = self.bridge.has_from(me.id.as_str(), &ids);
+            if finished || arrived || start.elapsed() >= limit {
                 break (states, finished);
             }
             tokio::time::sleep(POLL.min(limit.saturating_sub(start.elapsed()))).await;
         };
+        // No await from here to the answer: a cancelled wait is stopped at an await
+        // (`conn.rs`), so it never takes messages it cannot hand over.
+        let messages: Vec<serde_json::Value> = self
+            .bridge
+            .take_from(me.id.as_str(), &ids)
+            .into_iter()
+            .map(|m| {
+                let from = m.from.unwrap_or_default();
+                serde_json::json!({
+                    "id": m.id,
+                    "from": from,
+                    "from_title": titles.get(&from).cloned().unwrap_or_default(),
+                    "at": m.at,
+                    "text": message_body(&m.text),
+                })
+            })
+            .collect();
         let rows: Vec<serde_json::Value> = states
             .iter()
             .map(|(id, st, done)| {
@@ -255,9 +287,10 @@ impl UserCtx {
             .collect();
         let mut v = serde_json::json!({
             "done": finished,
-            "timed_out": !finished,
+            "timed_out": !finished && messages.is_empty(),
             "waited_seconds": start.elapsed().as_secs(),
             "sessions": rows,
+            "messages": messages,
         });
         if let Some(n) = note {
             v["note"] = serde_json::Value::String(n);
@@ -298,6 +331,13 @@ mod tests {
         ] {
             assert_eq!(s.done(), done, "{s:?}");
         }
+    }
+
+    #[test]
+    fn body() {
+        let full = format!("{MESSAGE_HEADER}\"S\" (abc):\nline 1\nline 2");
+        assert_eq!(message_body(&full), "line 1\nline 2");
+        assert_eq!(message_body("plain\ntext"), "plain\ntext");
     }
 
     #[test]

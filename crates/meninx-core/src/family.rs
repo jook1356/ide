@@ -485,11 +485,17 @@ pub fn family_guidance(s: &Session, parent: Option<&Session>, kids: &[&Session])
                 "You are a child session of \"{}\" (`{}`) with your own worktrees: each branch \
                  started at the parent's branch, which is your base. Commit your work here; the \
                  parent merges it (`meninx_merge_child`). Get the parent's newer commits with \
-                 `meninx_sync_from_parent`. Tell the parent when you are done \
-                 (`meninx_send_to_session`).\n",
+                 `meninx_sync_from_parent`.\n",
                 p.title, p.id
             ));
         }
+        // One report per task, through one channel: the parent gets it in its
+        // `meninx_wait_session` result, or typed in when it does not wait.
+        t.push_str(
+            "When you finish a task the parent gave you (or stop, blocked), report to it once \
+             with `meninx_send_to_session`: what you did, your commits, what is left or what you \
+             need. The parent reports to the user from that message.\n",
+        );
     }
     if !kids.is_empty() {
         t.push_str("Your child sessions (see `meninx_list_related_sessions`):\n");
@@ -507,8 +513,9 @@ pub fn family_guidance(s: &Session, parent: Option<&Session>, kids: &[&Session])
         }
         t.push_str(
             "Wait for children to finish with `meninx_wait_session` (not by checking \
-             `meninx_list_related_sessions` again and again), then read what they did with \
-             `meninx_read_session`. Merge a finished child with `meninx_merge_child`; on \
+             `meninx_list_related_sessions` again and again). A child's report \
+             (`meninx_send_to_session`) comes in that wait's `messages`, once: report to the \
+             user from it; `meninx_read_session` shows more of what a child did. Merge a finished child with `meninx_merge_child`; on \
              conflicts, read both sides (`git diff`, the child's commits) and ask the child \
              before resolving.\n",
         );

@@ -438,6 +438,9 @@ async fn serve_agent(
             server_instance: server.instance().to_owned(),
         })),
     );
+    // The running `meninx_wait_session` call: it takes the messages it waits for, so it must
+    // stop when the agent no longer waits (`AgentCancel`, a new call, the bridge gone).
+    let mut wait: Option<tokio::task::AbortHandle> = None;
     while let Some(msg) = rx.recv().await {
         let (id, req) = match RpcMessage::decode(&msg) {
             Ok(RpcMessage::Request { id, req }) => (id, req),
@@ -477,19 +480,40 @@ async fn serve_agent(
                 }
             }
             Request::AgentCall { tool, args } => {
+                // The bridge runs one call at a time: a new call means a wait still running
+                // here was given up (an older bridge does not send `AgentCancel`).
+                if let Some(w) = wait.take() {
+                    w.abort();
+                }
+                let is_wait = tool == crate::bridge::TOOL_WAIT;
                 let (ctx, mux, session) = (ctx.clone(), mux.clone(), agent.session.clone());
-                tokio::spawn(async move {
+                let task = tokio::spawn(async move {
                     ctx.audit_action("agent.call", &format!("{session} {tool}"));
                     let r = ctx.agent_call(&session, &tool, &args).await;
                     let result = Ok(Response::AgentResult(r));
                     let _ = mux.send_rpc(&RpcMessage::Response { id, result }.encode());
                 });
+                if is_wait {
+                    wait = Some(task.abort_handle());
+                }
+            }
+            Request::AgentCancel => {
+                // Only waits stop: other calls (a question to the user, a canvas form) end
+                // by themselves, and stopping them halfway could leave work half done.
+                if let Some(w) = wait.take() {
+                    w.abort();
+                }
+                send(id, Ok(Response::Unit));
             }
             other => send(
                 id,
                 Err(ProtoError::new("bad-request").arg("method", other.method())),
             ),
         }
+    }
+    // Nobody is left to answer: a running wait must not take messages.
+    if let Some(w) = wait.take() {
+        w.abort();
     }
     mux.close();
     tracing::info!("agent bridge disconnected: session {}", agent.session);
