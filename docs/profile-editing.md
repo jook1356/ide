@@ -16,7 +16,10 @@ configurations/<slug>/              one folder per profile, a git repository of 
   skills/<name>/SKILL.md ...        one skill (`skill.rs`)
   memory/<name>.md                  one memory topic (`memory.rs`, see "Memory")
   hooks/<file...>                   a bot profile's signal hook: what its command runs (`docs/bots.md`, "Hook")
-secrets/<slug>.env                  the profile's secrets (`secrets.rs`, see "Secrets"): not in its folder
+secrets/<slug>.env                  the profile's secrets (`secrets.rs`, see "Secrets"): not in its folder, sealed
+secrets/_common.ssh                 SSH passwords of this PC (see "SSH passwords"), sealed
+secrets/.key                        the secrets' key where no OS store keeps it (see "Encryption")
+configurations/_common/             the common profile (공용, see "Common profile"): not in configurations.json
 ```
 
 - One file per item, so edits of different items never touch the same file. MCP servers are
@@ -118,7 +121,7 @@ agent profile (`HERMES_HOME`, `CODEX_HOME`), secrets in a separate `.env` (Herme
 ### Secrets (`meninx-core/src/secrets.rs`)
 
 Passwords, tokens and keys the profile's sessions need: `<data>/secrets/<slug>.env`
-(`NAME=value` lines, written by Meninx only, through a temporary file), outside the profile's
+(`NAME=v2:<sealed value>` lines, see "Encryption", written by Meninx only, through a temporary file), outside the profile's
 folder, so they are never committed, restored, copied into a session folder or shown by
 `meninx_profile_get`. Deleting the profile deletes the file.
 
@@ -158,6 +161,73 @@ folder, so they are never committed, restored, copied into a session folder or s
 - Why an import: an agent that read the user's `.env` to remember a server's login printed a
   password whose name starts with a digit, which its own masking regex missed (2026-11-30).
   With the import the value goes from the file to the store inside Meninx.
+
+### Encryption (`meninx-core/src/secret_crypt.rs`)
+
+Every value in a secrets file is sealed: XChaCha20-Poly1305 with a random 24-byte nonce and the
+entry's key (the secret's name; `who\tprompt` for an SSH password) as associated data, written
+`v2:<base64(nonce || ciphertext)>`. One 32-byte key per secrets folder (per data dir):
+
+- **Where**: the OS credential store (`keyring`: Windows Credential Manager, macOS Keychain;
+  service `meninx`, account `secrets-key:<first 8 bytes of SHA-256 of the folder path>`), else
+  `<data>/secrets/.key` (base64; `0600` on Unix). Linux always uses the file (no Secret Service
+  in the static remote builds or on headless hosts); so does a Windows logon that cannot reach
+  the Credential Manager (e.g. a daemon started over an SSH key logon). A `.key` file, once
+  there, wins: the key never moves.
+- **Never replaced**: while some file of the folder holds a sealed value, a missing or unreachable
+  key is an error (reading the secrets fails, sessions start without them, logged), never a new
+  key that would lose them.
+- **Older files**: plain `NAME=value` lines are read as they are and the file is sealed the next
+  time it is read or written.
+- **What it protects**: the files (copies, backups, a stray `cat`). Not the values from
+  programs of the same OS user (they can ask the OS store too); sessions get the values they
+  need as environment variables anyway.
+- Tests use the file key (`cfg(test)`); `MENINX_SECRETS_KEY_FILE=1` turns the OS store off for a
+  daemon.
+
+### Common profile (공용)
+
+Instructions, skills, MCP servers and secrets for every session of every profile of a server
+(each server has its own: Local's lives on this PC, a remote server's there).
+
+- **Storage**: slug `_common` (`COMMON_CONFIGURATION`; never a valid slug of an ordinary
+  profile), a profile folder with its history like any other, `secrets/_common.env`. Never in
+  `configurations.json` / `configuration.list`: `configuration.common` gives it
+  (`ConfigurationInfo::common`). Made on the first open; never deleted; never a session's
+  profile (`session.create` refuses it). Its name, default repos, work mode and bot settings stay
+  fixed; it is edited with the usual requests by its slug (`configuration.update`, `skill.*`,
+  `secret.*`, history and restore).
+- **Layering** (`Configuration::layered_on`, `ConfigurationStore::layered`, used by the launch):
+  the common instructions first, then the profile's (a blank line between); skills and MCP
+  servers of both, the profile's winning on the same skill folder name / MCP name (ignoring
+  case); secrets of both, the profile's winning on the same name. Memory and renderers stay the
+  profile's. A session without a profile (프로필 없음) gets nothing of it.
+- **After a change**: `configuration_changed(_common)` regenerates the root files of every
+  workspace session that has a profile.
+- **Agents**: `meninx_profile_get` shows what the common profile adds (`common_profile`:
+  whether it has instructions, its skill and MCP names); only the user changes it.
+- **Profiles page**: a 공용 row above the profiles; its page has 지침, 스킬, MCP 서버, 비밀값 and
+  변경 이력 (no name, 기본 작업, delete), and on Local also SSH 비밀번호.
+
+### SSH passwords
+
+What ssh asks when Meninx connects (a password, a key passphrase), saved on this PC so the app
+answers without asking (`docs/ssh-askpass.md`). Kept in `secrets/_common.ssh` beside the common
+profile's secrets, sealed the same way, never given to sessions as environment variables and
+never listed by `secret.list` or `meninx_profile_secret`.
+
+- An entry is `(who, prompt key)`: the connection as `Transport::describe` names it
+  (`ssh myhost`) and the question's key, `*password` for every password question
+  (`me@host's password:`), else ssh's text trimmed (`Enter passphrase for key '…':`). Lines are
+  `base64url(who \t key)=v2:…`.
+- **Saved** from the askpass dialog (이 PC에 저장) or the server dialog (비밀번호 + 이 PC에 저장), through
+  Local's daemon (`ssh_secret.set`). Without 저장 the server dialog's password is only
+  remembered until the app exits.
+- **Used** by the app's askpass broker: on every Local list refresh it gets the values
+  (`ssh_secret.values`, asked of Local only) and answers matching questions; one that ssh asks
+  again was wrong: the broker drops it and the app deletes it (`ssh_secret.delete`). The daemon
+  answers its own ssh with `secrets::ssh_answer` (`docs/ssh-workspace.md`).
+- **Shown** on Local's 공용 page (SSH 비밀번호: connection, 비밀번호 or the passphrase question, 삭제).
 
 ### Concurrency
 
@@ -203,7 +273,12 @@ interleave.
 | `secret.list { slug }` | `SecretNames(Vec<String>)` (sorted; values never sent) |
 | `secret.set { slug, name, value }` / `secret.import { slug, file, keys: [(key, name)] }` / `secret.delete { slug, name }` | `SecretNames` after the change |
 
-`PROTO_VERSION` 24 added the `secret.*` requests.
+| `configuration.common` | `Configuration` (the common profile) |
+| `ssh_secret.list` | `SshSecrets(Vec<(who, prompt key)>)` |
+| `ssh_secret.values` | `SshSecretValues(Vec<(who, prompt key, value)>)` (the app's broker; Local only) |
+| `ssh_secret.set { who, prompt, value }` / `ssh_secret.delete { who, prompt? }` | `SshSecrets` after the change |
+
+`PROTO_VERSION` 24 added the `secret.*` requests; 37 the common profile and `ssh_secret.*`.
 
 ## UI (`meninx-app/src/profile_history_ui.rs`)
 

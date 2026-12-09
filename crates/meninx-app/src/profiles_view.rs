@@ -68,6 +68,34 @@ impl ServerApp {
         .on_press_maybe(online.then_some(Message::ProfileAdding(true)));
         let editing = self.list_editing(ListKind::Profiles);
         let mut list: Column<El<'_>> = Column::new().spacing(2);
+        // 공용 first: under every profile (`docs/profile-editing.md` "Common profile").
+        if let Some(cm) = &self.common_config {
+            let selected = shown == Some(cm.slug.as_str());
+            list = list.push(
+                button(
+                    row![
+                        icons::icon(Icon::World, 16.0, if selected { style::ACCENT_TEXT } else { style::DIM }),
+                        column![
+                            text(tr::profile_common()).size(13),
+                            text(tr::profile_common_row(i18n::count(cm.skills.len())))
+                                .size(11)
+                                .color(style::DIM)
+                                .wrapping(text::Wrapping::None)
+                                .ellipsis(text::Ellipsis::End),
+                        ]
+                        .spacing(1)
+                        .width(Fill),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .width(Fill)
+                .padding([6, 8])
+                .style(style::row(self.list_row_lit(ListKind::Profiles, &cm.slug, selected)))
+                .on_press(Message::CfgEdit(cm.slug.clone()))
+                .boxed(),
+            );
+        }
         // Ordinary profiles, then the bot profiles under 봇 (`docs/bots.md`).
         let has_bots = self.configs.iter().any(|c| c.bot.is_some());
         let ordered = self
@@ -163,7 +191,9 @@ impl ServerApp {
                     c = c.push(b);
                 }
                 let (total, running) = self.sessions_in_configuration(&p.slug);
-                if p.bot.is_none() {
+                if p.common {
+                    c = c.push(text(tr::profile_common_note()).size(12).color(style::DIM).boxed());
+                } else if p.bot.is_none() {
                 c = c.push(
                     column![
                         text(tr::configuration_sessions(
@@ -214,7 +244,7 @@ impl ServerApp {
         let can = online && !f.busy;
         let mut title = row![
             p.bot.as_ref().map(|b| crate::bot_profile_ui::face(&b.avatar, &b.color, 32.0)),
-            text(e.base.name.as_str())
+            text(if p.common { tr::profile_common() } else { e.base.name.clone() })
                 .size(22)
                 .font(style::bold())
                 .wrapping(text::Wrapping::None)
@@ -261,14 +291,15 @@ impl ServerApp {
         } else {
             row![
                 bot_start,
-                tip(
+                // The common profile is never deleted.
+                (!p.common).then(|| tip(
                     button(icons::icon(Icon::Trash, 15.0, style::DIM))
                         .padding([6, 8])
                         .style(style::icon)
                         .on_press_maybe(can.then_some(Message::ProfileDeleteArm(true)))
                         .boxed(),
                     tr::configuration_delete_tooltip(),
-                ),
+                )),
                 button(text(tr::profile_revert()).size(12))
                     .padding([5, 12])
                     .style(style::secondary)
@@ -437,7 +468,7 @@ impl ServerApp {
 
         let secrets = section(
             tr::profile_secrets(),
-            Some(tr::profile_secrets_note()),
+            Some(if e.base.common { tr::profile_common_secrets_note() } else { tr::profile_secrets_note() }),
             None,
             self.profile_secrets_view(&e.base.slug, online),
         );
@@ -449,6 +480,20 @@ impl ServerApp {
             self.profile_history_view(&e.base.slug, online),
         );
 
+        // 공용: what it layers under every profile; on Local also the SSH passwords of this PC.
+        if e.base.common {
+            let mut v = vec![instructions, skills, mcp, secrets];
+            if self.server_id == crate::ui_state::LOCAL_SERVER {
+                v.push(section(
+                    tr::ssh_secrets_title(),
+                    Some(tr::ssh_secrets_note()),
+                    None,
+                    self.ssh_secrets_view(online),
+                ));
+            }
+            v.push(history);
+            return v;
+        }
         // A bot profile: 봇, 하는 일 (its instructions), its own sections, then the ordinary ones
         // but 기본 and 기본 레포.
         if let Some(b) = &e.bot {

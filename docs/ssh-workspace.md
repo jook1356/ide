@@ -1,6 +1,6 @@
 # 원격(SSH) work folders
 
-Status: implemented (2026-12-09; protocol 37). Checked on Windows 11 with OpenSSH for Windows:
+Status: implemented (2026-12-09; protocol 38). Checked on Windows 11 with OpenSSH for Windows:
 the SFTP client against the local `sftp-server.exe` (unit tests) and against a real Linux host
 over `ssh` with a password login answered by the daemon's broker (`tests/ssh_remote.rs`). The app
 screens and the SSH terminal were not run in the app yet (see "Not done"). Code: `meninx-server/src/remote/` (`sftp.rs` the SFTP client,
@@ -35,7 +35,7 @@ save the remote files directly (no local copy).
 - `SessionInfo::remote` (`RemoteTarget { host, path }`) and one `SessionRepo` whose key is
   `remote_key(host, path)` (`work_dir_key` of `ssh://host/path`), `path` `host:/path`, `git` false,
   so `plain_path()` holds and the app shows only 탐색기 over it.
-- Profiles: `WorkMode::Ssh` (`default_mode`), `default_ssh_host`, `default_ssh_path` (protocol 37).
+- Profiles: `WorkMode::Ssh` (`default_mode`), `default_ssh_host`, `default_ssh_path` (protocol 38).
 
 ## File requests
 
@@ -97,10 +97,10 @@ Every `ssh` it starts for this feature gets `SSH_ASKPASS=<meninx-server>`,
 `SSH_ASKPASS_REQUIRE=force` and a token. Answers:
 
 - a password / passphrase: `meninx_core::secrets::ssh_answer(paths, "ssh <host>", prompt)`, the
-  SSH passwords saved in the 공용 profile (the parent session's work; **until it is merged a stub
-  in `remote/askpass.rs` answers nothing**: replace its body with the call). No answer, or the same
-  question again (a wrong saved answer): cancelled → `ssh-auth` ("use a key or save the SSH
-  password in the 공용 profile").
+  SSH passwords saved in the 공용 profile (every `…password:` prompt is the prompt key
+  `*password`: one saved value whatever ssh's exact text). No answer, or the same question again
+  (a wrong saved answer): cancelled → `ssh-auth` ("use a key or save the SSH password in the 공용
+  profile").
 - a host key question: `no` → `ssh-host-key` ("open a terminal of the session and confirm it").
 - `SSH_ASKPASS_PROMPT=none` (touch a security key): cancelled at once.
 
@@ -118,7 +118,9 @@ connection failures give `ssh-failed` with ssh's last stderr lines.
 - `cargo test -p meninx-server --test agents_e2e`: an SSH session's model, guidance, launch
   arguments, refused watch / git, and an invalid target.
 - Real host, opt-in: `MENINX_SSH_TEST_HOST=<host> [MENINX_SSH_TEST_PASS_FILE=<file holding the
-  password>] cargo test -p meninx-server --test ssh_remote -- --ignored` (works under
+  password> MENINX_SECRETS_KEY_FILE=1] cargo test -p meninx-server --test ssh_remote -- --ignored`
+  (the password is kept with `secrets::ssh_set` in a scratch data folder and answered by
+  `secrets::ssh_answer`, the daemon's own source; works under
   `/tmp/meninx-ssh-test-<pid>` there and removes it): files, conflict, picker, exec (exit code,
   stderr, time limit), reconnect, and with a password file the login through the broker and the
   real `meninx-server` helper plus `ssh-auth` for a wrong / missing password. Passed 2026-12-09

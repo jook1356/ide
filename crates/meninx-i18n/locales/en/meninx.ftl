@@ -521,6 +521,10 @@ server-name-hint = Shown in the title bar's server menu. Blank: the host.
 server-advanced = Advanced (server command)
 server-command-label = Server command
 server-auto-connect-hint = Auto-connect: stay connected while another server is shown
+server-password-label = Password (optional)
+server-password-placeholder = Empty: a key, or asked when connecting
+server-password-hint = Answers this host's password question. Without saving it is kept until Meninx closes.
+server-password-save = Save the password on this PC (Common profile, sealed)
 server-test = Test connection
 server-testing = Checking…
 server-installing = Installing the server…
@@ -913,6 +917,17 @@ profile-mcp-note = Local (stdio) MCP servers added to the agent: name, command, 
 profile-secrets = Secrets
 profile-secrets-note = Passwords, tokens and keys: every session of this profile gets them as environment variables when it starts. They are kept outside the profile's history and are never shown again; agents see only the names.
 secrets-none = No secrets yet.
+profile-common = Common
+profile-common-row = For every profile · { $skills ->
+    [one] 1 skill
+   *[other] { $skills } skills
+}
+profile-common-note = Instructions, skills, MCP servers and secrets here go into every session of every profile on this server. The profile's own come on top: its instructions after these, and on the same name its skill, MCP server or secret wins.
+profile-common-secrets-note = Passwords, tokens and keys every session of every profile gets as environment variables when it starts (a profile's secret of the same name wins). Sealed on disk, never shown again; agents see only the names.
+ssh-secrets-title = SSH passwords
+ssh-secrets-note = Passwords and key passphrases this PC answers ssh with when Meninx connects (saved from ssh's question or the server dialog). Sealed on disk, never given to sessions.
+ssh-secrets-none = No SSH passwords saved.
+ssh-secret-password = Password
 secrets-failed = The secrets could not be read: { $error }
 secret-name-placeholder = NAME
 secret-value-placeholder = Value
@@ -2047,6 +2062,8 @@ askpass-title-notice = SSH
 askpass-server = Server: { $server }
 askpass-remember = Remember until Meninx closes
 askpass-remember-hint = Kept in memory only, never written to disk.
+askpass-save = Save on this PC
+askpass-save-hint = Sealed in the Common profile of this PC; Meninx answers with it next time. Never given to sessions.
 askpass-host-key-body = This host's key is not known yet. Connect only if the fingerprint is the server's own (ask its owner if unsure). It is then remembered in known_hosts.
 askpass-fingerprint = Fingerprint
 askpass-more = { $count ->

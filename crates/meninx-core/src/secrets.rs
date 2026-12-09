@@ -11,6 +11,7 @@
 use std::path::Path;
 
 use crate::error::{Error, IoAction, Result};
+use crate::secret_crypt;
 
 /// Longest secret value (bytes).
 pub const MAX_VALUE: usize = 32 * 1024;
@@ -108,26 +109,97 @@ pub fn check_value(name: &str, value: &str) -> std::result::Result<(), SecretErr
     Ok(())
 }
 
-/// The secrets in `file` (`NAME=value` lines, in file order); a missing file has none.
-/// Lines that are not a valid `NAME=value` are skipped.
+/// The secrets in `file` (`NAME=value` lines, in file order, values sealed:
+/// `secret_crypt.rs`); a missing file has none. Lines that are not a valid `NAME=value` are
+/// skipped. Values of an older file kept in plain text are sealed now (best effort).
 pub fn load(file: &Path) -> Result<Vec<(String, String)>> {
-    let text = match std::fs::read_to_string(file) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(Error::io(IoAction::Reading, file, e)),
+    let Some(text) = read_text(file)? else {
+        return Ok(Vec::new());
     };
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut raw: Vec<(String, String)> = Vec::new();
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
         if check_name(k).is_err() || v.is_empty() {
             continue;
         }
-        match out.iter_mut().find(|(n, _)| n == k) {
+        match raw.iter_mut().find(|(n, _)| n == k) {
             Some(slot) => slot.1 = v.to_owned(),
-            None => out.push((k.to_owned(), v.to_owned())),
+            None => raw.push((k.to_owned(), v.to_owned())),
         }
     }
+    let (out, plain) = open_all(file, raw)?;
+    if plain && let Err(e) = save(file, &out) {
+        tracing::warn!(file = %file.display(), "secrets not sealed: {e}");
+    }
     Ok(out)
+}
+
+/// The text of `file` (`None`: there is none).
+fn read_text(file: &Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(file) {
+        Ok(t) => Ok(Some(t)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::io(IoAction::Reading, file, e)),
+    }
+}
+
+/// Open the sealed values of `raw` (read from `file`); whether some were still plain text.
+fn open_all(file: &Path, raw: Vec<(String, String)>) -> Result<(Vec<(String, String)>, bool)> {
+    let fail = |d: String| Error::io(IoAction::Reading, file, std::io::Error::other(d));
+    let plain = raw.iter().any(|(_, v)| !secret_crypt::is_sealed(v));
+    if raw.iter().all(|(_, v)| !secret_crypt::is_sealed(v)) {
+        return Ok((raw, plain));
+    }
+    let key = secret_crypt::key(folder(file), true).map_err(fail)?;
+    let mut out = Vec::with_capacity(raw.len());
+    for (k, v) in raw {
+        let v = if secret_crypt::is_sealed(&v) { secret_crypt::open(&key, &k, &v).map_err(fail)? } else { v };
+        out.push((k, v));
+    }
+    Ok((out, plain))
+}
+
+/// The folder of a secrets file (its key's folder).
+fn folder(file: &Path) -> &Path {
+    file.parent().unwrap_or(Path::new("."))
+}
+
+/// Whether some file of secrets folder `dir` holds sealed values already (its key exists).
+fn folder_sealed(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    rd.flatten().any(|e| {
+        let p = e.path();
+        p.is_file()
+            && p.file_name().is_some_and(|n| n != secret_crypt::KEY_FILE)
+            && std::fs::read_to_string(&p).is_ok_and(|t| t.contains(&format!("={}", secret_crypt::SEALED)))
+    })
+}
+
+/// Seal `entries` (`(key, value)`) for `file`, with `encode` turning a key into its text on
+/// the line; written through a temporary file, so a reader never sees half of it.
+fn write_sealed(
+    file: &Path,
+    header: &str,
+    entries: &[(String, String)],
+    encode: impl Fn(&str) -> String,
+) -> Result<()> {
+    let dir = folder(file);
+    crate::paths::ensure_dir(dir)?;
+    let fail = |d: String| Error::io(IoAction::Writing, file, std::io::Error::other(d));
+    let key = secret_crypt::key(dir, folder_sealed(dir)).map_err(fail)?;
+    let mut text = String::from(header);
+    for (k, v) in entries {
+        text.push_str(&encode(k));
+        text.push('=');
+        text.push_str(&secret_crypt::seal(&key, k, v).map_err(fail)?);
+        text.push('\n');
+    }
+    let tmp = file.with_extension(format!(
+        "{}.tmp",
+        file.extension().and_then(|e| e.to_str()).unwrap_or("secrets")
+    ));
+    std::fs::write(&tmp, text.as_bytes()).map_err(|e| Error::io(IoAction::Writing, &tmp, e))?;
+    std::fs::rename(&tmp, file).map_err(|e| Error::io(IoAction::Writing, file, e))
 }
 
 /// The names in `file`, sorted.
@@ -137,21 +209,14 @@ pub fn names(file: &Path) -> Result<Vec<String>> {
     Ok(n)
 }
 
-/// Write `secrets` to `file` (through a temporary file, so a reader never sees half of it).
+/// Write `secrets` to `file`, sealed.
 fn save(file: &Path, secrets: &[(String, String)]) -> Result<()> {
-    if let Some(parent) = file.parent() {
-        crate::paths::ensure_dir(parent)?;
-    }
-    let mut text = String::from("# Meninx profile secrets: written by Meninx, given to sessions as env vars\n");
-    for (k, v) in secrets {
-        text.push_str(k);
-        text.push('=');
-        text.push_str(v);
-        text.push('\n');
-    }
-    let tmp = file.with_extension("env.tmp");
-    std::fs::write(&tmp, text.as_bytes()).map_err(|e| Error::io(IoAction::Writing, &tmp, e))?;
-    std::fs::rename(&tmp, file).map_err(|e| Error::io(IoAction::Writing, file, e))
+    write_sealed(
+        file,
+        "# Meninx profile secrets: written by Meninx, values sealed, given to sessions as env vars\n",
+        secrets,
+        str::to_owned,
+    )
 }
 
 fn io_err(e: Error) -> SecretError {
@@ -289,6 +354,134 @@ pub fn parse_env_file(text: &str) -> Vec<(String, String)> {
     out
 }
 
+// ---------------------------------------------------------------------------------------------
+// SSH passwords (`docs/profile-editing.md` "SSH passwords"): what ssh asks when the app (or the
+// daemon) connects somewhere, kept in the common profile's `<COMMON>.ssh` next to its secrets,
+// sealed the same way, never given to sessions as environment variables and never shown.
+// An entry is `(who, prompt)`: the connection as `Transport::describe` names it (`ssh myhost`)
+// and the question's key ([`ssh_prompt_key`]).
+
+/// The prompt key of every password question (`me@host's password:`): one saved password
+/// answers it whatever the exact text (the server dialog saves one before ssh asks).
+pub const SSH_PASSWORD: &str = "*password";
+
+/// The key a question of ssh is kept under: [`SSH_PASSWORD`] for a password, else the text as
+/// ssh wrote it (trimmed; e.g. `Enter passphrase for key '...':`).
+pub fn ssh_prompt_key(prompt: &str) -> String {
+    let t = prompt.trim();
+    if t.to_lowercase().ends_with("password:") {
+        SSH_PASSWORD.to_owned()
+    } else {
+        t.to_owned()
+    }
+}
+
+/// The SSH password file of the data dir (the common profile's).
+pub fn ssh_file(paths: &crate::paths::Paths) -> std::path::PathBuf {
+    paths
+        .configuration_secrets_file(crate::configuration::COMMON_CONFIGURATION)
+        .with_extension("ssh")
+}
+
+fn ssh_join(who: &str, key: &str) -> String {
+    format!("{who}\t{key}")
+}
+
+/// Every saved answer: `(who, prompt key, value)`.
+pub fn ssh_all(file: &Path) -> Result<Vec<(String, String, String)>> {
+    use base64::Engine as _;
+    let Some(text) = read_text(file)? else {
+        return Ok(Vec::new());
+    };
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let mut raw: Vec<(String, String)> = Vec::new();
+    for line in text.lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let Some(k) = b64.decode(k).ok().and_then(|b| String::from_utf8(b).ok()) else { continue };
+        if !k.contains('\t') || v.is_empty() {
+            continue;
+        }
+        match raw.iter_mut().find(|(n, _)| *n == k) {
+            Some(slot) => slot.1 = v.to_owned(),
+            None => raw.push((k, v.to_owned())),
+        }
+    }
+    let (out, _) = open_all(file, raw)?;
+    Ok(out
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let (who, key) = k.split_once('\t')?;
+            Some((who.to_owned(), key.to_owned(), v))
+        })
+        .collect())
+}
+
+/// The saved answers without their values: `(who, prompt key)`, sorted.
+pub fn ssh_list(file: &Path) -> Result<Vec<(String, String)>> {
+    let mut v: Vec<(String, String)> = ssh_all(file)?.into_iter().map(|(w, k, _)| (w, k)).collect();
+    v.sort();
+    Ok(v)
+}
+
+fn ssh_save(file: &Path, all: &[(String, String, String)]) -> Result<()> {
+    use base64::Engine as _;
+    let entries: Vec<(String, String)> = all.iter().map(|(w, k, v)| (ssh_join(w, k), v.clone())).collect();
+    write_sealed(
+        file,
+        "# Meninx SSH passwords: written by Meninx, values sealed, never given to sessions\n",
+        &entries,
+        |k| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(k),
+    )
+}
+
+/// Save the answer `value` to question `prompt` (a prompt or a prompt key) of connection `who`.
+pub fn ssh_set(file: &Path, who: &str, prompt: &str, value: &str) -> std::result::Result<(), SecretError> {
+    let who = who.trim();
+    if who.is_empty() || who.contains(['\t', '\n', '\r']) {
+        return Err(SecretError::BadName(who.to_owned()));
+    }
+    check_value(who, value)?;
+    let key = ssh_prompt_key(prompt);
+    let mut all = ssh_all(file).map_err(io_err)?;
+    match all.iter_mut().find(|(w, k, _)| w == who && *k == key) {
+        Some(slot) => slot.2 = value.to_owned(),
+        None => all.push((who.to_owned(), key, value.to_owned())),
+    }
+    if all.len() > MAX_SECRETS {
+        return Err(SecretError::TooMany);
+    }
+    ssh_save(file, &all).map_err(io_err)
+}
+
+/// Remove the saved answers of `who` (only question `prompt`'s, when given); whether one was.
+pub fn ssh_remove(file: &Path, who: &str, prompt: Option<&str>) -> Result<bool> {
+    let key = prompt.map(ssh_prompt_key);
+    let mut all = ssh_all(file)?;
+    let before = all.len();
+    all.retain(|(w, k, _)| !(w == who && key.as_ref().is_none_or(|p| p == k)));
+    if all.len() == before {
+        return Ok(false);
+    }
+    ssh_save(file, &all)?;
+    Ok(true)
+}
+
+/// The saved answer to ssh's question `prompt` when connecting `who` (`None`: none saved, or
+/// the store cannot be read: logged).
+pub fn ssh_answer(paths: &crate::paths::Paths, who: &str, prompt: &str) -> Option<String> {
+    let key = ssh_prompt_key(prompt);
+    match ssh_all(&ssh_file(paths)) {
+        Ok(all) => all.into_iter().find(|(w, k, _)| w == who && *k == key).map(|(_, _, v)| v),
+        Err(e) => {
+            tracing::warn!("SSH passwords not read: {e}");
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,6 +518,50 @@ mod tests {
         assert!(remove(&f, "A_PASS").unwrap());
         assert!(!remove(&f, "A_PASS").unwrap());
         assert_eq!(names(&f).unwrap(), ["B_TOKEN"]);
+    }
+
+    #[test]
+    fn sealed_on_disk_and_plain_files_sealed() {
+        let t = TempDir::new("secrets-sealed");
+        let f = t.0.join("secrets").join("team.env");
+        set(&f, &[("TOKEN".into(), "hunter2".into())]).unwrap();
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(!text.contains("hunter2"), "{text}");
+        assert!(text.contains("TOKEN=v2:"), "{text}");
+        assert_eq!(load(&f).unwrap(), [("TOKEN".to_owned(), "hunter2".to_owned())]);
+        // An older plain file: read as it is, sealed on the way.
+        let old = t.0.join("secrets").join("old.env");
+        std::fs::write(&old, "# x\nA=plain\n").unwrap();
+        assert_eq!(load(&old).unwrap(), [("A".to_owned(), "plain".to_owned())]);
+        assert!(!std::fs::read_to_string(&old).unwrap().contains("plain"));
+        assert_eq!(load(&old).unwrap(), [("A".to_owned(), "plain".to_owned())]);
+    }
+
+    #[test]
+    fn ssh_passwords() {
+        let t = TempDir::new("secrets-ssh");
+        let paths = crate::paths::Paths::new(&t.0);
+        let f = ssh_file(&paths);
+        assert_eq!(ssh_prompt_key("me@box's password: "), SSH_PASSWORD);
+        assert_eq!(ssh_prompt_key("Enter passphrase for key 'k': "), "Enter passphrase for key 'k':");
+        assert_eq!(ssh_answer(&paths, "ssh box", "me@box's password: "), None);
+        ssh_set(&f, "ssh box", SSH_PASSWORD, "pw=1").unwrap();
+        ssh_set(&f, "ssh box", "Enter passphrase for key 'k': ", "pp").unwrap();
+        ssh_set(&f, "ssh other", "x@other's Password:", "o").unwrap();
+        assert!(!std::fs::read_to_string(&f).unwrap().contains("pw=1"));
+        assert_eq!(ssh_answer(&paths, "ssh box", "root@box's password: ").as_deref(), Some("pw=1"));
+        assert_eq!(ssh_answer(&paths, "ssh box", "Enter passphrase for key 'k':").as_deref(), Some("pp"));
+        assert_eq!(ssh_answer(&paths, "ssh nope", "a's password:"), None);
+        assert_eq!(ssh_list(&f).unwrap().len(), 3);
+        assert!(ssh_set(&f, "", SSH_PASSWORD, "x").is_err());
+        assert!(ssh_set(&f, "ssh box", SSH_PASSWORD, "a\nb").is_err());
+        assert!(ssh_remove(&f, "ssh box", Some("me@box's password:")).unwrap());
+        assert_eq!(ssh_answer(&paths, "ssh box", "me@box's password:"), None);
+        assert!(ssh_remove(&f, "ssh box", None).unwrap());
+        assert_eq!(ssh_list(&f).unwrap(), [("ssh other".to_owned(), SSH_PASSWORD.to_owned())]);
+        // The profile secrets of the same folder share the key.
+        set(&paths.configuration_secrets_file("p"), &[("A".into(), "b".into())]).unwrap();
+        assert_eq!(load(&paths.configuration_secrets_file("p")).unwrap().len(), 1);
     }
 
     #[test]

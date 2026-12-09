@@ -284,7 +284,7 @@ impl ServerApp {
                 }
                 // The profile with its renderers as they are now.
                 if let Ok(c) = *r
-                    && let Some(old) = self.configs.iter_mut().find(|x| x.slug == c.slug)
+                    && let Some(old) = self.profile_by_slug_mut(&c.slug)
                 {
                     *old = c;
                 }

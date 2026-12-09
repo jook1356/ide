@@ -2751,6 +2751,21 @@ impl UserCtx {
                     list.into_iter().map(|c| self.with_bot_session(c)).collect(),
                 ))
             }
+            Request::ConfigurationCommon => {
+                let c = {
+                    let store = self.configs.lock().unwrap();
+                    configuration_info(&store, store.common())
+                };
+                Ok(Response::Configuration(c))
+            }
+            Request::SshSecretList => self.ssh_secret_list().map(Response::SshSecrets),
+            Request::SshSecretValues => self.ssh_secret_values().map(Response::SshSecretValues),
+            Request::SshSecretSet { who, prompt, value } => {
+                self.ssh_secret_set(&who, &prompt, &value).map(Response::SshSecrets)
+            }
+            Request::SshSecretDelete { who, prompt } => {
+                self.ssh_secret_delete(&who, prompt.as_deref()).map(Response::SshSecrets)
+            }
             Request::ConfigurationCreate { name, bot } => {
                 let settings = bot.then(|| self.default_bot_settings());
                 let c = {
@@ -3081,6 +3096,8 @@ impl UserCtx {
     /// guidance) regenerated now (a running agent sees them on its next start), and clients
     /// reload the list. A bot session takes the profile's new name.
     fn configuration_changed(&self, slug: &str) {
+        // The common profile is under every profile: every session with one gets it.
+        let common = slug == meninx_core::COMMON_CONFIGURATION;
         let name = self.configs.lock().unwrap().get(slug).map(|c| c.name.clone());
         if let (Some(b), Some(name)) = (self.bot_session_of(slug), name)
             && b.title != name
@@ -3094,7 +3111,7 @@ impl UserCtx {
             .unwrap()
             .list()
             .iter()
-            .filter(|s| s.configuration == slug)
+            .filter(|s| s.configuration == slug || (common && !s.configuration.is_empty()))
             .cloned()
             .collect();
         for s in &users {
@@ -3848,6 +3865,10 @@ impl UserCtx {
         }
         // An empty configuration: a session without a profile (프로필 없음).
         if !t.configuration.is_empty() {
+            // The common profile is layered under every profile, never one of its own.
+            if t.configuration == meninx_core::COMMON_CONFIGURATION {
+                return Err(core(meninx_core::Error::ConfigurationNotFound(t.configuration.clone())));
+            }
             self.configs
                 .lock()
                 .unwrap()
@@ -4306,7 +4327,9 @@ impl UserCtx {
             let mut store = self.configs.lock().unwrap();
             // Picks up skill folders changed on disk since the last skill.* call.
             let _ = store.skills(&s.configuration);
-            store.require(&s.configuration).map_err(core)?.clone()
+            let _ = store.skills(meninx_core::COMMON_CONFIGURATION);
+            // With the common profile under it (`docs/profile-editing.md` "Common profile").
+            store.layered(&s.configuration).map_err(core)?
         };
         let family = {
             let sessions = self.sessions.lock().unwrap();
@@ -4760,6 +4783,7 @@ fn configuration_info(
         bot: c.bot.as_ref().map(bot_info),
         // `UserCtx::with_bot_session` fills them in.
         renderers: Vec::new(),
+        common: c.is_common(),
     }
 }
 

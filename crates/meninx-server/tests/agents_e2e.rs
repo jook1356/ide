@@ -555,3 +555,113 @@ async fn account_usage_from_the_cli_files() {
     assert_eq!(c.account_usage("shell", None, false).await.unwrap(), None);
     assert!(c.account_usage("codex", Some("nope"), false).await.is_err());
 }
+
+/// Every file under `dir` whose text contains `needle` (a launch's generated files).
+fn files_with(dir: &Path, needle: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else { return out };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(files_with(&p, needle));
+        } else if std::fs::read_to_string(&p).is_ok_and(|t| t.contains(needle)) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The common profile (`docs/profile-editing.md` "Common profile"): apart from the list, under
+/// every session of every profile (instructions first, the profile's names win), never a
+/// session's own; and the SSH passwords kept beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn common_profile_under_every_session() {
+    let dir = tmp_dir("agents-common");
+    let data = dir.join("data");
+    let server = server_with_fake_clis(&data, &dir.join("bin"));
+    let c = connect(&server).await;
+
+    let common = c.common_configuration().await.unwrap();
+    assert!(common.common);
+    assert_eq!(common.slug, meninx_core::COMMON_CONFIGURATION);
+    assert!(c.configurations().await.unwrap().iter().all(|x| !x.common));
+    c.update_configuration(ConfigurationInfo {
+        instructions: "Common rule: answer briefly.".into(),
+        mcp_servers: vec![
+            McpServerInfo { name: "shared-docs".into(), command: "node".into(), args: vec!["shared.js".into()], env: Vec::new() },
+            McpServerInfo { name: "docs".into(), command: "node".into(), args: vec!["common-docs.js".into()], env: Vec::new() },
+        ],
+        ..common
+    })
+    .await
+    .unwrap();
+    c.secret_set(meninx_core::COMMON_CONFIGURATION, "COMMON_ONLY", "c1").await.unwrap();
+    c.secret_set(meninx_core::COMMON_CONFIGURATION, "BOTH", "from-common").await.unwrap();
+    let own = c.configurations().await.unwrap().remove(0);
+    c.update_configuration(ConfigurationInfo {
+        instructions: "Own rule.".into(),
+        mcp_servers: vec![McpServerInfo { name: "DOCS".into(), command: "node".into(), args: vec!["own-docs.js".into()], env: Vec::new() }],
+        ..own.clone()
+    })
+    .await
+    .unwrap();
+    c.secret_set(&own.slug, "BOTH", "from-profile").await.unwrap();
+    // Sealed on disk.
+    let raw = std::fs::read_to_string(data.join("secrets").join("_common.env")).unwrap();
+    assert!(!raw.contains("from-common") && raw.contains("BOTH=v2:"), "{raw}");
+
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let new = |configuration: &str| NewSession {
+        provider: "claude".into(),
+        account: None,
+        configuration: configuration.into(),
+        repos: Vec::new(),
+        original: false,
+        work_path: Some(meninx_client::WorkPath::Dir(work.display().to_string())),
+        refresh_base: false,
+        background: false,
+        bases: Default::default(),
+        title: String::new(),
+        start: false,
+        cols: 80,
+        rows: 24,
+    };
+    let (s, _) = c.create_session(new(&own.slug)).await.unwrap();
+    let ctx = server.authorize(server.user()).unwrap();
+    let spec = ctx.launch_spec(&ctx.resolve_session(&s.id).unwrap()).unwrap();
+    let env = |k: &str| spec.env.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone());
+    assert_eq!(env("COMMON_ONLY").as_deref(), Some("c1"));
+    assert_eq!(env("BOTH").as_deref(), Some("from-profile"));
+    // The instructions and MCP servers of both reach the launch (args or generated files).
+    let args = spec.args.join("\n");
+    let generated = [data.join("sessions").join(&s.id), PathBuf::from(&s.root)];
+    let reaches = |needle: &str| args.contains(needle) || generated.iter().any(|d| !files_with(d, needle).is_empty());
+    assert!(reaches("Common rule: answer briefly."), "{args}");
+    assert!(reaches("Own rule."));
+    assert!(reaches("shared.js") && reaches("own-docs.js"));
+    assert!(!reaches("common-docs.js"), "the profile's DOCS wins over the common docs");
+
+    // Never a session's own profile, never deleted.
+    assert!(c.create_session(new(meninx_core::COMMON_CONFIGURATION)).await.is_err());
+    assert!(c.delete_configuration(meninx_core::COMMON_CONFIGURATION).await.is_err());
+
+    // SSH passwords: listed without values, given to the app's broker with them.
+    assert!(c.ssh_secrets().await.unwrap().is_empty());
+    let listed = c.ssh_secret_set("ssh box", "me@box's password: ", "pw").await.unwrap();
+    assert_eq!(listed, [("ssh box".to_owned(), "*password".to_owned())]);
+    assert_eq!(
+        c.ssh_secret_values().await.unwrap(),
+        [("ssh box".to_owned(), "*password".to_owned(), "pw".to_owned())]
+    );
+    assert_eq!(meninx_core::secrets::ssh_answer(&Paths::new(&data), "ssh box", "root@box's password:").as_deref(), Some("pw"));
+    let ssh_raw = std::fs::read_to_string(data.join("secrets").join("_common.ssh")).unwrap();
+    assert!(!ssh_raw.contains("pw\n") && !ssh_raw.contains("box"), "{ssh_raw}");
+    assert!(c.ssh_secret_delete("ssh box", None).await.unwrap().is_empty());
+    // Not in any session's environment.
+    assert!(env("pw").is_none() && spec.env.iter().all(|(_, v)| v != "pw"));
+
+    c.delete_session(&s.id, true, true).await.unwrap();
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}

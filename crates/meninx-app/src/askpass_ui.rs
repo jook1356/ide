@@ -2,6 +2,10 @@
 //! unknown host key. `meninx_client::askpass` (the broker) hands them over; the shell keeps them
 //! in a queue (prompts of every server, background ones too) and shows the first over the shown
 //! server's window, with the server's name. One at a time; the rest wait.
+//!
+//! A password or passphrase can be saved on this PC (Local's common profile, sealed:
+//! `docs/profile-editing.md` "SSH passwords"): the shell takes it from [`AskpassUi::take_store`]
+//! and hands it to Local's daemon.
 
 use iced::widget::{button, checkbox, column, container, row, space, text, text_input};
 use iced::{Element, Fill, Subscription, Task, Widget as _};
@@ -17,6 +21,10 @@ pub enum AskMsg {
     Event(AskEvent),
     Input(String),
     Remember(bool),
+    /// Save on this PC (implies remember).
+    Save(bool),
+    /// Local's answer to a save or a forget (`Err`: why it failed; logged).
+    Stored(Result<(), String>),
     /// OK (the typed text), or 연결 for a host key.
     Submit,
     Cancel,
@@ -39,6 +47,25 @@ pub struct AskpassUi {
     queue: Vec<Prompt>,
     input: String,
     remember: bool,
+    save: bool,
+    /// What to tell Local's daemon: save `(who, prompt, value)` or forget `(who, prompt key)`.
+    store: Vec<Store>,
+}
+
+/// A change of the SSH passwords saved on this PC.
+#[derive(Clone)]
+pub enum Store {
+    Save { who: String, prompt: String, value: String },
+    Forget { who: String, key: String },
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Store::Save { who, .. } => write!(f, "Save({who})"),
+            Store::Forget { who, key } => write!(f, "Forget({who}, {key})"),
+        }
+    }
 }
 
 /// The broker's prompts (its one receiver: taken by the first subscription).
@@ -75,6 +102,16 @@ impl AskpassUi {
         })
     }
 
+    /// Queue a saved-password change for Local's daemon (the server dialog's password).
+    pub fn push_store(&mut self, s: Store) {
+        self.store.push(s);
+    }
+
+    /// The saved-password changes to hand to Local's daemon (taken once).
+    pub fn take_store(&mut self) -> Vec<Store> {
+        std::mem::take(&mut self.store)
+    }
+
     pub fn update(&mut self, m: AskMsg) -> Task<AskMsg> {
         let head = self.queue.first().map(|p| p.id);
         match m {
@@ -83,8 +120,24 @@ impl AskpassUi {
                 self.queue.push(p);
             }
             AskMsg::Event(AskEvent::Closed(id)) => self.queue.retain(|p| p.id != id),
+            AskMsg::Event(AskEvent::SavedWrong { who, key }) => {
+                crate::script::log(&format!("askpass: the saved answer of {who} was wrong"));
+                self.store.push(Store::Forget { who, key });
+            }
             AskMsg::Input(v) => self.input = v,
-            AskMsg::Remember(on) => self.remember = on,
+            AskMsg::Remember(on) => {
+                self.remember = on;
+                self.save &= on;
+            }
+            AskMsg::Save(on) => {
+                self.save = on;
+                self.remember |= on;
+            }
+            AskMsg::Stored(r) => {
+                if let Err(e) = r {
+                    tracing::warn!("SSH password not stored on this PC: {e}");
+                }
+            }
             AskMsg::Submit => {
                 if let Some(p) = self.queue.first() {
                     let text = match p.kind {
@@ -92,6 +145,13 @@ impl AskpassUi {
                         _ => std::mem::take(&mut self.input),
                     };
                     let remember = self.remember && matches!(p.kind, PromptKind::Secret { remember: true });
+                    if remember && self.save && !text.is_empty() {
+                        self.store.push(Store::Save {
+                            who: p.who.clone(),
+                            prompt: p.text.clone(),
+                            value: text.clone(),
+                        });
+                    }
                     askpass::answer(p.id, Answer::Text { text, remember });
                     self.queue.remove(0);
                 }
@@ -108,6 +168,7 @@ impl AskpassUi {
             // Never carry a typed secret over to another prompt.
             self.input.clear();
             self.remember = false;
+            self.save = false;
             if self.queue.first().is_some_and(|p| matches!(p.kind, PromptKind::Secret { .. })) {
                 return iced::widget::operation::focus(INPUT_ID);
             }
@@ -162,6 +223,12 @@ impl AskpassUi {
                                 .size(15)
                                 .text_size(13),
                             text(tr::askpass_remember_hint()).size(11).color(style::FAINT),
+                            checkbox(self.save)
+                                .label(tr::askpass_save())
+                                .on_toggle(AskMsg::Save)
+                                .size(15)
+                                .text_size(13),
+                            text(tr::askpass_save_hint()).size(11).color(style::FAINT),
                         ]
                         .spacing(4)
                         .boxed(),

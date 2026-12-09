@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 37;
+pub const PROTO_VERSION: u32 = 38;
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -395,7 +395,7 @@ pub struct SessionInfo {
     /// A handoff to a new conversation is running (`docs/session-handoff.md`).
     #[serde(default)]
     pub handoff: Option<HandoffStatus>,
-    /// A 원격(SSH) session's target (protocol 37; `docs/ssh-workspace.md`): its one entry in
+    /// A 원격(SSH) session's target (protocol 38; `docs/ssh-workspace.md`): its one entry in
     /// `repos` is the remote folder (`path` = `host:folder`), served over SFTP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<crate::agents::RemoteTarget>,
@@ -679,6 +679,8 @@ pub enum Request {
         rows: u16,
     },
     ConfigurationList,
+    /// The common profile (`ConfigurationInfo::common`) -> `Configuration`. Protocol 37.
+    ConfigurationCommon,
     /// Create an empty configuration (slug derived from `name`).
     ConfigurationCreate {
         name: String,
@@ -725,6 +727,24 @@ pub enum Request {
     SecretDelete {
         slug: String,
         name: String,
+    },
+    /// The SSH passwords kept in this server's common profile (`docs/profile-editing.md`
+    /// "SSH passwords"), without their values -> `SshSecrets`. Protocol 37.
+    SshSecretList,
+    /// The same with their values, for the app's askpass broker on this PC (only asked of
+    /// Local) -> `SshSecretValues`.
+    SshSecretValues,
+    /// Keep `value` as the answer to ssh's question `prompt` (a prompt or a prompt key) when
+    /// connecting `who` (`ssh <host>`) -> `SshSecrets`.
+    SshSecretSet {
+        who: String,
+        prompt: String,
+        value: String,
+    },
+    /// Forget the answers of `who` (only `prompt`'s, when given) -> `SshSecrets`.
+    SshSecretDelete {
+        who: String,
+        prompt: Option<String>,
     },
     /// Skills a configuration owns (`<data>/configurations/<slug>/skills/<name>/`). Each
     /// change answers with the configuration (`Configuration`).
@@ -1168,10 +1188,10 @@ pub enum Request {
     /// Folders anywhere the server's OS user can read, for choosing a repository to register. `None` = the start list: the drives (Windows) or
     /// `/` (Unix) plus the home dir, with the listing path `""`. Directories only, hidden and
     /// system folders skipped, sorted, capped ([`BrowseListing::truncated`]).
-    /// The `Host` names of the server's `~/.ssh/config` (protocol 37): suggestions for a
+    /// The `Host` names of the server's `~/.ssh/config` (protocol 38): suggestions for a
     /// 원격(SSH) session's host.
     SshHosts,
-    /// The sub-folders of `dir` on SSH host `host` (protocol 37; `None` / empty: the login
+    /// The sub-folders of `dir` on SSH host `host` (protocol 38; `None` / empty: the login
     /// folder), for picking a 원격(SSH) session's folder. Answered with `Response::Browse`
     /// (`entries` only folders; `is_git_repo` only for the listed folder).
     RemoteBrowse {
@@ -1643,6 +1663,7 @@ impl Request {
             Request::AccountUsage { .. } => "account.usage",
             Request::AccountLogin { .. } => "account.login",
             Request::ConfigurationList => "configuration.list",
+            Request::ConfigurationCommon => "configuration.common",
             Request::ConfigurationCreate { .. } => "configuration.create",
             Request::ConfigurationUpdate(_) => "configuration.update",
             Request::ConfigurationDelete { .. } => "configuration.delete",
@@ -1652,6 +1673,10 @@ impl Request {
             Request::SecretSet { .. } => "secret.set",
             Request::SecretImport { .. } => "secret.import",
             Request::SecretDelete { .. } => "secret.delete",
+            Request::SshSecretList => "ssh_secret.list",
+            Request::SshSecretValues => "ssh_secret.values",
+            Request::SshSecretSet { .. } => "ssh_secret.set",
+            Request::SshSecretDelete { .. } => "ssh_secret.delete",
             Request::SkillCreate { .. } => "skill.create",
             Request::SkillImport { .. } => "skill.import",
             Request::SkillRead { .. } => "skill.read",
@@ -1815,8 +1840,12 @@ pub enum Response {
     ConfigurationHistory(Vec<ConfigurationChange>),
     /// A configuration's secret names, sorted.
     SecretNames(Vec<String>),
-    /// `ssh.hosts` (protocol 37).
+    /// `ssh.hosts` (protocol 38).
     SshHosts(Vec<String>),
+    /// The kept SSH passwords: `(who, prompt key)`, sorted.
+    SshSecrets(Vec<(String, String)>),
+    /// The kept SSH passwords with their values: `(who, prompt key, value)`.
+    SshSecretValues(Vec<(String, String, String)>),
     /// Where an attachment is stored on the server (`attach.put`): its file name and
     /// absolute path.
     AttachPath {
@@ -2197,6 +2226,7 @@ mod tests {
                         guide: true,
                         ..Default::default()
                     }],
+                    common: false,
                 }),
             },
             RpcMessage::Response {
