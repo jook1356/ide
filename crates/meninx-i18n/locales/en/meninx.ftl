@@ -832,6 +832,7 @@ err-path-invalid = Invalid path: { $path }
 err-fs-not-found = Not found: { $path }
 err-fs-exists = Already exists: { $path }
 err-fs-permission = Permission denied: { $path }
+err-fs-permission-owner = Permission denied: { $path } · owner { $owner }, mode { $mode }, logged in as { $me }
 err-fs-dir-not-empty = The folder is not empty: { $path }
 err-fs-not-a-dir = Not a folder: { $path }
 err-fs-is-a-dir = { $path } is a folder.

@@ -22,7 +22,9 @@ save the remote files directly (no local copy).
   The session stores only `host` (a `~/.ssh/config` Host or `user@host`) and the absolute folder.
 - The daemon's machine is the one that connects: with a remote Meninx server, its `~/.ssh/config`
   and keys count (the host suggestions come from the server, `ssh.hosts`: each `Host` with the
-  account `ssh -G` resolves it to, shown faint on its chip, `192.168.1.250 · mzcadm`; protocol 38).
+  account `ssh -G` resolves it to, shown faint on its chip, `192.168.1.250 · mzcadm`; protocol 38;
+  then the hosts sessions were made with: `ssh-hosts.json`, newest first, 12 at most,
+  `meninx_core::ssh_recent`, and the remote targets of this server's sessions).
 
 ## Model
 
@@ -39,6 +41,11 @@ save the remote files directly (no local copy).
 - Profiles: `WorkMode::Ssh` (`default_mode`), `default_ssh_host`, `default_ssh_path` (protocol 37).
 
 ## File requests
+
+A folder that cannot be read (SFTP permission denied) answers `fs-permission-owner`: its owner
+(`uid:gid`), mode and the login account (`id`, asked once per host), e.g. `10000:10000`,
+`0700`, `mzcadm(1000)`. The explorer shows it under the folder with a padlock (any listing error
+shows there instead of 불러오는 중; expanding again asks again).
 
 `UserCtx::handle_files` first asks `handle_remote_files`: an `fs.*` request whose `(session, repo)`
 is an SSH session's remote key goes to `crate::remote::Remote` instead of `worktree_root` (which

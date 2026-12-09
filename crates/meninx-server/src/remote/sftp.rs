@@ -87,6 +87,9 @@ pub struct Attrs {
     pub size: Option<u64>,
     /// POSIX mode bits (type and permissions).
     pub perm: Option<u32>,
+    /// Owner and group ids (a refused folder says whose it is).
+    pub uid: Option<u32>,
+    pub gid: Option<u32>,
     /// Modification time, Unix seconds.
     pub mtime: Option<u32>,
 }
@@ -179,8 +182,8 @@ impl<'a> Cur<'a> {
             a.size = Some(self.u64()?);
         }
         if flags & ATTR_UIDGID != 0 {
-            self.u32()?;
-            self.u32()?;
+            a.uid = Some(self.u32()?);
+            a.gid = Some(self.u32()?);
         }
         if flags & ATTR_PERMISSIONS != 0 {
             a.perm = Some(self.u32()?);
@@ -518,6 +521,7 @@ mod tests {
             .str("b");
         let a = Cur(&b.0).attrs().unwrap();
         assert_eq!(a.size, Some(42));
+        assert_eq!((a.uid, a.gid), (Some(1000), Some(1000)));
         assert_eq!(a.mtime, Some(1_700_000_000));
         assert!(a.is_file() && !a.is_dir() && !a.readonly());
         assert!(Attrs { perm: Some(0o040_555), ..Default::default() }.readonly());

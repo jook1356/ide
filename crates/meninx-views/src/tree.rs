@@ -141,6 +141,8 @@ pub enum MenuAction {
 enum RowKind {
     Entry(TreeEntry),
     Loading,
+    /// The folder could not be listed (no permission, I/O): the message, in place of its rows.
+    Error(String),
     /// Inline name input for a new file / folder inside `path`.
     Create { is_dir: bool },
 }
@@ -173,6 +175,8 @@ struct Menu {
 /// [`FileTree::update`] and act on the returned [`TreeEvent`]s.
 pub struct FileTree {
     dirs: HashMap<String, Vec<TreeEntry>>,
+    /// Folders whose listing failed: shown as an error row until expanded again.
+    errors: HashMap<String, String>,
     expanded: HashSet<String>,
     selected: Option<String>,
     rows: Vec<Row>,
@@ -206,6 +210,7 @@ impl FileTree {
     pub fn new() -> Self {
         let mut t = Self {
             dirs: HashMap::new(),
+            errors: HashMap::new(),
             expanded: HashSet::from([String::new()]),
             selected: None,
             rows: Vec::new(),
@@ -279,7 +284,16 @@ impl FileTree {
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 .then_with(|| a.name.cmp(&b.name))
         });
+        self.errors.remove(dir);
         self.dirs.insert(dir.to_owned(), entries);
+        self.rebuild();
+    }
+
+    /// `dir` could not be listed: its rows become `message` (no endless 불러오는 중); expanding
+    /// it again asks again.
+    pub fn set_error(&mut self, dir: &str, message: String) {
+        self.dirs.remove(dir);
+        self.errors.insert(dir.to_owned(), message);
         self.rebuild();
     }
 
@@ -319,11 +333,16 @@ impl FileTree {
         }
     }
 
-    /// Forgets the listing of `dir` and everything below it (e.g. after the folder was deleted).
+    /// Forgets the listing of `dir` and everything below it (e.g. after the folder was deleted);
+    /// a forgotten folder is also collapsed, so it does not wait for a listing that never comes.
     pub fn forget(&mut self, dir: &str) {
         let prefix = format!("{dir}/");
-        self.dirs
-            .retain(|k, _| k != dir && !(dir.is_empty() || k.starts_with(&prefix)));
+        let gone = |k: &String| k == dir || dir.is_empty() || k.starts_with(&prefix);
+        self.dirs.retain(|k, _| !gone(k));
+        self.errors.retain(|k, _| !gone(k));
+        if !dir.is_empty() {
+            self.expanded.retain(|k| !gone(k));
+        }
         self.rebuild();
     }
 
@@ -396,7 +415,10 @@ impl FileTree {
             rows.push(Row {
                 path: dir.to_owned(),
                 depth,
-                kind: RowKind::Loading,
+                kind: match self.errors.get(dir) {
+                    Some(e) => RowKind::Error(e.clone()),
+                    None => RowKind::Loading,
+                },
             });
             return;
         };
@@ -435,6 +457,8 @@ impl FileTree {
             Some(TreeEvent::Collapse(path.to_owned()))
         } else {
             self.expanded.insert(path.to_owned());
+            // A folder that failed is asked again: 불러오는 중 until the new answer.
+            self.errors.remove(path);
             self.rebuild();
             Some(TreeEvent::Expand(path.to_owned()))
         }
@@ -945,6 +969,15 @@ impl FileTree {
             .height(ROW_H)
             .align_y(Alignment::Center)
             .boxed(),
+            RowKind::Error(e) => row![
+                space().width(pad + 16.0),
+                lock_icon(),
+                text(e.clone()).size(12).color(theme::GIT_DELETED).wrapping(text::Wrapping::None)
+            ]
+            .spacing(4)
+            .height(ROW_H)
+            .align_y(Alignment::Center)
+            .boxed(),
             RowKind::Create { is_dir } => {
                 let icon = if *is_dir {
                     icons::folder_icon("", false)
@@ -1108,6 +1141,18 @@ fn reveal_os_label() -> String {
         tr::item_reveal_files()
     }
 }
+/// The padlock before a folder that could not be opened.
+fn lock_icon<'a>() -> Element<'a, TreeMessage> {
+    use std::sync::LazyLock;
+    static LOCK: LazyLock<iced::widget::svg::Handle> = LazyLock::new(|| {
+        iced::widget::svg::Handle::from_memory(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#ff8787" d="M5 7V5a3 3 0 0 1 6 0v2h.5A1.5 1.5 0 0 1 13 8.5v5a1.5 1.5 0 0 1-1.5 1.5h-7A1.5 1.5 0 0 1 3 13.5v-5A1.5 1.5 0 0 1 4.5 7zm1.5 0h3V5a1.5 1.5 0 0 0-3 0z"/></svg>"##
+                .as_slice(),
+        )
+    });
+    iced::widget::svg(LOCK.clone()).width(12).height(12).boxed()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(unused_must_use)]
@@ -1119,6 +1164,7 @@ mod tests {
             .map(|r| match &r.kind {
                 RowKind::Entry(_) => r.path.clone(),
                 RowKind::Loading => format!("<loading {}>", r.path),
+                RowKind::Error(e) => format!("<error {}: {e}>", r.path),
                 RowKind::Create { .. } => format!("<create {}>", r.path),
             })
             .collect()
@@ -1143,6 +1189,26 @@ mod tests {
         assert_eq!(names(&t), ["assets", "src", "<loading src>", "A.md", "b.rs"]);
         t.set_children("src", vec![TreeEntry::file("main.rs")]);
         assert_eq!(names(&t), ["assets", "src", "src/main.rs", "A.md", "b.rs"]);
+    }
+
+    #[test]
+    fn a_failed_folder_shows_its_error_until_expanded_again() {
+        let mut t = FileTree::new();
+        t.set_children("", vec![TreeEntry::dir("state"), TreeEntry::dir("gone")]);
+        t.update(TreeMessage::Click(1));
+        assert_eq!(names(&t), ["gone", "state", "<loading state>"]);
+        t.set_error("state", "no permission".into());
+        assert_eq!(names(&t), ["gone", "state", "<error state: no permission>"]);
+        // Collapse and expand: asked again.
+        t.update(TreeMessage::Click(1));
+        let (_, ev) = t.update(TreeMessage::Click(1));
+        assert_eq!(ev, Some(TreeEvent::Expand("state".into())));
+        assert_eq!(names(&t), ["gone", "state", "<loading state>"]);
+        // A forgotten folder collapses instead of loading forever.
+        t.update(TreeMessage::Click(0));
+        t.forget("gone");
+        assert!(!t.is_expanded("gone"));
+        assert!(!names(&t).iter().any(|n| n.contains("<loading gone>")));
     }
 
     #[test]

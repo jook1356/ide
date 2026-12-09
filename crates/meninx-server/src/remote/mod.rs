@@ -51,6 +51,8 @@ pub struct Remote {
     conns: Mutex<HashMap<String, Arc<Mutex<Option<Conn>>>>>,
     broker: Option<askpass::Broker>,
     launcher: Option<Launcher>,
+    /// The login account of each host (`name(uid)`), for a refused folder's message.
+    accounts: Mutex<HashMap<String, String>>,
 }
 
 /// `ssh` with the options every remote process gets (`-F $MENINX_SSH_CONFIG` for tests).
@@ -139,6 +141,7 @@ impl Remote {
     pub fn new(broker: Option<askpass::Broker>) -> Self {
         Remote {
             conns: Mutex::new(HashMap::new()),
+            accounts: Mutex::new(HashMap::new()),
             broker,
             launcher: None,
         }
@@ -148,6 +151,7 @@ impl Remote {
     pub fn with_launcher(launcher: Launcher) -> Self {
         Remote {
             conns: Mutex::new(HashMap::new()),
+            accounts: Mutex::new(HashMap::new()),
             broker: None,
             launcher: Some(launcher),
         }
@@ -270,7 +274,8 @@ impl Remote {
         let rel = normalize_rel(dir)?;
         let abs = join(root, &rel);
         let mut out: Vec<FsEntry> = self
-            .with(host, |s| s.list(&abs), |e| fs_error(&rel, e, host))?
+            .with(host, |s| s.list(&abs), |e| fs_error(&rel, e, host))
+            .map_err(|e| self.why_refused(e, host, &abs))?
             .into_iter()
             .filter(|e| !e.name.eq_ignore_ascii_case(".git"))
             .map(|e| FsEntry {
@@ -289,6 +294,40 @@ impl Remote {
                 .then_with(|| a.name.cmp(&b.name))
         });
         Ok(out)
+    }
+
+    /// A refused folder (`fs-permission`) with whose it is and who asked:
+    /// `fs-permission-owner` (owner `10000:10000`, mode `0700`, account `mzcadm(1000)`). Any
+    /// other error, or one whose details cannot be read, as it is.
+    fn why_refused(&self, e: ProtoError, host: &str, abs: &str) -> ProtoError {
+        if e.id != "fs-permission" {
+            return e;
+        }
+        let Ok(a) = self.with(host, |s| s.lstat(abs), |e| fs_error(abs, e, host)) else {
+            return e;
+        };
+        let (Some(uid), Some(gid), Some(perm)) = (a.uid, a.gid, a.perm) else {
+            return e;
+        };
+        let me = self.account_of(host).unwrap_or_default();
+        let path = e.get("path").unwrap_or("").to_owned();
+        ProtoError::new("fs-permission-owner")
+            .arg("path", path)
+            .arg("owner", format!("{uid}:{gid}"))
+            .arg("mode", format!("{:04o}", perm & 0o7777))
+            .arg("me", me)
+    }
+
+    /// `name(uid)` of the account ssh logs in to `host` as (asked once per host).
+    fn account_of(&self, host: &str) -> Option<String> {
+        if let Some(a) = self.accounts.lock().unwrap().get(host) {
+            return Some(a.clone());
+        }
+        let r = self.exec(host, "/", "id -un; id -u", Duration::from_secs(15)).ok()?;
+        let mut lines = r.stdout.lines().map(str::trim).filter(|l| !l.is_empty());
+        let a = format!("{}({})", lines.next()?, lines.next()?);
+        self.accounts.lock().unwrap().insert(host.to_owned(), a.clone());
+        Some(a)
     }
 
     pub fn stat(&self, host: &str, root: &str, path: &str) -> Result<FsStat, ProtoError> {
@@ -666,9 +705,16 @@ pub fn ssh_hosts() -> Vec<String> {
     out
 }
 
-/// [`ssh_hosts`] with the account each reaches (`ssh -G`, resolved side by side).
-pub fn ssh_host_accounts() -> Vec<meninx_proto::rpc::SshHost> {
-    let names = ssh_hosts();
+/// [`ssh_hosts`], then `extra` (hosts sessions were made with) not already there, with the
+/// account each reaches (`ssh -G`, resolved side by side).
+pub fn ssh_host_accounts(extra: Vec<String>) -> Vec<meninx_proto::rpc::SshHost> {
+    let mut names = ssh_hosts();
+    for h in extra {
+        let h = h.trim();
+        if !h.is_empty() && !names.iter().any(|n| n.eq_ignore_ascii_case(h)) {
+            names.push(h.to_owned());
+        }
+    }
     let accounts: Vec<Option<String>> = std::thread::scope(|s| {
         let jobs: Vec<_> = names
             .iter()

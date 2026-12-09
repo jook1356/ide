@@ -3468,7 +3468,17 @@ impl UserCtx {
             return r;
         }
         match req {
-            Request::SshHosts => Ok(Response::SshHosts(crate::remote::ssh_host_accounts())),
+            Request::SshHosts => {
+                // `~/.ssh/config`'s, then the hosts sessions were made with (newest first:
+                // the recent list, then this server's sessions, for those made before it).
+                let mut extra = meninx_core::ssh_recent::list(&self.paths);
+                for s in self.sessions.lock().unwrap().list() {
+                    if let Some((host, _)) = s.remote() {
+                        extra.push(host.to_owned());
+                    }
+                }
+                Ok(Response::SshHosts(crate::remote::ssh_host_accounts(extra)))
+            }
             Request::RemoteBrowse { host, dir } => {
                 let host = host.trim();
                 if !meninx_core::valid_ssh_target(host, "/") {
@@ -3944,6 +3954,12 @@ impl UserCtx {
             .unwrap()
             .upsert(session.clone())
             .map_err(core)?;
+        // A host typed once is a chip next time (`ssh.hosts`).
+        if let Some((host, _)) = session.remote()
+            && let Err(e) = meninx_core::ssh_recent::record(&self.paths, host)
+        {
+            tracing::warn!("recent SSH host not kept: {e}");
+        }
         self.host_sized(
             session.id.as_str(),
             if req.cols == 0 {
