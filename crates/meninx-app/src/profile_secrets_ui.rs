@@ -38,6 +38,10 @@ pub enum SecretsMsg {
     /// Arm the inline confirm of forgetting one (`None` = cancel).
     SshDeleteArm(Option<(String, String)>),
     SshDelete(String, String),
+    /// The add row: host (`~/.ssh/config` Host or `user@host`), password, save.
+    SshHost(String),
+    SshPassword(String),
+    SshSet,
     SshDone(Result<Vec<(String, String)>, ProtoError>),
 }
 
@@ -66,6 +70,8 @@ pub struct SecretsState {
     /// The SSH passwords saved on this PC (Local's 공용 page): `(who, prompt key)`.
     pub ssh: Option<Result<Vec<(String, String)>, String>>,
     pub ssh_delete_armed: Option<(String, String)>,
+    pub ssh_host: String,
+    pub ssh_password: String,
 }
 
 impl ServerApp {
@@ -96,6 +102,28 @@ impl ServerApp {
                 st.busy = false;
                 st.ssh = Some(r.map_err(|e| i18n::proto_error(&e)));
                 Task::none()
+            }
+            SecretsMsg::SshHost(v) => {
+                st.ssh_host = v;
+                Task::none()
+            }
+            SecretsMsg::SshPassword(v) => {
+                st.ssh_password = v;
+                Task::none()
+            }
+            SecretsMsg::SshSet => {
+                let Some(c) = client else {
+                    return Task::none();
+                };
+                // The connection as ssh's questions name it (`Transport::describe`).
+                let who = format!("ssh {}", st.ssh_host.trim());
+                let pw = std::mem::take(&mut st.ssh_password);
+                st.ssh_host.clear();
+                st.busy = true;
+                Task::perform(
+                    async move { c.ssh_secret_set(&who, meninx_client::askpass::PASSWORD_KEY, &pw).await },
+                    |r| Message::ProfileSecrets(SecretsMsg::SshDone(r)),
+                )
             }
             SecretsMsg::SshDeleteArm(k) => {
                 st.ssh_delete_armed = k;
@@ -249,7 +277,7 @@ impl ServerApp {
     }
 
     /// The "SSH 비밀번호" section's body (Local's 공용 page): the saved answers, each with 삭제.
-    pub(crate) fn ssh_secrets_view(&self, online: bool) -> El<'_> {
+    pub(crate) fn ssh_secrets_view<'a>(&'a self, online: bool) -> El<'a> {
         let st = &self.settings.secrets;
         let can = online && !st.busy;
         let mut c: Column<El<'_>> = Column::new().spacing(8);
@@ -306,6 +334,29 @@ impl ServerApp {
                 }
             }
         }
+        let host = st.ssh_host.trim();
+        let ok = can && !host.is_empty() && !host.contains(char::is_whitespace) && !st.ssh_password.is_empty();
+        let set = ok.then_some(Message::ProfileSecrets(SecretsMsg::SshSet));
+        let input = |ph: String, v: &'a str| text_input(ph, v).size(12).padding([5, 8]).style(style::input);
+        c = c.push(
+            row![
+                input(tr::ssh_host_placeholder(), &st.ssh_host)
+                    .on_input(|v| Message::ProfileSecrets(SecretsMsg::SshHost(v)))
+                    .width(260),
+                input(tr::ssh_secret_password(), &st.ssh_password)
+                    .secure(true)
+                    .on_input(|v| Message::ProfileSecrets(SecretsMsg::SshPassword(v)))
+                    .on_submit_maybe(set.clone())
+                    .width(Fill),
+                button(text(tr::save()).size(11))
+                    .padding([4, 12])
+                    .style(style::primary)
+                    .on_press_maybe(set),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .boxed(),
+        );
         c.boxed()
     }
 
