@@ -4319,6 +4319,8 @@ impl UserCtx {
                 })
                 .map_err(core);
         }
+        // The account's trust of Meninx's folders, written again if the CLI dropped it.
+        self.refresh_integration_for(p, account.as_ref());
         // Without a profile (프로필 없음): nothing of Meninx's is layered on the agent but the
         // bridge and the session's guidance.
         let configuration = if s.configuration.is_empty() {
