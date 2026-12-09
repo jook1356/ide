@@ -58,6 +58,7 @@ pub mod prompts;
 pub mod registry;
 pub mod renderer;
 pub mod repo;
+pub mod secret_crypt;
 pub mod secrets;
 pub mod session;
 pub mod signal;
