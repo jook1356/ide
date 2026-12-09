@@ -80,6 +80,7 @@ mod repo_cache;
 mod style;
 mod ui_state;
 mod url_schemes;
+mod via_ui;
 mod view;
 mod work_path_ui;
 
