@@ -66,6 +66,11 @@ pub struct Hello {
 pub struct AgentHello {
     pub session: String,
     pub token: String,
+    /// The bridge runs its calls side by side and names the call it cancels
+    /// (`Request::AgentCancelCall`). False (bridges before that): one call at a time, so the
+    /// daemon takes its next call as the end of a running wait.
+    #[serde(default)]
+    pub concurrent: bool,
 }
 
 /// Agent bridge tool answered by the daemon: this session as JSON.
@@ -1062,8 +1067,13 @@ pub enum Request {
     /// Agent bridge connections only: the agent's CLI cancelled the running call (`Unit`; the
     /// bridge does not wait for the answer). The daemon stops a running `meninx_wait_session`,
     /// so it takes no message meant for an agent that no longer waits. Older daemons answer
-    /// it with an error.
+    /// it with an error. Sent by bridges that run one call at a time: every wait stops.
     AgentCancel,
+    /// Agent bridge connections only: as `AgentCancel`, for the one call with request id
+    /// `call` (bridges that run calls side by side, `AgentHello::concurrent`).
+    AgentCancelCall {
+        call: u64,
+    },
     /// Agent bridge connections only: a hook of the agent CLI (`AgentHookDecision`).
     AgentHook {
         event: AgentHookEvent,
@@ -1753,6 +1763,7 @@ impl Request {
             Request::AgentTools => "agent.tools",
             Request::AgentCall { .. } => "agent.call",
             Request::AgentCancel => "agent.cancel",
+            Request::AgentCancelCall { .. } => "agent.cancel_call",
             Request::AgentReply { .. } => "agent.reply",
             Request::AgentHook { .. } => "agent.hook",
             Request::TermAttach { .. } => "term.attach",

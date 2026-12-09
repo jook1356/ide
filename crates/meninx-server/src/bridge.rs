@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -1903,29 +1903,26 @@ pub async fn run_mcp_stdio() -> anyhow::Result<()> {
             "{SESSION_ENV}, {TOKEN_ENV} and {SOCKET_ENV} must be set (run by a Meninx session)"
         ),
     };
-    let link = AgentLink::connect(&socket, &session, &token).await;
-    let link = &link;
-    serve_mcp(
-        BufReader::new(tokio::io::stdin()),
-        tokio::io::stdout(),
-        move |msg| handle_mcp(link, msg),
-        || link.cancel(),
-    )
+    let link = Arc::new(AgentLink::connect(&socket, &session, &token).await);
+    serve_mcp(BufReader::new(tokio::io::stdin()), tokio::io::stdout(), move |msg| {
+        handle_mcp(link.clone(), msg)
+    })
     .await
 }
 
-/// The MCP message loop: one message handled at a time (the daemon link pairs one request
-/// with one answer), but while a call runs (a wait, a question to the user) stdin is still
-/// read: `ping` is answered at once, `notifications/cancelled` for the running call drops it
-/// (no answer, as MCP asks; `cancelled` tells the daemon, which stops a running wait), other
-/// messages wait their turn. Returns when stdin closes.
-async fn serve_mcp<R, W, F, Fut, C>(input: R, mut out: W, handle: F, cancelled: C) -> anyhow::Result<()>
+/// The MCP message loop: every message is handled as it comes, calls side by side. A call
+/// that takes long (a wait, a question to the user) never holds back the next one: an agent
+/// CLI moves a long call to the background and goes on calling tools (Claude Code after two
+/// minutes), and those calls must not queue behind it. Answers go out in the order the calls
+/// end. `notifications/cancelled` drops its call (no answer, as MCP asks; dropping the call
+/// tells the daemon, see [`Asked`]). Returns when stdin closes; the calls still running are
+/// dropped (nobody wants their answers).
+async fn serve_mcp<R, W, F, Fut>(input: R, mut out: W, handle: F) -> anyhow::Result<()>
 where
-    C: Fn(),
     R: tokio::io::AsyncBufRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
     F: Fn(serde_json::Value) -> Fut,
-    Fut: std::future::Future<Output = Option<serde_json::Value>>,
+    Fut: std::future::Future<Output = Option<serde_json::Value>> + Send + 'static,
 {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
@@ -1935,72 +1932,54 @@ where
         out.write_all(text.as_bytes()).await?;
         out.flush().await
     }
-    /// A line as a message; `Err`: the parse error's answer; `Ok(None)`: a blank line.
-    fn parse(line: &str) -> Result<Option<serde_json::Value>, serde_json::Value> {
-        if line.trim().is_empty() {
-            return Ok(None);
-        }
-        serde_json::from_str(line)
-            .map(Some)
-            .map_err(|e| rpc_error(serde_json::Value::Null, -32700, &e.to_string()))
-    }
 
     let mut lines = input.lines();
-    let mut waiting = std::collections::VecDeque::new();
+    // The running calls, and those with a request id by that id (as JSON text) for a cancel.
+    let mut calls = tokio::task::JoinSet::new();
+    let mut running: HashMap<String, tokio::task::AbortHandle> = HashMap::new();
     loop {
-        let msg = match waiting.pop_front() {
-            Some(m) => m,
-            None => match lines.next_line().await? {
-                None => return Ok(()),
-                Some(line) => match parse(&line) {
-                    Ok(Some(m)) => m,
-                    Ok(None) => continue,
+        tokio::select! {
+            // `Lines::next_line` is cancel safe: no line is lost when a call ends first.
+            line = lines.next_line() => {
+                let Some(line) = line? else {
+                    // The client went away: nobody wants the answers.
+                    return Ok(());
+                };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let msg: serde_json::Value = match serde_json::from_str(&line) {
+                    Ok(m) => m,
                     Err(e) => {
-                        send(&mut out, &e).await?;
+                        send(&mut out, &rpc_error(serde_json::Value::Null, -32700, &e.to_string())).await?;
                         continue;
                     }
-                },
-            },
-        };
-        let id = msg.get("id").cloned();
-        let call = handle(msg);
-        tokio::pin!(call);
-        let answer = loop {
-            tokio::select! {
-                a = &mut call => break a,
-                // `Lines::next_line` is cancel safe: no line is lost when the call ends first.
-                line = lines.next_line() => {
-                    let Some(line) = line? else {
-                        // The client went away: nobody wants the answer.
-                        return Ok(());
-                    };
-                    let m = match parse(&line) {
-                        Ok(Some(m)) => m,
-                        Ok(None) => continue,
-                        Err(e) => {
-                            send(&mut out, &e).await?;
-                            continue;
-                        }
-                    };
-                    match m.get("method").and_then(|v| v.as_str()) {
-                        Some("notifications/cancelled")
-                            if id.is_some()
-                                && m.pointer("/params/requestId") == id.as_ref() =>
-                        {
-                            cancelled();
-                            break None;
-                        }
-                        Some("ping") if m.get("id").is_some() => {
-                            let pong = serde_json::json!({"jsonrpc": "2.0", "id": m["id"], "result": {}});
-                            send(&mut out, &pong).await?;
-                        }
-                        _ => waiting.push_back(m),
+                };
+                if msg.get("method").and_then(|v| v.as_str()) == Some("notifications/cancelled") {
+                    let call = msg.pointer("/params/requestId").and_then(|id| running.remove(&id.to_string()));
+                    if let Some(call) = call {
+                        call.abort();
                     }
+                    continue;
+                }
+                let key = msg.get("id").map(|id| id.to_string());
+                let call = handle(msg);
+                let k = key.clone();
+                let task = calls.spawn(async move { (k, call.await) });
+                if let Some(k) = key {
+                    running.insert(k, task);
                 }
             }
-        };
-        if let Some(a) = answer {
-            send(&mut out, &a).await?;
+            Some(ended) = calls.join_next() => {
+                // `Err`: cancelled above (no answer), or the call panicked.
+                let Ok((key, answer)) = ended else { continue };
+                if let Some(k) = key {
+                    running.remove(&k);
+                }
+                if let Some(a) = answer {
+                    send(&mut out, &a).await?;
+                }
+            }
         }
     }
 }
@@ -2020,7 +1999,7 @@ fn rpc_error(id: serde_json::Value, code: i64, message: &str) -> serde_json::Val
 }
 
 /// One MCP message; `None` for notifications.
-async fn handle_mcp(link: &AgentLink, msg: serde_json::Value) -> Option<serde_json::Value> {
+async fn handle_mcp(link: Arc<AgentLink>, msg: serde_json::Value) -> Option<serde_json::Value> {
     let id = msg.get("id").cloned()?;
     let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let params = msg.get("params").cloned().unwrap_or(serde_json::Value::Null);
@@ -2075,19 +2054,76 @@ async fn handle_mcp(link: &AgentLink, msg: serde_json::Value) -> Option<serde_js
 }
 
 /// The bridge's connection to the daemon (an agent connection); its error text when the
-/// daemon could not be reached or refused the token (reported by every tool call).
+/// daemon could not be reached or refused the token (reported by every tool call). Requests
+/// run side by side: a task reads the answers and hands each to the request with its id.
 struct AgentLink {
-    conn: Result<(meninx_proto::Mux, tokio::sync::Mutex<meninx_proto::RpcReceiver>), String>,
+    conn: Result<meninx_proto::Mux, String>,
+    answers: Arc<Mutex<Answers>>,
     next: AtomicU64,
 }
 
+/// The requests of an [`AgentLink`] that wait for their answer, by request id.
+#[derive(Default)]
+struct Answers {
+    /// The connection ended: no answer comes any more.
+    closed: bool,
+    waiting: HashMap<u64, tokio::sync::oneshot::Sender<Result<meninx_proto::Response, String>>>,
+}
+
+/// A request of an [`AgentLink`] that waits for its answer. Dropped before the answer came
+/// (the agent's CLI cancelled the call): no longer waited for, and for a tool call the daemon
+/// is told, which stops a wait there (`AgentCancelCall`; its answer is not waited for).
+struct Asked<'a> {
+    link: &'a AgentLink,
+    id: u64,
+    call: bool,
+    answered: bool,
+}
+
+impl Drop for Asked<'_> {
+    fn drop(&mut self) {
+        if self.answered {
+            return;
+        }
+        self.link.answers.lock().unwrap().waiting.remove(&self.id);
+        if let (true, Ok(mux)) = (self.call, &self.link.conn) {
+            let id = self.link.next.fetch_add(1, Ordering::Relaxed);
+            let req = meninx_proto::Request::AgentCancelCall { call: self.id };
+            let _ = mux.send_rpc(&meninx_proto::RpcMessage::Request { id, req }.encode());
+        }
+    }
+}
+
+const LINK_CLOSED: &str = "the Meninx server connection is closed";
+
 impl AgentLink {
     async fn connect(socket: &str, session: &str, token: &str) -> Self {
-        let conn = Self::open(socket, session, token)
-            .await
-            .map_err(|e| format!("Meninx is not reachable: {e:#}"));
+        let answers = Arc::new(Mutex::new(Answers::default()));
+        let conn = match Self::open(socket, session, token).await {
+            Ok((mux, mut rx)) => {
+                let answers = answers.clone();
+                tokio::spawn(async move {
+                    while let Some(msg) = rx.recv().await {
+                        if let Ok(meninx_proto::RpcMessage::Response { id, result }) =
+                            meninx_proto::RpcMessage::decode(&msg)
+                        {
+                            let asked = answers.lock().unwrap().waiting.remove(&id);
+                            if let Some(asked) = asked {
+                                let _ = asked.send(result.map_err(|e| e.to_string()));
+                            }
+                        }
+                    }
+                    let mut a = answers.lock().unwrap();
+                    a.closed = true;
+                    a.waiting.clear();
+                });
+                Ok(mux)
+            }
+            Err(e) => Err(format!("Meninx is not reachable: {e:#}")),
+        };
         AgentLink {
-            conn: conn.map(|(m, rx)| (m, tokio::sync::Mutex::new(rx))),
+            conn,
+            answers,
             next: AtomicU64::new(2),
         }
     }
@@ -2107,6 +2143,7 @@ impl AgentLink {
             agent: Some(AgentHello {
                 session: session.to_owned(),
                 token: token.to_owned(),
+                concurrent: true,
             }),
         });
         mux.send_rpc(&RpcMessage::Request { id: 1, req: hello }.encode())
@@ -2125,49 +2162,40 @@ impl AgentLink {
         }
     }
 
-    /// One request, one answer (MCP clients call tools one at a time per server; the lock
-    /// keeps answers paired with their requests).
-    async fn request(&self, req: meninx_proto::Request) -> Result<meninx_proto::Response, String> {
+    /// One request and its answer; other requests may run meanwhile. `call`: a tool call,
+    /// which the daemon is told about when this is dropped before the answer ([`Asked`]).
+    async fn request(&self, req: meninx_proto::Request, call: bool) -> Result<meninx_proto::Response, String> {
         use meninx_proto::RpcMessage;
-        let (mux, rx) = self.conn.as_ref().map_err(Clone::clone)?;
-        let mut rx = rx.lock().await;
+        let mux = self.conn.as_ref().map_err(Clone::clone)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        mux.send_rpc(&RpcMessage::Request { id, req }.encode())
-            .map_err(|_| "the Meninx server connection is closed".to_owned())?;
-        loop {
-            let msg = rx
-                .recv()
-                .await
-                .ok_or_else(|| "the Meninx server connection is closed".to_owned())?;
-            match RpcMessage::decode(&msg) {
-                Ok(RpcMessage::Response { id: got, result }) if got == id => {
-                    return result.map_err(|e| e.to_string());
-                }
-                _ => continue,
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut a = self.answers.lock().unwrap();
+            if a.closed {
+                return Err(LINK_CLOSED.to_owned());
             }
+            a.waiting.insert(id, tx);
         }
-    }
-
-    /// The agent's CLI cancelled the running call: tell the daemon (it stops a wait there).
-    /// Not waited for: the answer is skipped like the cancelled call's (`request`).
-    fn cancel(&self) {
-        use meninx_proto::RpcMessage;
-        if let Ok((mux, _)) = &self.conn {
-            let id = self.next.fetch_add(1, Ordering::Relaxed);
-            let req = meninx_proto::Request::AgentCancel;
-            let _ = mux.send_rpc(&RpcMessage::Request { id, req }.encode());
+        let mut asked = Asked { link: self, id, call, answered: false };
+        if mux.send_rpc(&RpcMessage::Request { id, req }.encode()).is_err() {
+            // Nothing was sent: nothing to cancel there.
+            asked.call = false;
+            return Err(LINK_CLOSED.to_owned());
         }
+        let answer = rx.await;
+        asked.answered = true;
+        answer.unwrap_or_else(|_| Err(LINK_CLOSED.to_owned()))
     }
 
     async fn tools(&self) -> Result<Vec<AgentTool>, String> {
-        match self.request(meninx_proto::Request::AgentTools).await? {
+        match self.request(meninx_proto::Request::AgentTools, false).await? {
             meninx_proto::Response::AgentTools(t) => Ok(t),
             _ => Err("unexpected answer".into()),
         }
     }
 
     async fn hook(&self, event: AgentHookEvent) -> Result<Option<String>, String> {
-        match self.request(meninx_proto::Request::AgentHook { event }).await? {
+        match self.request(meninx_proto::Request::AgentHook { event }, false).await? {
             meninx_proto::Response::AgentHookDecision(d) => Ok(d),
             _ => Err("unexpected answer".into()),
         }
@@ -2178,7 +2206,7 @@ impl AgentLink {
             tool: tool.to_owned(),
             args: args.to_owned(),
         };
-        match self.request(req).await? {
+        match self.request(req, true).await? {
             meninx_proto::Response::AgentResult(r) => Ok(r),
             _ => Err("unexpected answer".into()),
         }
@@ -2255,36 +2283,59 @@ mod tests {
     /// the providers' screen rules.
     /// A question to the apps ends (and the apps are told) when its time is up or when the
     /// last app went, even without a time limit.
-    /// While a call runs, `ping` is answered at once, a cancel drops the call (no answer) and
-    /// other messages wait their turn.
+    /// A call that never ends holds back nothing: the calls after it are answered while it
+    /// runs (a wait in the background of the agent's CLI, then a canvas). A cancel drops its
+    /// call (no answer), which the call sees as its drop.
     #[tokio::test]
-    async fn mcp_loop_pings_and_cancels() {
+    async fn mcp_loop_runs_calls_side_by_side() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
         let (mut client_in, server_in) = tokio::io::duplex(4096);
         let (server_out, client_out) = tokio::io::duplex(4096);
-        let handle = |m: serde_json::Value| async move {
-            let id = m.get("id").cloned()?;
-            if m.pointer("/params/name").and_then(|v| v.as_str()) == Some("slow") {
-                std::future::pending::<()>().await;
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = dropped.clone();
+        let handle = move |m: serde_json::Value| {
+            let seen = seen.clone();
+            async move {
+                let id = m.get("id").cloned()?;
+                if m.pointer("/params/name").and_then(|v| v.as_str()) == Some("slow") {
+                    let _dropped = Dropped(seen);
+                    std::future::pending::<()>().await;
+                }
+                Some(serde_json::json!({"jsonrpc": "2.0", "id": id, "result": "done"}))
             }
-            Some(serde_json::json!({"jsonrpc": "2.0", "id": id, "result": "done"}))
         };
-        let server = tokio::spawn(serve_mcp(BufReader::new(server_in), server_out, handle, || {}));
+        let server = tokio::spawn(serve_mcp(BufReader::new(server_in), server_out, handle));
         let mut answers = BufReader::new(client_out).lines();
         let mut say = async |v: serde_json::Value| {
             client_in.write_all(format!("{v}\n").as_bytes()).await.unwrap();
         };
         say(serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "slow"}})).await;
         say(serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "fast"}})).await;
-        say(serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "ping"})).await;
         let next = async |a: &mut tokio::io::Lines<_>| -> serde_json::Value {
             let line = tokio::time::timeout(Duration::from_secs(5), a.next_line()).await.unwrap().unwrap().unwrap();
             serde_json::from_str(&line).unwrap()
         };
-        assert_eq!(next(&mut answers).await["id"], 3, "ping answered during the call");
-        say(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}})).await;
         let a = next(&mut answers).await;
-        assert_eq!((a["id"].clone(), a["result"].clone()), (serde_json::json!(2), serde_json::json!("done")), "the waiting call ran; none for the cancelled one");
+        assert_eq!((a["id"].clone(), a["result"].clone()), (serde_json::json!(2), serde_json::json!("done")), "answered during the slow call");
+        say(serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "ping"})).await;
+        assert_eq!(next(&mut answers).await["id"], 3);
+        assert!(!dropped.load(Ordering::Relaxed), "the slow call still runs");
+        say(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}})).await;
+        say(serde_json::json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "fast"}})).await;
+        assert_eq!(next(&mut answers).await["id"], 4, "none for the cancelled one");
+        for _ in 0..100 {
+            if dropped.load(Ordering::Relaxed) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(dropped.load(Ordering::Relaxed), "the cancelled call was dropped");
         drop(say);
         drop(client_in);
         tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();

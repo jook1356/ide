@@ -438,9 +438,15 @@ async fn serve_agent(
             server_instance: server.instance().to_owned(),
         })),
     );
-    // The running `meninx_wait_session` call: it takes the messages it waits for, so it must
-    // stop when the agent no longer waits (`AgentCancel`, a new call, the bridge gone).
-    let mut wait: Option<tokio::task::AbortHandle> = None;
+    // The running `meninx_wait_session` calls by request id: a wait takes the messages it
+    // waits for, so it must stop when the agent no longer waits (`AgentCancelCall`,
+    // `AgentCancel`, the bridge gone; a bridge that runs one call at a time: its next call).
+    let mut waits: HashMap<u64, tokio::task::AbortHandle> = HashMap::new();
+    let stop = |waits: &mut HashMap<u64, tokio::task::AbortHandle>| {
+        for (_, w) in waits.drain() {
+            w.abort();
+        }
+    };
     while let Some(msg) = rx.recv().await {
         let (id, req) = match RpcMessage::decode(&msg) {
             Ok(RpcMessage::Request { id, req }) => (id, req),
@@ -480,11 +486,14 @@ async fn serve_agent(
                 }
             }
             Request::AgentCall { tool, args } => {
-                // The bridge runs one call at a time: a new call means a wait still running
-                // here was given up (an older bridge does not send `AgentCancel`).
-                if let Some(w) = wait.take() {
-                    w.abort();
+                // A bridge that runs one call at a time: a new call means a wait still running
+                // here was given up (an older one does not send `AgentCancel`). Otherwise
+                // the wait runs on beside this call (the agent's CLI moved it to the
+                // background and still takes its answer).
+                if !agent.concurrent {
+                    stop(&mut waits);
                 }
+                waits.retain(|_, w| !w.is_finished());
                 let is_wait = tool == crate::bridge::TOOL_WAIT;
                 let (ctx, mux, session) = (ctx.clone(), mux.clone(), agent.session.clone());
                 let task = tokio::spawn(async move {
@@ -494,13 +503,17 @@ async fn serve_agent(
                     let _ = mux.send_rpc(&RpcMessage::Response { id, result }.encode());
                 });
                 if is_wait {
-                    wait = Some(task.abort_handle());
+                    waits.insert(id, task.abort_handle());
                 }
             }
             Request::AgentCancel => {
                 // Only waits stop: other calls (a question to the user, a canvas form) end
                 // by themselves, and stopping them halfway could leave work half done.
-                if let Some(w) = wait.take() {
+                stop(&mut waits);
+                send(id, Ok(Response::Unit));
+            }
+            Request::AgentCancelCall { call } => {
+                if let Some(w) = waits.remove(&call) {
                     w.abort();
                 }
                 send(id, Ok(Response::Unit));
@@ -512,9 +525,7 @@ async fn serve_agent(
         }
     }
     // Nobody is left to answer: a running wait must not take messages.
-    if let Some(w) = wait.take() {
-        w.abort();
-    }
+    stop(&mut waits);
     mux.close();
     tracing::info!("agent bridge disconnected: session {}", agent.session);
 }

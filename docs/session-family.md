@@ -134,16 +134,23 @@ family tools); checks every 0.5 s.
   `meninx_read_session`, Claude Code only), then got the same report again, late, one step
   behind when it had started the next wait. A tool result is the one channel every agent CLI
   takes the same way (a Codex wait that ends at 55 s too).
-- The bridge's MCP loop keeps reading during a call (`bridge.rs::serve_mcp`): `ping` is
-  answered at once, `notifications/cancelled` (the user stopped the agent's turn) drops the
-  call, so a long wait never holds back the next tool call. The bridge then sends
-  `agent.cancel` (`Request::AgentCancel`, not waited for) and the daemon aborts the wait
-  (`conn.rs::serve_agent`): a wait nobody waits on must not take a report. The daemon also
-  aborts a running wait when the same bridge makes its next call (a bridge runs one call at a
-  time; covers bridges older than `agent.cancel`) and when the bridge disconnects. Other
-  calls run on until they end by themselves. Messages are taken with no await before the
-  answer, so an aborted wait has taken none; left: a cancel that crosses the answer on the
-  way loses that answer's messages.
+- The bridge runs its calls side by side (`bridge.rs::serve_mcp`, one task per MCP message;
+  `AgentLink` pairs the daemon's answers with their requests by id), so a long wait never
+  holds back the next tool call. Why: Claude Code moves a call that runs over two minutes to
+  the background and the agent calls on; while the bridge ran one call at a time, those
+  calls queued behind the wait for up to its whole time limit (seen 2026-12-09: two
+  `meninx_canvas` calls answered only when a 1500 s wait timed out, 8 and 5 minutes late).
+  The wait runs on in the background and its result still reaches the agent.
+  `notifications/cancelled` (the user stopped the agent's turn) drops its call; the bridge
+  then sends `agent.cancel_call` (`Request::AgentCancelCall` with the call's request id, not
+  waited for) and the daemon aborts that wait (`conn.rs::serve_agent`): a wait nobody waits
+  on must not take a report. The daemon also aborts the running waits when the bridge
+  disconnects. Other calls run on until they end by themselves. Messages are taken with no
+  await before the answer, so an aborted wait has taken none; left: a cancel that crosses
+  the answer on the way loses that answer's messages.
+- Older bridges (no `AgentHello::concurrent`) run one call at a time: for them the daemon
+  still aborts a running wait at the bridge's next call (bridges older than `agent.cancel`)
+  and at `agent.cancel` (`Request::AgentCancel`, every wait of the connection).
 
 ## App
 
