@@ -128,10 +128,8 @@ pub fn load(file: &Path) -> Result<Vec<(String, String)>> {
         }
     }
     let (out, plain) = open_all(file, raw)?;
-    if plain {
-        if let Err(e) = save(file, &out) {
-            tracing::warn!(file = %file.display(), "secrets not sealed: {e}");
-        }
+    if plain && let Err(e) = save(file, &out) {
+        tracing::warn!(file = %file.display(), "secrets not sealed: {e}");
     }
     Ok(out)
 }
