@@ -2,7 +2,7 @@
 //! (`docs/ssh-workspace.md`). Same wire format and helper as the app's broker
 //! (`docs/ssh-askpass.md`, [`meninx_proto::askpass`]): `ssh` runs `meninx-server` with
 //! `MENINX_ASKPASS` set, the helper asks this listener, and the answer comes from the saved
-//! SSH passwords ([`ssh_answer`]); nobody is asked in a dialog. A host key question is
+//! SSH passwords of the 공용 profile ([`ssh_answer`]); nobody is asked in a dialog. A host key question is
 //! answered `no` (the user confirms a new host in an SSH terminal), and a question without a
 //! saved answer is cancelled: [`Outcome`] tells the caller which, for a clear error.
 
@@ -15,9 +15,8 @@ use std::sync::{Arc, Mutex};
 use meninx_proto::askpass::{ENV_ADDR, ENV_TOKEN, MAX_REQUEST, Reply, unescape};
 
 /// The saved answer to ssh's `prompt` for connection `who` (`ssh <host>`, as
-/// `Transport::describe` names it).
-///
-/// The SSH passwords kept in the common profile (`docs/profile-editing.md` "SSH passwords").
+/// `Transport::describe` names it): the SSH passwords kept in the 공용 profile
+/// (`meninx_core::secrets`; every `…password:` prompt shares one saved value).
 pub fn ssh_answer(paths: &meninx_core::Paths, who: &str, prompt: &str) -> Option<String> {
     meninx_core::secrets::ssh_answer(paths, who, prompt)
 }

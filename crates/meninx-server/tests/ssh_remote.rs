@@ -10,27 +10,36 @@ use std::time::Duration;
 
 use meninx_server::remote::{Remote, askpass::Broker};
 
-fn remote() -> Option<(Remote, String)> {
+/// The remote of `MENINX_SSH_TEST_HOST`. With `MENINX_SSH_TEST_PASS_FILE`, its password is kept
+/// as the 공용 profile's SSH password of `ssh <host>` in a scratch data folder and answered by the
+/// daemon's own source (`meninx_core::secrets::ssh_answer`); `MENINX_SECRETS_KEY_FILE` must be set
+/// so the scratch secrets key stays out of the OS credential store.
+fn remote() -> Option<(Remote, String, meninx_core::TempDir)> {
     let host = std::env::var("MENINX_SSH_TEST_HOST").ok().filter(|h| !h.is_empty())?;
-    let pass = std::env::var_os("MENINX_SSH_TEST_PASS_FILE")
-        .map(|f| std::fs::read_to_string(f).expect("password file").trim_end_matches(['\r', '\n']).to_owned());
-    let asked = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let log = asked.clone();
+    let data = meninx_core::TempDir::new("ssh-remote");
+    let paths = meninx_core::Paths::new(&data.0);
+    if let Some(f) = std::env::var_os("MENINX_SSH_TEST_PASS_FILE") {
+        assert!(
+            std::env::var_os("MENINX_SECRETS_KEY_FILE").is_some(),
+            "set MENINX_SECRETS_KEY_FILE=1 (keeps the scratch key out of the OS credential store)"
+        );
+        let pass = std::fs::read_to_string(f).expect("password file");
+        let file = meninx_core::secrets::ssh_file(&paths);
+        meninx_core::secrets::ssh_set(&file, &format!("ssh {host}"), "me@host's password: ", pass.trim_end_matches(['\r', '\n']))
+            .expect("kept");
+    }
     let broker = Broker::start_with(
         env!("CARGO_BIN_EXE_meninx-server").into(),
-        Arc::new(move |who: &str, prompt: &str| {
-            log.lock().unwrap().push(format!("{who}: {prompt}"));
-            pass.clone()
-        }),
+        Arc::new(move |who: &str, prompt: &str| meninx_core::secrets::ssh_answer(&paths, who, prompt)),
     )
     .expect("broker");
-    Some((Remote::new(Some(broker)), host))
+    Some((Remote::new(Some(broker)), host, data))
 }
 
 #[test]
 #[ignore = "needs MENINX_SSH_TEST_HOST"]
 fn files_exec_and_reconnect_on_a_real_host() {
-    let Some((r, host)) = remote() else {
+    let Some((r, host, _data)) = remote() else {
         eprintln!("MENINX_SSH_TEST_HOST not set: skipped");
         return;
     };

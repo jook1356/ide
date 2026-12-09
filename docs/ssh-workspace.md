@@ -97,10 +97,10 @@ Every `ssh` it starts for this feature gets `SSH_ASKPASS=<meninx-server>`,
 `SSH_ASKPASS_REQUIRE=force` and a token. Answers:
 
 - a password / passphrase: `meninx_core::secrets::ssh_answer(paths, "ssh <host>", prompt)`, the
-  SSH passwords saved in Local's 공용 profile (`docs/profile-editing.md` "SSH passwords"; saved
-  from the app's askpass dialog or the server dialog). No answer, or the same
-  question again (a wrong saved answer): cancelled → `ssh-auth` ("use a key or save the SSH
-  password in the 공용 profile").
+  SSH passwords saved in the 공용 profile (every `…password:` prompt is the prompt key
+  `*password`: one saved value whatever ssh's exact text). No answer, or the same question again
+  (a wrong saved answer): cancelled → `ssh-auth` ("use a key or save the SSH password in the 공용
+  profile").
 - a host key question: `no` → `ssh-host-key` ("open a terminal of the session and confirm it").
 - `SSH_ASKPASS_PROMPT=none` (touch a security key): cancelled at once.
 
@@ -118,7 +118,9 @@ connection failures give `ssh-failed` with ssh's last stderr lines.
 - `cargo test -p meninx-server --test agents_e2e`: an SSH session's model, guidance, launch
   arguments, refused watch / git, and an invalid target.
 - Real host, opt-in: `MENINX_SSH_TEST_HOST=<host> [MENINX_SSH_TEST_PASS_FILE=<file holding the
-  password>] cargo test -p meninx-server --test ssh_remote -- --ignored` (works under
+  password> MENINX_SECRETS_KEY_FILE=1] cargo test -p meninx-server --test ssh_remote -- --ignored`
+  (the password is kept with `secrets::ssh_set` in a scratch data folder and answered by
+  `secrets::ssh_answer`, the daemon's own source; works under
   `/tmp/meninx-ssh-test-<pid>` there and removes it): files, conflict, picker, exec (exit code,
   stderr, time limit), reconnect, and with a password file the login through the broker and the
   real `meninx-server` helper plus `ssh-auth` for a wrong / missing password. Passed 2026-12-09
