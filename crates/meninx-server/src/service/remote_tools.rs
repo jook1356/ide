@@ -15,7 +15,12 @@ pub const TOOL_READ: &str = "meninx_remote_read";
 pub const TOOL_WRITE: &str = "meninx_remote_write";
 pub const TOOL_EDIT: &str = "meninx_remote_edit";
 pub const TOOL_EXEC: &str = "meninx_remote_exec";
-pub const ALL: [&str; 5] = [TOOL_LIST, TOOL_READ, TOOL_WRITE, TOOL_EDIT, TOOL_EXEC];
+pub const TOOL_CONTAINERS: &str = "meninx_remote_containers";
+pub const ALL: [&str; 6] = [TOOL_LIST, TOOL_READ, TOOL_WRITE, TOOL_EDIT, TOOL_EXEC, TOOL_CONTAINERS];
+
+/// Writing or running commands through a prefix (`docs/via.md`): asked once per session and
+/// prefix (target `<host> · <prefix>`).
+pub(crate) const CAP_REMOTE_VIA: &str = "remote.via";
 
 /// Largest file `read` / `edit` handle.
 const MAX_FILE: u64 = 8 * 1024 * 1024;
@@ -42,6 +47,8 @@ fn err(text: impl Into<String>) -> AgentToolResult {
 }
 
 const PATH_DOC: &str = "Relative to the session's remote folder, or absolute on the host.";
+/// The `via` argument of every remote tool.
+const VIA_PROP: &str = r#""via":{"type":"string","description":"Optional command prefix on the host to go through, e.g. `docker exec -i -u 10000:10000 my-container`, `podman exec -i …`, `kubectl exec -i -n ns pod --`, `sudo -n -u someone`: the file is handled by a POSIX `sh` behind it, with that user's permissions (use it when the login account may not read a folder; meninx_remote_containers suggests one for a host path). Paths are then the ones behind the prefix (inside a container: absolute container paths). Writes and commands through a prefix are asked once per session in Meninx. Omit for plain SFTP."}"#;
 
 pub fn tools() -> Vec<AgentTool> {
     let t = |name: &str, description: String, schema: &str| AgentTool {
@@ -56,7 +63,7 @@ pub fn tools() -> Vec<AgentTool> {
              folders with a trailing `/`, files with their size."
                 .into(),
             &format!(
-                r#"{{"type":"object","properties":{{"path":{{"type":"string","description":"The folder (default: the remote folder). {PATH_DOC}"}}}},"additionalProperties":false}}"#
+                r#"{{"type":"object","properties":{{"path":{{"type":"string","description":"The folder (default: the remote folder). {PATH_DOC}"}},{VIA_PROP}}},"additionalProperties":false}}"#
             ),
         ),
         t(
@@ -66,7 +73,7 @@ pub fn tools() -> Vec<AgentTool> {
              (1-based), `limit`: how many lines (default 2000)."
                 .into(),
             &format!(
-                r#"{{"type":"object","properties":{{"path":{{"type":"string","description":"{PATH_DOC}"}},"offset":{{"type":"integer","minimum":1}},"limit":{{"type":"integer","minimum":1}}}},"required":["path"],"additionalProperties":false}}"#
+                r#"{{"type":"object","properties":{{"path":{{"type":"string","description":"{PATH_DOC}"}},"offset":{{"type":"integer","minimum":1}},"limit":{{"type":"integer","minimum":1}},{VIA_PROP}}},"required":["path"],"additionalProperties":false}}"#
             ),
         ),
         t(
@@ -76,7 +83,7 @@ pub fn tools() -> Vec<AgentTool> {
              refused, not overwritten. Answers the new `rev`."
                 .into(),
             &format!(
-                r#"{{"type":"object","properties":{{"path":{{"type":"string","description":"{PATH_DOC}"}},"content":{{"type":"string"}},"rev":{{"type":"string","description":"The file's rev from meninx_remote_read; omit for a new file."}}}},"required":["path","content"],"additionalProperties":false}}"#
+                r#"{{"type":"object","properties":{{"path":{{"type":"string","description":"{PATH_DOC}"}},"content":{{"type":"string"}},"rev":{{"type":"string","description":"The file's rev from meninx_remote_read; omit for a new file."}},{VIA_PROP}}},"required":["path","content"],"additionalProperties":false}}"#
             ),
         ),
         t(
@@ -86,18 +93,31 @@ pub fn tools() -> Vec<AgentTool> {
              refuse when the file changed since that read. Answers the new `rev`."
                 .into(),
             &format!(
-                r#"{{"type":"object","properties":{{"path":{{"type":"string","description":"{PATH_DOC}"}},"old":{{"type":"string"}},"new":{{"type":"string"}},"rev":{{"type":"string"}}}},"required":["path","old","new"],"additionalProperties":false}}"#
+                r#"{{"type":"object","properties":{{"path":{{"type":"string","description":"{PATH_DOC}"}},"old":{{"type":"string"}},"new":{{"type":"string"}},"rev":{{"type":"string"}},{VIA_PROP}}},"required":["path","old","new"],"additionalProperties":false}}"#
             ),
         ),
         t(
             TOOL_EXEC,
             "Run a shell command on this session's SSH host (its login shell, in the remote \
-             folder unless `cwd` says otherwise), without a terminal or input. Answers the exit \
+             folder unless `cwd` says otherwise; with `via`: the prefix's `sh`, where the prefix starts unless \
+             `cwd` says otherwise), without a terminal or input. Answers the exit \
              code, stdout and stderr (256 KiB each at most). `timeout`: seconds (default 120, \
              at most 600); the command is stopped after it."
                 .into(),
             &format!(
-                r#"{{"type":"object","properties":{{"command":{{"type":"string"}},"cwd":{{"type":"string","description":"{PATH_DOC}"}},"timeout":{{"type":"integer","minimum":1,"maximum":600}}}},"required":["command"],"additionalProperties":false}}"#
+                r#"{{"type":"object","properties":{{"command":{{"type":"string"}},"cwd":{{"type":"string","description":"{PATH_DOC}"}},"timeout":{{"type":"integer","minimum":1,"maximum":600}},{VIA_PROP}}},"required":["command"],"additionalProperties":false}}"#
+            ),
+        ),
+        t(
+            TOOL_CONTAINERS,
+            "Find the running docker / podman containers on this session's SSH host with their \
+             mounts (host folder -> container folder), and where a host `path` (default: the \
+             remote folder) is inside them, each with a suggested `via` for the other remote \
+             tools (as the path's owner on the host). Empty, with the reason, when neither \
+             runtime can be used there."
+                .into(),
+            &format!(
+                r#"{{"type":"object","properties":{{"path":{{"type":"string","description":"A host path to map. {PATH_DOC}"}}}},"additionalProperties":false}}"#
             ),
         ),
     ]
@@ -145,6 +165,31 @@ impl UserCtx {
             Ok(v) => v,
             Err(e) => return Some(err(format!("invalid arguments: {e}"))),
         };
+        // Writes and commands through a prefix: the user's approval first (`docs/via.md`).
+        if let Some(via) = str_arg(&args, "via").filter(|v| !v.trim().is_empty())
+            && [TOOL_WRITE, TOOL_EDIT, TOOL_EXEC].contains(&tool)
+        {
+            let prefix = match crate::via::Prefix::parse(via) {
+                Ok(p) => p,
+                Err(e) => return Some(err(via_error_text(&e))),
+            };
+            let host = match self.resolve_session(session).ok().and_then(|s| s.remote().map(|(h, _)| h.to_owned())) {
+                Some(h) => h,
+                None => return Some(err("this session is not a 원격(SSH) session: it has no remote folder")),
+            };
+            let what = match tool {
+                TOOL_EXEC => format!("run: {}", str_arg(&args, "command").unwrap_or("")),
+                _ => format!("write: {}", str_arg(&args, "path").unwrap_or("")),
+            };
+            let target = format!("{host} · {}", prefix.text());
+            let detail = format!(
+                "On {host}, through the command prefix\n  {}\nas the prefix's user ({tool}). Allowing it covers every file change and command through this prefix in this session.\nFirst: {what}",
+                prefix.text()
+            );
+            if let Err(why) = self.approve(session, CAP_REMOTE_VIA, &target, &detail).await {
+                return Some(err(why));
+            }
+        }
         let (me, session, tool) = (self.clone(), session.to_owned(), tool.to_owned());
         // Blocking: SFTP and ssh processes.
         let r = tokio::task::spawn_blocking(move || me.remote_tool_blocking(&session, &tool, &args)).await;
@@ -160,6 +205,12 @@ impl UserCtx {
             return err("this session is not a 원격(SSH) session: it has no remote folder");
         };
         let r = self.remote();
+        if tool == TOOL_CONTAINERS {
+            return self.containers_tool(r, &host, &root, args);
+        }
+        if let Some(via) = str_arg(args, "via").filter(|v| !v.trim().is_empty()) {
+            return self.via_tool(r, session, &host, &root, tool, via, args);
+        }
         let fail = |e: meninx_proto::ProtoError| err(remote_error_text(&host, &e));
         let path = |key: &str| -> Result<String, AgentToolResult> {
             match str_arg(args, key) {
@@ -305,33 +356,241 @@ impl UserCtx {
                     .clamp(1, MAX_TIMEOUT);
                 self.audit("remote.exec", &format!("{session} {host} {command}"));
                 match r.exec(&host, &cwd, command, Duration::from_secs(secs)) {
-                    Ok(x) => {
-                        let status = match (x.timed_out, x.code) {
-                            (true, _) => format!("stopped after {secs} s (timeout)"),
-                            (false, Some(c)) => format!("exit code {c}"),
-                            (false, None) => "ended by a signal".to_owned(),
-                        };
-                        let mut out = format!("{status}\n");
-                        if !x.stdout.is_empty() {
-                            out.push_str(&format!("--- stdout ---\n{}\n", x.stdout.trim_end()));
-                        }
-                        if !x.stderr.is_empty() {
-                            out.push_str(&format!("--- stderr ---\n{}\n", x.stderr.trim_end()));
-                        }
-                        if x.truncated {
-                            out.push_str("(output cut at 256 KiB per stream)\n");
-                        }
-                        AgentToolResult {
-                            text: out,
-                            is_error: x.timed_out || x.code != Some(0),
-                            image: None,
-                        }
-                    }
+                    Ok(x) => exec_text(secs, x.timed_out, x.code, &x.stdout, &x.stderr, x.truncated),
                     Err(e) => fail(e),
                 }
             }
             _ => err(format!("unknown tool `{tool}`")),
         }
+    }
+}
+
+impl UserCtx {
+    /// `meninx_remote_containers`.
+    fn containers_tool(&self, r: &crate::remote::Remote, host: &str, root: &str, args: &serde_json::Value) -> AgentToolResult {
+        let path = match str_arg(args, "path").filter(|p| !p.trim().is_empty()) {
+            Some(p) => match resolve(root, p) {
+                Ok(p) => p,
+                Err(e) => return err(e),
+            },
+            None => root.to_owned(),
+        };
+        let script = crate::via::detect::script(Some(&path));
+        match r.exec(host, "/", &script, Duration::from_secs(60)) {
+            Ok(x) if x.timed_out => err(format!("asking {host} for its containers timed out")),
+            Ok(x) => {
+                let d = crate::via::detect::parse(&x.stdout);
+                let mut v = serde_json::to_value(&d).unwrap_or_default();
+                v["host"] = serde_json::Value::String(host.to_owned());
+                v["asked"] = serde_json::Value::String(path);
+                ok(serde_json::to_string_pretty(&v).unwrap_or_default())
+            }
+            Err(e) => err(remote_error_text(host, &e)),
+        }
+    }
+
+    /// A remote tool with `via`: through the prefix on the host (`docs/via.md`). The approval
+    /// was asked before (`remote_tool`); every change and command is audited here (prefix and
+    /// path, never the content).
+    #[allow(clippy::too_many_arguments)]
+    fn via_tool(
+        &self,
+        r: &crate::remote::Remote,
+        session: &str,
+        host: &str,
+        root: &str,
+        tool: &str,
+        via: &str,
+        args: &serde_json::Value,
+    ) -> AgentToolResult {
+        use crate::via::{Prefix, Runner, Via};
+        let prefix = match Prefix::parse(via) {
+            Ok(p) => p,
+            Err(e) => return err(via_error_text(&e)),
+        };
+        let v = Via { runner: Runner::Ssh { remote: r, host }, prefix };
+        let label = v.label();
+        let fail = |e: meninx_proto::ProtoError| {
+            err(if e.id.starts_with("via-") { via_error_text(&e) } else { remote_error_text(host, &e) })
+        };
+        let path = |key: &str| -> Result<String, AgentToolResult> {
+            match str_arg(args, key) {
+                Some(p) if !p.trim().is_empty() => resolve(root, p).map_err(err),
+                _ if key == "path" && tool == TOOL_LIST => Ok(root.to_owned()),
+                _ => Err(err(format!("`{key}` is required"))),
+            }
+        };
+        let audit = |what: &str, target: &str| self.audit(&format!("remote.via.{what}"), &format!("{session} {label} {target}"));
+        match tool {
+            TOOL_LIST => {
+                let dir = match path("path") {
+                    Ok(p) => p,
+                    Err(e) => return e,
+                };
+                match v.list(&dir) {
+                    Ok(entries) => {
+                        let mut out = format!("{host}:{dir} (via {})\n", v.prefix.text());
+                        for e in entries {
+                            match e.kind {
+                                meninx_proto::EntryKind::Dir => out.push_str(&format!("{}/\n", e.name)),
+                                meninx_proto::EntryKind::Symlink => out.push_str(&format!("{} (link)\n", e.name)),
+                                _ => out.push_str(&format!("{}  {}\n", e.name, e.size)),
+                            }
+                        }
+                        ok(out)
+                    }
+                    Err(e) => fail(e),
+                }
+            }
+            TOOL_READ => {
+                let file = match path("path") {
+                    Ok(p) => p,
+                    Err(e) => return e,
+                };
+                let f = match v.read(&file, MAX_FILE) {
+                    Ok(f) => f,
+                    Err(e) => return fail(e),
+                };
+                if f.truncated {
+                    return err(format!("{file} is larger than 8 MiB: read parts of it with meninx_remote_exec (e.g. sed -n) through the same via"));
+                }
+                let (text, enc, binary) = crate::fsops::decode(&f.bytes, false);
+                if binary {
+                    return err(format!("{file} is a binary file ({} bytes)", f.size));
+                }
+                let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
+                let limit = args.get("limit").and_then(|v| v.as_u64()).map_or(DEFAULT_LINES, |l| l.max(1) as usize);
+                let (body, first, last) = numbered(&text, offset, limit);
+                let total = text.split_inclusive('\n').count();
+                let encoding = if enc.label.eq_ignore_ascii_case("utf-8") && !enc.bom {
+                    String::new()
+                } else {
+                    format!(", encoding {}{}", enc.label, if enc.bom { " with BOM" } else { "" })
+                };
+                let range = if total == 0 { "empty file".to_owned() } else { format!("lines {first}-{last} of {total}") };
+                ok(format!("{host}:{file} via {} (rev {}, {range}{encoding})\n{body}", v.prefix.text(), f.rev))
+            }
+            TOOL_WRITE => {
+                let file = match path("path") {
+                    Ok(p) => p,
+                    Err(e) => return e,
+                };
+                let Some(content) = str_arg(args, "content") else {
+                    return err("`content` is required");
+                };
+                let expected = str_arg(args, "rev").map(str::trim).unwrap_or("");
+                audit("write", &file);
+                match v.write(&file, content.as_bytes().to_vec(), Some(expected)) {
+                    Ok(rev) => ok(format!("wrote {host}:{file} via {} ({} bytes, rev {rev})", v.prefix.text(), content.len())),
+                    Err(e) if e.id == "fs-conflict" && expected.is_empty() => {
+                        err(format!("{file} exists: read it with meninx_remote_read (same via) and pass its rev to replace it"))
+                    }
+                    Err(e) => fail(e),
+                }
+            }
+            TOOL_EDIT => {
+                let file = match path("path") {
+                    Ok(p) => p,
+                    Err(e) => return e,
+                };
+                let (Some(old), Some(new)) = (str_arg(args, "old"), str_arg(args, "new")) else {
+                    return err("`old` and `new` are required");
+                };
+                if old.is_empty() {
+                    return err("`old` must not be empty");
+                }
+                let f = match v.read(&file, MAX_FILE) {
+                    Ok(f) => f,
+                    Err(e) => return fail(e),
+                };
+                if f.truncated {
+                    return err(format!("{file} is larger than 8 MiB"));
+                }
+                if let Some(want) = str_arg(args, "rev").map(str::trim).filter(|v| !v.is_empty())
+                    && want != f.rev
+                {
+                    return err(format!("{file} changed since rev {want} (now {}): read it again", f.rev));
+                }
+                let (text, enc, binary) = crate::fsops::decode(&f.bytes, false);
+                if binary {
+                    return err(format!("{file} is a binary file"));
+                }
+                match text.matches(old).count() {
+                    0 => return err(format!("`old` was not found in {file}")),
+                    1 => {}
+                    n => return err(format!("`old` occurs {n} times in {file}: add surrounding text to make it unique")),
+                }
+                let changed = text.replacen(old, new, 1);
+                let out = match crate::fsops::encode(&changed, &enc, &file) {
+                    Ok(b) => b,
+                    Err(e) => return fail(e),
+                };
+                audit("edit", &file);
+                match v.write(&file, out, Some(&f.rev)) {
+                    Ok(rev) => ok(format!("edited {host}:{file} via {} (rev {rev})", v.prefix.text())),
+                    Err(e) => fail(e),
+                }
+            }
+            TOOL_EXEC => {
+                let Some(command) = str_arg(args, "command").filter(|c| !c.trim().is_empty()) else {
+                    return err("`command` is required");
+                };
+                let cwd = match str_arg(args, "cwd").filter(|c| !c.trim().is_empty()) {
+                    Some(c) => match resolve(root, c) {
+                        Ok(c) => Some(c),
+                        Err(e) => return err(e),
+                    },
+                    None => None,
+                };
+                let secs = args.get("timeout").and_then(|v| v.as_u64()).unwrap_or(DEFAULT_TIMEOUT).clamp(1, MAX_TIMEOUT);
+                audit("exec", &format!("{} {command}", cwd.as_deref().unwrap_or("-")));
+                match v.exec(cwd.as_deref(), command, Duration::from_secs(secs), crate::remote::EXEC_MAX_OUTPUT) {
+                    Ok(x) => exec_text(secs, x.timed_out, x.code, &x.stdout, &x.stderr, x.truncated),
+                    Err(e) => fail(e),
+                }
+            }
+            _ => err(format!("unknown tool `{tool}`")),
+        }
+    }
+}
+
+/// `exec`'s answer for the agent.
+fn exec_text(secs: u64, timed_out: bool, code: Option<i32>, stdout: &str, stderr: &str, truncated: bool) -> AgentToolResult {
+    let status = match (timed_out, code) {
+        (true, _) => format!("stopped after {secs} s (timeout)"),
+        (false, Some(c)) => format!("exit code {c}"),
+        (false, None) => "ended by a signal".to_owned(),
+    };
+    let mut out = format!("{status}\n");
+    if !stdout.is_empty() {
+        out.push_str(&format!("--- stdout ---\n{}\n", stdout.trim_end()));
+    }
+    if !stderr.is_empty() {
+        out.push_str(&format!("--- stderr ---\n{}\n", stderr.trim_end()));
+    }
+    if truncated {
+        out.push_str("(output cut at 256 KiB per stream)\n");
+    }
+    AgentToolResult {
+        text: out,
+        is_error: timed_out || code != Some(0),
+        image: None,
+    }
+}
+
+/// A prefix's error for the agent, in English.
+pub fn via_error_text(e: &meninx_proto::ProtoError) -> String {
+    let via = e.get("via").unwrap_or("");
+    let detail = e.get("detail").unwrap_or("");
+    match e.id.as_str() {
+        "via-invalid" => format!(
+            "invalid via `{via}` ({detail}): give a command prefix such as `docker exec -i -u hermes box` or `sudo -n -u hermes`"
+        ),
+        "via-no-shell" => format!(
+            "`{via}` has no shell to work with (no `sh` behind the prefix, e.g. a distroless image): files cannot be opened through it ({detail})"
+        ),
+        "via-failed" => format!("the command prefix `{via}` failed: {detail}"),
+        _ => format!("{} {:?}", e.id, e.args),
     }
 }
 
@@ -388,9 +647,13 @@ mod tests {
         assert_eq!(body, "   2\ttwo\n   3\tthree\n");
         let (body, _, _) = numbered("", 1, 10);
         assert_eq!(body, "");
-        // Every schema is valid JSON.
+        // Every schema is valid JSON; every file / command tool takes `via`.
         for t in tools() {
-            serde_json::from_str::<serde_json::Value>(&t.input_schema).unwrap();
+            let v = serde_json::from_str::<serde_json::Value>(&t.input_schema).unwrap();
+            if t.name != TOOL_CONTAINERS {
+                assert!(v["properties"]["via"]["type"] == "string", "{}", t.name);
+            }
         }
+        assert_eq!(tools().len(), ALL.len());
     }
 }

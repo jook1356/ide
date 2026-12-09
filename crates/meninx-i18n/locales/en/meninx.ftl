@@ -2062,6 +2062,8 @@ approval-group = The agent of “{ $who }” wants to put “{ $whom }” under 
 approval-cap-group = group under a new parent
 approval-renderer-tools = A canvas of “{ $who }” is drawn by the renderer { $whom }, which wants to call the Meninx tools it lists (below). Allow this version of its files? (A changed renderer asks again.)
 approval-cap-renderer-tools = renderer calls the tools it lists
+approval-remote-via = The agent of “{ $who }” wants to change files or run commands through a command prefix: { $whom }. They run with the permissions of the prefix's user. Allowing it covers every change and command through this prefix in this session.
+approval-cap-remote-via = change files through a command prefix
 
 ## SSH questions (askpass: docs/ssh-askpass.md)
 askpass-title-secret = SSH sign-in
@@ -2113,6 +2115,9 @@ pick-ssh-title = Choose a folder on { $host }
 pick-ssh-note = Folders on the SSH host, listed over SSH (SFTP).
 err-ssh-choose-target = Enter the SSH host and an absolute remote folder (starting with /).
 err-ssh-failed = SSH connection to { $host } failed: { $detail }
+err-via-invalid = Invalid command prefix “{ $via }”: { $detail }
+err-via-no-shell = There is no shell behind “{ $via }”, so files cannot be opened through it.
+err-via-failed = The command prefix “{ $via }” failed: { $detail }
 err-ssh-auth = Could not log in to { $host }. Type the password in the new-session dialog, use a key (ssh-agent), or save it in Settings → Server, SSH passwords.
 err-ssh-host-key = The host key of { $host } is not trusted yet. Open a terminal of the session (or run ssh { $host } in a terminal) and confirm it once.
 err-ssh-target-invalid = Not a valid SSH target: host "{ $host }", folder "{ $path }" (the folder must be absolute).

@@ -68,6 +68,8 @@ fn question(f: &ApprovalForm) -> String {
         meninx_proto::browser::CAP_ACT => tr::approval_browser_act(who, whom),
         meninx_proto::browser::CAP_READ => tr::approval_browser_read(who, whom),
         "renderer.tools" => tr::approval_renderer_tools(who, whom),
+        // The target is `<host> · <prefix>` (`docs/via.md`).
+        "remote.via" => tr::approval_remote_via(who, whom),
         other => tr::approval_other(who, other, whom),
     }
 }
@@ -93,6 +95,7 @@ fn capability_text(c: &str) -> String {
         meninx_proto::browser::CAP_ACT => tr::approval_cap_browser_act(),
         meninx_proto::browser::CAP_READ => tr::approval_cap_browser_read(),
         "renderer.tools" => tr::approval_cap_renderer_tools(),
+        "remote.via" => tr::approval_cap_remote_via(),
         other => other.to_owned(),
     }
 }

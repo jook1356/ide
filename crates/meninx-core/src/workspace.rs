@@ -798,6 +798,13 @@ fn ssh_guidance(s: &Session, host: &str, path: &str) -> String {
          - Edit a remote file by reading it first (`meninx_remote_read` gives its `rev`) and \
          then `meninx_remote_edit` (one exact replacement) or `meninx_remote_write` with that \
          `rev`: a file changed meanwhile is refused instead of overwritten.\n\
+         - A folder the login account may not read (e.g. a container's data folder owned by \
+         another uid): give these tools `via`, a command prefix on `{host}` to go through \
+         (`docker exec -i -u <uid>:<gid> <container>`, `kubectl exec -i … --`, `sudo -n -u \
+         <user>`), with paths as seen behind it. `meninx_remote_containers` maps a host path \
+         to a container path and suggests the `via`. Writes and commands through a prefix \
+         are asked once in Meninx; never change permissions (chmod, chown, setfacl) to get \
+         around a refusal.\n\
          - Session output that is not part of the remote work (analysis notes, reports, plans, \
          scratch files, e.g. `analysis/`) goes in this folder, written by absolute path: \
          `{root}/analysis/…`.\n\

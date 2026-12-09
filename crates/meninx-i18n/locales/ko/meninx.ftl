@@ -1784,6 +1784,8 @@ approval-group = “{ $who }” 세션의 에이전트가 “{ $whom }” 세션
 approval-cap-group = 새 부모 세션으로 묶기
 approval-renderer-tools = “{ $who }” 세션의 캔버스를 그리는 렌더러 { $whom }에서 선언한 Meninx 도구(아래)를 쓰려고 해요. 지금 버전의 파일을 허용할까요? (파일이 바뀌면 다시 물어요.)
 approval-cap-renderer-tools = 렌더러가 선언한 도구 쓰기
+approval-remote-via = “{ $who }” 세션의 에이전트가 실행 접두어를 거쳐 파일을 바꾸거나 명령을 실행하려고 해요: { $whom }. 접두어 사용자의 권한으로 실행돼요. 허용하면 이 세션에서 이 접두어를 거치는 변경과 명령 모두에 적용돼요.
+approval-cap-remote-via = 실행 접두어로 파일 변경
 
 ## SSH 질문 (askpass: docs/ssh-askpass.md)
 askpass-title-secret = SSH 로그인
@@ -1832,6 +1834,9 @@ pick-ssh-title = { $host } 폴더 선택
 pick-ssh-note = SSH 호스트의 폴더를 SSH(SFTP)로 읽어 보여 줘요.
 err-ssh-choose-target = SSH 호스트와 /로 시작하는 원격 폴더를 입력하세요.
 err-ssh-failed = { $host } SSH 연결에 실패했어요: { $detail }
+err-via-invalid = 실행 접두어가 올바르지 않아요(“{ $via }”): { $detail }
+err-via-no-shell = 실행 접두어 “{ $via }” 안에 셸이 없어 열 수 없어요.
+err-via-failed = 실행 접두어 “{ $via }” 실행에 실패했어요: { $detail }
 err-ssh-auth = { $host } 호스트에 로그인하지 못했어요. 새 세션의 비밀번호 칸에 입력하거나, 키(ssh-agent)를 쓰거나, 설정 → 서버의 SSH 비밀번호에 저장하세요.
 err-ssh-host-key = { $host } 호스트 키를 아직 신뢰하지 않아요. 세션의 터미널을 열거나 터미널에서 ssh { $host }를 실행해 한 번 확인하세요.
 err-ssh-target-invalid = 올바른 SSH 대상이 아니에요: 호스트 "{ $host }", 폴더 "{ $path }" (폴더는 절대 경로여야 해요).

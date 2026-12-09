@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::io::Read as _;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use meninx_proto::{BrowseEntry, BrowseListing, EntryKind, FileContent, FsEntry, FsStat, ProtoError, TextEncoding};
 
@@ -561,65 +561,40 @@ impl Remote {
     /// Run `command` with the remote login shell in folder `dir`: (exit code, stdout,
     /// stderr, timed out). Output past [`EXEC_MAX_OUTPUT`] per stream is dropped.
     pub fn exec(&self, host: &str, dir: &str, command: &str, timeout: Duration) -> Result<ExecResult, ProtoError> {
-        let (mut cmd, ticket) = self.ssh(host);
         let line = format!("cd {} && {{\n{command}\n}}", sh_quote(dir));
-        cmd.args(["-T", "--", host, &line]);
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd
-            .spawn()
+        let x = self.run_line(host, &line, None, timeout, EXEC_MAX_OUTPUT)?;
+        Ok(ExecResult {
+            code: x.code,
+            stdout: String::from_utf8_lossy(&x.stdout).into_owned(),
+            stderr: x.stderr,
+            timed_out: x.timed_out,
+            truncated: x.truncated,
+        })
+    }
+
+    /// Run the shell command `line` on `host` (`ssh -T -- <host> <line>`, with the askpass
+    /// environment) with `stdin` as its input; at most `max_out` bytes of stdout are kept. ssh's
+    /// own failures (exit code 255 after a login question) are `ssh-auth` / `ssh-host-key`.
+    pub fn run_line(
+        &self,
+        host: &str,
+        line: &str,
+        stdin: Option<Vec<u8>>,
+        timeout: Duration,
+        max_out: usize,
+    ) -> Result<crate::via::process::RunOutput, ProtoError> {
+        let (mut cmd, ticket) = self.ssh(host);
+        cmd.args(["-T", "--", host, line]);
+        let x = crate::via::process::run(cmd, stdin, timeout, max_out)
             .map_err(|e| ProtoError::new("ssh-failed").arg("host", host).arg("detail", e.to_string()))?;
-        let grab = |r: Option<Box<dyn std::io::Read + Send>>| {
-            std::thread::spawn(move || {
-                let mut out = Vec::new();
-                let mut more = false;
-                if let Some(mut r) = r {
-                    let mut buf = [0u8; 8192];
-                    while let Ok(n) = r.read(&mut buf) {
-                        if n == 0 {
-                            break;
-                        }
-                        let room = EXEC_MAX_OUTPUT.saturating_sub(out.len());
-                        out.extend_from_slice(&buf[..n.min(room)]);
-                        more |= n > room;
-                    }
-                }
-                (out, more)
-            })
-        };
-        let so = grab(child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
-        let se = grab(child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
-        let start = Instant::now();
-        let (code, timed_out) = loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break (st.code(), false),
-                Ok(None) if start.elapsed() >= timeout => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break (None, true);
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                Err(e) => {
-                    return Err(ProtoError::new("ssh-failed").arg("host", host).arg("detail", e.to_string()));
-                }
-            }
-        };
-        let (stdout, more_out) = so.join().unwrap_or_default();
-        let (stderr, more_err) = se.join().unwrap_or_default();
-        let stderr = String::from_utf8_lossy(&stderr).into_owned();
         // 255: ssh itself failed (could not connect / authenticate).
-        if code == Some(255) {
+        if x.code == Some(255) {
             let outcome = ticket.as_ref().map(askpass::Ticket::outcome).unwrap_or_default();
             if outcome != askpass::Outcome::None {
-                return Err(connect_error(host, outcome, &stderr, &SftpError::Io(std::io::ErrorKind::BrokenPipe.into())));
+                return Err(connect_error(host, outcome, &x.stderr, &SftpError::Io(std::io::ErrorKind::BrokenPipe.into())));
             }
         }
-        Ok(ExecResult {
-            code,
-            stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            stderr,
-            timed_out,
-            truncated: more_out || more_err,
-        })
+        Ok(x)
     }
 }
 

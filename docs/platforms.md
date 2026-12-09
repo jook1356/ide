@@ -112,6 +112,11 @@ touch the app's drag code, after two preparations:
   `/usr/lib/openssh/sftp-server` (Debian / Ubuntu) or `/usr/libexec/...`. Check: `cargo test -p
   meninx-server --lib remote` on Linux (not skipped), then an SSH session against a host: browse,
   open / save a file, a terminal, `meninx_remote_exec`.
+- [ ] **Command prefixes (via)** (`meninx-server/src/via/`, `docs/via.md`): the local runner starts
+  the prefix's program directly (`Command::new`, no shell); its tests use the prefix `env` off
+  Windows (WSL on Windows). Assumption: a POSIX `sh` on `PATH` for `env sh`. Check: `cargo test
+  -p meninx-server --lib via` on Linux runs `local_runner_does_every_operation` through `env`
+  (not skipped).
 
 - [ ] **Cross-window tab drag** (`meninx-web/src/drag.rs`): Windows
   only; `pointer_state` / `top_window_at` / `client_origin` return `None` and the ghost calls do
@@ -334,6 +339,9 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
 - [ ] **원격(SSH) work folders** (`meninx-server/src/remote/`, `docs/ssh-workspace.md`): as on
   Linux (see there); macOS's `sftp-server` is `/usr/libexec/sftp-server`, and the system `ssh`
   honours `SSH_ASKPASS_REQUIRE` (OpenSSH 8.4+). Check: the same as on Linux.
+- [ ] **Command prefixes (via)** (`meninx-server/src/via/`, `docs/via.md`): as on Linux; macOS's
+  own tools are BSD (`stat -c` is missing and BSD `date -r` takes seconds, so mtimes read as 0;
+  `wc -c` pads with blanks, which the script strips; no `sha256sum`: revs come from `cksum`). Check: `cargo test -p meninx-server --lib via` on a Mac.
 
 - [ ] **Cross-window tab drag** (`meninx-web/src/drag.rs`): not built on macOS; every query returns
   `None` and the ghost calls do nothing. Assumption for a port: `NSEvent.mouseLocation` (points,
@@ -551,6 +559,10 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   Check: run it once; fix what it finds, then make clippy blocking.
 
 ## Log
+- 2026-12-09: command prefixes (`docs/via.md`): a local runner (`Command::new` of the prefix's first
+  word, `CREATE_NO_WINDOW` on Windows) and the SSH one; checked on Windows through WSL (GNU and
+  busybox) and against a Linux host over SSH. macOS / Linux local runner assumed (to do in both
+  lists).
 - 2026-12-09: secrets sealed at rest (`secret_crypt.rs`): the key in the Windows Credential
   Manager / macOS Keychain (`keyring`), else `<data>/secrets/.key` (`0600` on Unix; always on
   Linux). Checked on Windows only.
