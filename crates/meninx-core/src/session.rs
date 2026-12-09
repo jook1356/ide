@@ -138,6 +138,32 @@ pub enum WorkPath {
     Pc,
     /// One folder.
     Dir(PathBuf),
+    /// A folder on an SSH host (원격(SSH), `docs/ssh-workspace.md`): nothing is installed
+    /// there; the daemon reaches it over `ssh -s <host> sftp`. `host` is a `~/.ssh/config` Host
+    /// or `user@host`, `path` the folder there (absolute, `/` separators).
+    Ssh {
+        /// The SSH target.
+        host: String,
+        /// The remote folder.
+        path: String,
+    },
+}
+
+/// Whether `host` / `path` can be a 원격(SSH) target: a host (`~/.ssh/config` Host or
+/// `user@host[:port]`-free name: no blank, no leading `-`, no control characters) and an
+/// absolute POSIX folder.
+pub fn valid_ssh_target(host: &str, path: &str) -> bool {
+    let host_ok = !host.is_empty()
+        && host.len() <= 255
+        && !host.starts_with('-')
+        && !host.chars().any(|c| c.is_whitespace() || c.is_control() || c == '\'' || c == '"');
+    let path_ok = path.starts_with('/') && !path.chars().any(char::is_control);
+    host_ok && path_ok
+}
+
+/// The key a remote work folder is browsed by (as [`work_dir_key`]; `ssh://<host><path>`).
+pub fn remote_key(host: &str, path: &str) -> String {
+    work_dir_key(Path::new(&format!("ssh://{host}{}", if path.starts_with('/') { path.to_owned() } else { format!("/{path}") })))
 }
 
 /// The tops of this PC's file system: the drives that exist (`C:\`, `D:\` ...) on Windows, `/`
@@ -428,6 +454,16 @@ impl Session {
         match &self.work_path {
             Some(WorkPath::Dir(d)) => vec![d.clone()],
             Some(WorkPath::Pc) | None => pc_roots(),
+            // Not on this PC: reached through the daemon's SFTP connection.
+            Some(WorkPath::Ssh { .. }) => Vec::new(),
+        }
+    }
+
+    /// A 원격(SSH) session's target: (host, remote folder).
+    pub fn remote(&self) -> Option<(&str, &str)> {
+        match &self.work_path {
+            Some(WorkPath::Ssh { host, path }) if self.is_path() => Some((host, path)),
+            _ => None,
         }
     }
 
