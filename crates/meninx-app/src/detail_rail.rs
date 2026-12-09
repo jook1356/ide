@@ -554,6 +554,20 @@ impl ServerApp {
         self.common.iter().any(|(s, x)| s == sid && x == k)
     }
 
+    /// Another session's 공통 tab the app window's pane shows in place of the shown session's
+    /// own tab (clicked in 열린 항목: the main screen stays on its session). Gone when another
+    /// session is shown, one of its own tabs is shown, or the tab is unpinned, closed or moved
+    /// to a window.
+    pub(crate) fn main_common(&self) -> Option<(&Live, ItemKey)> {
+        let (shown, (s, k)) = self.main_common.as_ref()?;
+        if self.shown_live()?.id() != shown {
+            return None;
+        }
+        let ol = self.live(s)?;
+        (self.is_common(s, k) && self.common_alive(ol, k) && self.host_of(s, k) == Host::Main)
+            .then(|| (ol, k.clone()))
+    }
+
     /// A 공통 tab still exists in its session.
     pub(crate) fn common_alive(&self, owner: &Live, k: &ItemKey) -> bool {
         match k {
@@ -569,6 +583,12 @@ impl ServerApp {
         let mut out: Vec<El<'a>> = Vec::new();
         let cur = live.info.id.as_str();
         let active = &live.detail.active;
+        // In the app window another session's 공통 tab can be the shown one (`main_common`).
+        let main_common = if host == Host::Main {
+            self.main_common().map(|(l, k)| (l.id().to_owned(), k))
+        } else {
+            None
+        };
         let global: Vec<ItemKey> = self
             .global_browsers
             .iter()
@@ -580,7 +600,7 @@ impl ServerApp {
             let all = global.iter().map(|k| (String::new(), k.clone())).collect();
             out.push(group_drag(group_heading(tr::new_scope_global(), global.len(), style::FAINT, wide), host, all));
             for k in &global {
-                let row = rail_row(self, cur, live, k, k == active, false, wide);
+                let row = rail_row(self, cur, live, k, k == active && main_common.is_none(), false, wide);
                 out.push(self.item_row(live, tip(row, tr::global_item_tip()), k, host));
             }
             out.push(space().height(4).boxed());
@@ -612,7 +632,10 @@ impl ServerApp {
             let all = keys.iter().map(|k| (self.entry_owner(owner, k), (*k).clone())).collect();
             out.push(group_drag(group_heading(label, keys.len(), style::ACCENT_TEXT, wide), host, all));
             for k in keys {
-                let on = owner == cur && k == active;
+                let on = match &main_common {
+                    Some((o, mk)) => o == owner && mk == k,
+                    None => owner == cur && k == active,
+                };
                 out.push(self.item_row(ol, rail_row(self, owner, ol, k, on, false, wide), k, host));
             }
             out.push(space().height(4).boxed());

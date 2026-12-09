@@ -268,15 +268,21 @@ impl ServerApp {
     /// pop-over; hidden by the session header's toggle) or a detached window's (its own
     /// items as a tab list; `live` is the session of the item it shows).
     pub(crate) fn pane<'a>(&'a self, pc: &'a Pc, live: &'a Live, host: Host) -> El<'a> {
+        // 열린 항목 and "+" list the shown session's tabs; the body may show another
+        // session's 공통 tab (`main_common`), from that session.
+        let list_live = live;
+        let in_window = host != Host::Main;
+        let (live, active) = match host {
+            Host::Main => match self.main_common() {
+                Some((ol, k)) => (ol, k),
+                // Another session's terminal is the folder's active item: show nothing instead.
+                None if self.item_shown(live, &live.detail.active) => (live, live.detail.active.clone()),
+                None => (live, ItemKey::Nothing),
+            },
+            Host::Win(n) => (live, self.win_active(n).map(|(_, k)| k).unwrap_or(ItemKey::Nothing)),
+        };
         let d = &live.detail;
         let sid = live.info.id.clone();
-        let in_window = host != Host::Main;
-        let active = match host {
-            // Another session's terminal is the folder's active item: show nothing instead.
-            Host::Main if self.item_shown(live, &d.active) => d.active.clone(),
-            Host::Main => ItemKey::Nothing,
-            Host::Win(n) => self.win_active(n).map(|(_, k)| k).unwrap_or(ItemKey::Nothing),
-        };
         let identity: El<'a> = match &active {
             ItemKey::Terminal(id) => self.uterm_identity(live, id),
             ItemKey::Browser(id) => self.browser_identity(pc, live, *id),
@@ -341,9 +347,9 @@ impl ServerApp {
                         meninx_views::drop_zone(
                             crate::detail_drag::scope_of(Host::Main),
                             crate::detail_drag::ZONE_OPEN,
-                            self.open_items_button(live),
+                            self.open_items_button(list_live),
                         ),
-                        self.new_item_button(pc, live, false, self.ui_host == Host::Main, true),
+                        self.new_item_button(pc, list_live, false, self.ui_host == Host::Main, true),
                     ]
                     .spacing(1)
                     .align_y(Alignment::Center)
@@ -463,8 +469,11 @@ impl ServerApp {
         .style(style::split_start(style::bar_choice(self.open_items)))
         // While open, a press on the button closes the list through `end_popover`'s `on_close`.
         .on_press_maybe((!self.open_items).then_some(Message::ToggleOpenItems));
+        let menu_over = self.item_menu.is_some() && self.item_menu_host == Host::Main;
         let popup = self.open_items.then(|| {
             let sid = live.info.id.clone();
+            // Another session's 공통 tab shown instead (`main_common`): no own row is the shown one.
+            let mc_none = self.main_common().is_none();
             let mut list = Column::new().spacing(2);
             for e in self.shared_sections(live, true, Host::Main) {
                 list = list.push(e);
@@ -541,7 +550,7 @@ impl ServerApp {
                     )
                     .padding([4, 8])
                     .width(Fill)
-                    .style(style::row(*k == d.active))
+                    .style(style::row(*k == d.active && mc_none))
                     .on_press(Message::Detail(sid.clone(), DetailMsg::Activate(k.clone())));
                     let close: El<'_> = close_button(
                         Message::Detail(sid.clone(), DetailMsg::Close(k.clone())),
@@ -599,7 +608,7 @@ impl ServerApp {
                     )
                     .padding([4, 8])
                     .width(Fill)
-                    .style(style::row(k == d.active))
+                    .style(style::row(k == d.active && mc_none))
                     .on_press(Message::Detail(sid.clone(), DetailMsg::Activate(k.clone())));
                     let close = close_button(
                         Message::Detail(sid.clone(), DetailMsg::Close(k.clone())),
@@ -622,6 +631,8 @@ impl ServerApp {
             }
             // Desk's foot: 탭 모두 닫기 · 작업 중 아닌 항목 닫기, and in the detail window the
             // way back to the tab list.
+            // On only when they would close something in this pane (`close_some_keys`).
+            let can = |set: CloseSet| !self.close_some_keys(&sid, &set, Host::Main).is_empty();
             let link = |label: String, tip_text: String, set: CloseSet, on: bool| {
                 let b = button(text(label).size(11))
                     .padding([2, 4])
@@ -632,8 +643,8 @@ impl ServerApp {
                 tip(b.boxed(), tip_text)
             };
             let foot = row![
-                link(tr::close_all(), tr::close_all_tip(), CloseSet::All, total > 1),
-                link(tr::close_idle(), tr::close_idle_tip(), CloseSet::Idle, total > 1),
+                link(tr::close_all(), tr::close_all_tip(), CloseSet::All, can(CloseSet::All)),
+                link(tr::close_idle(), tr::close_idle_tip(), CloseSet::Idle, can(CloseSet::Idle)),
                 space().width(Fill),
             ]
             .spacing(6)
@@ -646,11 +657,20 @@ impl ServerApp {
             .padding(6)
             .width(360)
             .style(style::modal_card);
+            // An item menu opened over it has the pointer: the list stays open, untouched.
+            let card = crate::side_popover::inert(card.boxed(), menu_over);
             // Items dragged from a detached window can be dropped on the open list too.
-            meninx_views::drop_zone(crate::detail_drag::scope_of(Host::Main), crate::detail_drag::ZONE_OPEN, card.boxed())
+            meninx_views::drop_zone(crate::detail_drag::scope_of(Host::Main), crate::detail_drag::ZONE_OPEN, card)
         });
+        // A click outside the list while an item menu is open closes only the menu (its
+        // backdrop; this keeps the menu as it is), and a click on one of the menu's entries
+        // leaves the list open.
+        let on_close = match &self.item_menu {
+            Some(m) if menu_over => Message::ItemMenu(Some(m.clone())),
+            _ => Message::CloseOpenItems,
+        };
         // Below the button, right-aligned with it (centred, it spread over both sides).
-        crate::side_popover::end_popover(trigger, popup, 4.0, Message::CloseOpenItems)
+        crate::side_popover::end_popover(trigger, popup, 4.0, on_close)
     }
 
     // ------------------------------------------------------------------ side panel

@@ -1436,6 +1436,9 @@ pub struct ServerApp {
     pub rail_arm: u64,
     /// The open item menu (right-click on an item of the tab list or the popover).
     pub item_menu: Option<crate::item_menu::ItemMenu>,
+    /// The window the item menu was opened in: it stays there while the pointer goes to
+    /// another window (which may become the window used last, `ui_host`).
+    pub item_menu_host: crate::detail_hosts::Host,
     pub session_menu: Option<crate::session_menu::SessionMenu>,
     /// An open item dragged within its group.
     pub item_drag: Option<crate::item_menu::ItemDrag>,
@@ -1489,6 +1492,10 @@ pub struct ServerApp {
     /// 공통 tabs (Desk's common items): (owner session, item), shown at the top of every
     /// session's 열린 항목; kept while the app runs.
     pub common: Vec<(String, crate::detail::ItemKey)>,
+    /// Another session's 공통 tab clicked in the app window's pane: (the shown session then,
+    /// (its session, item)). The pane shows it while that session stays shown and keeps the
+    /// session selected (`main_common`).
+    pub main_common: Option<(String, crate::detail_hosts::Entry)>,
     /// "+ 새로 열기": the server's shells (asked once), the picked start folder (session: a
     /// repo or the session folder, `None` = the Changes panel's repo; 공용: `None` = home),
     /// the servers listening in its terminals, and the keyboard's modifiers (Alt+클릭 = 공용).
@@ -1593,6 +1600,7 @@ impl ServerApp {
             rail_menu: false,
             rail_arm: 0,
             item_menu: None,
+            item_menu_host: crate::detail_hosts::Host::Main,
             session_menu: None,
             item_drag: None,
             dwins,
@@ -1618,6 +1626,7 @@ impl ServerApp {
             global_browsers: Vec::new(),
             global_uterms: Vec::new(),
             common: Vec::new(),
+            main_common: None,
             shells: None,
             file_drag: None,
             explore_clip: None,

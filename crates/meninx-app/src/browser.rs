@@ -233,6 +233,12 @@ impl ServerApp {
 
     /// The browser tab shown in the app window's pane, if one is.
     fn main_browser(&self) -> Option<u32> {
+        if let Some((ol, k)) = self.main_common() {
+            return match k {
+                ItemKey::Browser(id) if self.browser(ol, id).is_some() => Some(id),
+                _ => None,
+            };
+        }
         let live = self.shown_live()?;
         match &live.detail.active {
             ItemKey::Browser(id) if self.browser(live, *id).is_some() => Some(*id),

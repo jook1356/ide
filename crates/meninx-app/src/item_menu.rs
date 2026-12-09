@@ -209,8 +209,9 @@ pub fn with_menu<'a>(row: El<'a>, sid: &str, key: &ItemKey) -> El<'a> {
 impl ServerApp {
     pub(crate) fn on_item_menu(&mut self, m: Option<ItemMenu>) -> Task<Message> {
         if m.is_some() {
-            // Drawn at the window's root, under an open popover: the popover goes.
-            self.open_items = false;
+            // Opened from a message of that window (`Message::In`): it stays in that window.
+            self.item_menu_host = self.ui_host;
+            // 열린 항목 stays open under it (`on_top`); the rail's own menu goes.
             self.rail_menu = false;
         }
         self.item_menu = m;
@@ -368,7 +369,7 @@ impl ServerApp {
         let Some(m) = &self.item_menu else {
             return space().boxed();
         };
-        if self.ui_host != host {
+        if self.item_menu_host != host {
             return space().boxed();
         }
         let Some(live) = self.live(&m.session) else {
@@ -455,8 +456,11 @@ impl ServerApp {
                 }
             }
         }
-        let others = live.detail.items.iter().any(|(k, _)| *k != m.key);
-        let any = !live.detail.items.is_empty();
+        // On only when they would close something in this list (`close_some_keys`).
+        let can = |set: CloseSet| !self.close_some_keys(sid, &set, host).is_empty();
+        let others = can(CloseSet::Others(m.key.clone()));
+        let idle = can(CloseSet::Idle);
+        let any = can(CloseSet::All);
         // 창으로 옮기기: a new window, the app window, the other detached windows.
         items.push(rule());
         let here = self.host_of(&self.entry_owner(sid, &m.key), &m.key);
@@ -486,7 +490,7 @@ impl ServerApp {
             ));
         }
         items.push(entry(tr::close_others(), others.then(|| close(CloseSet::Others(m.key.clone()))).flatten()));
-        items.push(entry(tr::close_idle(), any.then(|| close(CloseSet::Idle)).flatten()));
+        items.push(entry(tr::close_idle(), idle.then(|| close(CloseSet::Idle)).flatten()));
         items.push(entry(tr::close_all(), any.then(|| close(CloseSet::All)).flatten()));
 
         // Rows of ITEM_H (the remote note is about one) and 1 px rules, 1 px apart, padding 4.
@@ -507,6 +511,8 @@ impl ServerApp {
         let backdrop = mouse_area(space().width(Fill).height(Fill))
             .on_press(Message::ItemMenu(None))
             .on_right_press(Message::ItemMenu(None));
+        // Above an open pop-over too (열린 항목, the list it may come from).
+        let card = crate::side_popover::on_top(card.boxed());
         stack![backdrop, pin(card).x(x).y(y).width(Fill).height(Fill)]
             .width(Fill)
             .height(Fill)

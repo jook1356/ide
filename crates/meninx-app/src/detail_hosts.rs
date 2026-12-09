@@ -594,9 +594,12 @@ impl ServerApp {
     }
 
     /// The tab area `host` shows (the app window's: the selected session's shown item).
-    fn area_active(&self, host: Host) -> Option<Entry> {
+    pub(crate) fn area_active(&self, host: Host) -> Option<Entry> {
         match host {
             Host::Main => {
+                if let Some((ol, k)) = self.main_common() {
+                    return Some((self.entry_owner(ol.id(), &k), k));
+                }
                 let live = self.shown_live()?;
                 let k = live.detail.active.clone();
                 (k != ItemKey::Nothing).then(|| (self.entry_owner(live.id(), &k), k))
@@ -620,8 +623,10 @@ impl ServerApp {
         let mut tasks = Vec::new();
         for (host, list, active) in prev {
             let Some(a) = active else { continue };
-            // In the app window another session's 공통 tab is shown from that session.
-            let usable = |e: &Entry| host != Host::Main || e.0.is_empty() || e.0 == was;
+            // In the app window another session's 공통 tab is shown only when clicked there.
+            let main_common = self.area_active(Host::Main).filter(|_| self.main_common().is_some());
+            let usable =
+                |e: &Entry| host != Host::Main || e.0.is_empty() || e.0 == was || main_common.as_ref() == Some(e);
             let now: Vec<Entry> = self.area_order(host).into_iter().filter(|e| usable(e)).collect();
             if now.is_empty() || now.contains(&a) {
                 continue;
