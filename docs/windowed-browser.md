@@ -150,6 +150,20 @@ Chrome on macOS and Linux.
   shows a blank or stale picture; the cost is that the dialog shows over the page two or three
   frames later than over the rest of the window. When the layer goes, the window shows again
   over the snapshot (no blank frame either).
+- **Chrome restores windows**: with the Chrome runtime style every windowed browser is a Chrome
+  `Browser` whose tab the profile's session service records (`<data>/cef/<profile>/Sessions`).
+  When the first browser of a run was created for a profile, Chrome restored the previous run's
+  windows (2026-12-09, `cef.log`: 15 times "Creating a chrome browser without a client" within
+  a second, at the moment a remote server's first tab opened): native "Chromium" windows of
+  their own that no view owns. A canvas or widget page in one answered "not a canvas tab of
+  Meninx" (the app serves those only to their own tab), and the tab just opened stayed empty
+  until it was clicked again. Two guards: every context sets Chrome's `session.restore_on_startup`
+  to the new tab page (`context.rs::no_session_restore`; the app restores its tabs itself), and
+  a browser Chrome creates by itself gets `view::stray_client`
+  (`BrowserProcessHandler::default_client`), which closes it at once and logs
+  `a browser no view asked for: closed` with its URL. Not checked by a script (it needs two
+  runs on one data dir); after a change here, open canvases, restart the app, open a tab and
+  look for that log line and for "without a client" in `cef.log` (neither should appear).
 - **CEF shows windows itself**: it moves a new browser window to (0, 0) of its parent (the
   `WindowInfo` position is ignored) and shows it while creating it (every one, also created
   hidden), and shows its own DevTools window again later. Before 2026-12-03 a new tab, DevTools

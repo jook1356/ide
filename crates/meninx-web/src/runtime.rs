@@ -70,21 +70,27 @@ wrap_app! {
             }
         }
 
-        // macOS: the external message pump needs CEF's scheduling hints.
-        #[cfg(target_os = "macos")]
         fn browser_process_handler(&self) -> Option<cef::BrowserProcessHandler> {
-            Some(PumpHandler::new())
+            Some(ProcessHandler::new())
         }
     }
 }
 
-#[cfg(target_os = "macos")]
 wrap_browser_process_handler! {
-    struct PumpHandler;
+    struct ProcessHandler;
 
     impl BrowserProcessHandler {
+        // macOS: the external message pump needs CEF's scheduling hints (not called elsewhere).
         fn on_schedule_message_pump_work(&self, delay_ms: i64) {
+            #[cfg(target_os = "macos")]
             crate::mac::schedule_work(delay_ms);
+            #[cfg(not(target_os = "macos"))]
+            let _ = delay_ms;
+        }
+
+        // Browsers Chrome creates by itself close at once (`view::stray_client`).
+        fn default_client(&self) -> Option<cef::Client> {
+            Some(view::stray_client())
         }
     }
 }
