@@ -950,6 +950,51 @@ wrap_client! {
     }
 }
 
+// ---------------------------------------------------------------- browsers of nobody
+
+wrap_life_span_handler! {
+    struct StrayLifeSpan;
+
+    impl LifeSpanHandler {
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            let Some(browser) = browser else { return };
+            let url = browser
+                .main_frame()
+                .map(|f| CefString::from(&f.url()).to_string())
+                .unwrap_or_default();
+            tracing::warn!(id = browser.identifier(), url, "a browser no view asked for: closed");
+            // Closed after this callback, not inside it (see `LifeSpanHandlerBuilder`).
+            let stray = SendBrowser(browser.clone());
+            crate::devtools::on_ui_later(0, move || {
+                let stray = stray;
+                if let Some(host) = stray.0.host() {
+                    host.close_browser(1);
+                }
+            });
+        }
+    }
+}
+
+wrap_client! {
+    struct StrayClient {
+        life_span: LifeSpanHandler,
+    }
+
+    impl Client {
+        fn life_span_handler(&self) -> Option<cef::LifeSpanHandler> {
+            Some(self.life_span.clone())
+        }
+    }
+}
+
+/// The client of browsers Chrome creates by itself (`BrowserProcessHandler::default_client`):
+/// with the Chrome runtime style it can open native windows no view asked for (a restored
+/// session's, `context.rs::no_session_restore`). No view owns them, so the app's pages answer
+/// them nothing: they close as soon as they exist.
+pub(crate) fn stray_client() -> Client {
+    StrayClient::new(StrayLifeSpan::new())
+}
+
 // ---------------------------------------------------------------- registry
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
