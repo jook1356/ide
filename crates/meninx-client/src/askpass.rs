@@ -426,8 +426,17 @@ async fn serve(b: Arc<Broker>, mut sock: tokio::net::TcpStream) {
                 let found = st
                     .remembered
                     .get(&key)
-                    .map(|a| (a.clone(), false))
-                    .or_else(|| st.saved.get(&key).filter(|_| secret).map(|a| (a.clone(), true)));
+                    .map(|a| (a.clone(), None))
+                    .or_else(|| {
+                        // Saved under this name, else under another name of the same account
+                        // (a `~/.ssh/config` alias and its `user@hostname`).
+                        let saved = st.saved.get_key_value(&key).or_else(|| {
+                            st.saved.iter().find(|((w, k), _)| {
+                                *k == pk && meninx_proto::askpass::same_ssh_target(&s.who, w)
+                            })
+                        });
+                        saved.filter(|_| secret).map(|(k, a)| (a.clone(), Some(k.clone())))
+                    });
                 match found {
                     Some((a, _)) if !s.used.contains(&pk) => {
                         s.used.insert(pk.clone());
@@ -437,8 +446,10 @@ async fn serve(b: Arc<Broker>, mut sock: tokio::net::TcpStream) {
                         if let Some((_, saved)) = found {
                             // Asked again after the remembered / saved answer: it was wrong.
                             st.remembered.remove(&key);
-                            if saved && st.saved.remove(&key).is_some() {
-                                let _ = b.events.send(AskEvent::SavedWrong { who: key.0.clone(), key: pk.clone() });
+                            if let Some(sk) = saved
+                                && st.saved.remove(&sk).is_some()
+                            {
+                                let _ = b.events.send(AskEvent::SavedWrong { who: sk.0, key: sk.1 });
                             }
                         }
                         st.next += 1;

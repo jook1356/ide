@@ -220,6 +220,10 @@ never listed by `secret.list` or `meninx_profile_secret`.
   (`ssh myhost`) and the question's key, `*password` for every password question
   (`me@host's password:`), else ssh's text trimmed (`Enter passphrase for key '…':`). Lines are
   `base64url(who \t key)=v2:…`.
+- **Matched** by name first, else by account: two `ssh …` names that `ssh -G` resolves to the
+  same `user@hostname:port` share the password (`meninx_proto::askpass::same_ssh_target`), so one
+  saved for `me@10.0.0.5` answers the `~/.ssh/config` alias `box` (`HostName 10.0.0.5`, `User me`)
+  in the app's broker and in the daemon's (원격(SSH) folders). Resolutions are cached a minute.
 - **Saved** from the askpass dialog (이 PC에 저장) or the server dialog (비밀번호 + 이 PC에 저장), through
   Local's daemon (`ssh_secret.set`). Without 저장 the server dialog's password is only
   remembered until the app exits.

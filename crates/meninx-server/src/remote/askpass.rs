@@ -17,8 +17,17 @@ use meninx_proto::askpass::{ENV_ADDR, ENV_TOKEN, MAX_REQUEST, Reply, unescape};
 /// The saved answer to ssh's `prompt` for connection `who` (`ssh <host>`, as
 /// `Transport::describe` names it): the SSH passwords kept in the 공용 profile
 /// (`meninx_core::secrets`; every `…password:` prompt shares one saved value).
+/// Saved under this name first, else under another name of the same account (a
+/// `~/.ssh/config` alias and its `user@hostname`, [`meninx_proto::askpass::same_ssh_target`]).
 pub fn ssh_answer(paths: &meninx_core::Paths, who: &str, prompt: &str) -> Option<String> {
-    meninx_core::secrets::ssh_answer(paths, who, prompt)
+    use meninx_core::secrets;
+    secrets::ssh_answer(paths, who, prompt).or_else(|| {
+        let key = secrets::ssh_prompt_key(prompt);
+        let all = secrets::ssh_all(&secrets::ssh_file(paths)).ok()?;
+        all.into_iter()
+            .find(|(w, k, _)| *k == key && meninx_proto::askpass::same_ssh_target(who, w))
+            .map(|(_, _, v)| v)
+    })
 }
 
 /// What happened to the questions of one `ssh` process.
