@@ -1,5 +1,6 @@
-//! The new-session dialog's repository list: most recently used repos first, and the search
-//! box's filter. Pure functions so the order and matching are unit-tested apart from the view.
+//! The new-session dialog's repository list: most recently used repos first, the search
+//! box's filter and the checked rows pinned above the rest (also 세션 설정 and 부모 세션으로
+//! 묶기). Pure functions so the order and matching are unit-tested apart from the view.
 
 use std::collections::HashMap;
 
@@ -41,9 +42,44 @@ pub fn matches(query: &str, repo: &RepoInfo) -> bool {
         .all(|w| name.contains(&w) || path.contains(&w))
 }
 
+/// A pick list's rows (new session's repos, 세션 설정's repos to add, 부모 세션으로 묶기's
+/// sessions) split into the pinned ones, listed first above a divider, and the rest, each part
+/// in `rows`' order. The pinned rows are the ones checked when the dialog opened or the search
+/// text last changed (`pinned`): checking or unchecking moves no row, so the row under the
+/// pointer stays put. Pinned rows show whatever the search; the rest only when `shown`.
+pub fn split_pinned<T>(
+    rows: impl IntoIterator<Item = T>,
+    pinned: impl Fn(&T) -> bool,
+    shown: impl Fn(&T) -> bool,
+) -> (Vec<T>, Vec<T>) {
+    let (mut top, mut rest) = (Vec::new(), Vec::new());
+    for r in rows {
+        if pinned(&r) {
+            top.push(r);
+        } else if shown(&r) {
+            rest.push(r);
+        }
+    }
+    (top, rest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinned_rows_first_and_never_filtered() {
+        let rows = ["a", "b", "c", "d", "e"];
+        let pinned = ["d", "b"];
+        let (top, rest) =
+            split_pinned(rows, |r| pinned.contains(r), |r| *r != "c" && *r != "d");
+        // List order in both parts; `d` is pinned, so the filter does not hide it.
+        assert_eq!(top, ["b", "d"]);
+        assert_eq!(rest, ["a", "e"]);
+        let (top, rest) = split_pinned(rows, |_| false, |_| true);
+        assert!(top.is_empty());
+        assert_eq!(rest, rows);
+    }
 
     fn repo(id: &str, name: &str, path: &str) -> RepoInfo {
         serde_json::from_value(serde_json::json!({
