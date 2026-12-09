@@ -2850,6 +2850,7 @@ dependencies = [
  "iced",
  "meninx-i18n",
  "png",
+ "serde_json",
  "similar",
 ]
 

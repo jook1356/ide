@@ -947,7 +947,7 @@ impl FileTree {
             .boxed(),
             RowKind::Create { is_dir } => {
                 let icon = if *is_dir {
-                    icons::folder_icon(false, theme::DIM)
+                    icons::folder_icon("", false)
                 } else {
                     icons::file_icon("")
                 };
@@ -986,10 +986,18 @@ impl FileTree {
                             .width(10)
                             .boxed(),
                     );
-                    line = line.push(icons::folder_icon(open, if e.ignored { theme::FAINT } else { theme::DIM }));
+                    line = line.push(icons::folder_svg(&e.name, open).opacity(if e.ignored {
+                        icons::IGNORED_OPACITY
+                    } else {
+                        1.0
+                    }).boxed());
                 } else {
                     line = line.push(space().width(10).boxed());
-                    line = line.push(icons::file_icon(&e.name));
+                    line = line.push(icons::file_svg(&e.name).opacity(if e.ignored {
+                        icons::IGNORED_OPACITY
+                    } else {
+                        1.0
+                    }).boxed());
                 }
                 if renaming {
                     let value = match &self.edit {

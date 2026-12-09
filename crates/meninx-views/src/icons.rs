@@ -1,120 +1,162 @@
-//! Small drawn icons: file-type badges (by extension), folders, git status letters.
+//! File and folder icons from the Material Icon Theme (MIT, `assets/material-icons/`, the icon
+//! theme of VS Code's `PKief.material-icon-theme`), drawn with iced's `svg` widget. `build.rs`
+//! turns the theme's manifest into the tables below; lookups follow VS Code's order: full file
+//! name, then the longest extension (`test.ts` before `ts`), then the default file icon.
 
-use crate::theme;
+use std::sync::OnceLock;
+
+use iced::Element;
 use iced::Widget as _;
-use iced::widget::{column, container, space, text};
-use iced::{Border, Color, Element, Length, color};
+use iced::widget::{Svg, svg};
 
-/// Short label and colour of a file-type badge for `name` (extension / well-known names).
-pub fn file_kind(name: &str) -> (&'static str, Color) {
-    let lower = name.to_lowercase();
-    match lower.as_str() {
-        "cargo.toml" | "cargo.lock" => return ("RS", color!(0xdea584)),
-        "package.json" => return ("{}", color!(0x8bc34a)),
-        "dockerfile" => return ("DK", color!(0x0db7ed)),
-        "makefile" => return ("MK", color!(0x6d8086)),
-        ".gitignore" | ".gitattributes" => return ("GI", color!(0xf14e32)),
-        "license" | "license.md" => return ("LI", color!(0xd0b344)),
-        _ => {}
-    }
-    let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
-    match ext {
-        "rs" => ("RS", color!(0xdea584)),
-        "ts" | "mts" | "cts" => ("TS", color!(0x3178c6)),
-        "tsx" | "jsx" => ("RX", color!(0x61dafb)),
-        "js" | "mjs" | "cjs" => ("JS", color!(0xf1e05a)),
-        "json" | "jsonc" => ("{}", color!(0xcbcb41)),
-        "md" | "mdx" => ("MD", color!(0x519aba)),
-        "py" | "pyi" => ("PY", color!(0x3572a5)),
-        "toml" => ("TM", color!(0x9c4221)),
-        "yml" | "yaml" => ("YM", color!(0xcb171e)),
-        "html" | "htm" => ("<>", color!(0xe34c26)),
-        "css" | "scss" | "less" => ("#", color!(0x563d7c)),
-        "go" => ("GO", color!(0x00add8)),
-        "c" | "h" => ("C", color!(0x6e7f99)),
-        "cpp" | "hpp" | "cc" | "cxx" => ("C+", color!(0xf34b7d)),
-        "cs" => ("C#", color!(0x178600)),
-        "java" | "kt" | "kts" => ("JV", color!(0xb07219)),
-        "sh" | "bash" | "zsh" | "ps1" | "bat" | "cmd" => (">_", color!(0x89e051)),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "svg" => ("IM", color!(0xa074c4)),
-        "lock" => ("LK", color!(0x8b8f98)),
-        "txt" | "log" => ("TX", color!(0x8b8f98)),
-        "vue" => ("VU", color!(0x41b883)),
-        "svelte" => ("SV", color!(0xff3e00)),
-        _ => ("", color!(0x8b8f98)),
-    }
+mod material {
+    include!(concat!(env!("OUT_DIR"), "/material_icons.rs"));
 }
 
-/// 14×14 file-type badge.
+/// Side of the drawn icons, in logical pixels.
+pub const ICON_SIZE: f32 = 14.0;
+
+/// Opacity of icons of git-ignored entries.
+pub const IGNORED_OPACITY: f32 = 0.5;
+
+fn find(table: &[(&str, u16)], key: &str) -> Option<u16> {
+    table
+        .binary_search_by(|(k, _)| (*k).cmp(key))
+        .ok()
+        .map(|i| table[i].1)
+}
+
+/// Icon index for a file name or path (`/` or `\` separated; only the last two parts are used).
+fn file_index(path: &str) -> u16 {
+    let lower = path.replace('\\', "/").to_lowercase();
+    let lower = lower.trim_end_matches('/');
+    let (parent, base) = match lower.rsplit_once('/') {
+        Some((p, b)) => (p.rsplit('/').next(), b),
+        None => (None, lower),
+    };
+    // Entries such as `.config/stylelintrc` name the parent folder too.
+    if let Some(p) = parent
+        && let Some(i) = find(&material::FILE_NAMES, &format!("{p}/{base}"))
+    {
+        return i;
+    }
+    if let Some(i) = find(&material::FILE_NAMES, base) {
+        return i;
+    }
+    for (dot, _) in base.match_indices('.') {
+        let ext = &base[dot + 1..];
+        if !ext.is_empty()
+            && let Some(i) = find(&material::FILE_EXTENSIONS, ext)
+        {
+            return i;
+        }
+    }
+    material::FILE
+}
+
+/// Icon index for a folder named `name` (its last path part), open (expanded) or closed.
+fn folder_index(name: &str, open: bool) -> u16 {
+    let lower = name.replace('\\', "/").to_lowercase();
+    let base = lower.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let (table, default) = if open {
+        (&material::FOLDER_NAMES_OPEN[..], material::FOLDER_OPEN)
+    } else {
+        (&material::FOLDER_NAMES[..], material::FOLDER)
+    };
+    find(table, base).unwrap_or(default)
+}
+
+/// One handle per icon, created on first use so iced keeps its rasterised image cached.
+fn handle(index: u16) -> svg::Handle {
+    static HANDLES: [OnceLock<svg::Handle>; material::ICON_COUNT] =
+        [const { OnceLock::new() }; material::ICON_COUNT];
+    let i = usize::from(index);
+    HANDLES[i]
+        .get_or_init(|| svg::Handle::from_memory(material::ICONS[i]))
+        .clone()
+}
+
+fn sized<'a>(index: u16) -> Svg<'a> {
+    svg(handle(index)).width(ICON_SIZE).height(ICON_SIZE)
+}
+
+/// 14×14 file icon for a file name or path; `""` gives the default file icon.
+pub fn file_svg<'a>(name: &str) -> Svg<'a> {
+    sized(file_index(name))
+}
+
+/// 14×14 folder icon for a folder name or path; `""` gives the default folder icon.
+pub fn folder_svg<'a>(name: &str, open: bool) -> Svg<'a> {
+    sized(folder_index(name, open))
+}
+
+/// 14×14 file icon for a file name or path.
 pub fn file_icon<'a, M: 'a>(name: &str) -> Element<'a, M> {
-    let (label, c) = file_kind(name);
-    if label.is_empty() {
-        // Plain page outline for unknown types.
-        return container(space())
-            .width(10)
-            .height(13)
-            .style(move |_| container::Style {
-                border: Border {
-                    color: c,
-                    width: 1.2,
-                    radius: 2.0.into(),
-                },
-                ..Default::default()
-            })
-            .center_x(14)
-            .boxed();
-    }
-    container(
-        text(label)
-            .size(7.5)
-            .font(theme::bold())
-            .color(color!(0x1b1c1f))
-            .line_height(1.0),
-    )
-    .center(14)
-    .style(move |_| container::Style {
-        background: Some(c.into()),
-        border: Border {
-            radius: 3.0.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    })
-    .boxed()
+    file_svg(name).boxed()
 }
 
-/// 14×14 outlined folder (tab + body), like Hermes Desk's tabler folder icon.
-pub fn folder_icon<'a, M: 'a>(open: bool, tint: Color) -> Element<'a, M> {
-    let tab = container(space())
-        .width(6)
-        .height(3)
-        .style(move |_| container::Style {
-            border: Border {
-                color: tint,
-                width: 1.2,
-                radius: iced::border::top(1.5),
-            },
-            ..Default::default()
-        });
-    let body = container(space())
-        .width(13)
-        .height(9)
-        .style(move |_| container::Style {
-            background: open.then(|| Color { a: 0.25, ..tint }.into()),
-            border: Border {
-                color: tint,
-                width: 1.2,
-                radius: 2.0.into(),
-            },
-            ..Default::default()
-        });
-    container(column![tab, body])
-        .width(Length::Fixed(14.0))
-        .height(Length::Fixed(14.0))
-        .padding(iced::Padding {
-            top: 1.0,
-            left: 0.5,
-            ..Default::default()
-        })
-        .boxed()
+/// 14×14 folder icon for a folder name or path, open (expanded) or closed.
+pub fn folder_icon<'a, M: 'a>(name: &str, open: bool) -> Element<'a, M> {
+    folder_svg(name, open).boxed()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(index: u16) -> &'static [u8] {
+        material::ICONS[usize::from(index)]
+    }
+
+    fn same(a: u16, b: u16) -> bool {
+        id(a) == id(b)
+    }
+
+    #[test]
+    fn tables_are_sorted_for_binary_search() {
+        for t in [
+            &material::FILE_NAMES[..],
+            &material::FILE_EXTENSIONS[..],
+            &material::FOLDER_NAMES[..],
+            &material::FOLDER_NAMES_OPEN[..],
+        ] {
+            assert!(t.windows(2).all(|w| w[0].0 < w[1].0));
+        }
+    }
+
+    #[test]
+    fn files_by_name_extension_and_default() {
+        let rust = file_index("main.rs");
+        assert_ne!(rust, material::FILE);
+        assert!(same(file_index("src/LIB.RS"), rust));
+        assert!(same(file_index(r"crates\a\b.rs"), rust));
+        // A file name beats its extension.
+        assert_ne!(file_index("Dockerfile"), material::FILE);
+        assert_ne!(file_index("package.json"), file_index("other.json"));
+        // The longest extension wins.
+        assert_ne!(file_index("a.test.ts"), file_index("a.ts"));
+        assert_ne!(file_index("types.d.ts"), file_index("a.ts"));
+        assert_ne!(file_index(".gitignore"), material::FILE);
+        assert_eq!(file_index("no-extension-here"), material::FILE);
+        assert_eq!(file_index(""), material::FILE);
+        assert_eq!(file_index("x.unknownext"), material::FILE);
+    }
+
+    #[test]
+    fn folders_by_name_and_state() {
+        assert_eq!(folder_index("", false), material::FOLDER);
+        assert_eq!(folder_index("", true), material::FOLDER_OPEN);
+        assert_eq!(folder_index("zzz-unknown", true), material::FOLDER_OPEN);
+        let src = folder_index("src", false);
+        assert_ne!(src, material::FOLDER);
+        assert_ne!(folder_index("src", true), src);
+        assert_eq!(folder_index("repo/SRC/", false), src);
+    }
+
+    #[test]
+    fn every_icon_is_an_svg() {
+        for bytes in material::ICONS {
+            assert!(std::str::from_utf8(bytes).unwrap().contains("<svg"));
+        }
+    }
 }

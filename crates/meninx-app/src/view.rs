@@ -154,15 +154,10 @@ fn browser_frame(content: El<'_>) -> El<'_> {
 /// One folder of a server-side folder list: folder icon, name, optional tag (e.g. home) and
 /// a `git` badge for repositories.
 fn folder_entry_row(e: &BrowseEntry, tag: Option<String>) -> El<'_> {
-    let tint = if e.is_git_repo {
-        style::GREEN
-    } else {
-        style::DIM
-    };
     let icon: El<'_> = if e.is_file {
         meninx_views::icons::file_icon(e.name.as_str())
     } else {
-        meninx_views::icons::folder_icon(e.is_git_repo, tint)
+        meninx_views::icons::folder_icon(e.name.as_str(), false)
     };
     let mut r = row![
         icon,
