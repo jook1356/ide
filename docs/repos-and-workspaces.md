@@ -102,8 +102,13 @@ synchronous mode (the app shows the same notices). Meanwhile:
   most recently used first (latest creation / activity of a session with the repo, then registry
   order), grows to about eight rows and then scrolls; from six registered repos on it adds a
   search box (every word in the name or path) and shows the checked repos as chips above it
-  (`crates/meninx-app/src/new_session_repos.rs`). The dialog itself never outgrows the window: the
-  title and the 취소 / 만들기 buttons stay, the fields between them scroll.
+  (`crates/meninx-app/src/new_session_repos.rs`). The repos checked when the dialog opens (the
+  profile's defaults), the profile changes or the search text changes are listed first under a
+  선택됨 divider, the rest under 다른 레포 (`split_pinned`); checking or unchecking moves no row,
+  so the row under the pointer stays put, and the pinned rows show whatever the search. The
+  세션 설정 dialog's 레포 추가 list and the 부모 세션으로 묶기 dialog's session list work the same
+  way (same order, search and chips from six entries on, pinned rows). The dialog itself never
+  outgrows the window: the title and the 취소 / 만들기 buttons stay, the fields between them scroll.
 - Not ported: per-repo branch names in the new dialog, orphan workspace reuse, child sessions,
   task prompts per repo, the agent-side `desk_repo` tool, the rule card's "AI로 만들기" regex
   draft (needs an LLM call), Desk's later uses of the base (PR target, parallel merge, 커밋 보유,

@@ -1069,6 +1069,9 @@ session-kind-original = Original repositories
 worktree-repos-label = Repositories to create worktrees for
 new-repos-search = Search repositories (name or path)
 new-repos-search-none = No repositories match.
+pick-picked = Selected
+pick-other-repos = Other repositories
+pick-other-sessions = Other sessions
 new-repos-selected = { $count ->
     [one] 1 selected
    *[other] { $count } selected

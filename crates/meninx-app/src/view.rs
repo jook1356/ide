@@ -330,6 +330,43 @@ pub(crate) fn error_box<'a>(e: &'a str) -> El<'a> {
         .boxed()
 }
 
+/// A pick list's divider (`new_session_repos::split_pinned`): a faint label and a line, above
+/// the pinned rows (선택됨) and between them and the rest (다른 레포 / 다른 세션).
+pub(crate) fn pick_divider<'a>(label: String) -> El<'a> {
+    row![
+        text(label).size(11).color(style::FAINT),
+        iced::widget::rule::horizontal(1),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .boxed()
+}
+
+/// A pick list's rows: the pinned ones under a 선택됨 divider, then the rest under `other`
+/// (a plain list when nothing is pinned). `none` shows when the search (`filtering`) leaves no
+/// other row, or when there is no row at all.
+pub(crate) fn pick_rows<'a>(
+    top: Vec<El<'a>>,
+    rest: Vec<El<'a>>,
+    other: String,
+    none: String,
+    filtering: bool,
+) -> Column<El<'a>> {
+    let mut list: Column<El<'a>> = Column::new().spacing(3);
+    let pinned = !top.is_empty();
+    let empty = rest.is_empty() && (filtering || !pinned);
+    if pinned {
+        list = list.push(pick_divider(tr::pick_picked())).extend(top);
+        if !rest.is_empty() || empty {
+            list = list.push(pick_divider(other));
+        }
+    }
+    if empty {
+        list = list.push(text(none).size(12).color(style::DIM).boxed());
+    }
+    list.extend(rest)
+}
+
 impl ServerApp {
     /// This server's part of the app window: the work page, or the page picked in the rail over
     /// it. The frame around it (title bar, rail, footer, notices) is the app's (`chrome.rs`).
@@ -1682,13 +1719,7 @@ impl ServerApp {
                     .boxed(),
             );
         }
-        let mut list: Column<El<'_>> = Column::new().spacing(3);
-        let shown = recent
-            .iter()
-            .filter(|r| new_session_repos::matches(&f.repo_filter, r));
-        let mut any = false;
-        for r in shown {
-            any = true;
+        let line = |r: &&meninx_client::RepoInfo| -> El<'a> {
             let id = r.id.clone();
             let checked = f.repos.contains(&r.id);
             let mut line = row![
@@ -1711,16 +1742,25 @@ impl ServerApp {
                     move |b| Message::NewBase(id.clone(), b),
                 ));
             }
-            list = list.push(line.boxed());
-        }
-        if !any && !self.repos.is_empty() {
-            list = list.push(
-                text(tr::new_repos_search_none())
-                    .size(12)
-                    .color(style::DIM)
-                    .boxed(),
-            );
-        }
+            line.boxed()
+        };
+        // The repos checked when the dialog opened (or the search changed) first.
+        let (top, rest) = new_session_repos::split_pinned(
+            recent.iter(),
+            |r| f.pinned.contains(&r.id),
+            |r| new_session_repos::matches(&f.repo_filter, r),
+        );
+        let list = if self.repos.is_empty() {
+            Column::new()
+        } else {
+            pick_rows(
+                top.into_iter().map(&line).collect(),
+                rest.into_iter().map(&line).collect(),
+                tr::pick_other_repos(),
+                tr::new_repos_search_none(),
+                !f.repo_filter.trim().is_empty(),
+            )
+        };
         // At most `REPO_LIST_MAX_H` tall; longer lists scroll inside the dialog.
         c = c.push(
             scroll(list)
@@ -1881,19 +1921,56 @@ impl ServerApp {
         }
         c = c.push(list.boxed());
         if workspace {
+            // Like the new-session dialog's list: most recently used first, and from
+            // `SEARCH_MIN_REPOS` on a search box, the checked repos as chips and their count.
             let addable: Vec<&meninx_client::RepoInfo> = self
-                .repos
-                .iter()
+                .repos_by_recent()
+                .into_iter()
                 .filter(|r| !s.repos.iter().any(|x| x.repo == r.id) && !s.pending_repos.contains(&r.id))
                 .collect();
             if !addable.is_empty() {
-                c = c.push(
-                    text(tr::session_repos_add_label())
-                        .size(12)
-                        .font(style::bold())
-                        .boxed(),
-                );
-                for r in addable {
+                let many = addable.len() >= new_session_repos::SEARCH_MIN_REPOS;
+                let mut head = row![text(tr::session_repos_add_label()).size(12).font(style::bold())]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
+                if many {
+                    head = head.push(space().width(Fill).boxed()).push(
+                        text(tr::new_repos_selected(f.add.len() as i64))
+                            .size(11)
+                            .color(style::DIM)
+                            .boxed(),
+                    );
+                }
+                c = c.push(head.boxed());
+                if many && !f.add.is_empty() {
+                    let mut chips = row![].spacing(4);
+                    for r in f.add.iter().filter_map(|id| self.repos.iter().find(|r| &r.id == id)) {
+                        let chip = button(
+                            row![text(r.name.as_str()).size(12), icons::icon(Icon::X, 12.0, style::DIM)]
+                                .spacing(4)
+                                .align_y(Alignment::Center),
+                        )
+                        .padding([2, 8])
+                        .style(style::choice(true))
+                        .on_press(Message::SessionRepoAdd(r.id.clone(), false));
+                        chips = chips.push(tip(
+                            chip.boxed(),
+                            format!("{} · {}", r.path, tr::new_repo_chip_remove()),
+                        ));
+                    }
+                    c = c.push(chips.wrap().vertical_spacing(4).boxed());
+                }
+                if many {
+                    c = c.push(
+                        text_input(tr::new_repos_search(), &f.filter)
+                            .on_input(Message::SessionRepoFilter)
+                            .size(12)
+                            .padding([5, 8])
+                            .style(style::input)
+                            .boxed(),
+                    );
+                }
+                let line = |r: &&meninx_client::RepoInfo| -> El<'a> {
                     let id = r.id.clone();
                     let on = f.add.contains(&r.id);
                     let mut line = row![
@@ -1915,8 +1992,28 @@ impl ServerApp {
                             move |b| Message::SessionRepoBase(id.clone(), b),
                         ));
                     }
-                    c = c.push(line.boxed());
-                }
+                    line.boxed()
+                };
+                // The filter is the search box's: none is shown, so none applies, with few repos.
+                let (top, rest) = new_session_repos::split_pinned(
+                    addable.iter(),
+                    |r| f.pinned.contains(&r.id),
+                    |r| !many || new_session_repos::matches(&f.filter, r),
+                );
+                let list = pick_rows(
+                    top.into_iter().map(&line).collect(),
+                    rest.into_iter().map(&line).collect(),
+                    tr::pick_other_repos(),
+                    tr::new_repos_search_none(),
+                    many && !f.filter.trim().is_empty(),
+                );
+                c = c.push(
+                    scroll(list)
+                        .width(Fill)
+                        .height(Length::Fit.max(REPO_LIST_MAX_H))
+                        .spacing(6)
+                        .boxed(),
+                );
             } else if self.repos.is_empty() {
                 c = c.push(
                     text(tr::no_repos_register_first())

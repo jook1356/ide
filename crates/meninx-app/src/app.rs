@@ -199,6 +199,9 @@ pub struct NewForm {
     pub bases: std::collections::BTreeMap<String, String>,
     /// The repo list's search box (shown from `new_session_repos::SEARCH_MIN_REPOS` repos).
     pub repo_filter: String,
+    /// Repos listed first, above a divider: the ones checked when the dialog opened, the
+    /// profile changed or the search text last changed (`new_session_repos::split_pinned`).
+    pub pinned: Vec<String>,
     pub error: Option<String>,
     pub busy: bool,
 }
@@ -420,6 +423,11 @@ pub struct SessionReposForm {
     pub title: String,
     /// Registered repos checked to be attached on save.
     pub add: Vec<String>,
+    /// The search box of the repos to add (shown from `new_session_repos::SEARCH_MIN_REPOS`).
+    pub filter: String,
+    /// Repos to add listed first, above a divider: the ones checked when the search text last
+    /// changed (`new_session_repos::split_pinned`).
+    pub pinned: Vec<String>,
     /// Base branch chosen per repo id (attached: the session's base, saved with
     /// `session.set_base` when changed; added: the new worktree's base).
     pub bases: std::collections::BTreeMap<String, String>,
@@ -1090,6 +1098,8 @@ pub enum Message {
     /// Open the session's repos dialog.
     SessionRepos(String),
     SessionReposTitle(String),
+    /// The search box of the 세션 설정 dialog's repos to add.
+    SessionRepoFilter(String),
     SessionRepoAdd(String, bool),
     SessionReposSave,
     SessionRepoDetach(String),
@@ -2874,6 +2884,7 @@ impl ServerApp {
                     title: String::new(),
                     mode,
                     work_path: work_path.clone(),
+                    pinned: repos.clone(),
                     repos,
                     refresh_base: true,
                     bases: Default::default(),
@@ -2904,7 +2915,10 @@ impl ServerApp {
                         .sort_by_key(|r| order.iter().position(|o| o == r).unwrap_or(usize::MAX));
                 })
             }
-            Message::NewRepoFilter(v) => self.with_new(|f| f.repo_filter = v),
+            Message::NewRepoFilter(v) => self.with_new(|f| {
+                f.repo_filter = v;
+                f.pinned = f.repos.clone();
+            }),
             Message::NewRefreshBase(v) => self.with_new(|f| f.refresh_base = v),
             Message::NewBase(repo, b) => self.with_new(|f| {
                 f.bases.insert(repo, b);
@@ -3107,6 +3121,7 @@ impl ServerApp {
                 let check = self.check_new_work_path(work_path.clone());
                 let t = self.with_new(|f| {
                     f.configuration = v;
+                    f.pinned = repos.clone();
                     f.repos = repos;
                     f.mode = mode;
                     f.work_path = work_path;
@@ -3384,6 +3399,8 @@ impl ServerApp {
                     session: sid,
                     title,
                     add: Vec::new(),
+                    filter: String::new(),
+                    pinned: Vec::new(),
                     bases: Default::default(),
                     error: None,
                     busy: false,
@@ -3393,6 +3410,13 @@ impl ServerApp {
             Message::SessionReposTitle(t) => {
                 if let Some(Modal::SessionRepos(f)) = &mut self.modal {
                     f.title = t;
+                }
+                Task::none()
+            }
+            Message::SessionRepoFilter(q) => {
+                if let Some(Modal::SessionRepos(f)) = &mut self.modal {
+                    f.filter = q;
+                    f.pinned = f.add.clone();
                 }
                 Task::none()
             }

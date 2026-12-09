@@ -53,6 +53,9 @@ pub struct GroupForm {
     pub configuration: String,
     /// The search box's text (shown with many sessions).
     pub filter: String,
+    /// Sessions listed first, above a divider: the ones checked when the dialog opened or the
+    /// search text last changed (`new_session_repos::split_pinned`).
+    pub pinned: Vec<String>,
     pub error: Option<String>,
     pub busy: bool,
 }
@@ -274,6 +277,7 @@ impl ServerApp {
                 let (provider, account, configuration) =
                     (i.provider.clone(), i.account.clone(), i.configuration.clone());
                 self.modal = Some(Modal::Group(GroupForm {
+                    pinned: ids.clone(),
                     ids,
                     title: String::new(),
                     provider,
@@ -288,6 +292,7 @@ impl ServerApp {
             FamilyMsg::GroupFilter(q) => {
                 if let Some(Modal::Group(f)) = &mut self.modal {
                     f.filter = q;
+                    f.pinned = f.ids.clone();
                 }
                 Task::none()
             }
@@ -670,11 +675,7 @@ impl ServerApp {
                     .boxed(),
             );
         }
-        let mut list: Column<El<'a>> = Column::new().spacing(3);
-        let mut any = false;
-        // The filter is the search box's: none is shown, so none applies, with few sessions.
-        for l in choices.iter().filter(|l| !many || group_pick::matches(&f.filter, &l.info)) {
-            any = true;
+        let line = |l: &'a Live| -> El<'a> {
             let s = &l.info;
             let id = s.id.clone();
             let checked = f.ids.contains(&s.id);
@@ -714,14 +715,25 @@ impl ServerApp {
                         .boxed(),
                 );
             }
-            list = list.push(match clash {
+            match clash {
                 Some(x) => tip(line.boxed(), tr::group_base_clash(x.name, x.base, x.picked)),
                 None => line.boxed(),
-            });
-        }
-        if !any {
-            list = list.push(text(tr::group_sessions_search_none()).size(12).color(style::DIM).boxed());
-        }
+            }
+        };
+        // The sessions checked when the dialog opened (or the search changed) first. The
+        // filter is the search box's: none is shown, so none applies, with few sessions.
+        let (top, rest) = crate::new_session_repos::split_pinned(
+            choices.iter().copied(),
+            |l| f.pinned.contains(&l.info.id),
+            |l| !many || group_pick::matches(&f.filter, &l.info),
+        );
+        let list = crate::view::pick_rows(
+            top.into_iter().map(&line).collect(),
+            rest.into_iter().map(&line).collect(),
+            tr::pick_other_sessions(),
+            tr::group_sessions_search_none(),
+            many && !f.filter.trim().is_empty(),
+        );
         c = c
             .push(
                 scroll(list)
