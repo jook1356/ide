@@ -20,8 +20,34 @@ use meninx_proto::askpass::{ENV_ADDR, ENV_TOKEN, MAX_REQUEST, Reply, unescape};
 ///
 /// Looked up by the account ssh reaches ([`meninx_proto::askpass::ssh_account`]), the key it was
 /// saved under.
+/// Kept answers ([`ssh_keep`]) come first, then the saved ones.
 pub fn ssh_answer(paths: &meninx_core::Paths, who: &str, prompt: &str) -> Option<String> {
-    meninx_core::secrets::ssh_answer(paths, &meninx_proto::askpass::ssh_account(who), prompt)
+    let account = meninx_proto::askpass::ssh_account(who);
+    let key = meninx_core::secrets::ssh_prompt_key(prompt);
+    if let Some(v) = kept().lock().unwrap().get(&(account.clone(), key)) {
+        return Some(v.clone());
+    }
+    meninx_core::secrets::ssh_answer(paths, &account, prompt)
+}
+
+type Kept = HashMap<(String, String), String>;
+
+fn kept() -> &'static Mutex<Kept> {
+    static KEPT: std::sync::OnceLock<Mutex<Kept>> = std::sync::OnceLock::new();
+    KEPT.get_or_init(Default::default)
+}
+
+/// Keep `value` for `who`'s question `prompt` in memory until the daemon exits (`ssh_secret.keep`:
+/// a password typed in the 새 세션 dialog without 저장).
+pub fn ssh_keep(who: &str, prompt: &str, value: &str) {
+    let key = (meninx_proto::askpass::ssh_account(who), meninx_core::secrets::ssh_prompt_key(prompt));
+    kept().lock().unwrap().insert(key, value.to_owned());
+}
+
+/// Forget a kept answer ssh refused (a saved one stays: the user removes it in 설정 → 서버).
+fn forget_kept(who: &str, prompt: &str) {
+    let key = (meninx_proto::askpass::ssh_account(who), meninx_core::secrets::ssh_prompt_key(prompt));
+    kept().lock().unwrap().remove(&key);
 }
 
 /// What happened to the questions of one `ssh` process.
@@ -216,6 +242,7 @@ impl Broker {
             again
         };
         if again {
+            forget_kept(&format!("ssh {host}"), prompt);
             set(Outcome::WrongSecret);
             return Some(Reply::Cancel);
         }

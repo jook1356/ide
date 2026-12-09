@@ -50,14 +50,30 @@ pub enum WpMsg {
     SshPath(WpTarget, String),
     /// 찾아보기… on the SSH host (the server lists its folders over SFTP).
     SshBrowse(WpTarget),
+    /// The 새 세션 dialog's SSH password typed, and its 저장.
+    SshPassword(String),
+    SshSavePassword(bool),
     /// The server's `~/.ssh/config` hosts.
-    SshHosts(Result<Vec<String>, ProtoError>),
+    SshHosts(Result<Vec<meninx_proto::rpc::SshHost>, ProtoError>),
 }
 
 /// Id of the dialog's SSH host input.
 pub const NEW_SSH_HOST_ID: &str = "new-ssh-host";
 /// Most host suggestions shown under the field.
 const MAX_HOST_CHIPS: usize = 12;
+
+/// What a host chip shows beside `name` for the account it reaches (`user@hostname[:port]`):
+/// only the user when the host is the name itself (`192.168.1.250 · mzcadm`), else the whole
+/// account (`myserver · me@10.0.0.5`); nothing when the name already says it.
+fn chip_account(name: &str, account: &str) -> Option<String> {
+    if account.eq_ignore_ascii_case(name) {
+        return None;
+    }
+    match account.split_once('@') {
+        Some((user, host)) if host.eq_ignore_ascii_case(name) => Some(user.to_owned()),
+        _ => Some(account.to_owned()),
+    }
+}
 
 /// Id of the dialog's path input (focused when the badge is pressed).
 pub const NEW_PATH_ID: &str = "new-work-path";
@@ -147,6 +163,8 @@ impl ServerApp {
                 f.error = None;
             }),
             WpMsg::SshPath(WpTarget::Profile, p) => self.with_cfg(|e| e.default_ssh_path = p),
+            WpMsg::SshPassword(v) => self.with_new(|f| f.ssh_password = v),
+            WpMsg::SshSavePassword(on) => self.with_new(|f| f.ssh_save_password = on),
             WpMsg::SshHosts(r) => {
                 match r {
                     Ok(h) => self.ssh_hosts = Some(h),
@@ -158,6 +176,10 @@ impl ServerApp {
                 if self.online().is_none() {
                     return Task::none();
                 }
+                let password = match (&self.modal, target) {
+                    (Some(Modal::NewSession(f)), WpTarget::New) => ssh_password_of(f),
+                    _ => None,
+                };
                 let (host, start) = match target {
                     WpTarget::New => match &self.modal {
                         Some(Modal::NewSession(f)) => (f.ssh_host.trim().to_owned(), f.ssh_path.trim().to_owned()),
@@ -180,8 +202,12 @@ impl ServerApp {
                     back,
                     ..PickRootForm::default()
                 }));
-                // The typed folder, else the login folder.
-                self.pick_go(Some(start).filter(|s| s.starts_with('/')))
+                // The typed folder, else the login folder; the SSH password reaches the server first.
+                let go = self.pick_go(Some(start).filter(|s| s.starts_with('/')));
+                match (password, self.online()) {
+                    (Some(p), Some(c)) => Task::future(async move { give_ssh_password(&c, p).await }).discard().chain(go),
+                    _ => go,
+                }
             }
             WpMsg::Checked(path, ok) => {
                 if !ok {
@@ -439,8 +465,13 @@ impl ServerApp {
         let typed = host.trim().to_lowercase();
         let mut chips = row![].spacing(6);
         let mut shown = 0;
-        for h in self.ssh_hosts.iter().flatten() {
-            if !typed.is_empty() && !h.to_lowercase().contains(&typed) {
+        for sh in self.ssh_hosts.iter().flatten() {
+            let h = &sh.name;
+            let account = sh.account.as_deref().and_then(|a| chip_account(h, a));
+            if !typed.is_empty()
+                && !h.to_lowercase().contains(&typed)
+                && !sh.account.as_deref().is_some_and(|a| a.to_lowercase().contains(&typed))
+            {
                 continue;
             }
             shown += 1;
@@ -449,7 +480,16 @@ impl ServerApp {
             }
             let on = h.eq_ignore_ascii_case(host.trim());
             chips = chips.push(
-                button(text(h.clone()).size(11).font(style::mono()))
+                button(match account {
+                    // The account it reaches, fainter: `192.168.1.250 · mzcadm`.
+                    Some(a) => row![
+                        text(h.clone()).size(11).font(style::mono()),
+                        text(format!("· {a}")).size(11).font(style::mono()).color(style::FAINT),
+                    ]
+                    .spacing(5)
+                    .boxed(),
+                    None => text(h.clone()).size(11).font(style::mono()).boxed(),
+                })
                     .padding([2, 9])
                     .style(style::choice(on))
                     .on_press_maybe(enabled.then(|| Message::WorkPath(WpMsg::SshHost(target, h.clone())))),
@@ -479,6 +519,27 @@ impl ServerApp {
         }
         c = c.push(text(tr::ssh_path_label()).size(12).font(style::bold()).boxed());
         c = c.push(row![path_in, container(browse).center_y(PATH_FIELD_H)].spacing(6).align_y(Alignment::Center).boxed());
+        // 새 세션: an optional password (else a key, or one saved in 설정 → 서버).
+        if let (WpTarget::New, Some(Modal::NewSession(f))) = (target, &self.modal) {
+            let mut pw = text_input(tr::ssh_password_placeholder(), &f.ssh_password)
+                .secure(true)
+                .size(12)
+                .padding([6, 8])
+                .width(Fill)
+                .style(style::input);
+            let mut save = iced::widget::checkbox(f.ssh_save_password)
+                .label(tr::ssh_password_save())
+                .size(14)
+                .text_size(12);
+            if enabled {
+                pw = pw.on_input(|v| Message::WorkPath(WpMsg::SshPassword(v)));
+                save = save.on_toggle(|on| Message::WorkPath(WpMsg::SshSavePassword(on)));
+            }
+            c = c.push(text(tr::server_password_label()).size(12).font(style::bold()).boxed());
+            c = c.push(pw.boxed());
+            c = c.push(text(tr::ssh_password_hint()).size(11).color(style::FAINT).wrapping(text::Wrapping::WordOrGlyph).boxed());
+            c = c.push(save.boxed());
+        }
         c = c.push(
             container(text(tr::ssh_mode_warning()).size(11))
                 .padding(8)
@@ -490,10 +551,55 @@ impl ServerApp {
     }
 }
 
+/// The 새 세션 dialog's SSH password for its host: `(who, password, 저장)`; `None` without one.
+pub(crate) fn ssh_password_of(f: &crate::app::NewForm) -> Option<SshPassword> {
+    let host = f.ssh_host.trim();
+    (!host.is_empty() && !f.ssh_password.is_empty()).then(|| SshPassword {
+        who: format!("ssh {host}"),
+        value: f.ssh_password.clone(),
+        save: f.ssh_save_password,
+    })
+}
+
+/// A password for the server's ssh (no `Debug`: never logged).
+pub(crate) struct SshPassword {
+    who: String,
+    value: String,
+    save: bool,
+}
+
+/// Give the session's server the password before its ssh asks: saved in its SSH passwords
+/// (설정 → 서버) with 저장, else kept in the daemon's memory until it exits. A failure is
+/// logged; ssh then reports the login itself.
+pub(crate) async fn give_ssh_password(c: &meninx_client::Client, p: SshPassword) {
+    let key = meninx_client::askpass::PASSWORD_KEY;
+    let r = if p.save {
+        c.ssh_secret_set(&p.who, key, &p.value).await.map(drop)
+    } else {
+        c.ssh_secret_keep(&p.who, key, &p.value).await
+    };
+    if let Err(e) = r {
+        tracing::warn!("SSH password for {} not given to the server: {e}", p.who);
+    }
+}
+
 /// A text input without its own box (the 지정 경로 field draws the box).
 fn bare_input(theme: &iced::Theme, status: text_input::Status) -> text_input::Style {
     let mut s = style::input(theme, status);
     s.background = iced::Background::Color(iced::Color::TRANSPARENT);
     s.border = Border::default();
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chip_account;
+
+    #[test]
+    fn chip_accounts() {
+        assert_eq!(chip_account("192.168.1.250", "mzcadm@192.168.1.250").as_deref(), Some("mzcadm"));
+        assert_eq!(chip_account("myserver", "me@10.0.0.5").as_deref(), Some("me@10.0.0.5"));
+        assert_eq!(chip_account("box", "me@box:2222").as_deref(), Some("me@box:2222"));
+        assert_eq!(chip_account("me@box", "me@box"), None);
+    }
 }

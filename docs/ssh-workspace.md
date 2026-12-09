@@ -21,7 +21,8 @@ save the remote files directly (no local copy).
 - Login: the system `ssh` with `~/.ssh/config`, keys and ssh-agent as they are (no SSH library).
   The session stores only `host` (a `~/.ssh/config` Host or `user@host`) and the absolute folder.
 - The daemon's machine is the one that connects: with a remote Meninx server, its `~/.ssh/config`
-  and keys count (the host suggestions come from the server, `ssh.hosts`).
+  and keys count (the host suggestions come from the server, `ssh.hosts`: each `Host` with the
+  account `ssh -G` resolves it to, shown faint on its chip, `192.168.1.250 · mzcadm`; protocol 38).
 
 ## Model
 
@@ -97,10 +98,11 @@ Every `ssh` it starts for this feature gets `SSH_ASKPASS=<meninx-server>`,
 `SSH_ASKPASS_REQUIRE=force` and a token. Answers:
 
 - a password / passphrase: `meninx_core::secrets::ssh_answer(paths, "ssh <host>", prompt)`, the
-  SSH passwords saved in the 공용 profile (every `…password:` prompt is the prompt key
-  `*password`: one saved value whatever ssh's exact text). No answer, or the same question again
-  (a wrong saved answer): cancelled → `ssh-auth` ("use a key or save the SSH password in the 공용
-  profile").
+  password kept from the 새 세션 dialog (`ssh_secret.keep`, memory) or the server's saved SSH
+  passwords (설정 → 서버; every `…password:` prompt is the prompt key `*password`: one value
+  whatever ssh's exact text; keyed by the account, `docs/profile-editing.md` "SSH passwords").
+  No answer, or the same question again (a wrong answer; a kept one is forgotten): cancelled →
+  `ssh-auth` ("type it in the new-session dialog, use a key, or save it in 설정 → 서버").
 - a host key question: `no` → `ssh-host-key` ("open a terminal of the session and confirm it").
 - `SSH_ASKPASS_PROMPT=none` (touch a security key): cancelled at once.
 

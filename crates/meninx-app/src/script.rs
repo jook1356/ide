@@ -1572,8 +1572,9 @@ fn steps_secrets_only() -> Vec<Step> {
 
 /// Startup, the common profile (공용) and the server stop (`MENINX_APP_SCRIPT_ONLY=common`): its
 /// row and page (instructions saved, a secret), the server dialog with a password saved on this
-/// PC (an unreachable host: the check fails, the password is stored), then the 공용 page lists it
-/// under SSH 비밀번호; Korean.
+/// PC (an unreachable host: the check fails, the password is stored), then 설정 → 서버 lists it
+/// under SSH 비밀번호; 새 세션 → 원격(SSH)'s host chips and password (saved under the account
+/// before 찾아보기…); Korean.
 fn steps_common_only() -> Vec<Step> {
     use crate::profile_secrets_ui::SecretsMsg as S;
     use Step::*;
@@ -1607,9 +1608,11 @@ fn steps_common_only() -> Vec<Step> {
         Wait(3000),
         App(Message::ServerEdit(None)),
         Wait(1500),
-        common(),
-        Wait(800),
-        SnapTo(crate::app::PROFILE_PAGE_ID, 1.0),
+        // SSH passwords live in 설정 → 서버, not on the 공용 page.
+        GoPage(Page::Settings),
+        App(Message::SettingsTab(crate::ui_state::SettingsTab::Server)),
+        Wait(1500),
+        SnapTo(crate::app::PAGE_SCROLL_ID, 1.0),
         Wait(300),
         Shot("common_04_ssh_saved"),
         sec(S::SshDeleteArm(Some(("ssh tester@box.invalid".into(), "*password".into())))),
@@ -1617,8 +1620,39 @@ fn steps_common_only() -> Vec<Step> {
         Shot("common_05_ssh_delete_confirm"),
         sec(S::SshDelete("ssh tester@box.invalid".into(), "*password".into())),
         Wait(1500),
+        GoPage(Page::Configurations),
+        common(),
+        Wait(800),
         sec(S::Delete("SHARED_TOKEN".into())),
         Wait(1500),
+        // 새 세션 → 원격(SSH): the host chips with the account each reaches (a scratch ssh
+        // config through MENINX_SSH_CONFIG gives `alias · me@10.9.8.7` and `10.9.8.8 · me`).
+        App(Message::OpenNew),
+        Wait(800),
+        App(Message::WorkPath(crate::work_path_ui::WpMsg::Mode(
+            crate::work_path_ui::WpTarget::New,
+            meninx_proto::agents::WorkMode::Ssh,
+        ))),
+        Wait(2500),
+        App(Message::WorkPath(crate::work_path_ui::WpMsg::SshPassword("pw-456".into()))),
+        App(Message::WorkPath(crate::work_path_ui::WpMsg::SshSavePassword(true))),
+        Wait(300),
+        Shot("common_06_ssh_host_chips"),
+        // 찾아보기… gives the server the password first (저장: under the account `alias` reaches,
+        // `ssh me@10.9.8.7`); the unreachable host then fails the listing.
+        App(Message::WorkPath(crate::work_path_ui::WpMsg::SshHost(crate::work_path_ui::WpTarget::New, "alias".into()))),
+        App(Message::WorkPath(crate::work_path_ui::WpMsg::SshBrowse(crate::work_path_ui::WpTarget::New))),
+        Wait(4000),
+        CloseModal,
+        Wait(500),
+        CloseModal,
+        Wait(500),
+        GoPage(Page::Settings),
+        App(Message::SettingsTab(crate::ui_state::SettingsTab::Server)),
+        Wait(1500),
+        SnapTo(crate::app::PAGE_SCROLL_ID, 1.0),
+        Wait(300),
+        Shot("common_07_ssh_saved_from_new_session"),
         SetLang(LanguagePref::Fixed(Lang::En)),
         GoPage(Page::Settings),
         AskStopServer,

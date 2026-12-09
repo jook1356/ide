@@ -480,19 +480,9 @@ impl ServerApp {
             self.profile_history_view(&e.base.slug, online),
         );
 
-        // 공용: what it layers under every profile; on Local also the SSH passwords of this PC.
+        // 공용: what it layers under every profile (SSH passwords live in 설정 → 서버).
         if e.base.common {
-            let mut v = vec![instructions, skills, mcp, secrets];
-            if self.server_id == crate::ui_state::LOCAL_SERVER {
-                v.push(section(
-                    tr::ssh_secrets_title(),
-                    Some(tr::ssh_secrets_note()),
-                    None,
-                    self.ssh_secrets_view(online),
-                ));
-            }
-            v.push(history);
-            return v;
+            return vec![instructions, skills, mcp, secrets, history];
         }
         // A bot profile: 봇, 하는 일 (its instructions), its own sections, then the ordinary ones
         // but 기본 and 기본 레포.

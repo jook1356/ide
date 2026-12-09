@@ -646,6 +646,19 @@ impl Client {
         )
     }
 
+    /// `ssh_secret.keep`: in the daemon's memory only, until it exits.
+    pub async fn ssh_secret_keep(&self, who: &str, prompt: &str, value: &str) -> Result<(), ProtoError> {
+        expect(
+            self.call(Request::SshSecretKeep {
+                who: who.into(),
+                prompt: prompt.into(),
+                value: value.into(),
+            })
+            .await,
+            |r| matches!(r, Response::Unit).then_some(()),
+        )
+    }
+
     /// `ssh_secret.delete`.
     pub async fn ssh_secret_delete(&self, who: &str, prompt: Option<&str>) -> Result<Vec<(String, String)>, ProtoError> {
         expect_ssh_secrets(
@@ -2006,7 +2019,7 @@ impl Client {
     /// `browse.pick_list`: folders anywhere the server's OS user can read, for choosing a
     /// repository to register (`None` = the start list: drives or `/`, plus the home dir; path `""`).
     /// The `Host` names of the server's `~/.ssh/config` (protocol 37).
-    pub async fn ssh_hosts(&self) -> Result<Vec<String>, ProtoError> {
+    pub async fn ssh_hosts(&self) -> Result<Vec<meninx_proto::rpc::SshHost>, ProtoError> {
         expect(self.call(Request::SshHosts).await, |r| match r {
             Response::SshHosts(h) => Some(h),
             _ => None,

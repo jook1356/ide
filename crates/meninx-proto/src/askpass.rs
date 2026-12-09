@@ -48,6 +48,10 @@ pub fn ssh_resolve(host: &str) -> Option<String> {
         return v.clone();
     }
     let mut cmd = std::process::Command::new("ssh");
+    // The same config the daemon's ssh reads (`MENINX_SSH_CONFIG`: a scratch one in tests).
+    if let Some(f) = std::env::var_os("MENINX_SSH_CONFIG").filter(|v| !v.is_empty()) {
+        cmd.arg("-F").arg(f);
+    }
     cmd.args(["-G", "--", host])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());

@@ -207,13 +207,15 @@ Instructions, skills, MCP servers and secrets for every session of every profile
 - **Agents**: `meninx_profile_get` shows what the common profile adds (`common_profile`:
   whether it has instructions, its skill and MCP names); only the user changes it.
 - **Profiles page**: a 공용 row above the profiles; its page has 지침, 스킬, MCP 서버, 비밀값 and
-  변경 이력 (no name, 기본 작업, delete), and on Local also SSH 비밀번호.
+  변경 이력 (no name, 기본 작업, delete). SSH passwords are not a profile matter (never given
+  to sessions): they are shown in 설정 → 서버 (below).
 
 ### SSH passwords
 
-What ssh asks when Meninx connects (a password, a key passphrase), saved on this PC so the app
-answers without asking (`docs/ssh-askpass.md`). Kept in `secrets/_common.ssh` beside the common
-profile's secrets, sealed the same way, never given to sessions as environment variables and
+What ssh asks when Meninx connects (a password, a key passphrase), saved per server so it is
+answered without asking: Local's by the app when it connects to servers (`docs/ssh-askpass.md`),
+every server's by its daemon for its 원격(SSH) sessions (`docs/ssh-workspace.md`). Kept in
+`secrets/_common.ssh` beside the common profile's secrets (the same sealing key), sealed, never given to sessions as environment variables and
 never listed by `secret.list` or `meninx_profile_secret`.
 
 - An entry is `(who, prompt key)`: the account ssh reaches, `ssh user@hostname` (`:port`
@@ -227,13 +229,18 @@ never listed by `secret.list` or `meninx_profile_secret`.
   `User me`) and `me@10.0.0.5` are one entry. Entries saved under another name (before this,
   or a config that changed) are re-keyed when the list is read (`secrets::ssh_rekey`).
 - **Saved** from the askpass dialog (이 PC에 저장) or the server dialog (비밀번호 + 이 PC에 저장), through
-  Local's daemon (`ssh_secret.set`). Without 저장 the server dialog's password is only
-  remembered until the app exits.
+  Local's daemon (`ssh_secret.set`); without 저장 the server dialog's password is only
+  remembered until the app exits. The 새 세션 dialog's 원격(SSH) password goes to the session's
+  server before it connects (찾아보기… or 만들기): `ssh_secret.set` with 저장, else
+  `ssh_secret.keep` (the daemon's memory until it exits, protocol 38; forgotten when ssh refuses
+  it). Typed per server and never logged.
 - **Used** by the app's askpass broker: on every Local list refresh it gets the values
   (`ssh_secret.values`, asked of Local only) and answers matching questions; one that ssh asks
   again was wrong: the broker drops it and the app deletes it (`ssh_secret.delete`). The daemon
   answers its own ssh with `secrets::ssh_answer` (`docs/ssh-workspace.md`).
-- **Shown** on Local's 공용 page (SSH 비밀번호: connection, 비밀번호 or the passphrase question, 삭제).
+- **Shown** in 설정 → 서버 (SSH 비밀번호, the shown server's list: connection, 비밀번호 or the
+  passphrase question, 삭제, and a row to add one). Other servers list names only
+  (`ssh_secret.list`); values go to the app only from Local (`ssh_secret.values`).
 
 ### Concurrency
 

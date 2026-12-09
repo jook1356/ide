@@ -2763,6 +2763,11 @@ impl UserCtx {
             Request::SshSecretSet { who, prompt, value } => {
                 self.ssh_secret_set(&who, &prompt, &value).map(Response::SshSecrets)
             }
+            Request::SshSecretKeep { who, prompt, value } => {
+                crate::remote::askpass::ssh_keep(&who, &prompt, &value);
+                self.audit("ssh_secret.keep", &meninx_proto::askpass::ssh_account(&who));
+                Ok(Response::Unit)
+            }
             Request::SshSecretDelete { who, prompt } => {
                 self.ssh_secret_delete(&who, prompt.as_deref()).map(Response::SshSecrets)
             }
@@ -3460,7 +3465,7 @@ impl UserCtx {
             return r;
         }
         match req {
-            Request::SshHosts => Ok(Response::SshHosts(crate::remote::ssh_hosts())),
+            Request::SshHosts => Ok(Response::SshHosts(crate::remote::ssh_host_accounts())),
             Request::RemoteBrowse { host, dir } => {
                 let host = host.trim();
                 if !meninx_core::valid_ssh_target(host, "/") {

@@ -14,7 +14,18 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 37;
+pub const PROTO_VERSION: u32 = 38;
+/// A `Host` of the server's `~/.ssh/config` (`ssh.hosts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshHost {
+    /// The `Host` name, what a 원격(SSH) session connects with.
+    pub name: String,
+    /// The account ssh reaches through it, `user@hostname` (`:port` unless 22) as `ssh -G`
+    /// resolves it on the server; `None` when it cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
 /// Largest `attach.put` piece (a frame holds at most 1 MiB).
 pub const ATTACH_CHUNK: usize = 512 * 1024;
 /// Largest attachment.
@@ -737,6 +748,13 @@ pub enum Request {
     /// Keep `value` as the answer to ssh's question `prompt` (a prompt or a prompt key) when
     /// connecting `who` (`ssh <host>`) -> `SshSecrets`.
     SshSecretSet {
+        who: String,
+        prompt: String,
+        value: String,
+    },
+    /// Keep `value` in the daemon's memory only (until it exits), not saved: what the 새 세션
+    /// dialog's password does without 저장 (protocol 38) -> `Unit`.
+    SshSecretKeep {
         who: String,
         prompt: String,
         value: String,
@@ -1677,6 +1695,7 @@ impl Request {
             Request::SshSecretValues => "ssh_secret.values",
             Request::SshSecretSet { .. } => "ssh_secret.set",
             Request::SshSecretDelete { .. } => "ssh_secret.delete",
+            Request::SshSecretKeep { .. } => "ssh_secret.keep",
             Request::SkillCreate { .. } => "skill.create",
             Request::SkillImport { .. } => "skill.import",
             Request::SkillRead { .. } => "skill.read",
@@ -1844,8 +1863,8 @@ pub enum Response {
     SshSecrets(Vec<(String, String)>),
     /// The kept SSH passwords with their values: `(who, prompt key, value)`.
     SshSecretValues(Vec<(String, String, String)>),
-    /// `ssh.hosts` (protocol 37).
-    SshHosts(Vec<String>),
+    /// `ssh.hosts` (protocol 37; with the account since 38).
+    SshHosts(Vec<SshHost>),
     /// Where an attachment is stored on the server (`attach.put`): its file name and
     /// absolute path.
     AttachPath {

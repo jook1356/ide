@@ -187,6 +187,10 @@ pub struct NewForm {
     /// 원격(SSH)'s host (a `~/.ssh/config` Host or `user@host`) and folder there.
     pub ssh_host: String,
     pub ssh_path: String,
+    /// 원격(SSH)'s optional password, given to the server before it connects
+    /// (`ssh_secret.set` with 저장, else `ssh_secret.keep`); never logged.
+    pub ssh_password: String,
+    pub ssh_save_password: bool,
     /// Checked repos (ids; pre-checked: the configuration's default repos).
     pub repos: Vec<String>,
     /// Desk's "기준 브랜치 최신화" (on each time the dialog opens).
@@ -1373,7 +1377,7 @@ pub struct ServerApp {
     /// chips (`work_path_ui.rs`).
     pub pc_starts: Option<Vec<meninx_client::BrowseEntry>>,
     /// The `Host` names of the server's `~/.ssh/config` (원격(SSH) host suggestions).
-    pub ssh_hosts: Option<Vec<String>>,
+    pub ssh_hosts: Option<Vec<meninx_proto::rpc::SshHost>>,
     pub sessions: Vec<Live>,
     pub selected: Option<String>,
     pub ui: ServerUi,
@@ -2862,6 +2866,8 @@ impl ServerApp {
                 self.modal = Some(Modal::NewSession(NewForm {
                     ssh_host,
                     ssh_path,
+                    ssh_password: String::new(),
+                    ssh_save_password: false,
                     account: self.default_account(&provider),
                     provider,
                     configuration,
@@ -4854,6 +4860,7 @@ impl ServerApp {
             f.error = Some(tr::err_ssh_choose_target());
             return Task::none();
         }
+        let password = crate::work_path_ui::ssh_password_of(f).filter(|_| ssh);
         // 지정 경로: no repository; an empty folder is this PC. 원격(SSH): a folder on a host.
         let work_path = path_mode.then(|| match f.work_path.as_deref().map(str::trim) {
             _ if ssh => meninx_client::WorkPath::Ssh {
@@ -4900,9 +4907,14 @@ impl ServerApp {
             cols,
             rows,
         };
-        // git runs on the server.
+        // git runs on the server; the SSH password first, so the server has it when ssh asks.
         Task::perform(
-            async move { c.create_session_full(req).await },
+            async move {
+                if let Some(p) = password {
+                    crate::work_path_ui::give_ssh_password(&c, p).await;
+                }
+                c.create_session_full(req).await
+            },
             Message::NewCreated,
         )
     }

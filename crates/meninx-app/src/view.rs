@@ -2286,6 +2286,7 @@ impl ServerApp {
                         Some(card(self.connection_status())),
                         self.auto_answers_section().map(card),
                         Some(card(self.renderers_settings_section())),
+                        Some(card(self.ssh_secrets_section())),
                         Some(card(self.approvals_section())),
                     ]
                     .into_iter()
