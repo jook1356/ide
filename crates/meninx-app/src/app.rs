@@ -1373,7 +1373,7 @@ pub struct ServerApp {
     /// chips (`work_path_ui.rs`).
     pub pc_starts: Option<Vec<meninx_client::BrowseEntry>>,
     /// The `Host` names of the server's `~/.ssh/config` (원격(SSH) host suggestions).
-    pub ssh_hosts: Option<Vec<String>>,
+    pub ssh_hosts: Option<Vec<meninx_proto::rpc::SshHost>>,
     pub sessions: Vec<Live>,
     pub selected: Option<String>,
     pub ui: ServerUi,

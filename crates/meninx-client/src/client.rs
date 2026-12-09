@@ -2006,7 +2006,7 @@ impl Client {
     /// `browse.pick_list`: folders anywhere the server's OS user can read, for choosing a
     /// repository to register (`None` = the start list: drives or `/`, plus the home dir; path `""`).
     /// The `Host` names of the server's `~/.ssh/config` (protocol 37).
-    pub async fn ssh_hosts(&self) -> Result<Vec<String>, ProtoError> {
+    pub async fn ssh_hosts(&self) -> Result<Vec<meninx_proto::rpc::SshHost>, ProtoError> {
         expect(self.call(Request::SshHosts).await, |r| match r {
             Response::SshHosts(h) => Some(h),
             _ => None,

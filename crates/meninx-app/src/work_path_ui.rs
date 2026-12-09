@@ -51,13 +51,26 @@ pub enum WpMsg {
     /// 찾아보기… on the SSH host (the server lists its folders over SFTP).
     SshBrowse(WpTarget),
     /// The server's `~/.ssh/config` hosts.
-    SshHosts(Result<Vec<String>, ProtoError>),
+    SshHosts(Result<Vec<meninx_proto::rpc::SshHost>, ProtoError>),
 }
 
 /// Id of the dialog's SSH host input.
 pub const NEW_SSH_HOST_ID: &str = "new-ssh-host";
 /// Most host suggestions shown under the field.
 const MAX_HOST_CHIPS: usize = 12;
+
+/// What a host chip shows beside `name` for the account it reaches (`user@hostname[:port]`):
+/// only the user when the host is the name itself (`192.168.1.250 · mzcadm`), else the whole
+/// account (`myserver · me@10.0.0.5`); nothing when the name already says it.
+fn chip_account(name: &str, account: &str) -> Option<String> {
+    if account.eq_ignore_ascii_case(name) {
+        return None;
+    }
+    match account.split_once('@') {
+        Some((user, host)) if host.eq_ignore_ascii_case(name) => Some(user.to_owned()),
+        _ => Some(account.to_owned()),
+    }
+}
 
 /// Id of the dialog's path input (focused when the badge is pressed).
 pub const NEW_PATH_ID: &str = "new-work-path";
@@ -439,8 +452,13 @@ impl ServerApp {
         let typed = host.trim().to_lowercase();
         let mut chips = row![].spacing(6);
         let mut shown = 0;
-        for h in self.ssh_hosts.iter().flatten() {
-            if !typed.is_empty() && !h.to_lowercase().contains(&typed) {
+        for sh in self.ssh_hosts.iter().flatten() {
+            let h = &sh.name;
+            let account = sh.account.as_deref().and_then(|a| chip_account(h, a));
+            if !typed.is_empty()
+                && !h.to_lowercase().contains(&typed)
+                && !sh.account.as_deref().is_some_and(|a| a.to_lowercase().contains(&typed))
+            {
                 continue;
             }
             shown += 1;
@@ -449,7 +467,16 @@ impl ServerApp {
             }
             let on = h.eq_ignore_ascii_case(host.trim());
             chips = chips.push(
-                button(text(h.clone()).size(11).font(style::mono()))
+                button(match account {
+                    // The account it reaches, fainter: `192.168.1.250 · mzcadm`.
+                    Some(a) => row![
+                        text(h.clone()).size(11).font(style::mono()),
+                        text(format!("· {a}")).size(11).font(style::mono()).color(style::FAINT),
+                    ]
+                    .spacing(5)
+                    .boxed(),
+                    None => text(h.clone()).size(11).font(style::mono()).boxed(),
+                })
                     .padding([2, 9])
                     .style(style::choice(on))
                     .on_press_maybe(enabled.then(|| Message::WorkPath(WpMsg::SshHost(target, h.clone())))),
@@ -496,4 +523,17 @@ fn bare_input(theme: &iced::Theme, status: text_input::Status) -> text_input::St
     s.background = iced::Background::Color(iced::Color::TRANSPARENT);
     s.border = Border::default();
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::chip_account;
+
+    #[test]
+    fn chip_accounts() {
+        assert_eq!(chip_account("192.168.1.250", "mzcadm@192.168.1.250").as_deref(), Some("mzcadm"));
+        assert_eq!(chip_account("myserver", "me@10.0.0.5").as_deref(), Some("me@10.0.0.5"));
+        assert_eq!(chip_account("box", "me@box:2222").as_deref(), Some("me@box:2222"));
+        assert_eq!(chip_account("me@box", "me@box"), None);
+    }
 }

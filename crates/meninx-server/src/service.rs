@@ -3460,7 +3460,7 @@ impl UserCtx {
             return r;
         }
         match req {
-            Request::SshHosts => Ok(Response::SshHosts(crate::remote::ssh_hosts())),
+            Request::SshHosts => Ok(Response::SshHosts(crate::remote::ssh_host_accounts())),
             Request::RemoteBrowse { host, dir } => {
                 let host = host.trim();
                 if !meninx_core::valid_ssh_target(host, "/") {

@@ -1619,6 +1619,18 @@ fn steps_common_only() -> Vec<Step> {
         Wait(1500),
         sec(S::Delete("SHARED_TOKEN".into())),
         Wait(1500),
+        // 새 세션 → 원격(SSH): the host chips with the account each reaches (a scratch ssh
+        // config through MENINX_SSH_CONFIG gives `alias · me@10.9.8.7` and `10.9.8.8 · me`).
+        App(Message::OpenNew),
+        Wait(800),
+        App(Message::WorkPath(crate::work_path_ui::WpMsg::Mode(
+            crate::work_path_ui::WpTarget::New,
+            meninx_proto::agents::WorkMode::Ssh,
+        ))),
+        Wait(2500),
+        Shot("common_06_ssh_host_chips"),
+        CloseModal,
+        Wait(500),
         SetLang(LanguagePref::Fixed(Lang::En)),
         GoPage(Page::Settings),
         AskStopServer,

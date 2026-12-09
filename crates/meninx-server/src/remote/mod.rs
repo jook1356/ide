@@ -666,6 +666,24 @@ pub fn ssh_hosts() -> Vec<String> {
     out
 }
 
+/// [`ssh_hosts`] with the account each reaches (`ssh -G`, resolved side by side).
+pub fn ssh_host_accounts() -> Vec<meninx_proto::rpc::SshHost> {
+    let names = ssh_hosts();
+    let accounts: Vec<Option<String>> = std::thread::scope(|s| {
+        let jobs: Vec<_> = names
+            .iter()
+            .take(64)
+            .map(|n| s.spawn(move || meninx_proto::askpass::ssh_resolve(n)))
+            .collect();
+        jobs.into_iter().map(|j| j.join().ok().flatten()).collect()
+    });
+    let mut accounts = accounts.into_iter();
+    names
+        .into_iter()
+        .map(|name| meninx_proto::rpc::SshHost { name, account: accounts.next().flatten() })
+        .collect()
+}
+
 fn hosts_of(file: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>, seen: &mut Vec<std::path::PathBuf>) {
     if seen.iter().any(|f| f == file) || seen.len() > 16 {
         return;

@@ -21,7 +21,8 @@ save the remote files directly (no local copy).
 - Login: the system `ssh` with `~/.ssh/config`, keys and ssh-agent as they are (no SSH library).
   The session stores only `host` (a `~/.ssh/config` Host or `user@host`) and the absolute folder.
 - The daemon's machine is the one that connects: with a remote Meninx server, its `~/.ssh/config`
-  and keys count (the host suggestions come from the server, `ssh.hosts`).
+  and keys count (the host suggestions come from the server, `ssh.hosts`: each `Host` with the
+  account `ssh -G` resolves it to, shown faint on its chip, `192.168.1.250 · mzcadm`; protocol 38).
 
 ## Model
 
