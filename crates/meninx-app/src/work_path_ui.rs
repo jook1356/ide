@@ -519,6 +519,8 @@ impl ServerApp {
         }
         // 새 세션: an optional password before the folder (찾아보기… already needs it) (else a key, or one saved in 설정 → 서버).
         if let (WpTarget::New, Some(Modal::NewSession(f))) = (target, &self.modal) {
+            // 들어가기 (선택): the folder behind a command prefix on that host (`via_ui.rs`).
+            c = c.push(self.via_new_chips(host, f.ssh_via.as_deref(), enabled));
             let mut pw = text_input(tr::ssh_password_placeholder(), &f.ssh_password)
                 .secure(true)
                 .size(12)

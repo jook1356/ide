@@ -117,6 +117,14 @@ touch the app's drag code, after two preparations:
   Windows (WSL on Windows). Assumption: a POSIX `sh` on `PATH` for `env sh`. Check: `cargo test
   -p meninx-server --lib via` on Linux runs `local_runner_does_every_operation` through `env`
   (not skipped).
+- [ ] **들어가기, local detection** (`meninx-server/src/via/detect.rs` `local`, `docs/via.md`
+  "Explorer"): docker / podman are run directly (`ps`, `inspect`); WSL distributions
+  (`wsl -l -q`, UTF-16LE output) and the Windows-path mapping (`C:\x` → `/mnt/c/x`, Docker
+  Desktop's `/run/desktop/mnt/host/c/x` and `/host_mnt/c/x` mount sources) are Windows only.
+  Assumption: on Linux / macOS a mount source is the host path as is. Check: 설정 → 서버 →
+  들어가기 → 컨테이너 찾기 with a container running, then enter a folder of it;
+  `cargo test -p meninx-server --test via_e2e` (the prefix `env` off Windows;
+  `MENINX_VIA_TEST_PREFIX` picks another).
 
 - [ ] **Cross-window tab drag** (`meninx-web/src/drag.rs`): Windows
   only; `pointer_state` / `top_window_at` / `client_origin` return `None` and the ghost calls do
@@ -559,6 +567,10 @@ with `cargo app-debug` and run `<target>/debug/meninx.app/Contents/MacOS/meninx`
   Check: run it once; fix what it finds, then make clippy blocking.
 
 ## Log
+- 2026-12-09: 들어가기 (`docs/via.md` "Explorer"): local detection (docker / podman directly, WSL
+  distributions and Windows drive paths on Windows only); the app part has no OS-specific code.
+  Checked on Windows (WSL Ubuntu, Docker Desktop); Linux / macOS unchecked (to-do item in both
+  lists' via entry).
 - 2026-12-09: command prefixes (`docs/via.md`): a local runner (`Command::new` of the prefix's first
   word, `CREATE_NO_WINDOW` on Windows) and the SSH one; checked on Windows through WSL (GNU and
   busybox) and against a Linux host over SSH. macOS / Linux local runner assumed (to do in both

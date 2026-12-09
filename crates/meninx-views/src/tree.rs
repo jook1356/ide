@@ -94,6 +94,8 @@ pub enum TreeEvent {
     CopyPath(String),
     CopyRelPath(String),
     CopyRemoteUrl(String),
+    /// 자세히 beside the error of a folder that could not be listed was pressed: the folder.
+    ErrorDetails(String),
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +107,8 @@ pub enum TreeMessage {
     DragLeave,
     DragEnd,
     Click(usize),
+    /// 자세히 of an error row.
+    Details(usize),
     Context(usize),
     /// Right press anywhere in the tree (position for the menu).
     ContextAt(Point),
@@ -142,7 +146,8 @@ enum RowKind {
     Entry(TreeEntry),
     Loading,
     /// The folder could not be listed (no permission, I/O): the message, in place of its rows.
-    Error(String),
+    /// The folder could not be listed: a short summary, `true` for a refusal (the padlock).
+    Error(String, bool),
     /// Inline name input for a new file / folder inside `path`.
     Create { is_dir: bool },
 }
@@ -176,7 +181,8 @@ struct Menu {
 pub struct FileTree {
     dirs: HashMap<String, Vec<TreeEntry>>,
     /// Folders whose listing failed: shown as an error row until expanded again.
-    errors: HashMap<String, String>,
+    /// Folders that could not be listed: a short summary, `true` for a refusal (the padlock).
+    errors: HashMap<String, (String, bool)>,
     expanded: HashSet<String>,
     selected: Option<String>,
     rows: Vec<Row>,
@@ -289,12 +295,28 @@ impl FileTree {
         self.rebuild();
     }
 
-    /// `dir` could not be listed: its rows become `message` (no endless 불러오는 중); expanding
-    /// it again asks again.
-    pub fn set_error(&mut self, dir: &str, message: String) {
+    /// `dir` could not be listed: its row becomes one line, `summary` (short: the whole story
+    /// is behind the row's 자세히, [`TreeEvent::ErrorDetails`]) with a padlock when `denied`,
+    /// else a warning sign (no endless 불러오는 중); expanding it again asks again.
+    pub fn set_error(&mut self, dir: &str, summary: String, denied: bool) {
         self.dirs.remove(dir);
-        self.errors.insert(dir.to_owned(), message);
+        self.errors.insert(dir.to_owned(), (summary, denied));
         self.rebuild();
+    }
+
+    /// Whether `path` is a shown entry.
+    pub fn shows(&self, path: &str) -> bool {
+        self.rows.iter().any(|r| matches!(r.kind, RowKind::Entry(_)) && r.path == path)
+    }
+
+    /// The summary shown under `dir`, when its listing failed.
+    pub fn error_of(&self, dir: &str) -> Option<&str> {
+        self.errors.get(dir).map(|(e, _)| e.as_str())
+    }
+
+    /// The folders whose listing failed.
+    pub fn error_dirs(&self) -> impl Iterator<Item = &str> {
+        self.errors.keys().map(String::as_str)
     }
 
     /// Updates the git status of one entry (no-op when its folder is not loaded).
@@ -416,7 +438,7 @@ impl FileTree {
                 path: dir.to_owned(),
                 depth,
                 kind: match self.errors.get(dir) {
-                    Some(e) => RowKind::Error(e.clone()),
+                    Some((e, denied)) => RowKind::Error(e.clone(), *denied),
                     None => RowKind::Loading,
                 },
             });
@@ -543,6 +565,14 @@ impl FileTree {
                     }
                     _ => (Task::none(), Some(TreeEvent::DragEnd)),
                 }
+            }
+            TreeMessage::Details(i) => {
+                self.menu = None;
+                let ev = match self.rows.get(i) {
+                    Some(r) if matches!(r.kind, RowKind::Error(..)) => Some(TreeEvent::ErrorDetails(r.path.clone())),
+                    _ => None,
+                };
+                (Task::none(), ev)
             }
             TreeMessage::Click(i) => {
                 self.menu = None;
@@ -969,10 +999,15 @@ impl FileTree {
             .height(ROW_H)
             .align_y(Alignment::Center)
             .boxed(),
-            RowKind::Error(e) => row![
+            // One line: what went wrong in a few words, the rest behind 자세히.
+            RowKind::Error(e, denied) => row![
                 space().width(pad + 16.0),
-                lock_icon(),
-                text(e.clone()).size(12).color(theme::GIT_DELETED).wrapping(text::Wrapping::None)
+                if *denied { lock_icon() } else { warn_icon() },
+                text(e.clone()).size(12).color(theme::GIT_DELETED).wrapping(text::Wrapping::None),
+                button(text(tr::tree_error_details()).size(12).wrapping(text::Wrapping::None))
+                    .padding([0, 4])
+                    .style(theme::link)
+                    .on_press(TreeMessage::Details(i)),
             ]
             .spacing(4)
             .height(ROW_H)
@@ -1153,6 +1188,18 @@ fn lock_icon<'a>() -> Element<'a, TreeMessage> {
     iced::widget::svg(LOCK.clone()).width(12).height(12).boxed()
 }
 
+/// The sign of a folder that could not be listed for another reason than a refusal.
+fn warn_icon<'a>() -> Element<'a, TreeMessage> {
+    use std::sync::LazyLock;
+    static WARN: LazyLock<iced::widget::svg::Handle> = LazyLock::new(|| {
+        iced::widget::svg::Handle::from_memory(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="#ff8787" d="M8 1.5a1.2 1.2 0 0 1 1.05.62l5.8 10.4A1.2 1.2 0 0 1 13.8 14.3H2.2a1.2 1.2 0 0 1-1.05-1.78l5.8-10.4A1.2 1.2 0 0 1 8 1.5zM7.25 6v3.5h1.5V6zm0 4.75v1.5h1.5v-1.5z"/></svg>"##
+                .as_slice(),
+        )
+    });
+    iced::widget::svg(WARN.clone()).width(12).height(12).boxed()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(unused_must_use)]
@@ -1164,7 +1211,7 @@ mod tests {
             .map(|r| match &r.kind {
                 RowKind::Entry(_) => r.path.clone(),
                 RowKind::Loading => format!("<loading {}>", r.path),
-                RowKind::Error(e) => format!("<error {}: {e}>", r.path),
+                RowKind::Error(e, _) => format!("<error {}: {e}>", r.path),
                 RowKind::Create { .. } => format!("<create {}>", r.path),
             })
             .collect()
@@ -1197,8 +1244,14 @@ mod tests {
         t.set_children("", vec![TreeEntry::dir("state"), TreeEntry::dir("gone")]);
         t.update(TreeMessage::Click(1));
         assert_eq!(names(&t), ["gone", "state", "<loading state>"]);
-        t.set_error("state", "no permission".into());
+        t.set_error("state", "no permission".into(), true);
+        // One row: the summary with 자세히 on it.
         assert_eq!(names(&t), ["gone", "state", "<error state: no permission>"]);
+        let (_, ev) = t.update(TreeMessage::Details(2));
+        assert_eq!(ev, Some(TreeEvent::ErrorDetails("state".into())));
+        assert_eq!(t.update(TreeMessage::Details(1)).1, None);
+        assert_eq!(t.error_of("state"), Some("no permission"));
+        assert_eq!(t.error_dirs().collect::<Vec<_>>(), ["state"]);
         // Collapse and expand: asked again.
         t.update(TreeMessage::Click(1));
         let (_, ev) = t.update(TreeMessage::Click(1));

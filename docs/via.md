@@ -1,10 +1,12 @@
 # Files through a command prefix (via)
 
-Status: phase 1 implemented (2026-12-09; no protocol change, still 38). Wired to the agent tools of
-원격(SSH) sessions only (`meninx_remote_*` with `via`, `meninx_remote_containers`). Code:
-`meninx-server/src/via/` (`mod.rs` prefix, runners, script, replies; `process.rs` running one
-process; `detect.rs` containers), `service/remote_tools.rs` (tools, approval, audit),
-`remote/mod.rs` (`Remote::run_line`, the SSH runner's transport).
+Status: phase 1 (the agent tools of 원격(SSH) sessions: `meninx_remote_*` with `via`,
+`meninx_remote_containers`) and phase 2 (the explorer: 들어가기, **protocol 39**) implemented
+(2026-12-09). Code: `meninx-server/src/via/` (`mod.rs` prefix, runners, script, replies;
+`process.rs` running one process; `detect.rs` containers and WSL; `fs.rs` a root's files),
+`service/remote_tools.rs` (tools, approval, audit), `service/via_roots.rs` (roots, saved entries,
+detection, `fs.*` of a root), `remote/mod.rs` (`Remote::run_line`, the SSH runner's transport),
+`meninx-core/src/via.rs` (roots, saved entries), `meninx-app/src/via_ui.rs` (the UI).
 
 ## Why
 
@@ -96,6 +98,81 @@ anything that changes permissions: the prefix's user's permissions decide, and a
 - The session guidance (`workspace::ssh_guidance`) has a line about `via` and the detection
   tool and tells the agent never to change permissions to get around a refusal.
 
+## Explorer: 들어가기 (phase 2)
+
+A folder behind a prefix is a **root** of a session's explorer. Protocol 39 (the handshake wants
+the same version on both sides, so an older server is refused with `proto-version` as always).
+
+- **Roots** (`meninx-core/src/via.rs` `ViaRoot {runner, prefix, path, name}`): kept on the
+  session that owns the folder (`Session::via_roots`, in `sessions.json`), sent as
+  `SessionInfo::via_roots` (`ViaRootInfo`: `key`, `name`, `runner`, `prefix`, `path`, `user` =
+  the prefix's `-u` / `--user`), beside `repos` (git, the watcher and Changes never see them).
+  A root's `key` (8 hex digits, a hash of runner + prefix + path) is used **as the repo** of the
+  existing `fs.list / stat / read / write / create_file / create_dir / rename / delete`
+  requests: no new file requests. The server answers them through `via::fs::ViaFs` (root-relative
+  paths, `..` refused, errors name the root-relative path). `fs.write` checks the rev the file
+  was read at (`fs-conflict`, the editor's conflict bar); `trash` deletes (there is no recycle
+  bin behind a prefix: the confirm says so); `.git` is hidden in listings. Not for roots:
+  `fs.watch`, `fs.copy`, search, git (`repo-not-attached`); the app does not ask for them.
+- **Runner**: a 원격(SSH) session's roots run on its host (`ViaRunner::Ssh {host}`), any other
+  session's on the server's own machine (`ViaRunner::Local`: `wsl -d Ubuntu -e`, Docker Desktop's
+  `docker exec -i <name>`). The server accepts either for any session (a valid host).
+- **Requests**: `via.root_add {session, runner, prefix, path, name?, save}` (the folder must be a
+  folder behind the prefix; `save` also adds a saved entry) → the root; `via.root_remove
+  {session, key}`; `via.detect {runner, path?}` → `ViaDetection {runtimes, targets, path, owner}`
+  (phase 1's detection as data: targets holding the path first, with the path inside and a
+  suggested prefix; on the local runner docker / podman are run directly, a Windows path is
+  matched against Docker Desktop's mount sources, and WSL distributions are targets
+  `wsl -d <name> -e` with the path as `/mnt/<drive>/…`); `via.entries` / `via.entries_set`.
+- **Saved entries** (설정 → 서버 → 들어가기): `<data>/via-entries.json`, per server: `name`,
+  `runner` (이 PC or an SSH host), `prefix`, `path` (default folder). At most 64; a prefix that
+  does not parse or a relative folder is refused.
+- **A 원격(SSH) session inside a prefix**: `WorkPath::Ssh {host, path, via}` (새 세션 → 원격(SSH)
+  → 들어가기 (선택): 없음 (SFTP), the host's saved entries, + 접두어 입력). Its remote folder is
+  then a folder behind the prefix: the explorer's own root goes through `ViaFs` instead of SFTP
+  (`service/via_roots.rs` `remote_fs`), the session guidance says so, and the agent's
+  `meninx_remote_*` tools **default `via` to that prefix** (`via: "-"` = the host itself, SFTP).
+  The session's terminal still opens the host's login shell (no `cd`: the folder is not a host
+  path).
+
+App (`meninx-app/src/via_ui.rs`):
+
+- Explorer header: a 들어가기 button (the package icon) opens the dialog: what was detected
+  (containers; WSL distributions locally), the saved entries of that runner, the prefix, the
+  folder inside, "이 서버의 들어가기에 저장". Entered roots are listed under the header (세션 폴더,
+  then `name:/path` with the prefix's user as a badge and ✕); picking one shows its tree
+  (탐색기 only: no 변경 사항 / 히스토리 / footer / scripts / search). Files open in the editor with
+  a badge of the root beside the title; the subtitle is `name:/absolute/folder`.
+- A folder that could not be listed is **one line** in the tree: a padlock (a refusal) or a
+  warning sign, a few words (권한이 없어요. / 불러오지 못했어요.) and the text button 자세히
+  (`meninx-views` `FileTree::set_error(dir, summary, denied)` / `TreeEvent::ErrorDetails`; the
+  session's root itself: the same line in place of the tree). The whole error is kept in the
+  app (`Detail::tree_errors`). 자세히 opens a popup (`Modal::ViaEnter`, `Stage::Details`): the
+  path, and for SFTP's `fs-permission-owner` the owner (`uid:gid`), the mode and the login
+  account. For the session's own SFTP folder the app asks `via.detect` for the path; only when a
+  running container mounts it the popup has 컨테이너 안에서 열기, which turns **the same popup**
+  into the choice (`Stage::Pick`): "<folder> 폴더를 어디서 열까요?", the containers that mount the
+  path (name, the path inside, who the prefix runs as, 읽기 전용), the prefix to type instead
+  (filled with the picked container's), "이 서버의 “들어가기”에 저장", 취소 / 열기.
+  `ViaTarget.user` is that user: the server runs `id -un` behind each matching prefix (at most 6)
+  and answers `name (uid)`, else the prefix's `-u` as written.
+- **세션에 맡기기** (the popup of a refused folder and its choice screen; only in a session
+  whose provider is an agent, hidden in a Shell session; offered whether containers were found
+  or not): the popup closes and the session's agent gets a request through
+  `session.send_prompt`, like the footer's requests: the folder, the SSH host or this PC, the
+  prefix it is behind (an entered root), owner / mode / login account when the refusal named
+  them, the containers found, and what to do (`via_ui.rs::ask_prompt`, strings `via-ask-*`; a
+  unit test checks the text). The agent then opens the folder with the tool
+  **`meninx_explorer_open_via {via, path, name?}`** (offered to every session; the prefix runs
+  on the session's SSH host, else on the server's machine): it is `via.root_add`, but **asked
+  first** (capability `explorer.via`, target `<host|local> · <prefix>`, action `<path>`;
+  nothing runs through the prefix before the answer; refused: the call fails), and audited
+  (`approval`, `explorer.via.open`, `via.root.add`). The 원격(SSH) guidance tells the agent the
+  flow (`meninx_remote_containers` → list with the `via` → the tool) and to answer the user
+  with the reason when no prefix works. No protocol change (tool, capability and prompt only).
+- Not there for entered roots: OS clipboard copy / paste, 파일 관리자에서 보기, attaching to the
+  agent, git remote URL (a toast says so); moving inside the tree and copying paths work.
+
 ## Approval and audit
 
 - `write`, `edit` and `exec` with `via` ask the user once (`docs/approvals.md`): capability
@@ -105,6 +182,13 @@ anything that changes permissions: the prefix's user's permissions decide, and a
   are not asked, like SFTP reads.
 - Audited: `remote.via.write` / `remote.via.edit` / `remote.via.exec` with `<session> <host> ·
   <prefix> <path>` (exec: `<cwd or -> <command>`); never the content.
+- A session created inside a prefix (`WorkPath::Ssh.via`): its **own** prefix is not asked (the
+  user entered it when creating the session); it is still audited. Any other prefix is asked as
+  above.
+- The explorer (the user's own actions) asks nothing. Audited: `via.root.add` /
+  `via.root.remove` (`<session> <this PC|host> · <prefix> <path>`), `via.fs.write` /
+  `create_file` / `create_dir` / `rename` / `delete` (`… <absolute path>`, rename: `from -> to`),
+  `via.entries.set` (the count); never the content.
 
 ## Tests
 
@@ -115,6 +199,19 @@ anything that changes permissions: the prefix's user's permissions decide, and a
   `wsl -e` (GNU, Ubuntu) and `wsl -d docker-desktop -e` (busybox), the `cksum` rev without
   `sha256sum` (a busybox `PATH` of its own) and a prefix with no `sh`; skipped when WSL is
   missing (`MENINX_VIA_TEST_PREFIX=<prefix>` picks another; elsewhere `env`).
+- `tests/via_e2e.rs` (through `wsl -e` on Windows, skipped without WSL; `env` elsewhere): a root added to a local session,
+  every `fs.*` request through its key (conflict, `..`, `.git` hidden, permanent delete), what
+  is refused for roots, removal, saved entries (validation, duplicates, `save`), local detection.
+- App script `MENINX_APP_SCRIPT_ONLY=via` (`script_via.rs`; prefix `MENINX_APP_TEST_VIA`, default
+  `wsl -e`; needs a user `nobody` behind it): 설정's list (add, refused prefix, detection, delete
+  confirm), the dialog (detected, a missing folder refused, a saved entry), a root's tree, open,
+  save, a conflicting save, new file / folder, rename, permanent delete (each checked behind the
+  prefix), a folder that may not be listed (its one line, 자세히's popup without and with
+  containers holding it: the detection is injected, the choice in the same popup), a second
+  root as `root` with 저장, ✕, 새 세션's chips. the 세션에 맡기기 button
+  (shown / hidden by provider; nothing is sent) and the `explorer.via` question. 61 checks passed
+  2026-12-09. `via_e2e.rs` `an_agent_opens_a_folder_in_the_explorer_only_when_allowed`: the tool
+  refused and allowed, with the local runner.
 - `tests/agents_e2e.rs`: an invalid `via` is refused, a `via` exec asks first (no app: refused
   before ssh).
 - Real host, opt-in: `MENINX_SSH_TEST_HOST=<host> [MENINX_SSH_TEST_DATA_DIR=<a Meninx data
@@ -129,11 +226,11 @@ anything that changes permissions: the prefix's user's permissions decide, and a
 
 ## Next
 
-- Phase 2: the explorer of 원격(SSH) sessions opens a folder through a prefix ("이 폴더를
-  컨테이너 안에서 열기"), a Containers tree in the remote explorer; then the **local** runner in
-  the explorer of local sessions and of sessions on other servers (`docs/multi-server.md`), e.g.
-  `wsl -e` or Docker Desktop's containers on this PC. The operations already take a runner and a
-  prefix, so this is UI and request plumbing (`fs.*` with a via target).
+- Not done in phase 2: a Containers tree in the remote explorer; watching a root (the tree
+  refreshes when a folder is opened again or after the app's own changes); search, copy / paste
+  and upload into a root; the blocked-folder button for local sessions (their folders are read by
+  the server's own account) and for folders inside an entered root; a session's terminal opening
+  inside the prefix.
 - Not planned here: asking for a sudo password (`sudo -n` only), masking sensitive files,
   kubectl detection, `delete` / `rename` / `mkdir` as agent tools (the agent uses `exec` with the
   same `via`).

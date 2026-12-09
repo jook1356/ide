@@ -229,3 +229,185 @@ fn reason(d: &Detection) -> Option<String> {
     }
     None
 }
+
+/// How a target's user is shown: `name (uid)` when `id -un` behind the prefix named the prefix's
+/// numeric user, else the prefix's user as written, else the name alone.
+pub fn user_label(prefix_user: Option<&str>, name: &str) -> String {
+    let name = name.trim();
+    let uid = prefix_user.map(|u| u.split(':').next().unwrap_or(u));
+    match (uid, name.is_empty()) {
+        (Some(uid), false) if uid != name && uid.bytes().all(|b| b.is_ascii_digit()) => format!("{name} ({uid})"),
+        (Some(_), _) => prefix_user.unwrap_or_default().to_owned(),
+        (None, _) => name.to_owned(),
+    }
+}
+
+/// What the app's dialogs show (`via.detect`): every container as something to enter, the ones
+/// holding the asked path first with where it is inside them.
+pub fn to_proto(d: &Detection) -> meninx_proto::ViaDetection {
+    let mut targets: Vec<meninx_proto::ViaTarget> = d
+        .containers
+        .iter()
+        .map(|c| {
+            let m = d.matches.iter().find(|m| m.runtime == c.runtime && m.container == c.name);
+            meninx_proto::ViaTarget {
+                runtime: c.runtime.clone(),
+                name: c.name.clone(),
+                image: c.image.clone(),
+                via: match m {
+                    Some(m) => m.via.clone(),
+                    None => suggest_via(&c.runtime, &c.name, None),
+                },
+                path: m.map(|m| m.container_path.clone()),
+                rw: m.is_some_and(|m| m.rw),
+                user: String::new(),
+            }
+        })
+        .collect();
+    targets.sort_by_key(|t| t.path.is_none());
+    meninx_proto::ViaDetection {
+        runtimes: d
+            .runtimes
+            .iter()
+            .map(|r| meninx_proto::ViaRuntime {
+                name: r.name.clone(),
+                state: r.state.clone(),
+                message: r.message.clone(),
+            })
+            .collect(),
+        targets,
+        path: d.path.clone(),
+        owner: d.owner.clone(),
+    }
+}
+
+/// How long one local probe (`docker ps`, `wsl -l`) may take.
+const LOCAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn run_local(argv: &[&str]) -> std::io::Result<super::RunOutput> {
+    let mut cmd = std::process::Command::new(argv[0]);
+    cmd.args(&argv[1..]);
+    super::process::run(cmd, None, LOCAL_TIMEOUT, 4 * 1024 * 1024)
+}
+
+/// The forms a path of this machine can have as a mount source: itself, and on Windows the
+/// ways Docker Desktop names a drive path (`C:\data` -> `/run/desktop/mnt/host/c/data`,
+/// `/host_mnt/c/data`, `/c/data`).
+pub fn local_sources(path: &str) -> Vec<String> {
+    let p = path.trim();
+    let mut out = vec![p.replace('\\', "/").trim_end_matches('/').to_owned()];
+    let b = p.as_bytes();
+    if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        let drive = (b[0] as char).to_ascii_lowercase();
+        let rest = p[2..].replace('\\', "/");
+        let rest = rest.trim_end_matches('/');
+        for head in ["/run/desktop/mnt/host", "/host_mnt", ""] {
+            out.push(format!("{head}/{drive}{rest}"));
+        }
+    }
+    out
+}
+
+/// A drive path of this machine inside a WSL distribution (`C:\data` -> `/mnt/c/data`).
+pub fn wsl_path(path: &str) -> Option<String> {
+    let p = path.trim();
+    let b = p.as_bytes();
+    if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+        let rest = p[2..].replace('\\', "/");
+        return Some(format!("/mnt/{}{}", (b[0] as char).to_ascii_lowercase(), rest.trim_end_matches('/')));
+    }
+    None
+}
+
+/// `wsl -l -q`'s output (UTF-16LE on Windows): the distribution names.
+pub fn parse_wsl_list(bytes: &[u8]) -> Vec<String> {
+    let text = if bytes.len() >= 2 && bytes.iter().skip(1).step_by(2).take(8).all(|b| *b == 0) {
+        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    text.lines()
+        .map(|l| l.trim().trim_start_matches('\u{feff}').to_owned())
+        .filter(|l| !l.is_empty() && !l.chars().any(char::is_control))
+        // Docker Desktop's own distributions are not for the user's files.
+        .filter(|l| !l.starts_with("docker-desktop"))
+        .collect()
+}
+
+/// Detection where the Meninx server runs: docker / podman started directly (no shell), and on
+/// Windows the WSL distributions. `path`: a path of this machine to find in them.
+pub fn local(path: Option<&str>) -> meninx_proto::ViaDetection {
+    let path = path.map(str::trim).filter(|p| !p.is_empty());
+    let mut d = Detection::default();
+    for rt in RUNTIMES {
+        let names = match run_local(&[rt, "ps", "--format", "{{.Names}}"]) {
+            Err(_) => {
+                d.runtimes.push(Runtime { name: rt.into(), state: "missing".into(), message: String::new() });
+                continue;
+            }
+            Ok(o) if o.code != Some(0) => {
+                let msg: Vec<&str> = o.stderr.lines().map(str::trim).filter(|l| !l.is_empty()).take(3).collect();
+                d.runtimes.push(Runtime { name: rt.into(), state: "error".into(), message: msg.join(" ") });
+                continue;
+            }
+            Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
+        };
+        d.runtimes.push(Runtime { name: rt.into(), state: "ok".into(), message: String::new() });
+        let names: Vec<&str> = names.lines().map(str::trim).filter(|n| !n.is_empty()).collect();
+        if names.is_empty() {
+            continue;
+        }
+        let mut argv = vec![rt, "inspect", "--format", "{{.Name}}\t{{.Config.Image}}\t{{.Config.User}}\t{{json .Mounts}}"];
+        argv.extend(names.iter().copied());
+        if let Ok(o) = run_local(&argv) {
+            let lines: String = String::from_utf8_lossy(&o.stdout).lines().map(|l| format!("C\t{rt}\t{l}\n")).collect();
+            d.containers.extend(parse(&lines).containers);
+        }
+    }
+    if let Some(p) = path {
+        d.path = Some(p.to_owned());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            if let Ok(c) = std::fs::canonicalize(p) {
+                d.path = Some(c.display().to_string());
+            }
+            d.owner = std::fs::metadata(p).ok().map(|m| format!("{}:{}", m.uid(), m.gid()));
+        }
+        let asked = d.path.clone().unwrap_or_default();
+        for src in local_sources(&asked) {
+            d.matches = matches(&d.containers, &src, d.owner.as_deref());
+            if !d.matches.is_empty() {
+                break;
+            }
+        }
+    }
+    let mut out = to_proto(&d);
+    if cfg!(windows) {
+        match run_local(&["wsl", "-l", "-q"]) {
+            Err(_) => out.runtimes.push(meninx_proto::ViaRuntime { name: "wsl".into(), state: "missing".into(), message: String::new() }),
+            Ok(o) if o.code != Some(0) => out.runtimes.push(meninx_proto::ViaRuntime {
+                name: "wsl".into(),
+                state: "error".into(),
+                message: String::new(),
+            }),
+            Ok(o) => {
+                out.runtimes.push(meninx_proto::ViaRuntime { name: "wsl".into(), state: "ok".into(), message: String::new() });
+                let inside = path.and_then(wsl_path);
+                for name in parse_wsl_list(&o.stdout) {
+                    out.targets.push(meninx_proto::ViaTarget {
+                        runtime: "wsl".into(),
+                        via: crate::via::command_line(&["wsl".into(), "-d".into(), name.clone(), "-e".into()]),
+                        name,
+                        image: String::new(),
+                        path: inside.clone(),
+                        rw: inside.is_some(),
+                        user: String::new(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}

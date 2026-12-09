@@ -22,6 +22,9 @@ pub const ALL: [&str; 6] = [TOOL_LIST, TOOL_READ, TOOL_WRITE, TOOL_EDIT, TOOL_EX
 /// prefix (target `<host> · <prefix>`).
 pub(crate) const CAP_REMOTE_VIA: &str = "remote.via";
 
+/// `via` of a session made with 들어가기 meaning "not through its prefix: the host itself".
+const HOST_ITSELF: &str = "-";
+
 /// Largest file `read` / `edit` handle.
 const MAX_FILE: u64 = 8 * 1024 * 1024;
 /// Lines `read` returns without `limit`.
@@ -48,7 +51,7 @@ fn err(text: impl Into<String>) -> AgentToolResult {
 
 const PATH_DOC: &str = "Relative to the session's remote folder, or absolute on the host.";
 /// The `via` argument of every remote tool.
-const VIA_PROP: &str = r#""via":{"type":"string","description":"Optional command prefix on the host to go through, e.g. `docker exec -i -u 10000:10000 my-container`, `podman exec -i …`, `kubectl exec -i -n ns pod --`, `sudo -n -u someone`: the file is handled by a POSIX `sh` behind it, with that user's permissions (use it when the login account may not read a folder; meninx_remote_containers suggests one for a host path). Paths are then the ones behind the prefix (inside a container: absolute container paths). Writes and commands through a prefix are asked once per session in Meninx. Omit for plain SFTP."}"#;
+const VIA_PROP: &str = r#""via":{"type":"string","description":"Optional command prefix on the host to go through, e.g. `docker exec -i -u 10000:10000 my-container`, `podman exec -i …`, `kubectl exec -i -n ns pod --`, `sudo -n -u someone`: the file is handled by a POSIX `sh` behind it, with that user's permissions (use it when the login account may not read a folder; meninx_remote_containers suggests one for a host path). Paths are then the ones behind the prefix (inside a container: absolute container paths). Writes and commands through a prefix are asked once per session in Meninx. Omit for plain SFTP; in a session made with 들어가기 (its guidance names the prefix) omitting it means that prefix, and `-` the host itself."}"#;
 
 pub fn tools() -> Vec<AgentTool> {
     let t = |name: &str, description: String, schema: &str| AgentTool {
@@ -166,8 +169,12 @@ impl UserCtx {
             Err(e) => return Some(err(format!("invalid arguments: {e}"))),
         };
         // Writes and commands through a prefix: the user's approval first (`docs/via.md`).
-        if let Some(via) = str_arg(&args, "via").filter(|v| !v.trim().is_empty())
+        // Not for the session's own prefix (들어가기): the user entered it when creating the
+        // session, like the remote folder itself.
+        let own = self.resolve_session(session).ok().and_then(|s| s.remote_via().map(str::to_owned));
+        if let Some(via) = str_arg(&args, "via").filter(|v| !v.trim().is_empty() && v.trim() != HOST_ITSELF)
             && [TOOL_WRITE, TOOL_EDIT, TOOL_EXEC].contains(&tool)
+            && !crate::via::Prefix::parse(via).is_ok_and(|p| Some(p.text()) == own)
         {
             let prefix = match crate::via::Prefix::parse(via) {
                 Ok(p) => p,
@@ -208,9 +215,17 @@ impl UserCtx {
         if tool == TOOL_CONTAINERS {
             return self.containers_tool(r, &host, &root, args);
         }
-        if let Some(via) = str_arg(args, "via").filter(|v| !v.trim().is_empty()) {
-            return self.via_tool(r, session, &host, &root, tool, via, args);
+        // `via`: the argument, else the session's own prefix (들어가기); `-`: the host itself.
+        let asked = str_arg(args, "via").map(str::trim).filter(|v| !v.is_empty());
+        let own = s.remote_via().map(str::to_owned);
+        match (asked, &own) {
+            (Some(HOST_ITSELF), _) | (None, None) => {}
+            (Some(via), _) => return self.via_tool(r, session, &host, &root, tool, via, false, args),
+            (None, Some(via)) => return self.via_tool(r, session, &host, &root, tool, via, true, args),
         }
+        // On the host itself the session's folder (behind its prefix) means nothing: only
+        // absolute host paths.
+        let root = if own.is_some() { "/".to_owned() } else { root };
         let fail = |e: meninx_proto::ProtoError| err(remote_error_text(&host, &e));
         let path = |key: &str| -> Result<String, AgentToolResult> {
             match str_arg(args, key) {
@@ -401,6 +416,8 @@ impl UserCtx {
         root: &str,
         tool: &str,
         via: &str,
+        // The session's own prefix (들어가기): commands start in its folder.
+        own: bool,
         args: &serde_json::Value,
     ) -> AgentToolResult {
         use crate::via::{Prefix, Runner, Via};
@@ -540,7 +557,7 @@ impl UserCtx {
                         Ok(c) => Some(c),
                         Err(e) => return err(e),
                     },
-                    None => None,
+                    None => own.then(|| root.to_owned()),
                 };
                 let secs = args.get("timeout").and_then(|v| v.as_u64()).unwrap_or(DEFAULT_TIMEOUT).clamp(1, MAX_TIMEOUT);
                 audit("exec", &format!("{} {command}", cwd.as_deref().unwrap_or("-")));

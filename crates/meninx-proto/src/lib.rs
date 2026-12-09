@@ -18,6 +18,7 @@ pub mod mux;
 pub mod pr;
 pub mod rpc;
 pub mod term;
+pub mod via;
 
 pub use agents::{
     AccountInfo, AccountState, BotHookChange, BotHookChangeKind, BotHookInfo, BotHookState, BotInfo, BotSignalsInfo, BotWritePolicy, TokenUsageInfo, UsageInfo, UsageProblemInfo, UsageWindowInfo, ConfigurationChange, ConfigurationInfo, IntegrationAction, IntegrationInfo, IntegrationState,
@@ -48,6 +49,7 @@ pub use rpc::{
     BranchBadge, BranchState, Elevation, RepoBranch, Landed, ResumeToken, RpcMessage, PortInfo, ScriptGroup, ScriptItem, SessionInfo, ShellInfo, SessionState, UserInfo, UserTerm, Welcome,
 };
 pub use term::{ChunkDecoder, TermChunk, encode_chunk};
+pub use via::{ViaDetection, ViaEntry, ViaRootInfo, ViaRunner, ViaRuntime, ViaTarget};
 // --- pull requests and agent prompts
 pub use pr::{
     CommitPrPreview, CommitPrTextOptions, DriftCommit, LeftoverMatch, MERGE_MAX_WAIT_SECS,

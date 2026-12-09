@@ -35,10 +35,12 @@ pub struct ExploreClip {
 impl ServerApp {
     /// The absolute server path of `rel` in repo `repo` of session `sid` (its worktree).
     pub(crate) fn explore_abs(&self, sid: &str, repo: &str, rel: &str) -> Option<String> {
-        let base = self
-            .live(sid)
-            .and_then(|l| l.info.repos.iter().find(|x| x.repo == repo))
-            .map(|x| x.path.clone())?;
+        let live = self.live(sid)?;
+        // A folder entered through a command prefix: the path behind the prefix.
+        let base = match crate::via_ui::root_of(live, repo) {
+            Some(r) => r.path.clone(),
+            None => live.info.repos.iter().find(|x| x.repo == repo).map(|x| x.path.clone())?,
+        };
         let sep = if base.contains('\\') { '\\' } else { '/' };
         let base = base.trim_end_matches(['/', '\\']);
         if rel.is_empty() {
@@ -66,6 +68,19 @@ impl ServerApp {
                 .collect()
         };
         let is_cut = matches!(ev, TreeEvent::Cut(_));
+        // Behind a command prefix: moves and paths only (no OS clipboard, file manager, git
+        // remote or attachment: the files are not on a disk this machine or the agent reads).
+        if self.live(sid).is_some_and(|l| crate::via_ui::root_of(l, repo).is_some())
+            && !matches!(
+                ev,
+                TreeEvent::DragEnd | TreeEvent::Move { .. } | TreeEvent::CopyPath(_) | TreeEvent::CopyRelPath(_)
+            )
+        {
+            if !matches!(ev, TreeEvent::DragStart(_)) {
+                self.explore_toast(sid, crate::notices::Tone::Warning, tr::via_unsupported());
+            }
+            return Task::none();
+        }
         match ev {
             TreeEvent::DragStart(paths) => {
                 let list = abs(self, &paths);

@@ -108,10 +108,15 @@ Files through a command prefix are a feature of their own, not of SSH: `docs/via
 **runner** says where the processes start (`Local`: the Meninx server's machine; `Ssh(host)`:
 this feature's ssh, askpass and all, `Remote::run_line`), a **prefix** what they go through; the
 file operations (list, stat, read, write, edit, delete, rename, mkdir, exec) are one code for both
-(`meninx-server/src/via/`). Phase 1 wires only the SSH runner to the agent tools above and the
-container detection; the next step brings prefixes to the explorer, here ("open this folder
-inside the container") and for local sessions and sessions on other servers (the local runner:
-`wsl -e`, Docker Desktop).
+(`meninx-server/src/via/`). The agent tools above and the container detection use the SSH
+runner. The explorer enters folders through a prefix too (들어가기, `docs/via.md` "Explorer"): 자세히
+beside a folder SFTP may not list (its popup offers "컨테이너 안에서 열기" when a container holds
+it), a
+들어가기 button in the explorer's header, and a session can be created inside a prefix (새 세션 →
+원격(SSH) → 들어가기 (선택); `WorkPath::Ssh.via`): its remote folder is then a folder behind the
+prefix, the explorer goes through the prefix instead of SFTP and the tools default `via` to it
+(`via: "-"` = the host itself). Local sessions enter folders on the server's own machine
+(`wsl -d <distro> -e`, Docker Desktop).
 
 ## Authentication
 

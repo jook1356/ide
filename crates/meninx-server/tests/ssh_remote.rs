@@ -179,6 +179,23 @@ fn via_on_a_real_host() {
     let e = gone.list("/").unwrap_err();
     assert_eq!(e.id, "via-failed", "{e:?}");
 
+    // The explorer's root (`docs/via.md` "Explorer"): root-relative paths over the same runner.
+    let fs = meninx_server::via::fs::ViaFs {
+        via: Via { runner: Runner::Ssh { remote: &r, host: &host }, prefix: Prefix::parse(&format!("docker exec -i {name}")).unwrap() },
+        root: root.to_owned(),
+    };
+    let rev = fs.create_file("root/new.txt", "one\n").unwrap();
+    assert_eq!(fs.write("root/new.txt", "two\n", Some("h0"), None).unwrap_err().id, "fs-conflict");
+    fs.write("root/new.txt", "two\n", Some(&rev), None).unwrap();
+    fs.create_dir("root/dir").unwrap();
+    fs.rename("root/new.txt", "root/dir/moved.txt").unwrap();
+    let names: Vec<String> = fs.list("root/dir").unwrap().into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["moved.txt"]);
+    assert_eq!(fs.read("root/dir/moved.txt", 100).unwrap().text, "two\n");
+    assert_eq!(fs.list("../etc").unwrap_err().id, "path-denied");
+    fs.delete("root", true).unwrap();
+    assert_eq!(fs.stat("root").unwrap_err().id, "fs-not-found");
+
     // Detection: the scratch container is running (no mounts).
     let x = r.exec(&host, "/", &meninx_server::via::detect::script(None), Duration::from_secs(60)).unwrap();
     let d = meninx_server::via::detect::parse(&x.stdout);
@@ -192,8 +209,19 @@ fn via_on_a_real_host() {
         let d = meninx_server::via::detect::parse(&x.stdout);
         let m = d.matches.first().unwrap_or_else(|| panic!("{p} not mounted: {d:?}"));
         eprintln!("{p} -> {}:{} (owner {:?}) via `{}`", m.container, m.container_path, d.owner, m.via);
+        // What the app's 자세히 popup offers "컨테이너 안에서 열기" for: a target holding the folder.
+        let shown = meninx_server::via::detect::to_proto(&d);
+        let t = shown.matches().next().expect("a target holding the folder");
+        assert_eq!((t.via.as_str(), t.path.as_deref()), (m.via.as_str(), Some(m.container_path.as_str())));
+        assert_eq!(shown.owner, d.owner);
         assert!(r.list(&host, &p, "").is_err(), "the login account cannot read it over SFTP");
         let v = Via { runner: Runner::Ssh { remote: &r, host: &host }, prefix: Prefix::parse(&m.via).unwrap() };
+        // Who the prefix runs as (the popup's badge): `id -un` behind it, read only.
+        let who = v.exec(None, "id -un 2>/dev/null", Duration::from_secs(30), 256).unwrap();
+        let written = meninx_core::via::prefix_user(v.prefix.words());
+        let label = meninx_server::via::detect::user_label(written.as_deref(), who.stdout.lines().next().unwrap_or_default());
+        eprintln!("runs as {label:?}");
+        assert!(!label.is_empty());
         let entries = v.list(&m.container_path).unwrap();
         eprintln!("{} entries", entries.len());
         if let Some(e) = entries.iter().find(|e| e.kind == meninx_proto::EntryKind::File && e.size < 1 << 20) {

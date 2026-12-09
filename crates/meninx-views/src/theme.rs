@@ -270,6 +270,15 @@ pub fn row(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     }
 }
 
+/// A text button that reads as a link (자세히 beside a tree's error): no box.
+pub fn link(_: &Theme, status: button::Status) -> button::Style {
+    let color = match status {
+        button::Status::Hovered | button::Status::Pressed => TEXT,
+        _ => ACCENT,
+    };
+    flat(None, color)
+}
+
 /// Menu item in a context menu card.
 pub fn menu_item(danger: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
