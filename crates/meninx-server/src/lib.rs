@@ -34,6 +34,7 @@ pub mod search;
 pub mod snapshot;
 pub mod service;
 pub mod user;
+pub mod via;
 pub mod watch;
 
 pub use audit::{Audit, FileAudit, NoAudit};

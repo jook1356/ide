@@ -90,11 +90,28 @@ daemon on the same connection:
 | `meninx_remote_write` | `{path, content, rev?}` | whole file; an existing file needs its `rev`; parents made |
 | `meninx_remote_edit` | `{path, old, new, rev?}` | `old` must occur exactly once; keeps the file's encoding |
 | `meninx_remote_exec` | `{command, cwd?, timeout?}` | `ssh -T -- <host> "cd '<cwd>' && { <command> }"`, its own process (SFTP cannot run commands; OpenSSH for Windows has no `ControlMaster`); 120 s default, 600 s at most; 256 KiB per stream; audited (`remote.exec`) |
+| `meninx_remote_containers` | `{path?}` | docker / podman containers on the host with their mounts, where `path` is inside them and a suggested `via` (`docs/via.md`) |
+
+Every tool but the last takes an optional `via`: a command prefix on the host to go through
+(`docker exec -i -u 10000:10000 box`, `sudo -n -u hermes`, …) instead of SFTP, for folders the
+login account may not read. Writes, edits and commands through a prefix are asked once per
+session and prefix (`remote.via`) and audited. See "Command prefixes" below.
 
 Paths are relative to the remote folder or absolute on the host. The session guidance
 (`workspace::ssh_guidance`, the provider's CLAUDE.md / AGENTS.md) names `host:/path`, says the
 agent's own file tools and shell act on this PC, and points at these tools; `meninx_session`
 answers `mode: "ssh"` with `remote: {host, path, target, tools}`.
+
+## Command prefixes (via)
+
+Files through a command prefix are a feature of their own, not of SSH: `docs/via.md`. A
+**runner** says where the processes start (`Local`: the Meninx server's machine; `Ssh(host)`:
+this feature's ssh, askpass and all, `Remote::run_line`), a **prefix** what they go through; the
+file operations (list, stat, read, write, edit, delete, rename, mkdir, exec) are one code for both
+(`meninx-server/src/via/`). Phase 1 wires only the SSH runner to the agent tools above and the
+container detection; the next step brings prefixes to the explorer, here ("open this folder
+inside the container") and for local sessions and sessions on other servers (the local runner:
+`wsl -e`, Docker Desktop).
 
 ## Authentication
 
