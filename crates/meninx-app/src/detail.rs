@@ -386,6 +386,8 @@ pub struct Detail {
     pub acts: crate::changes_actions::ChangesActs,
     /// The Changes panel's 스크립트 section (`scripts_view.rs`).
     pub scripts: crate::scripts_view::ScriptsUi,
+    /// Folders the login account may not list and the containers holding them (`via_ui.rs`).
+    pub via_blocked: crate::via_ui::Blocked,
 }
 
 impl Detail {
@@ -441,6 +443,7 @@ impl Detail {
             footer: Default::default(),
             acts: Default::default(),
             scripts: Default::default(),
+            via_blocked: Default::default(),
         }
     }
 
@@ -1043,13 +1046,18 @@ impl ServerApp {
         // root is shown like a repository.
         let git = !live.info.plain_path();
         let repos: Vec<String> = live.info.repos.iter().map(|r| r.repo.clone()).collect();
+        // Folders entered through a command prefix are shown like repos (their key is the
+        // repo of `fs.*`), but have no git and are never watched.
+        let entered: Vec<String> = live.info.via_roots.iter().map(|r| r.key.clone()).collect();
         let d = self.detail_mut(&sid).expect("session");
-        d.cache.retain(&repos);
+        let all: Vec<String> = repos.iter().chain(&entered).cloned().collect();
+        d.cache.retain(&all);
         // The picked repo was detached (or none picked yet): show the first one.
-        if !repos.contains(&d.repo) {
-            let first = repos.first().cloned().unwrap_or_default();
+        if !all.contains(&d.repo) {
+            let first = all.first().cloned().unwrap_or_default();
             d.set_repo(first);
         }
+        let git = git && !entered.contains(&d.repo);
         for r in repos.into_iter().filter(|_| git) {
             if d.watched.insert(r.clone()) {
                 let (c, s, rr) = (c.clone(), sid.clone(), r.clone());
@@ -1104,6 +1112,9 @@ impl ServerApp {
         let Some(c) = self.online() else {
             return Task::none();
         };
+        if self.via_shown(sid) {
+            return Task::none();
+        }
         let Some(d) = self.detail_mut(sid).filter(|d| !d.repo.is_empty()) else {
             return Task::none();
         };
@@ -1150,6 +1161,15 @@ impl ServerApp {
         })
     }
 
+    /// Whether the shown repo of `sid` is a folder entered through a command prefix
+    /// (`via_ui.rs`): no git, no watcher, no search.
+    pub(crate) fn via_shown(&self, sid: &str) -> bool {
+        let Some(d) = self.detail(sid) else {
+            return false;
+        };
+        self.live(sid).is_some_and(|l| crate::via_ui::root_of(l, &d.repo).is_some())
+    }
+
     /// List folders of the picked repo's tree. Without git marks (a `git status` per folder
     /// made each one take 0.1-1 s): entries are marked from the last `git.status`.
     fn list_dirs(&self, sid: &str, dirs: Vec<String>) -> Task<Message> {
@@ -1174,6 +1194,10 @@ impl ServerApp {
         let Some(c) = self.online() else {
             return Task::none();
         };
+        // No git behind a command prefix.
+        if self.via_shown(sid) {
+            return Task::none();
+        }
         let Some(repo) = self.detail(sid).map(|d| d.repo.clone()).filter(|r| !r.is_empty())
         else {
             return Task::none();
@@ -1489,7 +1513,7 @@ impl ServerApp {
 
     /// Close `keys`: asks once first when some are files with unsaved edits (Desk's
     /// `closeMany` / `confirmDiscard`).
-    fn close_keys(&mut self, pc: &mut Pc, sid: &str, keys: Vec<ItemKey>) -> Task<Message> {
+    pub(crate) fn close_keys(&mut self, pc: &mut Pc, sid: &str, keys: Vec<ItemKey>) -> Task<Message> {
         // Browser tabs close here; terminals are stopped and removed by the server.
         let (tabs, keys): (Vec<ItemKey>, Vec<ItemKey>) = keys
             .into_iter()
@@ -1782,6 +1806,10 @@ impl ServerApp {
                 d.set_repo(repo.clone());
                 crate::script::log(&format!("detail {sid}: repo {repo}"));
                 // File names are matched in the shown repo.
+                if self.via_shown(sid) {
+                    // No search and no scripts behind a command prefix.
+                    return self.sync_detail(pc);
+                }
                 Task::batch([self.sync_detail(pc), self.find_files(pc, sid), self.scripts_follow_repo(sid)])
             }
             DetailMsg::Listed(repo, dir, r) => {
@@ -1793,6 +1821,7 @@ impl ServerApp {
                 if dir.is_empty() {
                     d.root_loading = false;
                 }
+                d.via_blocked.remove(&qualify(&repo, &dir));
                 match r {
                     Ok(entries) => {
                         let entries = entries
@@ -1812,10 +1841,18 @@ impl ServerApp {
                         }
                         d.loaded_dirs.insert(dir);
                     }
-                    Err(e) if dir.is_empty() => d.tree_error = Some(i18n::proto_error(&e)),
+                    // No permission: a container may hold the folder (the button under the
+                    // error, once the host answered; `via_ui.rs`).
+                    Err(e) if dir.is_empty() => {
+                        d.tree_error = Some(i18n::proto_error(&e));
+                        return self.via_probe_blocked(sid, &repo, &dir, &e);
+                    }
                     // Not readable (no permission, a lost connection ...): say so under it
                     // instead of 불러오는 중; expanding it again asks again.
-                    Err(e) if e.id != "fs-not-found" => d.tree.set_error(&dir, i18n::proto_error(&e)),
+                    Err(e) if e.id != "fs-not-found" => {
+                        d.tree.set_error(&dir, i18n::proto_error(&e));
+                        return self.via_probe_blocked(sid, &repo, &dir, &e);
+                    }
                     Err(_) => {
                         // The folder is gone (deleted / renamed): forget it.
                         d.tree.forget(&dir);
@@ -2246,7 +2283,7 @@ impl ServerApp {
         }
     }
 
-    fn on_tree_event(&mut self, pc: &mut Pc, sid: &str, ev: TreeEvent) -> Task<Message> {
+    pub(crate) fn on_tree_event(&mut self, pc: &mut Pc, sid: &str, ev: TreeEvent) -> Task<Message> {
         let Some(c) = self.online() else {
             return Task::none();
         };
@@ -2261,6 +2298,10 @@ impl ServerApp {
         match ev {
             TreeEvent::Expand(dir) => self.list_dirs(sid, vec![dir]),
             TreeEvent::Collapse(_) | TreeEvent::Select(_) => Task::none(),
+            // The button under a folder that could not be listed: open it inside a container.
+            TreeEvent::ErrorAction(dir) => {
+                Task::done(Message::Via(crate::via_ui::ViaMsg::Enter(sid.to_owned(), Some(dir))))
+            }
             TreeEvent::Open(path) => self.open_file_at(pc, sid, &qualify(&r, &path), 0, 0),
             // Explore's menu and drag actions (`explore_actions.rs`).
             ev @ (TreeEvent::DragStart(_)
@@ -2751,6 +2792,8 @@ impl ServerApp {
     fn find_files(&mut self, pc: &mut Pc, sid: &str) -> Task<Message> {
         let c = self.online();
         let include_ignored = !pc.prefs.explore_hide_ignored;
+        // No search behind a command prefix (`via_ui.rs`).
+        let entered = self.via_shown(sid);
         let Some(d) = self.detail_mut(sid) else {
             return Task::none();
         };
@@ -2758,7 +2801,7 @@ impl ServerApp {
         s.files_seq += 1;
         s.files.clear();
         s.files_error = None;
-        if s.query.is_empty() || d.repo.is_empty() {
+        if s.query.is_empty() || d.repo.is_empty() || entered {
             return Task::none();
         }
         let Some(c) = c else {

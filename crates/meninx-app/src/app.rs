@@ -187,6 +187,8 @@ pub struct NewForm {
     /// 원격(SSH)'s host (a `~/.ssh/config` Host or `user@host`) and folder there.
     pub ssh_host: String,
     pub ssh_path: String,
+    /// 원격(SSH)'s 들어가기: the command prefix the folder is behind (`None` = SFTP).
+    pub ssh_via: Option<String>,
     /// 원격(SSH)'s optional password, given to the server before it connects
     /// (`ssh_secret.set` with 저장, else `ssh_secret.keep`); never logged.
     pub ssh_password: String,
@@ -629,6 +631,8 @@ pub enum Modal {
     RendererInstall(Box<crate::renderers_ui::InstallForm>),
     /// Profiles page: what a bot's hook reads and writes (`bot_profile_ui.rs`).
     HookHelp,
+    /// 들어가기: enter a folder through a command prefix (`via_ui.rs`).
+    ViaEnter(crate::via_ui::ViaEnterForm),
 }
 
 /// The configuration editor of the configurations page (plain fields; the user will redesign it).
@@ -903,6 +907,8 @@ pub enum Message {
     Bot(crate::bot_profile_ui::BotMsg),
     ProfileHistory(crate::profile_history_ui::HistoryMsg),
     ProfileSecrets(crate::profile_secrets_ui::SecretsMsg),
+    /// 들어가기 (`via_ui.rs`).
+    Via(crate::via_ui::ViaMsg),
     CfgMcp(usize, McpField, String),
     CfgMcpAdd,
     CfgMcpRemove(usize),
@@ -1388,6 +1394,8 @@ pub struct ServerApp {
     pub pc_starts: Option<Vec<meninx_client::BrowseEntry>>,
     /// The `Host` names of the server's `~/.ssh/config` (원격(SSH) host suggestions).
     pub ssh_hosts: Option<Vec<meninx_proto::rpc::SshHost>>,
+    /// The server's saved 들어가기 entries and 설정 → 서버's section (`via_ui.rs`).
+    pub via: crate::via_ui::ViaState,
     pub sessions: Vec<Live>,
     pub selected: Option<String>,
     pub ui: ServerUi,
@@ -1582,6 +1590,7 @@ impl ServerApp {
             origin_branches: Default::default(),
             pc_starts: None,
             ssh_hosts: None,
+            via: Default::default(),
             sessions: Vec::new(),
             selected: None,
             ui,
@@ -2132,7 +2141,7 @@ impl ServerApp {
             },
             move |r| Message::Lists(generation, seq, r),
         );
-        Task::batch([lists, self.load_ssh_secrets()])
+        Task::batch([lists, self.load_ssh_secrets(), self.load_via_entries()])
     }
 
     /// Every login of the agents whose provider has `pick`: each provider's default login
@@ -2887,6 +2896,7 @@ impl ServerApp {
                     ssh_path,
                     ssh_password: String::new(),
                     ssh_save_password: false,
+                    ssh_via: None,
                     account: self.default_account(&provider),
                     provider,
                     configuration,
@@ -3149,6 +3159,7 @@ impl ServerApp {
                     Some(Modal::NewChild(f)) => f.busy,
                     Some(Modal::Group(f)) => f.busy,
                     Some(Modal::Handoff(f)) => f.busy,
+                    Some(Modal::ViaEnter(f)) => f.busy,
                     Some(Modal::ListDelete(f)) => f.busy,
                     Some(Modal::Changes(f)) => f.busy,
                     Some(Modal::Footer(f)) => f.busy(),
@@ -3975,6 +3986,7 @@ impl ServerApp {
             Message::Bot(m) => self.on_bot(pc, m),
             Message::ProfileHistory(m) => self.on_profile_history(pc, m),
             Message::ProfileSecrets(m) => self.on_profile_secrets(pc, m),
+            Message::Via(m) => self.on_via(pc, m),
             Message::CfgMcp(i, field, v) => self.with_cfg(|e| {
                 if let Some(m) = e.mcp.get_mut(i) {
                     match field {
@@ -4899,6 +4911,7 @@ impl ServerApp {
             _ if ssh => meninx_client::WorkPath::Ssh {
                 host: host.to_owned(),
                 path: folder.to_owned(),
+                via: f.ssh_via.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned),
             },
             Some(p) if !p.is_empty() => meninx_client::WorkPath::Dir(p.to_owned()),
             _ => meninx_client::WorkPath::Pc,

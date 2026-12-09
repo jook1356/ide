@@ -144,8 +144,13 @@ pub enum WorkPath {
     Ssh {
         /// The SSH target.
         host: String,
-        /// The remote folder.
+        /// The remote folder (behind `via` when there is one).
         path: String,
+        /// 들어가기: the command prefix on the host the session's files are reached through
+        /// (`docker exec -i -u 10000:10000 box`, `docs/via.md`) instead of SFTP; `path` is
+        /// then the folder behind it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<String>,
     },
 }
 
@@ -305,6 +310,10 @@ pub struct Session {
     /// Whether the title may still be replaced automatically (`docs/session-titles.md`).
     #[serde(default, skip_serializing_if = "AutoTitle::is_off")]
     pub auto_title: AutoTitle,
+    /// Folders entered through a command prefix, shown in the explorer beside the session's
+    /// own folder (`docs/via.md`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via_roots: Vec<crate::via::ViaRoot>,
     /// Legacy `profile` field (read only, for migration).
     #[serde(default, rename = "profile", skip_serializing)]
     pub legacy_profile: Option<String>,
@@ -401,6 +410,7 @@ impl Session {
             previous_conversations: Vec::new(),
             autostart: false,
             auto_title: AutoTitle::Off,
+            via_roots: Vec::new(),
             legacy_profile: None,
             legacy_agent: None,
         }
@@ -462,9 +472,22 @@ impl Session {
     /// A 원격(SSH) session's target: (host, remote folder).
     pub fn remote(&self) -> Option<(&str, &str)> {
         match &self.work_path {
-            Some(WorkPath::Ssh { host, path }) if self.is_path() => Some((host, path)),
+            Some(WorkPath::Ssh { host, path, .. }) if self.is_path() => Some((host, path)),
             _ => None,
         }
+    }
+
+    /// A 원격(SSH) session's 들어가기: the command prefix its remote folder is behind.
+    pub fn remote_via(&self) -> Option<&str> {
+        match &self.work_path {
+            Some(WorkPath::Ssh { via: Some(v), .. }) if self.is_path() => Some(v.as_str()).filter(|v| !v.trim().is_empty()),
+            _ => None,
+        }
+    }
+
+    /// The entered folder with this key ([`crate::via::ViaRoot::key`]).
+    pub fn via_root(&self, key: &str) -> Option<&crate::via::ViaRoot> {
+        self.via_roots.iter().find(|r| r.key() == key)
     }
 
     /// A 지정 경로 session's folder when it is the root of a git work tree (it has a `.git`):

@@ -141,7 +141,7 @@ pub fn create_session(
                 ));
             }
         }
-        if let WorkPath::Ssh { host, path } = w
+        if let WorkPath::Ssh { host, path, .. } = w
             && !crate::session::valid_ssh_target(host, path)
         {
             return Err(Error::io(
@@ -780,31 +780,70 @@ fn path_guidance(s: &Session) -> String {
 }
 
 /// The guidance of a 원격(SSH) session (`docs/ssh-workspace.md`): the session folder is the
-/// local cwd; the work is on `host:path`, reached only through Meninx's remote tools.
+/// local cwd; the work is on `host:path`, reached only through Meninx's remote tools. With
+/// 들어가기 ([`Session::remote_via`], `docs/via.md`) the folder is behind that command prefix
+/// and the tools go through it by default.
 fn ssh_guidance(s: &Session, host: &str, path: &str) -> String {
     let root = s.root.display().to_string().replace('\\', "/");
+    let (target, tools, via) = match s.remote_via() {
+        Some(via) => (
+            format!(
+                "**The work target of this session is the folder `{path}` behind the command \
+                 prefix `{via}` on the SSH host `{host}`** (e.g. inside a container there): the \
+                 user entered it when creating the session. Nothing of Meninx is installed \
+                 there; this PC reaches it over SSH, through that prefix."
+            ),
+            format!(
+                "- Do remote work with the Meninx tools `meninx_remote_list`, `meninx_remote_read`, \
+                 `meninx_remote_write`, `meninx_remote_edit` and `meninx_remote_exec`. **Their \
+                 `via` defaults to `{via}`**: without a `via` argument they act behind that \
+                 prefix, with its user's permissions (`meninx_remote_exec`: the prefix's `sh`, in \
+                 `{path}` unless `cwd` says otherwise). Remote paths are relative to `{path}` or \
+                 absolute behind the prefix.\n\
+                 - To act on the host `{host}` itself (outside the prefix), pass `via: \"-\"`; \
+                 paths are then the host's own (absolute), over SFTP and its login shell.\n"
+            ),
+            "- Another folder the prefix's user may not reach: give the tools another `via` \
+                 (`docker exec -i -u <uid>:<gid> <container>`, `kubectl exec -i … --`, `sudo -n -u \
+                 <user>`). `meninx_remote_containers` maps a host path to a container path and \
+                 suggests the `via`. Writes and commands through a prefix other than this \
+                 session's are asked once in Meninx; never change permissions (chmod, chown, \
+                 setfacl) to get around a refusal.\n".to_owned(),
+        ),
+        None => (
+            format!(
+                "**The work target of this session is the remote folder `{host}:{path}`** on the \
+                 SSH host `{host}`. Nothing of Meninx is installed there; this PC reaches it over \
+                 SSH."
+            ),
+            format!(
+                "- Do remote work with the Meninx tools `meninx_remote_list`, `meninx_remote_read`, \
+                 `meninx_remote_write`, `meninx_remote_edit` and `meninx_remote_exec` (a shell command \
+                 run on `{host}`, in `{path}` unless it changes folder). Remote paths are relative to \
+                 `{path}` or absolute on the host.\n"
+            ),
+            format!(
+                "- A folder the login account may not read (e.g. a container's data folder owned by \
+                 another uid): give these tools `via`, a command prefix on `{host}` to go through \
+                 (`docker exec -i -u <uid>:<gid> <container>`, `kubectl exec -i … --`, `sudo -n -u \
+                 <user>`), with paths as seen behind it. `meninx_remote_containers` maps a host path \
+                 to a container path and suggests the `via`. Writes and commands through a prefix \
+                 are asked once in Meninx; never change permissions (chmod, chown, setfacl) to get \
+                 around a refusal.\n"
+            ),
+        ),
+    };
     format!(
         "# Session workspace {id}\n\n\
-         This folder is this session's private workspace on this PC. **The work target of this \
-         session is the remote folder `{host}:{path}`** on the SSH host `{host}`. Nothing of \
-         Meninx is installed there; this PC reaches it over SSH.\n\n\
+         This folder is this session's private workspace on this PC. {target}\n\n\
          Rules:\n\
-         - Do remote work with the Meninx tools `meninx_remote_list`, `meninx_remote_read`, \
-         `meninx_remote_write`, `meninx_remote_edit` and `meninx_remote_exec` (a shell command \
-         run on `{host}`, in `{path}` unless it changes folder). Remote paths are relative to \
-         `{path}` or absolute on the host.\n\
+         {tools}\
          - Your own file tools and shell act on this PC, not on the remote host: do not look \
          for the remote files here.\n\
          - Edit a remote file by reading it first (`meninx_remote_read` gives its `rev`) and \
          then `meninx_remote_edit` (one exact replacement) or `meninx_remote_write` with that \
          `rev`: a file changed meanwhile is refused instead of overwritten.\n\
-         - A folder the login account may not read (e.g. a container's data folder owned by \
-         another uid): give these tools `via`, a command prefix on `{host}` to go through \
-         (`docker exec -i -u <uid>:<gid> <container>`, `kubectl exec -i … --`, `sudo -n -u \
-         <user>`), with paths as seen behind it. `meninx_remote_containers` maps a host path \
-         to a container path and suggests the `via`. Writes and commands through a prefix \
-         are asked once in Meninx; never change permissions (chmod, chown, setfacl) to get \
-         around a refusal.\n\
+         {via}\
          - Session output that is not part of the remote work (analysis notes, reports, plans, \
          scratch files, e.g. `analysis/`) goes in this folder, written by absolute path: \
          `{root}/analysis/…`.\n\

@@ -30,6 +30,7 @@ pub use meninx_proto::{
     IntegrationInfo, IntegrationState, McpServerInfo, ModeCaps, ProviderCaps, RendererCandidate, RendererInfo, RendererInstallResult, RendererSource, SkillInfo,
     ProviderDetection, ProviderInfo, AutoAnswerInfo, RepoFailureInfo, RepoInfo, SessionKind, SessionMode,
     SessionRepo, Support, TokenUsageInfo, UsageInfo, UsageProblemInfo, UsageWindowInfo, WorkMode, WorkPath, RemoteTarget,
+    ViaDetection, ViaEntry, ViaRootInfo, ViaRunner, ViaRuntime, ViaTarget,
 };
 pub use meninx_proto::{
     AheadBehind, Attached, BrowseEntry, BrowseListing, ByteRange, ChangeKind, CommitInfo,

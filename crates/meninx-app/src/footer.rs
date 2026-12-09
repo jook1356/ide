@@ -673,9 +673,10 @@ impl ServerApp {
 
     /// The repo shown by the session's Changes / History (`None` without repos).
     fn footer_repo(&self, sid: &str) -> Option<String> {
+        // Nor while a folder entered through a command prefix is shown (no git there).
         self.detail(sid)
             .map(|d| d.repo.clone())
-            .filter(|r| !r.is_empty())
+            .filter(|r| !r.is_empty() && !self.via_shown(sid))
     }
 
     fn footer_repo_name(&self, sid: &str, repo: &str) -> String {

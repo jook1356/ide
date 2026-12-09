@@ -1,0 +1,332 @@
+//! Folders entered through a command prefix in the app (`docs/via.md` "Explorer"): the roots a
+//! session's explorer shows beside its own folder (`via.root_add` / `via.root_remove`, kept
+//! with the session), the file requests of such a root and of a 원격(SSH) session created
+//! with 들어가기, container detection for the dialogs (`via.detect`) and the server's saved
+//! 들어가기 (`via.entries`). These are the user's own actions in the app: no approval is asked
+//! (unlike an agent's `via`, `remote_tools.rs`); every change is audited.
+
+use meninx_core::via::{ViaEntry, ViaRoot, ViaRunner};
+use meninx_core::{Session, SessionId};
+use meninx_proto::{Notify, ProtoError, Request, Response};
+
+use super::{UserCtx, core_error};
+use crate::via::fs::ViaFs;
+use crate::via::{Prefix, Runner, Via};
+
+/// What a session's `(session, repo)` file requests reach when it is not a local folder.
+pub(crate) enum RemoteFs {
+    /// A 원격(SSH) session's folder over SFTP.
+    Sftp { host: String, root: String },
+    /// A folder behind a prefix.
+    Via { runner: ViaRunner, prefix: String, root: String },
+}
+
+fn runner_to_proto(r: &ViaRunner) -> meninx_proto::ViaRunner {
+    match r {
+        ViaRunner::Local => meninx_proto::ViaRunner::Local,
+        ViaRunner::Ssh { host } => meninx_proto::ViaRunner::Ssh { host: host.clone() },
+    }
+}
+
+fn runner_from_proto(r: &meninx_proto::ViaRunner) -> Result<ViaRunner, ProtoError> {
+    match r {
+        meninx_proto::ViaRunner::Local => Ok(ViaRunner::Local),
+        meninx_proto::ViaRunner::Ssh { host } => {
+            let host = host.trim();
+            if !meninx_core::valid_ssh_target(host, "/") {
+                return Err(ProtoError::new("ssh-target-invalid").arg("host", host).arg("path", ""));
+            }
+            Ok(ViaRunner::Ssh { host: host.to_owned() })
+        }
+    }
+}
+
+fn entry_to_proto(e: &ViaEntry) -> meninx_proto::ViaEntry {
+    meninx_proto::ViaEntry {
+        name: e.name.clone(),
+        runner: runner_to_proto(&e.runner),
+        prefix: e.prefix.clone(),
+        path: e.path.clone(),
+    }
+}
+
+/// A root as the app shows it.
+pub(crate) fn root_info(r: &ViaRoot) -> meninx_proto::ViaRootInfo {
+    let user = Prefix::parse(&r.prefix).ok().and_then(|p| meninx_core::via::prefix_user(p.words()));
+    meninx_proto::ViaRootInfo {
+        key: r.key(),
+        name: r.name.clone(),
+        runner: runner_to_proto(&r.runner),
+        prefix: r.prefix.clone(),
+        path: r.path.clone(),
+        user,
+    }
+}
+
+impl UserCtx {
+    /// The session whose entered folders `s` shows: the owner of its folder (a shared child
+    /// shows its parent's, like the rest of the detail area).
+    fn via_owner(&self, s: &Session) -> Session {
+        let owner = self.folder_owner(s);
+        if owner == s.id {
+            return s.clone();
+        }
+        self.sessions.lock().unwrap().get(&owner).cloned().unwrap_or_else(|| s.clone())
+    }
+
+    /// The entered folders of `s` for [`meninx_proto::SessionInfo::via_roots`].
+    pub(crate) fn via_root_infos(&self, s: &Session) -> Vec<meninx_proto::ViaRootInfo> {
+        if s.via_roots.is_empty() && !s.shared {
+            return Vec::new();
+        }
+        self.via_owner(s).via_roots.iter().map(root_info).collect()
+    }
+
+    /// What `(session, repo)` reaches when `repo` is the key of a 원격(SSH) session's remote
+    /// folder or of an entered folder; `None`: a local folder (or nothing).
+    pub(crate) fn remote_fs(&self, session: &str, repo: &str) -> Result<Option<RemoteFs>, ProtoError> {
+        let s = self.resolve_session(session)?;
+        if let Some((host, path)) = s.remote()
+            && meninx_core::remote_key(host, path) == repo
+        {
+            return Ok(Some(match s.remote_via() {
+                Some(via) => RemoteFs::Via {
+                    runner: ViaRunner::Ssh { host: host.to_owned() },
+                    prefix: via.to_owned(),
+                    root: path.to_owned(),
+                },
+                None => RemoteFs::Sftp {
+                    host: host.to_owned(),
+                    root: path.to_owned(),
+                },
+            }));
+        }
+        if s.via_roots.is_empty() && !s.shared {
+            return Ok(None);
+        }
+        Ok(self.via_owner(&s).via_root(repo).map(|r| RemoteFs::Via {
+            runner: r.runner.clone(),
+            prefix: r.prefix.clone(),
+            root: r.path.clone(),
+        }))
+    }
+
+    /// Run `f` with the prefix `prefix` where `runner` says.
+    pub(crate) fn with_via<T>(
+        &self,
+        runner: &ViaRunner,
+        prefix: &str,
+        f: impl FnOnce(Via<'_>) -> Result<T, ProtoError>,
+    ) -> Result<T, ProtoError> {
+        let prefix = Prefix::parse(prefix)?;
+        match runner {
+            ViaRunner::Local => f(Via { runner: Runner::Local, prefix }),
+            ViaRunner::Ssh { host } => f(Via {
+                runner: Runner::Ssh { remote: self.remote(), host },
+                prefix,
+            }),
+        }
+    }
+
+    /// The file requests of a folder behind a prefix. Every change is audited as
+    /// `via.fs.<what>` with `<session> <where> · <prefix> <absolute path>` (never the content).
+    pub(crate) fn handle_via_files(
+        &self,
+        req: &Request,
+        session: &str,
+        runner: &ViaRunner,
+        prefix: &str,
+        root: &str,
+    ) -> Result<Response, ProtoError> {
+        self.with_via(runner, prefix, |via| {
+            let label = via.label();
+            let fs = ViaFs { via, root: root.to_owned() };
+            let audit = |what: &str, target: &str| self.audit(&format!("via.fs.{what}"), &format!("{session} {label} {target}"));
+            match req {
+                Request::FsList { dir, .. } => fs.list(dir).map(Response::Entries),
+                Request::FsStat { path, .. } => fs.stat(path).map(Response::Stat),
+                Request::FsRead { path, max_bytes, .. } => fs.read(path, *max_bytes).map(Response::File),
+                Request::FsWrite {
+                    path,
+                    content,
+                    expected_version,
+                    encoding,
+                    ..
+                } => {
+                    audit("write", &fs.abs(path));
+                    fs.write(path, content, expected_version.as_deref(), encoding.as_ref())
+                        .map(|version| Response::Written { version })
+                }
+                Request::FsCreateFile { path, content, .. } => {
+                    audit("create_file", &fs.abs(path));
+                    fs.create_file(path, content).map(|version| Response::Written { version })
+                }
+                Request::FsCreateDir { path, .. } => {
+                    audit("create_dir", &fs.abs(path));
+                    fs.create_dir(path).map(|_| Response::Unit)
+                }
+                Request::FsRename { from, to, .. } => {
+                    audit("rename", &format!("{} -> {}", fs.abs(from), fs.abs(to)));
+                    fs.rename(from, to).map(|_| Response::Unit)
+                }
+                // No recycle bin behind a prefix: 삭제 removes for good (the app says so).
+                Request::FsDelete { path, recursive, trash, .. } => {
+                    audit("delete", &fs.abs(path));
+                    fs.delete(path, *recursive || *trash).map(|_| Response::Unit)
+                }
+                _ => Err(ProtoError::new("not-supported").arg("what", req.method())),
+            }
+        })
+    }
+
+    /// `via.*` requests; `Err(req)`: not one of them.
+    #[allow(clippy::result_large_err)] // the request goes back as it came, to the next handler
+    pub(crate) fn handle_via(&self, req: Request) -> Result<Result<Response, ProtoError>, Request> {
+        Ok(match req {
+            Request::ViaRootAdd {
+                session,
+                runner,
+                prefix,
+                path,
+                name,
+                save,
+            } => self.via_root_add(&session, &runner, &prefix, &path, name.as_deref(), save),
+            Request::ViaRootRemove { session, key } => self.via_root_remove(&session, &key),
+            Request::ViaDetect { runner, path } => self.via_detect(&runner, path.as_deref()).map(Response::ViaDetection),
+            Request::ViaEntries => Ok(Response::ViaEntries(
+                meninx_core::via::entries(&self.paths).iter().map(entry_to_proto).collect(),
+            )),
+            Request::ViaEntriesSet { entries } => self.via_entries_set(&entries),
+            other => return Err(other),
+        })
+    }
+
+    fn via_entries_set(&self, entries: &[meninx_proto::ViaEntry]) -> Result<Response, ProtoError> {
+        let mut list = Vec::new();
+        for e in entries {
+            // Only what can run is kept.
+            let prefix = Prefix::parse(&e.prefix)?.text();
+            let path = e.path.trim();
+            if !path.is_empty() && !meninx_core::via::valid_via_path(path) {
+                return Err(crate::jail::invalid(path));
+            }
+            list.push(ViaEntry {
+                name: e.name.trim().to_owned(),
+                runner: runner_from_proto(&e.runner)?,
+                prefix,
+                path: path.to_owned(),
+            });
+        }
+        let kept = meninx_core::via::set_entries(&self.paths, &list).map_err(|e| core_error(&e))?;
+        self.audit("via.entries.set", &format!("{} entries", kept.len()));
+        Ok(Response::ViaEntries(kept.iter().map(entry_to_proto).collect()))
+    }
+
+    fn via_root_add(
+        &self,
+        session: &str,
+        runner: &meninx_proto::ViaRunner,
+        prefix: &str,
+        path: &str,
+        name: Option<&str>,
+        save: bool,
+    ) -> Result<Response, ProtoError> {
+        let s = self.resolve_session(session)?;
+        let owner = self.via_owner(&s);
+        let runner = runner_from_proto(runner)?;
+        let parsed = Prefix::parse(prefix)?;
+        let prefix = parsed.text();
+        let path = match path.trim() {
+            "" => "/".to_owned(),
+            p if p.len() > 1 => p.trim_end_matches('/').to_owned(),
+            p => p.to_owned(),
+        };
+        if !meninx_core::via::valid_via_path(&path) {
+            return Err(crate::jail::invalid(&path));
+        }
+        let name = match name.map(str::trim).filter(|n| !n.is_empty()) {
+            Some(n) => n.to_owned(),
+            None => meninx_core::via::prefix_name(parsed.words()),
+        };
+        let root = ViaRoot {
+            runner: runner.clone(),
+            prefix: prefix.clone(),
+            path: path.clone(),
+            name: name.clone(),
+        };
+        let key = root.key();
+        if owner.via_root(&key).is_none() {
+            // The prefix must run and the folder be one, before it becomes a root.
+            let st = self.with_via(&runner, &prefix, |v| v.stat(&path))?;
+            if st.kind == meninx_proto::EntryKind::File {
+                return Err(ProtoError::new("fs-io").arg("path", path).arg("detail", "not a folder"));
+            }
+            let added = root.clone();
+            self.sessions
+                .lock()
+                .unwrap()
+                .update(&owner.id, move |x| {
+                    if x.via_root(&added.key()).is_none() {
+                        x.via_roots.push(added);
+                    }
+                })
+                .map_err(|e| core_error(&e))?;
+            self.audit("via.root.add", &format!("{} {} · {prefix} {path}", owner.id, runner.label()));
+            self.notify(Notify::SessionsChanged);
+        }
+        if save {
+            meninx_core::via::add_entry(
+                &self.paths,
+                ViaEntry {
+                    name,
+                    runner,
+                    prefix,
+                    path,
+                },
+            )
+            .map_err(|e| core_error(&e))?;
+        }
+        Ok(Response::ViaRoot(root_info(&root)))
+    }
+
+    fn via_root_remove(&self, session: &str, key: &str) -> Result<Response, ProtoError> {
+        let s = self.resolve_session(session)?;
+        let owner: SessionId = self.folder_owner(&s);
+        let key = key.to_owned();
+        let mut gone = None;
+        self.sessions
+            .lock()
+            .unwrap()
+            .update(&owner, |x| {
+                if let Some(i) = x.via_roots.iter().position(|r| r.key() == key) {
+                    gone = Some(x.via_roots.remove(i));
+                }
+            })
+            .map_err(|e| core_error(&e))?;
+        if let Some(r) = gone {
+            self.audit("via.root.remove", &format!("{owner} {} · {} {}", r.runner.label(), r.prefix, r.path));
+            self.notify(Notify::SessionsChanged);
+        }
+        Ok(Response::Unit)
+    }
+
+    fn via_detect(&self, runner: &meninx_proto::ViaRunner, path: Option<&str>) -> Result<meninx_proto::ViaDetection, ProtoError> {
+        let path = path.map(str::trim).filter(|p| !p.is_empty());
+        match runner_from_proto(runner)? {
+            ViaRunner::Local => Ok(crate::via::detect::local(path)),
+            ViaRunner::Ssh { host } => {
+                if let Some(p) = path
+                    && !meninx_core::via::valid_via_path(p)
+                {
+                    return Err(crate::jail::invalid(p));
+                }
+                let script = crate::via::detect::script(path);
+                let x = self.remote().exec(&host, "/", &script, std::time::Duration::from_secs(60))?;
+                if x.timed_out {
+                    return Err(ProtoError::new("ssh-failed").arg("host", host).arg("detail", "timed out"));
+                }
+                Ok(crate::via::detect::to_proto(&crate::via::detect::parse(&x.stdout)))
+            }
+        }
+    }
+}
