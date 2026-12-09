@@ -75,6 +75,7 @@ wrap_request_context_handler! {
         fn on_request_context_initialized(&self, request_context: Option<&mut RequestContext>) {
             let Some(ctx) = request_context else { return };
             crate::scheme::install_factories_on(ctx);
+            no_session_restore(ctx);
             apply(ctx, self.proxy);
         }
     }
@@ -170,6 +171,25 @@ impl BrowserContext {
 
     pub(crate) fn raw(&self) -> RequestContext {
         self.0.context.0.clone()
+    }
+}
+
+/// Chrome's "on startup" choice of the profile, fixed to the new tab page (5; 1 would continue
+/// where the user left off). With the Chrome runtime style (windowed browsers) the profile's
+/// session service records every tab's window; when the first browser of a run was created for
+/// the profile it restored the previous run's windows, each a native "Chromium" window of its
+/// own that no view owns: a canvas page there answered "not a canvas tab of Meninx", and the
+/// tab that was just opened stayed empty until it was clicked again
+/// (`docs/windowed-browser.md`, "Chrome restores windows"). The app restores its tabs itself.
+/// UI thread.
+fn no_session_restore(ctx: &mut RequestContext) {
+    let Some(mut value) = value_create() else { return };
+    value.set_int(5);
+    // Not `CefString::default()`: see `apply`.
+    let mut error = CefString::from(" ");
+    let ok = ctx.set_preference(Some(&"session.restore_on_startup".into()), Some(&mut value), Some(&mut error));
+    if ok != 1 {
+        tracing::warn!(error = %error, "browser context: session restore not turned off");
     }
 }
 
