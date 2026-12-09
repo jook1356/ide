@@ -103,9 +103,13 @@ pub enum Icon {
     BroadcastOff,
     // A help popup's button (bot_profile_ui.rs: the hook's input and output).
     HelpCircle,
+    // A folder entered through a command prefix (via_ui.rs): a container.
+    Package,
+    // A folder the account may not list (via_ui.rs: its popup).
+    Lock,
 }
 
-const SOURCES: [&str; 67] = [
+const SOURCES: [&str; 69] = [
     include_str!("../assets/icons/messages.svg"),
     include_str!("../assets/icons/key.svg"),
     include_str!("../assets/icons/stack-2.svg"),
@@ -173,6 +177,8 @@ const SOURCES: [&str; 67] = [
     include_str!("../assets/icons/broadcast.svg"),
     include_str!("../assets/icons/broadcast-off.svg"),
     include_str!("../assets/icons/help-circle.svg"),
+    include_str!("../assets/icons/package.svg"),
+    include_str!("../assets/icons/lock.svg"),
 ];
 
 /// Stroke width the icons are drawn with (in the 24-unit view box).
@@ -310,7 +316,7 @@ mod tests {
             assert!(s.contains("stroke=\"currentColor\""));
             assert!(s.contains("stroke-width=\"2\""));
         }
-        assert_eq!(HANDLES.len(), Icon::HelpCircle as usize + 1);
+        assert_eq!(HANDLES.len(), Icon::Lock as usize + 1);
         for (name, s, _) in AVATARS {
             assert!(s.contains("viewBox=\"0 0 24 24\"") && s.contains("stroke-width=\"2\""), "{name}");
         }

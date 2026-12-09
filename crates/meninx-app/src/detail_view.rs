@@ -119,8 +119,15 @@ pub(crate) fn item_names(key: &ItemKey, live: &Live) -> (String, String) {
         ItemKey::Nothing => (String::new(), String::new()),
         ItemKey::File(p) | ItemKey::Diff { path: p, .. } | ItemKey::Compare(p) => {
             let folder = parent(p);
-            // Several repos: the folder starts with the repo's name.
-            let folder = if live.info.repos.len() > 1 {
+            // Behind a command prefix: the absolute folder there, after the root's name.
+            let folder = if let Some(r) = crate::via_ui::root_of(live, crate::detail::split_q(p).0) {
+                let dir = if folder.is_empty() {
+                    r.path.clone()
+                } else {
+                    format!("{}/{folder}", r.path.trim_end_matches('/'))
+                };
+                format!("{}:{dir}", r.name)
+            } else if live.info.repos.len() > 1 {
                 let repo = crate::detail::split_q(p).0;
                 let name = live
                     .info
@@ -306,6 +313,10 @@ impl ServerApp {
                 .align_y(Alignment::Center);
                 if dirty {
                     title_row = title_row.push(text("●").size(10).color(style::TEXT).boxed());
+                }
+                // Opened through a command prefix: where it is.
+                if let Some(b) = self.via_file_badge(live, key) {
+                    title_row = title_row.push(b);
                 }
                 row![
                     item_icon(self, live, key),
@@ -681,7 +692,9 @@ impl ServerApp {
         // A 지정 경로 session has no repository: only 탐색기, over its work folders. One whose
         // folder is a git root is shown like a repository (변경 사항, 히스토리, the commit footer,
         // 스크립트).
-        let path = live.info.plain_path();
+        // So is a folder entered through a command prefix (`via_ui.rs`): no git behind it.
+        let entered = crate::via_ui::root_of(live, &d.repo);
+        let path = live.info.plain_path() || entered.is_some();
         let side = if path { SideTab::Explore } else { d.side };
         // `badge`: the count badge's text and its tooltip.
         let tab = |t: SideTab, label: String, badge: Option<(String, Option<String>)>| -> El<'a> {
@@ -757,15 +770,20 @@ impl ServerApp {
             .align_y(Alignment::Center);
         // The panel's own ground, not HEADER: HEADER is the CLI terminal's background.
         let tabs = container(tabs).style(style::bg(style::SIDEBAR));
+        // Under the header: the roots to switch between, once a folder was entered.
         let selector = || {
-            if path {
-                self.work_dir_selector(live)
-            } else {
-                self.repo_selector(pc, live)
+            let head = match entered {
+                Some(root) => self.via_selector(live, root),
+                None if path => self.work_dir_selector(live),
+                None => self.repo_selector(pc, live),
+            };
+            match self.via_roots_bar(live) {
+                Some(bar) => column![head, bar].boxed(),
+                None => head,
             }
         };
         let content: El<'a> = match side {
-            _ if live.info.repos.is_empty() => column![
+            _ if live.info.repos.is_empty() && entered.is_none() => column![
                 self.repo_selector(pc, live),
                 message_body(tr::no_repos_in_session(), false),
             ]
@@ -775,9 +793,30 @@ impl ServerApp {
             SideTab::History => column![selector(), self.history_list(live)].boxed(),
             SideTab::Explore => column![
                 selector(),
-                self.explore_search_input(pc, live),
+                // No search behind a command prefix.
+                if entered.is_some() {
+                    space().height(0).boxed()
+                } else {
+                    self.explore_search_input(pc, live)
+                },
                 match &d.tree_error {
-                    _ if d.search.active() => self.explore_results(live),
+                    _ if d.search.active() && entered.is_none() => self.explore_results(live),
+                    // The session's folder itself may not be listed, and a container holds it.
+                    // The folder itself could not be listed: a few words, the rest behind 자세히.
+                    Some(e) if d.tree_errors.contains_key(&crate::detail::qualify(&d.repo, "")) => container(
+                        row![
+                            text(e.clone()).size(12).color(style::RED),
+                            button(text(tr::tree_error_details()).size(12))
+                                .padding([0, 4])
+                                .style(meninx_views::theme::link)
+                                .on_press(Message::Via(crate::via_ui::ViaMsg::Details(sid.clone(), String::new()))),
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    )
+                    .center_x(Fill)
+                    .padding(16)
+                    .boxed(),
                     Some(e) => message_body(e.clone(), true),
                     None => {
                         let s = sid.clone();
@@ -835,6 +874,7 @@ impl ServerApp {
                     .boxed(),
             );
         } else {
+            r = r.width(Fill);
             for w in &live.info.repos {
                 let on = d.repo == w.repo;
                 r = r.push(
@@ -846,8 +886,10 @@ impl ServerApp {
                 );
             }
         }
+        // 들어가기…: a folder behind a command prefix beside the work folder.
+        let r = row![r, self.via_enter_button(live)].spacing(6).align_y(Alignment::Center);
         container(r)
-            .padding([7, 8])
+            .padding([5, 8])
             .width(Fill)
             .style(style::bg(style::SIDEBAR))
             .boxed()
@@ -880,6 +922,7 @@ impl ServerApp {
                 tr::session_repos_open(),
             ));
         }
+        bar = bar.push(self.via_enter_button(live));
         container(bar)
         .padding([5, 8])
         .width(Fill)

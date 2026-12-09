@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 38;
+pub const PROTO_VERSION: u32 = 39;
 /// A `Host` of the server's `~/.ssh/config` (`ssh.hosts`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshHost {
@@ -415,6 +415,10 @@ pub struct SessionInfo {
     /// `repos` is the remote folder (`path` = `host:folder`), served over SFTP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<crate::agents::RemoteTarget>,
+    /// Folders entered through a command prefix (protocol 39, `docs/via.md`): shown in the
+    /// explorer beside `repos`; the `fs.*` requests take a root's `key` as `repo`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via_roots: Vec<crate::via::ViaRootInfo>,
 }
 
 impl SessionInfo {
@@ -1231,6 +1235,40 @@ pub enum Request {
         host: String,
         dir: Option<String>,
     },
+    /// Enter a folder through a command prefix (protocol 39, `docs/via.md`): `path` behind
+    /// `prefix` becomes a root of the session's explorer (checked first: the prefix must run and
+    /// the folder exist). `runner` `Ssh`: only the session's own host. With `save` it is also
+    /// added to the server's 들어가기. Answers `ViaRoot`; `SessionsChanged` follows.
+    ViaRootAdd {
+        session: String,
+        runner: crate::via::ViaRunner,
+        prefix: String,
+        path: String,
+        /// Its name in the explorer (`None` / empty: from the prefix).
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        save: bool,
+    },
+    /// Close an entered folder (`key`: [`ViaRootInfo::key`](crate::via::ViaRootInfo)).
+    ViaRootRemove {
+        session: String,
+        key: String,
+    },
+    /// What can be entered where `runner` runs (protocol 39): running docker / podman
+    /// containers (locally also WSL distributions), and with `path` (a host path) where it is
+    /// inside them. Answers `ViaDetection`.
+    ViaDetect {
+        runner: crate::via::ViaRunner,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    /// The server's saved 들어가기 (protocol 39). Answers `ViaEntries`.
+    ViaEntries,
+    /// Replace the saved 들어가기. Answers `ViaEntries` (the list as kept).
+    ViaEntriesSet {
+        entries: Vec<crate::via::ViaEntry>,
+    },
     BrowsePickList {
         abs_dir: Option<String>,
         /// Also list the files with these extensions (lowercase, no dot; protocol 31: a
@@ -1788,6 +1826,11 @@ impl Request {
             Request::BrowsePickList { .. } => "browse.pick_list",
             Request::SshHosts => "ssh.hosts",
             Request::RemoteBrowse { .. } => "remote.browse",
+            Request::ViaRootAdd { .. } => "via.root_add",
+            Request::ViaRootRemove { .. } => "via.root_remove",
+            Request::ViaDetect { .. } => "via.detect",
+            Request::ViaEntries => "via.entries",
+            Request::ViaEntriesSet { .. } => "via.entries_set",
             Request::SearchText { .. } => "search.text",
             Request::SearchCancel { .. } => "search.cancel",
             Request::SearchFiles { .. } => "search.files",
@@ -1882,6 +1925,12 @@ pub enum Response {
     SshSecretValues(Vec<(String, String, String)>),
     /// `ssh.hosts` (protocol 37; with the account since 38).
     SshHosts(Vec<SshHost>),
+    /// `via.root_add`: the entered folder.
+    ViaRoot(crate::via::ViaRootInfo),
+    /// `via.detect`.
+    ViaDetection(crate::via::ViaDetection),
+    /// `via.entries` / `via.entries_set`.
+    ViaEntries(Vec<crate::via::ViaEntry>),
     /// Where an attachment is stored on the server (`attach.put`): its file name and
     /// absolute path.
     AttachPath {

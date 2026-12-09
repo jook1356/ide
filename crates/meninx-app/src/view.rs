@@ -2384,6 +2384,7 @@ impl ServerApp {
                         self.auto_answers_section().map(card),
                         Some(card(self.renderers_settings_section())),
                         Some(card(self.ssh_secrets_section())),
+                        Some(card(self.via_settings_section())),
                         Some(card(self.approvals_section())),
                     ]
                     .into_iter()
@@ -3079,6 +3080,7 @@ impl ServerApp {
             Modal::SkillEdit(f) => self.skill_modal_card(f),
             Modal::AddProfile => self.add_profile_card(),
             Modal::HookHelp => crate::bot_profile_ui::hook_help_card(),
+            Modal::ViaEnter(f) => self.via_enter_card(f),
             Modal::NewChild(f) => self.child_card(f),
             Modal::Group(f) => self.group_card(f),
             Modal::Handoff(f) => self.handoff_card(f),
@@ -3170,7 +3172,10 @@ impl ServerApp {
                     })
                     .size(18)
                     .font(style::bold()),
-                    text(if self.live(&f.session).is_some_and(|l| l.info.remote.is_some()) {
+                    text(if self.live(&f.session).is_some_and(|l| crate::via_ui::root_of(l, &f.repo).is_some()) {
+                        // Nor behind a command prefix.
+                        tr::delete_via_body()
+                    } else if self.live(&f.session).is_some_and(|l| l.info.remote.is_some()) {
                         // No recycle bin over SFTP.
                         tr::delete_remote_body()
                     } else if many {

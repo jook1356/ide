@@ -480,3 +480,53 @@ fn local_runner_without_a_shell() {
         .unwrap_err();
     assert_eq!(e.id, "via-no-shell", "{e:?}");
 }
+
+#[test]
+fn detection_for_the_app_lists_what_holds_the_path_first() {
+    let out = "PATH\t/home/me/state\t10000:10000\n\
+               RT\tdocker\tok\n\
+               RT\tpodman\tmissing\n\
+               C\tdocker\t/web\tnginx:1\t\t[]\n\
+               C\tdocker\t/gw\thermes:2\thermes\t[{\"Source\":\"/home/me/state\",\"Destination\":\"/opt/data\",\"RW\":true}]\n";
+    let d = detect::to_proto(&detect::parse(out));
+    assert_eq!(d.path.as_deref(), Some("/home/me/state"));
+    assert_eq!(d.owner.as_deref(), Some("10000:10000"));
+    assert_eq!(d.runtimes.len(), 2);
+    let t: Vec<(&str, &str, Option<&str>, bool)> =
+        d.targets.iter().map(|t| (t.name.as_str(), t.via.as_str(), t.path.as_deref(), t.rw)).collect();
+    assert_eq!(
+        t,
+        [
+            ("gw", "docker exec -i -u 10000:10000 gw", Some("/opt/data"), true),
+            ("web", "docker exec -i web", None, false),
+        ]
+    );
+    assert_eq!(d.matches().count(), 1);
+}
+
+#[test]
+fn local_paths_as_mount_sources_and_wsl_paths() {
+    assert_eq!(
+        detect::local_sources(r"C:\Users\me\data\"),
+        ["C:/Users/me/data", "/run/desktop/mnt/host/c/Users/me/data", "/host_mnt/c/Users/me/data", "/c/Users/me/data"]
+    );
+    assert_eq!(detect::local_sources("/srv/data/"), ["/srv/data"]);
+    assert_eq!(detect::wsl_path(r"D:\work\x").as_deref(), Some("/mnt/d/work/x"));
+    assert_eq!(detect::wsl_path("/srv"), None);
+    // `wsl -l -q` answers UTF-16LE on Windows.
+    let utf16: Vec<u8> = "Ubuntu\r\ndocker-desktop\r\n한글 distro\r\n\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    assert_eq!(detect::parse_wsl_list(&utf16), ["Ubuntu", "한글 distro"]);
+    assert_eq!(detect::parse_wsl_list(b"Debian\n"), ["Debian"]);
+}
+
+#[test]
+fn a_target_user_is_named_when_known() {
+    use detect::user_label;
+    assert_eq!(user_label(Some("10000:10000"), "hermes\n"), "hermes (10000)");
+    assert_eq!(user_label(Some("10000:10000"), ""), "10000:10000");
+    assert_eq!(user_label(Some("postgres"), "postgres"), "postgres");
+    assert_eq!(user_label(Some("0"), "root"), "root (0)");
+    assert_eq!(user_label(None, "root"), "root");
+    assert_eq!(user_label(None, ""), "");
+}
+

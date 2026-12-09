@@ -2042,6 +2042,80 @@ impl Client {
         )
     }
 
+    /// `via.root_add` (protocol 39, `docs/via.md`): enter `path` behind `prefix` as a root of the
+    /// session's explorer; with `save` also kept in the server's 들어가기.
+    pub async fn via_root_add(
+        &self,
+        session: &str,
+        runner: meninx_proto::ViaRunner,
+        prefix: &str,
+        path: &str,
+        name: Option<&str>,
+        save: bool,
+    ) -> Result<meninx_proto::ViaRootInfo, ProtoError> {
+        expect(
+            self.call(Request::ViaRootAdd {
+                session: session.to_owned(),
+                runner,
+                prefix: prefix.to_owned(),
+                path: path.to_owned(),
+                name: name.map(str::to_owned),
+                save,
+            })
+            .await,
+            |r| match r {
+                Response::ViaRoot(v) => Some(v),
+                _ => None,
+            },
+        )
+    }
+
+    /// `via.root_remove`: close an entered folder.
+    pub async fn via_root_remove(&self, session: &str, key: &str) -> Result<(), ProtoError> {
+        expect_unit(
+            self.call(Request::ViaRootRemove {
+                session: session.to_owned(),
+                key: key.to_owned(),
+            })
+            .await,
+        )
+    }
+
+    /// `via.detect`: what can be entered where `runner` runs, and where `path` is inside it.
+    pub async fn via_detect(
+        &self,
+        runner: meninx_proto::ViaRunner,
+        path: Option<&str>,
+    ) -> Result<meninx_proto::ViaDetection, ProtoError> {
+        expect(
+            self.call(Request::ViaDetect {
+                runner,
+                path: path.map(str::to_owned),
+            })
+            .await,
+            |r| match r {
+                Response::ViaDetection(v) => Some(v),
+                _ => None,
+            },
+        )
+    }
+
+    /// `via.entries`: the server's saved 들어가기.
+    pub async fn via_entries(&self) -> Result<Vec<meninx_proto::ViaEntry>, ProtoError> {
+        expect(self.call(Request::ViaEntries).await, |r| match r {
+            Response::ViaEntries(v) => Some(v),
+            _ => None,
+        })
+    }
+
+    /// `via.entries_set`: replace the saved 들어가기; the list as kept.
+    pub async fn via_entries_set(&self, entries: Vec<meninx_proto::ViaEntry>) -> Result<Vec<meninx_proto::ViaEntry>, ProtoError> {
+        expect(self.call(Request::ViaEntriesSet { entries }).await, |r| match r {
+            Response::ViaEntries(v) => Some(v),
+            _ => None,
+        })
+    }
+
     pub async fn browse_pick_list(&self, abs_dir: Option<&str>) -> Result<BrowseListing, ProtoError> {
         self.browse_pick(abs_dir, &[]).await
     }

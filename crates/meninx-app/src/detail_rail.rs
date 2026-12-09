@@ -299,11 +299,12 @@ impl ServerApp {
                     .boxed(),
             );
         }
-        // Desk's "+ 새로 열기" row: new items open in this window.
-        if let Some(live) = active
-            .as_ref()
-            .and_then(|(o, _)| self.live(o))
-            .or_else(|| self.shown_live())
+        // Desk's "+ 새로 열기" row: new items open in this window, for the selected session.
+        // Not for the session of the tab shown here: that may be another session's 공통 tab,
+        // whose new terminal this window would not list (it showed its first tab instead).
+        if let Some(live) = self
+            .shown_live()
+            .or_else(|| active.as_ref().and_then(|(o, _)| self.live(o)))
         {
             list = list.push(self.new_item_button(pc, live, wide, menu && used, false));
         }
