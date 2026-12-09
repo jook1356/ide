@@ -646,6 +646,19 @@ impl Client {
         )
     }
 
+    /// `ssh_secret.keep`: in the daemon's memory only, until it exits.
+    pub async fn ssh_secret_keep(&self, who: &str, prompt: &str, value: &str) -> Result<(), ProtoError> {
+        expect(
+            self.call(Request::SshSecretKeep {
+                who: who.into(),
+                prompt: prompt.into(),
+                value: value.into(),
+            })
+            .await,
+            |r| matches!(r, Response::Unit).then_some(()),
+        )
+    }
+
     /// `ssh_secret.delete`.
     pub async fn ssh_secret_delete(&self, who: &str, prompt: Option<&str>) -> Result<Vec<(String, String)>, ProtoError> {
         expect_ssh_secrets(

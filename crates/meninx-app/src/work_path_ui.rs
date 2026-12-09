@@ -50,6 +50,9 @@ pub enum WpMsg {
     SshPath(WpTarget, String),
     /// 찾아보기… on the SSH host (the server lists its folders over SFTP).
     SshBrowse(WpTarget),
+    /// The 새 세션 dialog's SSH password typed, and its 저장.
+    SshPassword(String),
+    SshSavePassword(bool),
     /// The server's `~/.ssh/config` hosts.
     SshHosts(Result<Vec<meninx_proto::rpc::SshHost>, ProtoError>),
 }
@@ -160,6 +163,8 @@ impl ServerApp {
                 f.error = None;
             }),
             WpMsg::SshPath(WpTarget::Profile, p) => self.with_cfg(|e| e.default_ssh_path = p),
+            WpMsg::SshPassword(v) => self.with_new(|f| f.ssh_password = v),
+            WpMsg::SshSavePassword(on) => self.with_new(|f| f.ssh_save_password = on),
             WpMsg::SshHosts(r) => {
                 match r {
                     Ok(h) => self.ssh_hosts = Some(h),
@@ -171,6 +176,10 @@ impl ServerApp {
                 if self.online().is_none() {
                     return Task::none();
                 }
+                let password = match (&self.modal, target) {
+                    (Some(Modal::NewSession(f)), WpTarget::New) => ssh_password_of(f),
+                    _ => None,
+                };
                 let (host, start) = match target {
                     WpTarget::New => match &self.modal {
                         Some(Modal::NewSession(f)) => (f.ssh_host.trim().to_owned(), f.ssh_path.trim().to_owned()),
@@ -193,8 +202,12 @@ impl ServerApp {
                     back,
                     ..PickRootForm::default()
                 }));
-                // The typed folder, else the login folder.
-                self.pick_go(Some(start).filter(|s| s.starts_with('/')))
+                // The typed folder, else the login folder; the SSH password reaches the server first.
+                let go = self.pick_go(Some(start).filter(|s| s.starts_with('/')));
+                match (password, self.online()) {
+                    (Some(p), Some(c)) => Task::future(async move { give_ssh_password(&c, p).await }).discard().chain(go),
+                    _ => go,
+                }
             }
             WpMsg::Checked(path, ok) => {
                 if !ok {
@@ -506,6 +519,27 @@ impl ServerApp {
         }
         c = c.push(text(tr::ssh_path_label()).size(12).font(style::bold()).boxed());
         c = c.push(row![path_in, container(browse).center_y(PATH_FIELD_H)].spacing(6).align_y(Alignment::Center).boxed());
+        // 새 세션: an optional password (else a key, or one saved in 설정 → 서버).
+        if let (WpTarget::New, Some(Modal::NewSession(f))) = (target, &self.modal) {
+            let mut pw = text_input(tr::ssh_password_placeholder(), &f.ssh_password)
+                .secure(true)
+                .size(12)
+                .padding([6, 8])
+                .width(Fill)
+                .style(style::input);
+            let mut save = iced::widget::checkbox(f.ssh_save_password)
+                .label(tr::ssh_password_save())
+                .size(14)
+                .text_size(12);
+            if enabled {
+                pw = pw.on_input(|v| Message::WorkPath(WpMsg::SshPassword(v)));
+                save = save.on_toggle(|on| Message::WorkPath(WpMsg::SshSavePassword(on)));
+            }
+            c = c.push(text(tr::server_password_label()).size(12).font(style::bold()).boxed());
+            c = c.push(pw.boxed());
+            c = c.push(text(tr::ssh_password_hint()).size(11).color(style::FAINT).wrapping(text::Wrapping::WordOrGlyph).boxed());
+            c = c.push(save.boxed());
+        }
         c = c.push(
             container(text(tr::ssh_mode_warning()).size(11))
                 .padding(8)
@@ -514,6 +548,38 @@ impl ServerApp {
                 .boxed(),
         );
         c.boxed()
+    }
+}
+
+/// The 새 세션 dialog's SSH password for its host: `(who, password, 저장)`; `None` without one.
+pub(crate) fn ssh_password_of(f: &crate::app::NewForm) -> Option<SshPassword> {
+    let host = f.ssh_host.trim();
+    (!host.is_empty() && !f.ssh_password.is_empty()).then(|| SshPassword {
+        who: format!("ssh {host}"),
+        value: f.ssh_password.clone(),
+        save: f.ssh_save_password,
+    })
+}
+
+/// A password for the server's ssh (no `Debug`: never logged).
+pub(crate) struct SshPassword {
+    who: String,
+    value: String,
+    save: bool,
+}
+
+/// Give the session's server the password before its ssh asks: saved in its SSH passwords
+/// (설정 → 서버) with 저장, else kept in the daemon's memory until it exits. A failure is
+/// logged; ssh then reports the login itself.
+pub(crate) async fn give_ssh_password(c: &meninx_client::Client, p: SshPassword) {
+    let key = meninx_client::askpass::PASSWORD_KEY;
+    let r = if p.save {
+        c.ssh_secret_set(&p.who, key, &p.value).await.map(drop)
+    } else {
+        c.ssh_secret_keep(&p.who, key, &p.value).await
+    };
+    if let Err(e) = r {
+        tracing::warn!("SSH password for {} not given to the server: {e}", p.who);
     }
 }
 

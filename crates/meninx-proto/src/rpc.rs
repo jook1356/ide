@@ -752,6 +752,13 @@ pub enum Request {
         prompt: String,
         value: String,
     },
+    /// Keep `value` in the daemon's memory only (until it exits), not saved: what the 새 세션
+    /// dialog's password does without 저장 (protocol 38) -> `Unit`.
+    SshSecretKeep {
+        who: String,
+        prompt: String,
+        value: String,
+    },
     /// Forget the answers of `who` (only `prompt`'s, when given) -> `SshSecrets`.
     SshSecretDelete {
         who: String,
@@ -1688,6 +1695,7 @@ impl Request {
             Request::SshSecretValues => "ssh_secret.values",
             Request::SshSecretSet { .. } => "ssh_secret.set",
             Request::SshSecretDelete { .. } => "ssh_secret.delete",
+            Request::SshSecretKeep { .. } => "ssh_secret.keep",
             Request::SkillCreate { .. } => "skill.create",
             Request::SkillImport { .. } => "skill.import",
             Request::SkillRead { .. } => "skill.read",

@@ -98,10 +98,11 @@ Every `ssh` it starts for this feature gets `SSH_ASKPASS=<meninx-server>`,
 `SSH_ASKPASS_REQUIRE=force` and a token. Answers:
 
 - a password / passphrase: `meninx_core::secrets::ssh_answer(paths, "ssh <host>", prompt)`, the
-  SSH passwords saved in the 공용 profile (every `…password:` prompt is the prompt key
-  `*password`: one saved value whatever ssh's exact text). No answer, or the same question again
-  (a wrong saved answer): cancelled → `ssh-auth` ("use a key or save the SSH password in the 공용
-  profile").
+  password kept from the 새 세션 dialog (`ssh_secret.keep`, memory) or the server's saved SSH
+  passwords (설정 → 서버; every `…password:` prompt is the prompt key `*password`: one value
+  whatever ssh's exact text; keyed by the account, `docs/profile-editing.md` "SSH passwords").
+  No answer, or the same question again (a wrong answer; a kept one is forgotten): cancelled →
+  `ssh-auth` ("type it in the new-session dialog, use a key, or save it in 설정 → 서버").
 - a host key question: `no` → `ssh-host-key` ("open a terminal of the session and confirm it").
 - `SSH_ASKPASS_PROMPT=none` (touch a security key): cancelled at once.
 

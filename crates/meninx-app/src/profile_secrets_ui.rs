@@ -258,12 +258,17 @@ impl ServerApp {
     /// Load the SSH passwords saved on this PC (Local only): their values go to the askpass
     /// broker, their names to the 공용 page.
     pub(crate) fn load_ssh_secrets(&self) -> Task<Message> {
-        if self.server_id != crate::ui_state::LOCAL_SERVER {
-            return Task::none();
-        }
         let Some(c) = self.client() else {
             return Task::none();
         };
+        // Another server: its own list (its daemon answers its 원격(SSH) folders); the values
+        // stay there.
+        if self.server_id != crate::ui_state::LOCAL_SERVER {
+            return Task::perform(async move { c.ssh_secrets().await }, |r| {
+                Message::ProfileSecrets(SecretsMsg::SshLoaded(r))
+            });
+        }
+        // Local: the values also go to the app's askpass broker (connecting to servers).
         Task::perform(
             async move {
                 c.ssh_secret_values().await.map(|v| {
@@ -276,7 +281,25 @@ impl ServerApp {
         )
     }
 
-    /// The "SSH 비밀번호" section's body (Local's 공용 page): the saved answers, each with 삭제.
+    /// 설정 → 서버's "SSH 비밀번호" card: the shown server's saved answers.
+    pub(crate) fn ssh_secrets_section(&self) -> El<'_> {
+        let online = self.connected();
+        column![
+            text(tr::ssh_secrets_title()).size(11).color(style::DIM),
+            text(if self.server_id == crate::ui_state::LOCAL_SERVER {
+                tr::ssh_secrets_note()
+            } else {
+                tr::ssh_secrets_note_remote()
+            })
+            .size(12)
+            .color(style::DIM),
+            self.ssh_secrets_view(online),
+        ]
+        .spacing(8)
+        .boxed()
+    }
+
+    /// The "SSH 비밀번호" body: the saved answers, each with 삭제, then a row to add one.
     pub(crate) fn ssh_secrets_view<'a>(&'a self, online: bool) -> El<'a> {
         let st = &self.settings.secrets;
         let can = online && !st.busy;
@@ -340,7 +363,7 @@ impl ServerApp {
         let input = |ph: String, v: &'a str| text_input(ph, v).size(12).padding([5, 8]).style(style::input);
         c = c.push(
             row![
-                input(tr::ssh_host_placeholder(), &st.ssh_host)
+                input(tr::ssh_work_host_placeholder(), &st.ssh_host)
                     .on_input(|v| Message::ProfileSecrets(SecretsMsg::SshHost(v)))
                     .width(260),
                 input(tr::ssh_secret_password(), &st.ssh_password)

@@ -55,7 +55,7 @@ Remote-SSH), through ssh's standard `SSH_ASKPASS`.
 Not kept by default. "Remember until Meninx closes" (passphrases and passwords) keeps the answer
 in the broker's memory, keyed by connection and prompt key (`*password` for every password
 question, else the prompt text), for the app's lifetime. "Save on this PC" (이 PC에 저장) also
-keeps it sealed in Local's common profile (`docs/profile-editing.md` "SSH passwords"); the
+keeps it sealed in Local's SSH passwords (설정 → 서버, `docs/profile-editing.md` "SSH passwords"); the
 broker gets the saved answers on every Local list refresh (`askpass::set_saved`). The server
 dialog has an optional password (remembered for that connection's password questions, saved
 when asked). When ssh asks the same question again in the same process, the remembered or saved
@@ -82,6 +82,6 @@ is asked.
 - Password-only servers were not checked against a real sshd (the test sshd's password setting
   was left alone); the path is the same as a passphrase (`…'s password:`).
 - A "forget remembered secrets" button (in-memory ones go when the app exits; saved ones are
-  deleted on Local's 공용 page).
+  deleted in 설정 → 서버, SSH 비밀번호).
 - ssh's other questions through `SSH_ASKPASS_PROMPT=confirm` (agent confirmations) are shown as
   a secret prompt (they come from `ssh-agent`, not from the app's ssh).
