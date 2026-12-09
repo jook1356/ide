@@ -736,6 +736,26 @@ regex=['(']").is_err());
         ]);
         let got = ans(&other_footer).expect("other footer");
         assert_eq!((got.answer.id.as_str(), got.path.as_deref()), ("trust_added_dir", Some("C:/Users/jook1/Desktop/powered_ide/.git")));
+        // Seen 2026-12-09: "No, start without it" in place of "No, exit".
+        let start_without = screen(&[
+            " Adding a new directory:",
+            "",
+            " D:\\repository\\smart-workspace\\.git",
+            "",
+            " This directory is part of the repository at D:\\repository\\smart-workspace. Trusting it trusts",
+            " that whole repository, including its other worktrees and subdirectories.",
+            "",
+            " Security guide",
+            "",
+            " ❯ No, start without it",
+            "   Yes, add it",
+            "",
+            " Enter to confirm · Esc to exit",
+        ]);
+        let got = ans(&start_without).expect("start without it");
+        assert_eq!((got.answer.id.as_str(), got.path.as_deref()), ("trust_added_dir", Some("D:\\repository\\smart-workspace\\.git")));
+        assert_eq!(got.keys, ["\x1b[B"]);
+        assert!(m.answer(&ScreenInput { lines: &start_without, title: "" }).is_none(), "still disabled");
         // Seen 2026-11-24: a redraw left an earlier title above, and the cursor is on Yes (the
         // Down arrived, the Enter did not): the folder is read after the last title, and only
         // Enter is sent.

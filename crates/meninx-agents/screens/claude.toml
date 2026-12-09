@@ -120,12 +120,14 @@ any = [{ contains = ["enter to confirm"] }, { contains = ["then enter"] }]
 choose = "yes, i trust this folder"
 
 # "Adding a new directory: <folder> ... Yes, add it" (an --add-dir folder, e.g. a repository's
-# git dir, not trusted yet; one dialog per repository).
+# git dir, not trusted yet; one dialog per repository). Its first entry is "No, exit", or since
+# 2026-12 "No, start without it" (footer "Enter to confirm · Esc to exit").
 [[answers]]
 id = "trust_added_dir"
 disabled = true
 region = "whole"
 path_after = "adding a new directory:"
-contains = ["adding a new directory:", "no, exit", "yes, add it"]
+contains = ["adding a new directory:", "yes, add it"]
 any = [{ contains = ["enter to confirm"] }, { contains = ["then enter"] }]
+all = [{ any = [{ contains = ["no, exit"] }, { contains = ["no, start without it"] }] }]
 choose = "yes, add it"

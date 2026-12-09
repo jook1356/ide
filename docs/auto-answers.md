@@ -70,7 +70,7 @@ the session). A provider answering the same kind reuses the id; a new kind needs
 | Agent | Id | Dialog | Keys |
 |---|---|---|---|
 | Claude Code | `trust_workspace` (disabled) | "Accessing workspace: <folder> … ❯ No, exit / Yes, I trust this folder" (v: seen 2026-11-24) | `choose` (Down; Enter once on Yes) |
-| Claude Code | `trust_added_dir` (disabled) | "Adding a new directory: <folder> … ❯ No, exit / Yes, add it" (an `--add-dir` folder such as a repository's git dir; one per repository; footers "Enter to confirm · Esc to cancel" or "Esc to exit · … press ↓ to Yes, then Enter") (v) | `choose` (Down; Enter once on Yes) |
+| Claude Code | `trust_added_dir` (disabled) | "Adding a new directory: <folder> … ❯ No, exit / Yes, add it" (since 2026-12-09 also "❯ No, start without it / Yes, add it", footer "Enter to confirm · Esc to exit") (an `--add-dir` folder such as a repository's git dir; one per repository; footers "Enter to confirm · Esc to cancel" or "Esc to exit · … press ↓ to Yes, then Enter") (v) | `choose` (Down; Enter once on Yes) |
 
 Claude Code's two rules are disabled (2026-12-01): the account integration trusts Meninx's
 folders (`docs/agent-bridge.md`, "Account integration"), so these dialogs no longer show. They
