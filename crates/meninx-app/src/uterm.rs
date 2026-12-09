@@ -194,11 +194,18 @@ impl ServerApp {
                 }),
             }
         }
-        let global: Vec<String> = self.global_uterms.iter().map(|t| t.info.id.clone()).collect();
+        // Every terminal: a folder's detail area also shows those of the sessions sharing it
+        // (a shared child's terminal is the active item of its owner's area).
+        let known: Vec<String> = self
+            .sessions
+            .iter()
+            .flat_map(|l| l.uterms.iter())
+            .chain(self.global_uterms.iter())
+            .map(|t| t.info.id.clone())
+            .collect();
         for l in &mut self.sessions {
             if let ItemKey::Terminal(id) = &l.detail.active
-                && l.uterm(id).is_none()
-                && !global.contains(id)
+                && !known.contains(id)
             {
                 l.detail.active = ItemKey::Nothing;
             }
