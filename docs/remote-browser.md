@@ -74,7 +74,9 @@ port, never another address). Each accepted connection: read the SOCKS5 greeting
 
 Then answer success or the matching SOCKS error (`net-refused` -> connection refused,
 `net-unreachable` -> host unreachable, other -> general failure) and copy bytes both ways. The
-rules can be replaced while the proxy runs (`set_rules`; new connections use them). The proxy
+rules can be replaced while the proxy runs (`set_rules`; new connections use them, and open
+tunnels of hosts whose route changed are closed: Chromium keeps connections alive and reloaded a
+host just routed through the server over its old tunnel from this PC, found 2026-12-10). The proxy
 counts tunnels per route (`stats`). It stops when dropped (with the connection's `ServerApp`).
 
 The route hosts are stored per server in the app (the server's own UI state
