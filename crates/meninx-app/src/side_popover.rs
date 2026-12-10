@@ -318,7 +318,7 @@ impl<Message> overlay::Overlay<Message, iced::Theme, iced::Renderer> for TopOver
         shell: &mut Shell<'_, Message>,
     ) {
         self.content
-                        .update(self.tree, event, self.layout, cursor, renderer, shell, &self.viewport);
+            .update(self.tree, event, self.layout, cursor, renderer, shell, &self.viewport);
     }
 
     fn draw(
@@ -328,8 +328,13 @@ impl<Message> overlay::Overlay<Message, iced::Theme, iced::Renderer> for TopOver
         style: &renderer::Style,
         cursor: mouse::Cursor,
     ) {
-        self.content
-                        .draw(self.tree, renderer, theme, style, self.layout, cursor, &self.viewport);
+        // A layer of its own (as iced's pop-over does): drawn in the base's layer, a windowed
+        // page's cut-out under it was drawn after the card's background and hid it (the text,
+        // drawn last in a layer, stayed).
+        renderer::Renderer::with_layer(renderer, self.viewport, |renderer| {
+            self.content
+                .draw(self.tree, renderer, theme, style, self.layout, cursor, &self.viewport);
+        });
     }
 
     fn mouse_interaction(&self, cursor: mouse::Cursor, renderer: &iced::Renderer) -> mouse::Interaction {
@@ -337,17 +342,17 @@ impl<Message> overlay::Overlay<Message, iced::Theme, iced::Renderer> for TopOver
             return mouse::Interaction::None;
         }
         self.content
-                        .mouse_interaction(self.tree, self.layout, cursor, &self.viewport, renderer)
+            .mouse_interaction(self.tree, self.layout, cursor, &self.viewport, renderer)
     }
 
     fn operate(&mut self, renderer: &iced::Renderer, operation: &mut dyn Operation) {
         self.content
-                        .operate(self.tree, self.layout, &self.viewport, renderer, operation);
+            .operate(self.tree, self.layout, &self.viewport, renderer, operation);
     }
 
     fn overlay<'c>(&'c mut self, renderer: &iced::Renderer) -> Vec<overlay::Element<'c, Message, iced::Theme, iced::Renderer>> {
         self.content
-                        .overlay(self.tree, self.layout, renderer, &self.viewport, Vector::ZERO, self.window)
+            .overlay(self.tree, self.layout, renderer, &self.viewport, Vector::ZERO, self.window)
     }
 
     /// Above pop-overs (iced's are 2.0).
