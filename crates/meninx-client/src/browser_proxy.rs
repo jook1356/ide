@@ -284,9 +284,55 @@ struct Counters {
     local_failed: AtomicU64,
 }
 
+/// The rules, and a signal for open tunnels when they change.
+struct Routes {
+    rules: RwLock<RouteRules>,
+    changed: watch::Sender<()>,
+}
+
+impl Routes {
+    fn new(rules: RouteRules) -> Self {
+        Self {
+            rules: RwLock::new(rules),
+            changed: watch::channel(()).0,
+        }
+    }
+
+    fn get(&self) -> RouteRules {
+        self.rules.read().unwrap().clone()
+    }
+
+    fn set(&self, rules: RouteRules) {
+        *self.rules.write().unwrap() = rules;
+        self.changed.send_replace(());
+    }
+
+    /// The route of a new tunnel to `host`, and what [`Routes::rerouted`] watches for it.
+    fn open(&self, host: &str) -> (Route, watch::Receiver<()>) {
+        // Subscribed before the rules are read: a change in between is seen.
+        let changes = self.changed.subscribe();
+        (self.rules.read().unwrap().route(host), changes)
+    }
+
+    /// Returns when the rules send `host` somewhere else than `route`, the way its tunnel
+    /// went. The browser keeps connections open (keep-alive, HTTP/2) and would go on using
+    /// one made before the change: a host just routed through the server kept loading from
+    /// this PC (2026-12-10). Such a tunnel is closed, so the browser connects again.
+    async fn rerouted(&self, changes: &mut watch::Receiver<()>, host: &str, route: Route) {
+        loop {
+            if changes.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+            if self.rules.read().unwrap().route(host) != route {
+                return;
+            }
+        }
+    }
+}
+
 struct Shared {
     client: Client,
-    rules: RwLock<RouteRules>,
+    routes: Routes,
     counters: Counters,
 }
 
@@ -312,7 +358,7 @@ impl BrowserProxy {
         let addr = listener.local_addr()?;
         let shared = Arc::new(Shared {
             client,
-            rules: RwLock::new(rules),
+            routes: Routes::new(rules),
             counters: Counters::default(),
         });
         let (stop, stop_rx) = watch::channel(false);
@@ -325,14 +371,15 @@ impl BrowserProxy {
         self.addr
     }
 
-    /// Replaces the rules; connections made from now on use them.
+    /// Replaces the rules. Connections made from now on use them, and open tunnels of hosts
+    /// whose route changed are closed (the browser would keep using them otherwise).
     pub fn set_rules(&self, rules: RouteRules) {
-        *self.shared.rules.write().unwrap() = rules;
+        self.shared.routes.set(rules);
     }
 
     /// The current rules.
     pub fn rules(&self) -> RouteRules {
-        self.shared.rules.read().unwrap().clone()
+        self.shared.routes.get()
     }
 
     /// Tunnels opened so far.
@@ -381,14 +428,18 @@ async fn serve(mut socket: TcpStream, shared: &Shared) {
         }
         Ok(Err(None)) | Err(_) => return,
     };
-    let route = shared.rules.read().unwrap().route(&target.host);
+    let (route, mut changes) = shared.routes.open(&target.host);
+    let rerouted = shared.routes.rerouted(&mut changes, &target.host, route);
     let c = &shared.counters;
     match route {
         Route::Server => match shared.client.net_connect(&target.host, target.port).await {
             Ok(stream) => {
                 c.server.fetch_add(1, Ordering::Relaxed);
                 if reply(&mut socket, rep::OK).await.is_ok() {
-                    stream.splice(socket).await;
+                    tokio::select! {
+                        _ = stream.splice(socket) => {}
+                        _ = rerouted => {}
+                    }
                 }
             }
             Err(e) => {
@@ -408,7 +459,10 @@ async fn serve(mut socket: TcpStream, shared: &Shared) {
                     c.local.fetch_add(1, Ordering::Relaxed);
                     let _ = up.set_nodelay(true);
                     if reply(&mut socket, rep::OK).await.is_ok() {
-                        let _ = tokio::io::copy_bidirectional(&mut socket, &mut up).await;
+                        tokio::select! {
+                            _ = tokio::io::copy_bidirectional(&mut socket, &mut up) => {}
+                            _ = rerouted => {}
+                        }
                     }
                 }
                 Err(e) => {
@@ -482,6 +536,38 @@ mod tests {
         assert_eq!(check_route_host("a b"), Err(RouteHostError::Invalid));
         assert_eq!(check_route_host("10.0.0.0/33"), Err(RouteHostError::Invalid));
         assert_eq!(check_route_host("http://x.com"), Err(RouteHostError::Invalid));
+    }
+
+    #[tokio::test]
+    async fn a_route_change_closes_the_tunnels_it_moves() {
+        let routes = Routes::new(rules(&["kept.example"]));
+        let (moved, mut moved_rx) = routes.open("moved.example");
+        let (kept, mut kept_rx) = routes.open("kept.example");
+        let (local, mut local_rx) = routes.open("other.example");
+        assert_eq!((moved, kept, local), (Route::Local, Route::Server, Route::Local));
+        let moved_done = routes.rerouted(&mut moved_rx, "moved.example", moved);
+        let kept_done = routes.rerouted(&mut kept_rx, "kept.example", kept);
+        let local_done = routes.rerouted(&mut local_rx, "other.example", local);
+        tokio::pin!(moved_done, kept_done, local_done);
+        let idle = Duration::from_millis(50);
+        assert!(tokio::time::timeout(idle, &mut moved_done).await.is_err());
+
+        // 서버를 거쳐 열기 for one host: only its tunnel ends.
+        routes.set(rules(&["kept.example", "moved.example"]));
+        tokio::time::timeout(Duration::from_secs(5), &mut moved_done).await.unwrap();
+        assert!(tokio::time::timeout(idle, &mut kept_done).await.is_err());
+        assert!(tokio::time::timeout(idle, &mut local_done).await.is_err());
+
+        // Back to this PC (here: every route host removed) ends the server's tunnel.
+        routes.set(RouteRules::default());
+        tokio::time::timeout(Duration::from_secs(5), &mut kept_done).await.unwrap();
+        assert!(tokio::time::timeout(idle, &mut local_done).await.is_err());
+
+        // A change made between opening a tunnel and watching it is not missed.
+        let (route, mut rx) = routes.open("late.example");
+        routes.set(RouteRules { all: true, hosts: vec![] });
+        let late = routes.rerouted(&mut rx, "late.example", route);
+        tokio::time::timeout(Duration::from_secs(5), late).await.unwrap();
     }
 
     async fn run_handshake(input: Vec<u8>) -> (Result<Target, Option<u8>>, Vec<u8>) {

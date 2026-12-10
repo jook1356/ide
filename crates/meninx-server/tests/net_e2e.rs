@@ -144,11 +144,19 @@ async fn tunnels_and_browser_proxy() {
     let st = proxy.stats();
     assert_eq!((st.server, st.server_failed, st.local_failed), (1, 1, 1), "{st:?}");
 
-    // After a route host is added, the same name goes to the server instead.
+    // After a route host is added, the same name goes to the server instead. A tunnel whose
+    // route the change leaves alone stays open (one it moves is closed: unit test).
+    let (code, mut held) = socks_connect(proxy.addr(), "localhost", echo).await;
+    assert_eq!(code, 0);
     proxy.set_rules(RouteRules {
         all: false,
         hosts: vec!["*.invalid".into()],
     });
+    held.write_all(b"still open").await.unwrap();
+    let mut buf = [0u8; 10];
+    timeout(held.read_exact(&mut buf)).await.unwrap();
+    assert_eq!(&buf, b"still open");
+    drop(held);
     let (code, _) = socks_connect(proxy.addr(), "no-such-host.invalid", 80).await;
     assert_eq!(code, 4, "host unreachable from the server");
     let st = proxy.stats();
