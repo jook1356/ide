@@ -154,6 +154,11 @@ impl ServerApp {
                     )
                 })
             }
+            TreeEvent::Download(paths) => Task::done(Message::Download(crate::download::DownloadMsg::Ask(
+                sid.to_owned(),
+                repo.to_owned(),
+                paths,
+            ))),
             TreeEvent::Reveal(path) => {
                 if !self.target.local {
                     self.explore_toast(sid, crate::notices::Tone::Warning, tr::explore_reveal_remote());
@@ -318,7 +323,7 @@ impl ServerApp {
     }
 
     /// Are the entries of `(sid, repo)` files of this machine (a local server's local folder)?
-    fn explore_on_this_pc(&self, sid: &str, repo: &str) -> bool {
+    pub(crate) fn explore_on_this_pc(&self, sid: &str, repo: &str) -> bool {
         self.target.local
             && self
                 .live(sid)

@@ -81,6 +81,16 @@ pub(super) enum VStep {
     Show(bool),
     /// The session's own folder holds this entry on disk (or not).
     ExpectLocal(&'static str, bool),
+    /// Open the tree's menu on this entry (`None`: close it); it offers 다운로드… (or not).
+    Menu(Option<&'static str>, bool),
+    /// 다운로드… of these entries of the shown folder into the script's folder (no dialog).
+    Download(&'static [&'static str]),
+    /// The script's download folder does not hold this.
+    NotDownloaded(&'static str),
+    /// 취소 of every download running.
+    CancelDownloads,
+    /// The script's download folder holds this file with these bytes (`None`: any).
+    Downloaded(&'static str, Option<&'static [u8]>),
     /// At least this many notices (the session's toasts) say this.
     WaitNotice(&'static str, usize, u64),
     /// The session's attachments hold a file of this name.
@@ -330,8 +340,55 @@ pub(super) fn steps_only() -> Vec<Step> {
         Shot("via_13f_paste_into_other_session"),
         Select(0),
         Wait(1500),
+        // ---- 다운로드… (`download.rs`): offered where the entries are not on this PC's disk.
+        // The session's own folder is: its menu has the file manager instead.
+        v(Show(false)),
+        Wait(800),
+        v(Menu(Some("keep.txt"), false)),
+        Wait(400),
+        Shot("via_13g_menu_local_no_download"),
+        v(Menu(None, false)),
+        v(Sh("cd /var/tmp/meninx-via-app-script && mkdir -p dl/deep/er dl/empty && : > dl/zero && printf 'a\\0b\\377' > dl/deep/bin               && printf 'x\n' > dl/deep/er/x.txt && head -c 40000000 /dev/zero > dl/big.bin && echo made-dl")),
+        v(WaitSh(60_000)),
+        v(ExpectSh("made-dl")),
         v(Show(true)),
-        v(WaitEntry("hello.txt", true, 60_000)),
+        v(WaitEntry("dl", true, 60_000)),
+        v(Menu(Some("dl"), true)),
+        Wait(400),
+        Shot("via_13h_menu_download"),
+        v(Menu(None, true)),
+        // A folder (sub-folders, an empty one, a binary and an empty file, a large one) and a
+        // file: the notice follows it, then says what came and offers the folder.
+        v(Download(&["dl", "hello.txt", "dl/zero"])),
+        v(WaitNotice("내려받는 중", 1, 10_000)),
+        Wait(2500),
+        Shot("via_13i_download_running"),
+        v(WaitNotice("개를 내려받았어요", 1, 300_000)),
+        Wait(300),
+        Shot("via_13j_download_done"),
+        v(Downloaded("hello.txt", None)),
+        v(Downloaded("dl/zero", Some(b""))),
+        v(Downloaded("dl/deep/bin", Some(b"a\0b\xff"))),
+        v(Downloaded("dl/deep/er/x.txt", Some(b"x\n"))),
+        v(Downloaded("dl/big.bin", None)),
+        // Again: nothing is overwritten, the new ones get ` (1)`. One that is not there is
+        // said at the end, the rest still comes.
+        v(Download(&["hello.txt", "dl/deep", "gone.txt"])),
+        v(WaitNotice("실패 1개", 1, 120_000)),
+        Wait(300),
+        Shot("via_13k_download_one_failed"),
+        v(Downloaded("hello (1).txt", None)),
+        v(Downloaded("deep/er/x.txt", Some(b"x\n"))),
+        // 취소 while the large file comes: it stops, and the piece of a file is not kept.
+        v(Download(&["dl/big.bin"])),
+        v(CancelDownloads),
+        v(WaitNotice("내려받기를 취소했어요", 1, 120_000)),
+        v(NotDownloaded("big.bin")),
+        Wait(300),
+        Shot("via_13l_download_cancelled"),
+        v(Sh("rm -rf /var/tmp/meninx-via-app-script/dl && echo gone-dl")),
+        v(WaitSh(30_000)),
+        v(ExpectSh("gone-dl")),
         // A folder the account may not list: its error row; a container holding it (injected)
         // puts the button under it, which opens the dialog on that folder.
         v(Click("locked")),
@@ -476,6 +533,12 @@ static LAST: Mutex<String> = Mutex::new(String::new());
 static KEEP: Mutex<Option<std::process::Child>> = Mutex::new(None);
 
 /// The prefix's program with its words, without a console window.
+/// Where the script downloads to: beside its data folder.
+fn download_dir() -> std::path::PathBuf {
+    let data = std::env::var("MENINX_DATA_DIR").map(std::path::PathBuf::from).unwrap_or_default();
+    data.parent().map(|p| p.join("downloads")).unwrap_or_else(|| data.join("downloads"))
+}
+
 fn command(words: &[String]) -> std::process::Command {
     let mut cmd = std::process::Command::new(&words[0]);
     cmd.args(&words[1..]);
@@ -824,6 +887,54 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
             let base = app.live(&sid).and_then(|l| l.info.repos.first().map(|r| std::path::PathBuf::from(&r.path)));
             let is = base.as_ref().is_some_and(|b| b.join(rel).exists());
             sc.check(is == there, &format!("the session's folder {} {rel} ({base:?})", if there { "holds" } else { "no longer holds" }));
+            true
+        }
+        VStep::Menu(path, download) => {
+            let m = |t| Message::Detail(sid.clone(), crate::detail::DetailMsg::Tree(t));
+            use meninx_views::TreeMessage;
+            match path {
+                None => task = app.update(pc, m(TreeMessage::Menu(meninx_views::MenuAction::Close))),
+                Some(path) => {
+                    let row = app.detail(&sid).and_then(|d| d.tree.row_of(path));
+                    sc.check(row.is_some(), &format!("a row for the menu on {path}"));
+                    if let Some(row) = row {
+                        let t1 = app.update(pc, m(TreeMessage::Context(row)));
+                        let t2 = app.update(pc, m(TreeMessage::ContextAt(iced::Point::new(120.0, 200.0))));
+                        task = Task::batch([t1, t2]);
+                        let offers = app.detail(&sid).is_some_and(|d| d.tree.offers_download());
+                        sc.check(offers == download, &format!("the menu on {path} offers 다운로드…: {offers} (want {download})"));
+                    }
+                }
+            }
+            true
+        }
+        VStep::Download(paths) => {
+            let repo = app.detail(&sid).map(|d| d.repo.clone()).unwrap_or_default();
+            let dir = download_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
+            task = app.update(pc, Message::Download(crate::download::DownloadMsg::Start(sid, repo, paths, dir)));
+            true
+        }
+        VStep::NotDownloaded(rel) => {
+            let file = download_dir().join(rel);
+            sc.check(!file.exists(), &format!("nothing is kept at {}", file.display()));
+            true
+        }
+        VStep::CancelDownloads => {
+            let ids = app.downloads.ids();
+            sc.check(!ids.is_empty(), &format!("downloads to cancel: {ids:?}"));
+            task = Task::batch(ids.into_iter().map(|id| app.update(pc, Message::Download(crate::download::DownloadMsg::Cancel(id)))));
+            true
+        }
+        VStep::Downloaded(rel, want) => {
+            let file = download_dir().join(rel);
+            let got = std::fs::read(&file).ok();
+            let ok = match want {
+                Some(w) => got.as_deref() == Some(w),
+                None => got.is_some(),
+            };
+            sc.check(ok, &format!("downloaded {}: {:?} bytes", file.display(), got.map(|g| g.len())));
             true
         }
         VStep::WaitNotice(needle, n, ms) => {

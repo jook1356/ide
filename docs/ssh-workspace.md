@@ -68,7 +68,8 @@ never resolves the remote key: git, `fs.watch`, `scripts.list`, definitions get
 - `fs.list` hides `.git`; no ignore rules or git badges. `fs.delete` deletes for good (no recycle
   bin over SFTP; the app's delete dialog says so). `fs.copy` (drops from this PC) is
   `not-supported`; copy / cut / paste inside the folder and to or from any other folder is
-  `fs.copy_between` (protocol 40, `docs/via.md` "Copy and paste").
+  `fs.copy_between` (protocol 40, `docs/via.md` "Copy and paste"). The menu's 다운로드… writes
+  entries into a folder of this PC (`docs/via.md` "Download").
 - `remote.browse { host, dir }`: the folder picker (the app's `PickRootForm` with
   `PickPurpose::NewSshPath` / `ProfileSshPath`); no `dir` = the login folder (`realpath .`).
 

@@ -1796,7 +1796,10 @@ impl ServerApp {
             }
             DetailMsg::Tree(tm) => {
                 let mods = pc.win.modifiers;
+                let repo = self.detail(sid).map(|d| d.repo.clone()).unwrap_or_default();
+                let download = self.can_download(sid, &repo);
                 let d = self.detail_mut(sid).expect("session");
+                d.tree.set_download(download);
                 // Ctrl / Shift+click select several (the tree sees only key presses).
                 d.tree.set_modifiers(mods);
                 let (task, ev) = d.tree.update(tm);
@@ -2322,6 +2325,7 @@ impl ServerApp {
             | TreeEvent::Copy(_)
             | TreeEvent::Paste(_)
             | TreeEvent::Reveal(_)
+            | TreeEvent::Download(_)
             | TreeEvent::CopyPath(_)
             | TreeEvent::CopyRelPath(_)
             | TreeEvent::CopyRemoteUrl(_)) => self.on_explore_event(pc, sid, &r, ev),

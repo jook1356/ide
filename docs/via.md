@@ -209,6 +209,32 @@ App (`meninx-app/src/via_ui.rs`):
   prefix also `via.fs.copy_in <session> <where> · <prefix> <path>` and, for a cut,
   `via.fs.delete …`; elsewhere `fs.delete`; `attach.from`.
 
+### Download (protocol 40)
+
+- The explorer's menu has **다운로드…** on entries that are not on this PC's disk: the app is
+  connected to another Meninx server (`!target.local`), the folder is a 원격(SSH) session's, or
+  it is a root behind a prefix. There it takes the place of "show in the file manager"; a local
+  server's local folder keeps the file manager and the OS clipboard and has no 다운로드…
+  (`FileTree::set_download`, `ServerApp::can_download`). Files, folders and several selected
+  entries; an entry inside another selected one is not downloaded twice.
+- A folder dialog of this PC (`rfd`, starting in the user's Downloads folder) asks where to. A
+  name already there is never overwritten: `name (1).ext`, `name (2).ext`, ... (`download.rs`
+  `free_name`).
+- `fs.download_list { session, repo, paths }` answers every folder and file below the entries
+  (folders first, links left out, at most 50 000) and, in `failed`, what could not be listed.
+  `fs.download_read { session, repo, path, offset }` answers a piece of a file (at most
+  `ATTACH_CHUNK`), its size and whether it ends there. A local file is read where asked (any
+  size); a file over SFTP or behind a prefix is read whole once and kept by the daemon while
+  its pieces are asked for, so it is limited to 64 MiB (`fs-copy-too-large`). No `tar`: the
+  prefix's helper reads files one by one, which works wherever the helper does and lets one
+  unreadable file fail without the rest.
+- The app writes the folders and files (`create_new`, never over a file). One notice follows a
+  download: files and bytes while it runs with 취소, then "파일 N개를 내려받았어요" with 폴더
+  열기; what failed (no permission, gone, too large) is listed there with its reason and the
+  rest is still downloaded. 취소 stops before the next piece and removes the unfinished file.
+- Audit: `via.fs.download <session> <where> · <prefix> <path>` for each file read through a
+  prefix, `fs.download` for the others; the path only, never the content.
+
 ## Approval and audit
 
 - `write`, `edit` and `exec` with `via` ask the user once (`docs/approvals.md`): capability
@@ -248,10 +274,16 @@ App (`meninx-app/src/via_ui.rs`):
   (shown / hidden by provider; nothing is sent), the `explorer.via` question, and copy / cut /
   paste (inside a root, root → session folder, a cut moved behind the prefix, a cut whose
   original stays, into another session; the entries are remembered without the OS clipboard)
-  and 입력창에 첨부 of a file behind the prefix. 96 checks passed 2026-12-10.
+  and 입력창에 첨부 of a file behind the prefix, and 다운로드… (the menu with and without it, a
+  folder with a 40 MB file and a file into a folder of this PC, ` (1)` names, one entry that
+  fails, 취소; the folder is given, no dialog). 118 checks passed 2026-12-10.
   `via_e2e.rs` `entries_are_copied_between_folders_of_any_kind`: local ↔ prefix, prefix ↔ prefix,
   session ↔ session, cuts (also refused), the limits, `attach.from`, the audit. The SFTP side of
-  `fs.copy_between` has no automatic test (no fake host at this level). `via_e2e.rs` `an_agent_opens_a_folder_in_the_explorer_only_when_allowed`: the tool
+  `fs.copy_between` has no automatic test (no fake host at this level).
+  `via_e2e.rs` `a_root_behind_a_prefix_is_downloaded_byte_for_byte`: a file and a folder (sub-folders,
+  a binary file of three pieces, an empty file, an empty folder, a link left out), a missing
+  entry and a refused folder beside the rest, a local folder, the audit. `download.rs` unit
+  test: names and places on this PC. `via_e2e.rs` `an_agent_opens_a_folder_in_the_explorer_only_when_allowed`: the tool
   refused and allowed, with the local runner.
 - `tests/agents_e2e.rs`: an invalid `via` is refused, a `via` exec asks first (no app: refused
   before ssh).

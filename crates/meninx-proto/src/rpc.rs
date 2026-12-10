@@ -1232,6 +1232,23 @@ pub enum Request {
         from_repo: String,
         path: String,
     },
+    /// What a download of `paths` (root-relative entries of `(session, repo)`) holds (protocol
+    /// 40, `docs/via.md` "Download"): every folder and file below them, folders before what is
+    /// in them; links are left out. What cannot be listed is answered in `failed`, the rest
+    /// still is. Answers `DownloadList`.
+    FsDownloadList {
+        session: String,
+        repo: String,
+        paths: Vec<String>,
+    },
+    /// A piece of the file `path` from byte `offset` (protocol 40): at most [`ATTACH_CHUNK`]
+    /// bytes, the file's size, and whether it ends there. Answers `DownloadChunk`.
+    FsDownloadRead {
+        session: String,
+        repo: String,
+        path: String,
+        offset: u64,
+    },
     /// The web address of `path` (root-relative) on the repo's `origin` at its current branch
     /// (Explore's 원격 파일 URL 복사); `git-no-origin` without one. Answers `Url`.
     GitRemoteUrl {
@@ -1848,6 +1865,8 @@ impl Request {
             Request::FsCopy { .. } => "fs.copy",
             Request::FsCopyBetween { .. } => "fs.copy_between",
             Request::AttachFrom { .. } => "attach.from",
+            Request::FsDownloadList { .. } => "fs.download_list",
+            Request::FsDownloadRead { .. } => "fs.download_read",
             Request::GitRemoteUrl { .. } => "git.remote_url",
             Request::FsWatch { .. } => "fs.watch",
             Request::FsUnwatch { .. } => "fs.unwatch",
@@ -1969,6 +1988,15 @@ pub enum Response {
     FsCopied(String),
     /// What `fs.copy_between` did.
     FsTransferred(crate::files::FsTransfer),
+    /// What a download holds (`fs.download_list`).
+    DownloadList(crate::files::DownloadList),
+    /// A piece of a downloaded file (`fs.download_read`).
+    DownloadChunk {
+        #[serde(with = "crate::bin")]
+        data: Vec<u8>,
+        total: u64,
+        eof: bool,
+    },
     /// A web address (`git.remote_url`).
     Url(String),
     /// A skill's `SKILL.md`.

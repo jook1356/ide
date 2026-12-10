@@ -1912,3 +1912,15 @@ err-fs-copy-too-large = 복사하기에는 파일이 너무 커요: { $path } (�
 err-fs-copy-too-much = 한 번에 복사하기에는 너무 커요(모두 합쳐 최대 { $max }MB).
 explore-pasted-done = 항목 { $count }개를 붙여넣었어요
 explore-cut-kept = 복사는 됐지만 원본 { $count }개를 지우지 못했어요: { $error }
+
+# Explore's 다운로드… (download.rs): entries that are not on this PC's disk.
+tree-download = 다운로드…
+tree-download-many = 항목 { $count }개 다운로드…
+download-pick-title = 내려받을 폴더
+download-running = 내려받는 중…
+download-progress = 파일 { $files }/{ $total }개 · { $bytes } / { $size }
+download-done = 파일 { $count }개를 내려받았어요 ({ $size })
+download-done-failed = 파일 { $count }개를 내려받았어요. 실패 { $failed }개
+download-cancelled = 내려받기를 취소했어요. 받은 파일 { $count }개
+download-failed-more = … 외 { $count }개
+download-open-folder = 폴더 열기

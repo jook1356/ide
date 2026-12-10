@@ -142,6 +142,8 @@ pub struct Notice<M> {
     pub actions: Vec<NoticeAction<M>>,
     /// Shown as a toast: pop it up when pushed.
     pub toast: bool,
+    /// The toast has the notice's buttons too (a download's 취소 / 폴더 열기).
+    pub toast_actions: bool,
     /// The toast is up until then.
     pub toast_until: Option<Instant>,
 }
@@ -163,6 +165,7 @@ impl<M> Notice<M> {
             open: None,
             actions: Vec::new(),
             toast: false,
+            toast_actions: false,
             toast_until: None,
         }
     }
@@ -236,6 +239,13 @@ impl<M> Notice<M> {
     /// Also pop up as a toast.
     pub fn toast(mut self) -> Self {
         self.toast = true;
+        self
+    }
+
+    /// Also pop up as a toast that has the notice's buttons.
+    pub fn toast_with_actions(mut self) -> Self {
+        self.toast = true;
+        self.toast_actions = true;
         self
     }
 

@@ -360,6 +360,9 @@ pub struct UserCtx {
     /// Detected base branches of repos without a configured one, by repo folder, with when
     /// they were detected ([`BASE_CACHE_TTL`]): `repo.list` follows every `ReposChanged`.
     detected_bases: Mutex<HashMap<PathBuf, (std::time::Instant, String)>>,
+    /// The file being downloaded from an SSH host or from behind a prefix (`transfer.rs`): read
+    /// whole once, kept while its pieces are asked for.
+    download: Mutex<Option<(String, Arc<Vec<u8>>)>>,
     /// What the bots' signals are made from (`signals.rs`).
     signals: Mutex<signals::Watch>,
 }
@@ -442,6 +445,7 @@ impl UserCtx {
             preparing: Mutex::new(HashSet::new()),
             branch_badges,
             detected_bases: Mutex::new(HashMap::new()),
+            download: Mutex::new(None),
             signals: Mutex::new(signals::Watch::default()),
         })
     }
@@ -3484,6 +3488,13 @@ impl UserCtx {
                 from_repo,
                 path,
             } => return self.attach_from(session, from_session, from_repo, path),
+            Request::FsDownloadList { session, repo, paths } => return self.fs_download_list(session, repo, paths),
+            Request::FsDownloadRead {
+                session,
+                repo,
+                path,
+                offset,
+            } => return self.fs_download_read(session, repo, path, *offset),
             _ => {}
         }
         if let Some(r) = self.handle_remote_files(&req) {

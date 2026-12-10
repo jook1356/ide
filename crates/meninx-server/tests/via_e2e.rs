@@ -472,3 +472,111 @@ async fn entries_are_copied_between_folders_of_any_kind() {
     c.delete_session(&a.id, true, true).await.unwrap();
     c.delete_session(&b.id, true, true).await.unwrap();
 }
+
+/// `fs.download_list` / `fs.download_read` (`docs/via.md` "Download"): a file and a folder of a
+/// root behind a prefix come to the client byte for byte (sub-folders, a binary file of several
+/// pieces, an empty file; a link is left out); what cannot be listed or read is answered beside
+/// the rest; a local folder is read the same way; the audit names the paths.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_root_behind_a_prefix_is_downloaded_byte_for_byte() {
+    let Some(prefix) = local_prefix() else { return };
+    let dir = tmp_dir("via-download");
+    let repo = dir.join("repo");
+    init_repo(&repo);
+    let data = dir.join("data");
+    let server = Server::new(ServerConfig::for_paths(Paths::new(&data)));
+    let c = Client::connect(memory(&server), opts()).await.unwrap();
+    let r = c.register_repo(&repo.display().to_string()).await.unwrap();
+    let (s, _) = c.create_session(new_session(None, vec![r.id.clone()])).await.unwrap();
+    let root = format!("/tmp/meninx-via-download-{}", std::process::id());
+    // 1,299,968 bytes of every byte value: three pieces.
+    sh(
+        &prefix,
+        &format!(
+            "rm -rf {root} && mkdir -p '{root}/tree/sub/deep' {root}/tree/empty-dir {root}/secret && printf 'top\\n' > {root}/top.txt \
+             && : > {root}/tree/zero && printf '한글\\r\\n' > '{root}/tree/sub/한글 이름.txt' \
+             && i=0 && while [ $i -lt 256 ]; do printf \"\\\\$(printf %03o $i)\"; i=$((i+1)); done > {root}/blk \
+             && n=0 && while [ $n -lt 5078 ]; do cat {root}/blk; n=$((n+1)); done > {root}/tree/sub/deep/big.bin && rm {root}/blk \
+             && ln -s zero {root}/tree/link && printf 'no\\n' > {root}/secret/s.txt && chmod 700 {root}/secret"
+        ),
+    );
+    let k = c.via_root_add(&s.id, ViaRunner::Local, &prefix, &root, None, false).await.unwrap().key;
+    let own = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    // Every file of a list, piece by piece.
+    async fn fetch(c: &Client, sid: &str, repo: &str, path: &str) -> Result<(Vec<u8>, usize), meninx_client::ProtoError> {
+        let (mut out, mut pieces) = (Vec::new(), 0);
+        loop {
+            let (data, total, eof) = c.fs_download_read(sid, repo, path, out.len() as u64).await?;
+            assert!(data.len() <= meninx_proto::ATTACH_CHUNK);
+            out.extend_from_slice(&data);
+            pieces += 1;
+            if eof {
+                assert_eq!(total, out.len() as u64, "{path}");
+                return Ok((out, pieces));
+            }
+        }
+    }
+
+    let l = c.fs_download_list(&s.id, &k, own(&["top.txt", "tree", "gone"])).await.unwrap();
+    let items: Vec<(&str, bool, u64)> = l.items.iter().map(|i| (i.path.as_str(), i.dir, i.size)).collect();
+    assert_eq!(
+        items,
+        [
+            ("top.txt", false, 4),
+            ("tree", true, 0),
+            ("tree/empty-dir", true, 0),
+            ("tree/sub", true, 0),
+            ("tree/zero", false, 0),
+            ("tree/sub/deep", true, 0),
+            ("tree/sub/한글 이름.txt", false, 8),
+            ("tree/sub/deep/big.bin", false, 1_299_968),
+        ],
+        "a folder before what is in it; the link is left out"
+    );
+    assert_eq!(l.failed.len(), 1);
+    assert_eq!((l.failed[0].path.as_str(), l.failed[0].error.id.as_str()), ("gone", "fs-not-found"));
+    let want: Vec<u8> = (0..1_299_968u32).map(|i| (i % 256) as u8).collect();
+    let (big, pieces) = fetch(&c, &s.id, &k, "tree/sub/deep/big.bin").await.unwrap();
+    assert!(big == want, "the binary file is the same ({} bytes)", big.len());
+    assert_eq!(pieces, 3);
+    assert_eq!(fetch(&c, &s.id, &k, "tree/zero").await.unwrap(), (Vec::new(), 1));
+    assert_eq!(fetch(&c, &s.id, &k, "tree/sub/한글 이름.txt").await.unwrap().0, "한글\r\n".as_bytes());
+    assert_eq!(fetch(&c, &s.id, &k, "top.txt").await.unwrap().0, b"top\n");
+    assert_eq!(fetch(&c, &s.id, &k, "tree").await.unwrap_err().id, "fs-is-a-dir");
+    assert_eq!(fetch(&c, &s.id, &k, "../etc/passwd").await.unwrap_err().id, "path-denied");
+
+    // As a user who may not open a folder: it is in `failed`, the rest is listed and read.
+    if cfg!(windows) && prefix == "wsl -e" && sh("wsl -u nobody -e", "echo ok").trim() == "ok" {
+        sh(&prefix, &format!("chmod 755 {root} {root}/tree && chmod 600 {root}/tree/zero"));
+        let n = c.via_root_add(&s.id, ViaRunner::Local, "wsl -u nobody -e", &root, None, false).await.unwrap().key;
+        let l = c.fs_download_list(&s.id, &n, own(&["secret", "top.txt"])).await.unwrap();
+        let items: Vec<&str> = l.items.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(items, ["secret", "top.txt"]);
+        assert_eq!(l.failed.iter().map(|f| (f.path.as_str(), f.error.id.as_str())).collect::<Vec<_>>(), [("secret", "fs-permission")]);
+        assert_eq!(fetch(&c, &s.id, &n, "tree/zero").await.unwrap_err().id, "fs-permission");
+        assert_eq!(fetch(&c, &s.id, &n, "top.txt").await.unwrap().0, b"top\n");
+    } else {
+        eprintln!("no second user behind the prefix here: the refused folder is skipped");
+    }
+
+    // The session's own (local) folder: the same requests, read where asked.
+    let lr = s.repos[0].repo.clone();
+    let local = std::path::PathBuf::from(&s.repos[0].path);
+    std::fs::create_dir_all(local.join("d/e")).unwrap();
+    std::fs::write(local.join("d/e/big.bin"), &want).unwrap();
+    std::fs::write(local.join("d/zero"), b"").unwrap();
+    let l = c.fs_download_list(&s.id, &lr, own(&["d"])).await.unwrap();
+    let items: Vec<(&str, bool, u64)> = l.items.iter().map(|i| (i.path.as_str(), i.dir, i.size)).collect();
+    assert_eq!(items, [("d", true, 0), ("d/e", true, 0), ("d/zero", false, 0), ("d/e/big.bin", false, 1_299_968)]);
+    let (big, pieces) = fetch(&c, &s.id, &lr, "d/e/big.bin").await.unwrap();
+    assert!(big == want && pieces == 3);
+    assert_eq!(fetch(&c, &s.id, &lr, ".git/HEAD").await.unwrap_err().id, "path-denied");
+
+    // The audit names what was downloaded (the path, once a file), never the content.
+    let audit = std::fs::read_to_string(data.join("audit.log")).unwrap_or_default();
+    assert_eq!(audit.matches(&format!("{root}/tree/sub/deep/big.bin")).count(), 1, "{audit}");
+    assert!(audit.contains("via.fs.download") && audit.contains("fs.download"), "{audit}");
+
+    sh(&prefix, &format!("rm -rf {root}"));
+    c.delete_session(&s.id, true, true).await.unwrap();
+}

@@ -2200,3 +2200,18 @@ explore-cut-kept = { $count ->
     [one] Copied, but the original could not be removed: { $error }
    *[other] Copied, but { $count } originals could not be removed: { $error }
 }
+
+# Explore's 다운로드… (download.rs): entries that are not on this PC's disk.
+tree-download = Download…
+tree-download-many = Download { NUMBER($count) } items…
+download-pick-title = Download into
+download-running = Downloading…
+download-progress = { NUMBER($files) } of { NUMBER($total) } files · { $bytes } of { $size }
+download-done = { $count ->
+    [one] Downloaded 1 file ({ $size })
+   *[other] Downloaded { $count } files ({ $size })
+}
+download-done-failed = Downloaded { NUMBER($count) } files, { NUMBER($failed) } failed
+download-cancelled = Download cancelled after { NUMBER($count) } files
+download-failed-more = … and { NUMBER($count) } more
+download-open-folder = Open folder

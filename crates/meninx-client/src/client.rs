@@ -1986,6 +1986,40 @@ impl Client {
         )
     }
 
+    /// `fs.download_list` (protocol 40): the folders and files a download of `paths` holds.
+    pub async fn fs_download_list(&self, session: &str, repo: &str, paths: Vec<String>) -> Result<meninx_proto::DownloadList, ProtoError> {
+        expect(
+            self.call(Request::FsDownloadList {
+                session: session.into(),
+                repo: repo.into(),
+                paths,
+            })
+            .await,
+            |r| match r {
+                Response::DownloadList(l) => Some(l),
+                _ => None,
+            },
+        )
+    }
+
+    /// `fs.download_read` (protocol 40): a piece of `path` from `offset`: the bytes, the file's
+    /// size, whether the file ends there.
+    pub async fn fs_download_read(&self, session: &str, repo: &str, path: &str, offset: u64) -> Result<(Vec<u8>, u64, bool), ProtoError> {
+        expect(
+            self.call(Request::FsDownloadRead {
+                session: session.into(),
+                repo: repo.into(),
+                path: path.into(),
+                offset,
+            })
+            .await,
+            |r| match r {
+                Response::DownloadChunk { data, total, eof } => Some((data, total, eof)),
+                _ => None,
+            },
+        )
+    }
+
     /// `fs.copy`: copy `from` (root-relative, or an absolute server path with `external`) into
     /// `to_dir`; returns the copy's root-relative path.
     pub async fn fs_copy(

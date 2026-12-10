@@ -22,6 +22,9 @@ pub const MAX_FILE: u64 = 64 * 1024 * 1024;
 /// The most bytes one request copies.
 pub const MAX_TOTAL: u64 = 512 * 1024 * 1024;
 
+/// Most folders and files one download lists.
+pub const MAX_DOWNLOAD_ENTRIES: usize = 50_000;
+
 /// A folder the explorer shows, as the daemon reaches it.
 enum Store {
     Local(RootJail),
@@ -341,6 +344,118 @@ impl UserCtx {
             }
         }
         Ok(Response::FsTransferred(out))
+    }
+
+    /// `fs.download_list`: what a download of `paths` holds. What cannot be listed is answered
+    /// beside the rest (a download goes on without it).
+    pub(crate) fn fs_download_list(&self, session: &str, repo: &str, paths: &[String]) -> Result<Response, ProtoError> {
+        let st = self.store(session, repo)?;
+        let mut out = meninx_proto::DownloadList::default();
+        let fail = |out: &mut meninx_proto::DownloadList, path: &str, error: ProtoError| {
+            out.failed.push(meninx_proto::DownloadFailed { path: path.to_owned(), error });
+        };
+        for p in paths {
+            let p = normalize_rel(p)?;
+            match self.store_stat(&st, &p) {
+                Ok(Some((EntryKind::File, size))) => out.items.push(meninx_proto::DownloadItem { path: p, dir: false, size }),
+                Ok(Some((EntryKind::Dir, _))) => {
+                    out.items.push(meninx_proto::DownloadItem { path: p.clone(), dir: true, size: 0 });
+                    let mut todo = vec![p];
+                    while let Some(dir) = todo.pop() {
+                        let entries = match self.store_list(&st, &dir) {
+                            Ok(e) => e,
+                            Err(e) => {
+                                fail(&mut out, &dir, e);
+                                continue;
+                            }
+                        };
+                        for e in entries {
+                            let path = join(&dir, &e.name);
+                            match e.kind {
+                                EntryKind::Dir => {
+                                    out.items.push(meninx_proto::DownloadItem { path: path.clone(), dir: true, size: 0 });
+                                    todo.push(path);
+                                }
+                                EntryKind::File => out.items.push(meninx_proto::DownloadItem { path, dir: false, size: e.size }),
+                                // Links are not downloaded.
+                                _ => {}
+                            }
+                        }
+                        if out.items.len() > MAX_DOWNLOAD_ENTRIES {
+                            return Err(ProtoError::new("fs-copy-too-many").arg("max", MAX_DOWNLOAD_ENTRIES.to_string()));
+                        }
+                    }
+                }
+                // A link, or nothing there.
+                Ok(Some(_)) => fail(&mut out, &p, ProtoError::new("fs-io").arg("path", p.as_str()).arg("detail", "a link is not downloaded")),
+                Ok(None) => fail(&mut out, &p, ProtoError::new("fs-not-found").arg("path", p.as_str())),
+                Err(e) => fail(&mut out, &p, e),
+            }
+        }
+        // A folder before what is in it, whatever the order of listing.
+        out.items.sort_by(|a, b| a.path.matches('/').count().cmp(&b.path.matches('/').count()).then_with(|| a.path.cmp(&b.path)));
+        Ok(Response::DownloadList(out))
+    }
+
+    /// `fs.download_read`: a piece of a file for the app to write on its own machine. A local
+    /// file is read where asked; a file over SFTP or behind a prefix is read whole once (at
+    /// most [`MAX_FILE`]) and kept while its pieces are asked for. Audited once a file (its
+    /// path, never its content); behind a prefix as `via.fs.download`.
+    pub(crate) fn fs_download_read(&self, session: &str, repo: &str, path: &str, offset: u64) -> Result<Response, ProtoError> {
+        let rel = normalize_rel(path)?;
+        let st = self.store(session, repo)?;
+        if offset == 0 {
+            match &st {
+                Store::Via { runner, prefix, root } => self.audit(
+                    "via.fs.download",
+                    &format!("{session} {} · {prefix} {}", runner.label(), crate::remote::join(root, &rel)),
+                ),
+                _ => self.audit_fs("fs.download", session, repo, &rel),
+            }
+        }
+        let chunk = meninx_proto::ATTACH_CHUNK;
+        if let Store::Local(j) = &st {
+            use std::io::{Read as _, Seek as _};
+            if rel.split('/').any(|p| p.eq_ignore_ascii_case(".git")) {
+                return Err(crate::jail::denied(&rel));
+            }
+            let abs = j.resolve_entry(&rel)?;
+            let io = |e: std::io::Error| crate::fsops::io_error(&rel, &e);
+            let mut f = std::fs::File::open(&abs).map_err(io)?;
+            let total = f.metadata().map_err(io)?.len();
+            f.seek(std::io::SeekFrom::Start(offset)).map_err(io)?;
+            let mut data = Vec::with_capacity(chunk.min(total.saturating_sub(offset) as usize));
+            f.take(chunk as u64).read_to_end(&mut data).map_err(io)?;
+            let eof = offset + data.len() as u64 >= total;
+            return Ok(Response::DownloadChunk { data, total, eof });
+        }
+        let key = format!("{session}\u{0}{repo}\u{0}{rel}");
+        let kept = {
+            let mut c = self.download.lock().unwrap();
+            match c.as_ref() {
+                Some((k, bytes)) if *k == key && offset > 0 => Some(bytes.clone()),
+                _ => {
+                    *c = None;
+                    None
+                }
+            }
+        };
+        let bytes = match kept {
+            Some(b) => b,
+            None => {
+                let b = std::sync::Arc::new(self.store_read(&st, &rel, MAX_FILE, &too_large)?);
+                *self.download.lock().unwrap() = Some((key, b.clone()));
+                b
+            }
+        };
+        let total = bytes.len() as u64;
+        let from = (offset.min(total)) as usize;
+        let to = (from + chunk).min(bytes.len());
+        let eof = to == bytes.len();
+        if eof {
+            *self.download.lock().unwrap() = None;
+        }
+        Ok(Response::DownloadChunk { data: bytes[from..to].to_vec(), total, eof })
     }
 
     /// `attach.from`: a file of a folder the agent does not read by path (behind a command
