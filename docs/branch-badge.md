@@ -3,6 +3,7 @@
 The badge on each session row (변경 없음, 커밋 필요, 푸시 필요 / 게시 필요, PR 열림 / PR 충돌,
 커밋 보유, PR 머지됨, 부모에 머지됨, 머지됨; 확인 중 before the first check, 조회 실패 when it
 failed) started as Hermes Desk's `SessionBranchBadge`. The server computes and keeps it.
+Where its numbers differ from what `git status` or GitHub Desktop show: `docs/git-differences.md`.
 
 A shared child (`docs/session-family.md`) has none: it works in its parent's worktrees, so the
 parent's badge already shows their state, and the server does not check it.
@@ -51,7 +52,18 @@ where copied files came from).
   the footer does): the remote branch is often deleted on merge (`gone`), and before the base
   is fetched every commit of the PR would otherwise ask to be published. The same holds with a
   live upstream: a branch that tracks the base (`origin/main`, set outside Meninx) stays ahead
-  of it after a squash merge and would otherwise show 푸시 필요 instead of PR 머지됨.
+  of it after a squash merge and would otherwise show 푸시 필요 instead of PR 머지됨. Commits a
+  remote-tracking branch has are not to push either (`HEAD ^upstream ^merged_head --not
+  --remotes`): a branch moved onto the base after its PR was squashed there (`git reset
+  origin/main`) is ahead of its own remote branch by the squash commit, which is on the remote
+  already; that showed 푸시 필요 for as long as the remote-tracking branch, deleted on the remote
+  with the merge, was not pruned here.
+- **Remote branch of a merged PR**: when a repo's PR is first seen merged, the commits check
+  asks the remote once whether the branch's upstream still exists (`git ls-remote`,
+  `git_actions.rs::prune_deleted_upstream`) and, if not, deletes that one remote-tracking ref
+  (what `git fetch --prune` would do for it). The branch then reads as `gone` instead of as
+  ahead and behind of a branch that is no more. Asked again with the next commits check when
+  the remote did not answer; nothing else is fetched (see "Remote base" below).
 - **PR** (with a remote): open, conflict (`mergeable_state == "dirty"`); `pr_merged` when the PR
   is merged, git still sees unlanded commits, and nothing was added or edited since: no edits,
   nothing to push, and no commit, amend, cherry-pick, revert or `am` in the branch's reflog after
@@ -135,7 +147,7 @@ session). Each repo has three parts, each checked again only when what it depend
 | Last result per session, kept across restarts | `<data>/branch-badges.json` (`BranchBadge::Known` / `Failed`); badges of deleted sessions are dropped when the list is next matched (every 2 s) |
 | Sent to clients | `SessionInfo::branch` (`None` = not checked yet) and `Notify::Branch { session, badge }` when a check changes it |
 | When | See "When it is checked" |
-| Remote base | Never fetched by the badges: a background fetch raced the user's own fetches (기준 브랜치 최신화 failed on the `origin/<base>` ref lock). `origin/<base>` is as fresh as the last fetch (최신화, pull, the branch picker); a PR merged on GitHub shows as PR 머지됨 until then. |
+| Remote base | Never fetched by the badges: a background fetch raced the user's own fetches (기준 브랜치 최신화 failed on the `origin/<base>` ref lock). `origin/<base>` is as fresh as the last fetch (최신화, pull, the branch picker); a PR merged on GitHub shows as PR 머지됨 until then. The one ref the badges remove is the session branch's own remote-tracking branch after its PR was merged and the remote deleted it ("Remote branch of a merged PR"): no fetch, no lock on the base's ref. |
 | Off switch | `ServerConfig::branch_badges` / `MENINX_BRANCH_BADGES=0` (tests that script every GitHub answer in order, e.g. `pr_e2e`) |
 | Tests | `branch_badges.rs` tests: aggregation, a repo's state from its parts, own work from the reflog (also since a merged PR's head), and `landing` on a real repo (a merge with a resolved conflict, a fast-forward, a squash, a child that only synced); `schedule.rs` (ignored paths, ref tips); `refs.rs`; `pr/tests.rs` (`poll`: ETag, 304); `tests/badges_e2e.rs` (an edit, a commit, a merge into the base from the original checkout and a parent's merge of a child each reach the client within seconds) |
 
