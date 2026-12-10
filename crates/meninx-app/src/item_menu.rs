@@ -301,6 +301,14 @@ impl ServerApp {
                         self.deliver_ref(pc, sid, &crate::composer::ref_label(&url), &url)
                     }
                     _ => {
+                        // A file of a folder behind a command prefix: attached as a copy the
+                        // agent can read (`explore_actions.rs`).
+                        if let Some((repo, rel)) = path.as_deref().map(split_q)
+                            && crate::via_ui::root_of(live, repo).is_some()
+                        {
+                            let dest = self.attach_dest(sid);
+                            return self.attach_via(sid, repo, vec![rel.to_owned()], dest);
+                        }
                         // The server's path separators (a remote server may differ from this computer).
                         let Some(file) = path.as_deref().and_then(|q| {
                             let (repo, rel) = split_q(q);

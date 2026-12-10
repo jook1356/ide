@@ -716,6 +716,8 @@ pub enum DetailMsg {
     ),
     /// A tree operation in repo `.0` finished.
     FsDone(String, FsOp, Result<(), ProtoError>),
+    /// `fs.copy_between` answered a paste into this repo (the source's session and repo).
+    Pasted(String, (String, String), Result<meninx_client::FsTransfer, ProtoError>),
     /// Explore's 붙여넣기: what the OS clipboard held (files copied in the file manager), for
     /// the repo's folder `.1` (`explore_actions.rs`).
     ExplorePaste(String, String, Option<Vec<std::path::PathBuf>>),
@@ -2017,6 +2019,7 @@ impl ServerApp {
             }
             DetailMsg::FsDone(repo, op, r) => self.on_fs_done(pc, sid, &repo, op, r),
             DetailMsg::ExplorePaste(repo, dir, files) => self.explore_paste(sid, &repo, &dir, files),
+            DetailMsg::Pasted(repo, from, res) => self.explore_pasted(pc, sid, &repo, from, res),
             DetailMsg::RemoteUrl(r) => self.remote_url_done(sid, r),
             DetailMsg::SearchInput(q) => {
                 let s = &mut self.detail_mut(sid).expect("session").search;

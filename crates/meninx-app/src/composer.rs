@@ -695,6 +695,7 @@ impl ServerApp {
     /// goes where attachments of the session go now (the box, or the agent's own input).
     pub(crate) fn end_file_drag(&mut self, pc: &mut Pc) -> Task<Message> {
         let drag = self.file_drag.take();
+        let via = self.file_drag_via.take();
         let target = self.drop_target.take();
         self.drag_pointer = None;
         let (Some((sid, paths)), Some(target)) = (drag, target) else {
@@ -705,6 +706,10 @@ impl ServerApp {
             Dest::Terminal => self.attach_dest(&sid),
         };
         crate::script::log(&format!("drop {paths:?} on {target:?} -> {dest:?}"));
+        // Entries behind a command prefix: attached as copies the agent can read.
+        if let Some((repo, rels)) = via {
+            return self.attach_via(&sid, &repo, rels, dest);
+        }
         Task::batch(
             paths
                 .iter()

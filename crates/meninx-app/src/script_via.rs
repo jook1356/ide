@@ -73,6 +73,18 @@ pub(super) enum VStep {
     ExpectDetails(usize),
     /// The same popup is the choice of where to open, the first container picked.
     ExpectBlockedDialog,
+    /// Remember these entries of the shown folder as 복사 (or 잘라내기) does.
+    Clip(&'static [&'static str], bool),
+    /// 붙여넣기 into this folder of the shown one.
+    Paste(&'static str),
+    /// Show the entered root (`true`) or the session's own folder.
+    Show(bool),
+    /// The session's own folder holds this entry on disk (or not).
+    ExpectLocal(&'static str, bool),
+    /// At least this many notices (the session's toasts) say this.
+    WaitNotice(&'static str, usize, u64),
+    /// The session's attachments hold a file of this name.
+    WaitAttached(&'static str, u64),
     /// The session's provider as the app knows it (the popup's 세션에 맡기기 follows it).
     Provider(&'static str),
     /// The open popup offers 세션에 맡기기 (or not).
@@ -247,6 +259,79 @@ pub(super) fn steps_only() -> Vec<Step> {
         v(Sh("ls -1 /var/tmp/meninx-via-app-script /var/tmp/meninx-via-app-script/sub")),
         v(WaitSh(30_000)),
         v(ExpectSh("made")),
+        // ---- copy / cut / paste and 입력창에 첨부 behind the prefix and between folders
+        // (`explore_actions.rs`; the entries are remembered as 복사 / 잘라내기 does, without
+        // the OS clipboard, which a script leaves alone).
+        v(Sh("mkdir -p /var/tmp/meninx-via-app-script/ro && printf 'stay\\n' > /var/tmp/meninx-via-app-script/ro/keep.txt \
+              && chmod 755 /var/tmp/meninx-via-app-script/ro && chmod 644 /var/tmp/meninx-via-app-script/ro/keep.txt && echo made-ro")),
+        v(WaitSh(30_000)),
+        v(ExpectSh("made-ro")),
+        // Inside the root: a copy, and a second one beside it (` copy`).
+        v(Clip(&["hello.txt"], false)),
+        v(Paste("sub")),
+        v(WaitEntry("sub/hello.txt", true, 60_000)),
+        v(Paste("sub")),
+        v(WaitEntry("sub/hello copy.txt", true, 60_000)),
+        Wait(400),
+        Shot("via_13a_paste_in_root"),
+        // From the root into the session's own folder: a folder with what is in it.
+        v(Clip(&["sub"], false)),
+        v(Show(false)),
+        Wait(800),
+        v(Paste("")),
+        v(WaitEntry("sub", true, 60_000)),
+        v(WaitNotice("항목 1개를 붙여넣었어요", 3, 60_000)),
+        v(ExpectLocal("sub/made", true)),
+        v(ExpectLocal("sub/hello copy.txt", true)),
+        Wait(400),
+        Shot("via_13b_paste_into_session_folder"),
+        // A cut in the session's folder pasted behind the prefix: moved there.
+        v(TreeEv(TreeEvent::CreateFile { dir: String::new(), name: "moved.txt".into() })),
+        v(WaitEntry("moved.txt", true, 30_000)),
+        v(Clip(&["moved.txt"], true)),
+        v(Show(true)),
+        v(WaitEntry("hello.txt", true, 60_000)),
+        v(Paste("sub")),
+        v(WaitEntry("sub/moved.txt", true, 60_000)),
+        v(ExpectLocal("moved.txt", false)),
+        Wait(400),
+        Shot("via_13c_cut_moved_behind_prefix"),
+        // A cut of what the prefix's user may not remove: copied, and the toast says the
+        // original is still there.
+        v(Clip(&["ro/keep.txt"], true)),
+        v(Show(false)),
+        Wait(800),
+        v(Paste("")),
+        v(WaitEntry("keep.txt", true, 60_000)),
+        v(WaitNotice("지우지 못했어요", 1, 60_000)),
+        Wait(300),
+        Shot("via_13d_cut_original_kept"),
+        v(Sh("cat /var/tmp/meninx-via-app-script/ro/keep.txt")),
+        v(WaitSh(30_000)),
+        v(ExpectSh("stay")),
+        // 입력창에 첨부 of a file behind the prefix: a copy in the session's attachments.
+        v(Show(true)),
+        v(WaitEntry("hello.txt", true, 60_000)),
+        v(TreeEv(TreeEvent::Attach(vec!["hello.txt".into()]))),
+        v(WaitAttached("hello.txt", 60_000)),
+        Wait(500),
+        Shot("via_13e_attached_from_prefix"),
+        // Into another session: what was copied behind the prefix of the first.
+        v(Clip(&["sub/inner.txt", "hello.txt"], false)),
+        FillNew { repo: Repo::Test, provider: "shell", title: "via 2" },
+        Submit,
+        WaitCreated(90_000),
+        Wait(1500),
+        v(Paste("")),
+        v(WaitEntry("inner.txt", true, 60_000)),
+        v(WaitEntry("hello.txt", true, 60_000)),
+        v(WaitNotice("항목 2개를 붙여넣었어요", 1, 60_000)),
+        Wait(400),
+        Shot("via_13f_paste_into_other_session"),
+        Select(0),
+        Wait(1500),
+        v(Show(true)),
+        v(WaitEntry("hello.txt", true, 60_000)),
         // A folder the account may not list: its error row; a container holding it (injected)
         // puts the button under it, which opens the dialog on that folder.
         v(Click("locked")),
@@ -706,6 +791,50 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
                 _ => sc.check(false, "the popup stays open for the choice"),
             }
             true
+        }
+        VStep::Clip(paths, cut) => {
+            let repo = app.detail(&sid).map(|d| d.repo.clone()).unwrap_or_default();
+            let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
+            let abs: Vec<String> = paths.iter().filter_map(|p| app.explore_abs(&sid, &repo, p)).collect();
+            sc.check(abs.len() == paths.len(), &format!("remembered (cut {cut}) of {repo}: {abs:?}"));
+            app.explore_clip = Some(crate::explore_actions::ExploreClip { session: sid.clone(), repo, paths, abs, cut });
+            true
+        }
+        VStep::Paste(dir) => {
+            let repo = app.detail(&sid).map(|d| d.repo.clone()).unwrap_or_default();
+            log(&format!("via paste into {repo} {dir:?}"));
+            task = app.update(pc, Message::Detail(sid, crate::detail::DetailMsg::ExplorePaste(repo, dir.to_owned(), None)));
+            true
+        }
+        VStep::Show(root) => {
+            let key = app.live(&sid).and_then(|l| {
+                if root {
+                    l.info.via_roots.first().map(|r| r.key.clone())
+                } else {
+                    l.info.repos.first().map(|r| r.repo.clone())
+                }
+            });
+            sc.check(key.is_some(), &format!("a folder to show (entered root: {root}): {key:?}"));
+            if let Some(key) = key {
+                task = app.update(pc, Message::Detail(sid, crate::detail::DetailMsg::PickRepo(key)));
+            }
+            true
+        }
+        VStep::ExpectLocal(rel, there) => {
+            let base = app.live(&sid).and_then(|l| l.info.repos.first().map(|r| std::path::PathBuf::from(&r.path)));
+            let is = base.as_ref().is_some_and(|b| b.join(rel).exists());
+            sc.check(is == there, &format!("the session's folder {} {rel} ({base:?})", if there { "holds" } else { "no longer holds" }));
+            true
+        }
+        VStep::WaitNotice(needle, n, ms) => {
+            let got = pc.notices.iter().filter(|x| x.title.get().contains(needle)).count();
+            wait(sc, got >= n, ms, &format!("{got} notice(s) say {needle:?} (want {n})"))
+        }
+        VStep::WaitAttached(name, ms) => {
+            let dir = std::env::var("MENINX_DATA_DIR").map(std::path::PathBuf::from).unwrap_or_default();
+            let file = dir.join("sessions").join(&sid).join("attachments").join(name);
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            wait(sc, !text.is_empty(), ms, &format!("the attachment {} is there: {text:?}", file.display()))
         }
         VStep::Provider(p) => {
             if let Some(l) = app.live_mut(&sid) {

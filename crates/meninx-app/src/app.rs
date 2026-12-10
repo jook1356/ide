@@ -1521,6 +1521,9 @@ pub struct ServerApp {
     /// it would drop (the pointer is over the input box / the terminal), and the pointer
     /// (for the label following it).
     pub file_drag: Option<(String, Vec<String>)>,
+    /// That drag is of a folder behind a command prefix: its repo (the root's key) and the
+    /// root-relative paths (attached as copies, `explore_actions.rs`).
+    pub file_drag_via: Option<(String, Vec<String>)>,
     /// Entries cut or copied in Explore (`explore_actions.rs`).
     pub explore_clip: Option<crate::explore_actions::ExploreClip>,
     pub drop_target: Option<crate::composer::Dest>,
@@ -1650,6 +1653,7 @@ impl ServerApp {
             main_common: None,
             shells: None,
             file_drag: None,
+            file_drag_via: None,
             explore_clip: None,
             drop_target: None,
             drag_pointer: None,

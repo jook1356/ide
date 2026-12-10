@@ -695,7 +695,6 @@ explore-copied-done = { $count ->
 explore-reveal-remote = The files are on the remote server: they cannot be shown in this machine's file manager.
 remote-files-note = Files of the server ({ $server }): this PC cannot open them.
 explore-paste-remote = Files from this machine cannot be pasted on a remote server yet.
-explore-paste-other-repo = Cut or copied in another repository: paste it there.
 explore-remote-url-copied = Copied the remote file URL
 tree-loading = Loading…
 tree-name-placeholder = Name
@@ -2126,7 +2125,6 @@ delete-remote-body = On an SSH host there is no recycle bin: this deletes for go
 # 들어가기: folders opened through a command prefix (docs/via.md)
 via-enter-tip = Enter a folder through a command prefix (a container, another user, WSL)
 via-open-inside = Open inside a container
-via-root-session = Session folder
 via-root-tip = { $runner } · { $prefix } · { $path }
 via-root-close = Close this entered folder
 via-unsupported = Not available in a folder entered through a command prefix.
@@ -2191,3 +2189,14 @@ via-ask-found = Running containers that mount it: { $names }.
 via-ask-do = Please find out where it can be opened and open it in the explorer with the meninx_explorer_open_via tool through a command prefix that works. If it cannot be opened, tell me why.
 approval-explorer-via = The agent of “{ $who }” wants to open a folder in the explorer through a command prefix: { $whom }. Its files can then be read and changed in the explorer with the permissions of the prefix's user.
 approval-cap-explorer-via = open a folder in the explorer through a command prefix
+err-fs-copy-too-many = Too many entries to copy at once (at most { $max }).
+err-fs-copy-too-large = A file is too large to copy: { $path } (at most { $max } MB).
+err-fs-copy-too-much = Too much to copy at once (at most { $max } MB in all).
+explore-pasted-done = { $count ->
+    [one] Pasted 1 entry
+   *[other] Pasted { $count } entries
+}
+explore-cut-kept = { $count ->
+    [one] Copied, but the original could not be removed: { $error }
+   *[other] Copied, but { $count } originals could not be removed: { $error }
+}
