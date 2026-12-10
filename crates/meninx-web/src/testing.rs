@@ -807,6 +807,18 @@ pub fn ime_probe(steps: Vec<String>, done: impl FnOnce(Result<String, String>) +
     }
 }
 
+/// Tests: the DPI Windows gives window `hwnd` (its monitor's; 0 off Windows or for no window).
+pub fn window_dpi(hwnd: isize) -> u32 {
+    #[cfg(windows)]
+    // SAFETY: GetDpiForWindow only reads; it returns 0 for an invalid window.
+    return unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd as _) };
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
