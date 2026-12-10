@@ -1,7 +1,8 @@
 //! App script steps for the 부모 세션으로 묶기 dialog's session list (`group_pick.rs`): eight
-//! shell sessions over two scratch repos, one of them on another base branch. The dialog lists
-//! them in a card with their base branches, gets a search box and chips, and refuses the session
-//! whose base differs from the checked ones. Screenshots `group_*` (Korean `ko_group_*`).
+//! shell sessions over two scratch repos, one of them on another base branch. The dialog (the
+//! new-session dialog with the sessions to group above it) lists them in a card, gets a search
+//! box and chips, and takes the session on another base too. Screenshots `group_*` (Korean
+//! `ko_group_*`).
 //! `MENINX_APP_SCRIPT_ONLY=group` runs startup, these steps and the server stop.
 //! A child module of `script.rs`: it uses the script's helpers.
 
@@ -36,8 +37,8 @@ pub(super) enum GStep {
     WaitRepos(u64),
     /// Open the dialog with the first two `MAIN` sessions checked.
     Open,
-    /// The `CLASH` session cannot join the checked ones, the others can.
-    ExpectClash,
+    /// The `CLASH` session (another base branch) can be checked too.
+    PickOtherBase,
     /// The search box lists this many sessions.
     Filter(&'static str, usize),
 }
@@ -77,7 +78,7 @@ pub(super) fn steps_only() -> Vec<Step> {
         Log("--- group dialog: many sessions"),
         g(GStep::Open),
         Wait(300),
-        g(GStep::ExpectClash),
+        g(GStep::PickOtherBase),
         Shot("group_many"),
         Pause("group_many"),
         g(GStep::Filter("web-app", MAIN.len() + 1)),
@@ -164,7 +165,10 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: GStep, 
             let ids: Vec<String> = MAIN[..2].iter().filter_map(|t| by_title(app, t)).map(|s| s.id.clone()).collect();
             task = app.update(pc, Message::Family(FamilyMsg::GroupOpen(ids.clone())));
             let (checked, offered) = match &app.modal {
-                Some(Modal::Group(f)) => (f.ids.clone(), app.group_choices(f).len()),
+                Some(Modal::NewSession(f)) => f
+                    .group
+                    .as_ref()
+                    .map_or((Vec::new(), 0), |g| (g.ids.clone(), app.group_choices(g).len())),
                 _ => (Vec::new(), 0),
             };
             sc.check(
@@ -173,30 +177,28 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: GStep, 
             );
             true
         }
-        GStep::ExpectClash => {
-            let picked: Vec<&meninx_client::SessionInfo> = match &app.modal {
-                Some(Modal::Group(f)) => f.ids.iter().filter_map(|id| app.live(id)).map(|l| &l.info).collect(),
+        GStep::PickOtherBase => {
+            let id = by_title(app, CLASH).map(|s| s.id.clone()).unwrap_or_default();
+            task = app.update(pc, Message::Family(FamilyMsg::GroupPick(id.clone(), true)));
+            let checked = match &app.modal {
+                Some(Modal::NewSession(f)) => f.group.as_ref().map(|g| g.ids.clone()).unwrap_or_default(),
                 _ => Vec::new(),
             };
-            let clash = |t: &str| {
-                by_title(app, t).map(|s| {
-                    group_pick::base_clash(picked.iter().copied(), s).map(|x| (x.base.to_owned(), x.picked.to_owned()))
-                })
-            };
-            let (hotfix, other, main) = (clash(CLASH), clash(OTHER), clash(MAIN[2]));
             sc.check(
-                hotfix == Some(Some((BRANCH.into(), "main".into()))) && other == Some(None) && main == Some(None),
-                &format!("only the {BRANCH} session clashes: {hotfix:?}, other repo {other:?}, same base {main:?}"),
+                !id.is_empty() && checked.len() == 3 && checked.last() == Some(&id),
+                &format!("the {BRANCH} session is checked too: {checked:?}"),
             );
             true
         }
         GStep::Filter(q, want) => {
             task = app.update(pc, Message::Family(FamilyMsg::GroupFilter(q.into())));
             let (filter, shown) = match &app.modal {
-                Some(Modal::Group(f)) => (
-                    f.filter.clone(),
-                    app.group_choices(f).iter().filter(|l| group_pick::matches(&f.filter, &l.info)).count(),
-                ),
+                Some(Modal::NewSession(f)) => f.group.as_ref().map_or((String::new(), 0), |g| {
+                    (
+                        g.filter.clone(),
+                        app.group_choices(g).iter().filter(|l| group_pick::matches(&g.filter, &l.info)).count(),
+                    )
+                }),
                 _ => (String::new(), 0),
             };
             sc.check(filter == q && shown == want, &format!("search {q:?} lists {shown} sessions (expected {want})"));

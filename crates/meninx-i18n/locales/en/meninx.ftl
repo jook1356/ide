@@ -1110,13 +1110,11 @@ child-merge = Merge into the parent
 child-sync = Get the parent’s changes
 group-menu = Group under a new parent
 group-dialog-title = Group under a new parent session
-group-dialog-body = The selected sessions become separate child sessions of a new parent. They keep their folders, branches and conversations; the parent gets its own worktrees of their repositories, started at their common base branch, and merges their work.
+group-dialog-body = The selected sessions become child sessions of a new parent session. They keep their folders, branches and conversations. The new parent is made like a new session: pick its agent and workspace (worktrees, original repositories, a folder or SSH).
 group-sessions-label = Sessions (top-level only)
 group-sessions-search = Search sessions (name or repository)
 group-sessions-search-none = No sessions match.
-group-sessions-note = Sessions can be grouped when their repositories have the same base branch.
-group-base-clash = “{ $name }” has another base branch here ({ $base }; the selected sessions use { $picked }).
-group-agent-hint = Starts with the first selected session’s agent, account and profile.
+group-sessions-note = An empty title joins the selected sessions’ titles.
 group-create = { $count ->
     [one] Group 1 session
    *[other] Group { $count } sessions
@@ -1299,7 +1297,7 @@ err-shared-child-repos = A shared child session uses its parent's repositories: 
 err-group-no-sessions = Select the sessions to group.
 err-group-parents-differ = Only sessions with the same parent can be grouped.
 err-group-shared-child = “{ $title }” shares its parent’s folder: it cannot move to another parent.
-err-group-bases-differ = The sessions have different base branches in “{ $name }” ({ $bases }): group sessions with the same base.
+err-group-not-agent = “{ $title }” is not an agent session (a bot or a login terminal): it cannot be grouped.
 
 ## Base branches, 기준 브랜치 최신화, git init of a plain folder (Hermes Desk)
 base-mode-fixed = Fixed branch

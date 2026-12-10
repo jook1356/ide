@@ -132,7 +132,7 @@ pub fn proto_error(e: &ProtoError) -> String {
         "group-no-sessions" => tr::err_group_no_sessions(),
         "group-parents-differ" => tr::err_group_parents_differ(),
         "group-shared-child" => tr::err_group_shared_child(&a("title")),
-        "group-bases-differ" => tr::err_group_bases_differ(&a("name"), &a("bases")),
+        "group-not-agent" => tr::err_group_not_agent(&a("title")),
         "not-a-git-folder" => tr::err_not_a_git_folder(&a("path")),
         "folder-not-found" => tr::err_folder_not_found(&a("path")),
         "corrupt-git-dir" => tr::err_corrupt_git_dir(&a("path")),

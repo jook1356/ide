@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 41;
+pub const PROTO_VERSION: u32 = 42;
 /// A `Host` of the server's `~/.ssh/config` (`ssh.hosts`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshHost {
@@ -1018,18 +1018,13 @@ pub enum Request {
         rows: u16,
     },
     /// Put `sessions` under a new parent session (`SessionCreated`: the new parent;
-    /// `docs/session-family.md`). They must have the same parent: none (the new parent is a
-    /// root with worktrees of all their repos from their common base), or one session (the new
-    /// parent goes in between, as a separate child of it). `agent`: the new parent's provider,
-    /// account and configuration (`None` = the first session's).
+    /// `docs/session-family.md`). The new parent is `session`, created as `session.create`
+    /// does (any 작업 방식: worktrees, original repos, a folder, an SSH folder); the sessions only
+    /// get it as their parent. They must have the same parent: none (the new parent is a root),
+    /// or one session (the new parent goes in between, as its child). Protocol 42.
     SessionGroup {
         sessions: Vec<String>,
-        title: String,
-        #[serde(default)]
-        agent: Option<ChildAgent>,
-        start: bool,
-        cols: u16,
-        rows: u16,
+        session: NewSession,
     },
     /// Merge child `id`'s branches into its parent's worktrees (`Merges`).
     SessionMergeChild {

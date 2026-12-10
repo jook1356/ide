@@ -1149,11 +1149,11 @@ fn core_tools() -> Vec<AgentTool> {
             description: "Put top-level sessions (sessions without a parent) under a new parent \
                           session, when the user asks to group them. `sessions`: their ids or \
                           exact titles; include this session's own id to put it there too. The \
-                          new parent gets its own worktrees of every repository of the \
-                          sessions, started at their common base branch (they must have the \
-                          same base per repository); the sessions keep their folders, branches \
-                          and conversations and become its separate children, measured \
-                          against its branches, so it can merge them (meninx_merge_child). It \
+                          new parent is a new worktree session of the sessions' repositories \
+                          (each from its default base branch); the sessions of any kind \
+                          (worktrees, original repositories, a folder, an SSH folder; not a \
+                          bot) keep their folders, branches and conversations and only become \
+                          its children, so it can merge their branches (meninx_merge_child). It \
                           runs this session's agent unless `agent`, `account` or `profile` say \
                           otherwise; `prompt` is its first task. Sessions other than this one \
                           need the user's approval. Sessions with grandchildren cannot be \

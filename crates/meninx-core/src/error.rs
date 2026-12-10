@@ -309,13 +309,11 @@ pub enum Error {
         title: String,
     },
 
-    /// Top-level sessions grouped under a new parent must have one base per repository.
-    #[error("the sessions to group have different bases in repository {name:?}: {bases}")]
-    GroupBasesDiffer {
-        /// Repository name.
-        name: String,
-        /// The bases, comma separated.
-        bases: String,
+    /// Only agent sessions can be grouped under a new parent (not a bot or a login terminal).
+    #[error("session {title:?} is not an agent session: it cannot be grouped")]
+    GroupNotAgent {
+        /// Its title.
+        title: String,
     },
 
     /// A plain folder (no git repository): registering needs `init` (Desk `NotGitRepoError`).
@@ -501,9 +499,8 @@ pub enum ErrorMessage<'a> {
     GroupSharedChild {
         title: &'a str,
     },
-    GroupBasesDiffer {
-        name: &'a str,
-        bases: &'a str,
+    GroupNotAgent {
+        title: &'a str,
     },
     NotAGitFolder {
         path: &'a Path,
@@ -587,7 +584,7 @@ impl ErrorMessage<'_> {
             ErrorMessage::GroupNoSessions => "group-no-sessions",
             ErrorMessage::GroupParentsDiffer => "group-parents-differ",
             ErrorMessage::GroupSharedChild { .. } => "group-shared-child",
-            ErrorMessage::GroupBasesDiffer { .. } => "group-bases-differ",
+            ErrorMessage::GroupNotAgent { .. } => "group-not-agent",
             ErrorMessage::NotAGitFolder { .. } => "not-a-git-folder",
             ErrorMessage::FolderNotFound { .. } => "folder-not-found",
             ErrorMessage::CorruptGitDir { .. } => "corrupt-git-dir",
@@ -699,7 +696,7 @@ impl Error {
             Error::GroupNoSessions => ErrorMessage::GroupNoSessions,
             Error::GroupParentsDiffer => ErrorMessage::GroupParentsDiffer,
             Error::GroupSharedChild { title } => ErrorMessage::GroupSharedChild { title },
-            Error::GroupBasesDiffer { name, bases } => ErrorMessage::GroupBasesDiffer { name, bases },
+            Error::GroupNotAgent { title } => ErrorMessage::GroupNotAgent { title },
             Error::NotAGitFolder(path) => ErrorMessage::NotAGitFolder { path },
             Error::FolderNotFound(path) => ErrorMessage::FolderNotFound { path },
             Error::CorruptGitDir(path) => ErrorMessage::CorruptGitDir { path },

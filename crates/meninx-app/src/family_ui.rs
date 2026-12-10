@@ -40,24 +40,19 @@ pub struct ChildForm {
     pub busy: bool,
 }
 
-/// The 부모 세션으로 묶기 dialog: top-level sessions go under a new parent session. The
-/// server also inserts a parent between a parent and some of its children; the app offers only
-/// top-level sessions for now.
-pub struct GroupForm {
+/// 부모 세션으로 묶기: the part of the new-session dialog ([`crate::app::NewForm::group`]) that
+/// picks the sessions going under the new session. The new parent itself is made like any new
+/// session (any 작업 방식); the sessions only get it as their parent. The server also inserts a
+/// parent between a parent and some of its children; the app offers only top-level sessions.
+#[derive(Debug, Clone, Default)]
+pub struct GroupPart {
     /// Checked sessions, in the order they were checked (the first one's agent is the default).
     pub ids: Vec<String>,
-    pub title: String,
-    /// The new parent's agent (the first checked session's at first).
-    pub provider: String,
-    pub account: Option<String>,
-    pub configuration: String,
     /// The search box's text (shown with many sessions).
     pub filter: String,
     /// Sessions listed first, above a divider: the ones checked when the dialog opened or the
     /// search text last changed (`new_session_repos::split_pinned`).
     pub pinned: Vec<String>,
-    pub error: Option<String>,
-    pub busy: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -68,11 +63,8 @@ pub enum FamilyMsg {
     GroupOpen(Vec<String>),
     /// Check / uncheck a session in it.
     GroupPick(String, bool),
-    GroupTitle(String),
     /// The search box of its session list.
     GroupFilter(String),
-    GroupSubmit,
-    Grouped(Box<Result<meninx_client::SessionInfo, ProtoError>>),
     Title(String),
     Provider(String),
     /// Account slug; empty = the CLI's default login.
@@ -147,18 +139,15 @@ impl ServerApp {
         }) && self.family_depth(id) < MAX_DEPTH
     }
 
-    /// Can `id` go under a new parent from the app (a top-level workspace agent session)?
+    /// Can `id` go under a new parent from the app (a top-level agent session of any 작업 방식:
+    /// 워크트리, 원본 레포, 지정 경로, 원격(SSH); not a bot)?
     pub(crate) fn can_group(&self, id: &str) -> bool {
-        self.live(id).is_some_and(|l| {
-            l.info.parent.is_none()
-                && l.info.mode == meninx_client::SessionMode::Workspace
-                && l.info.kind == meninx_client::SessionKind::Agent
-        })
+        self.live(id).is_some_and(|l| l.info.parent.is_none() && group_pick::groupable(&l.info))
     }
 
     /// What the 부모 세션으로 묶기 dialog offers: groupable sessions that are not archived, and
     /// any already checked.
-    pub(crate) fn group_choices(&self, f: &GroupForm) -> Vec<&Live> {
+    pub(crate) fn group_choices(&self, f: &GroupPart) -> Vec<&Live> {
         self.sessions
             .iter()
             .filter(|l| self.can_group(&l.info.id) && (!l.info.archived || f.ids.contains(&l.info.id)))
@@ -232,11 +221,9 @@ impl ServerApp {
                 Task::none()
             }
             FamilyMsg::Provider(p) => {
-                // The parent's (the first grouped session's) account for its provider, else
-                // the provider's default.
+                // The parent's account for its provider, else the provider's default.
                 let source = match &self.modal {
                     Some(Modal::NewChild(f)) => Some(f.parent.clone()),
-                    Some(Modal::Group(f)) => f.ids.first().cloned(),
                     _ => None,
                 };
                 let same = source
@@ -244,27 +231,21 @@ impl ServerApp {
                     .filter(|l| l.info.provider == p)
                     .map(|l| l.info.account.clone());
                 let account = same.unwrap_or_else(|| self.default_account(&p));
-                match &mut self.modal {
-                    Some(Modal::NewChild(f)) => (f.provider, f.account) = (p, account),
-                    Some(Modal::Group(f)) => (f.provider, f.account) = (p, account),
-                    _ => {}
+                if let Some(Modal::NewChild(f)) = &mut self.modal {
+                    (f.provider, f.account) = (p, account);
                 }
                 Task::none()
             }
             FamilyMsg::Account(a) => {
                 let a = (!a.is_empty()).then_some(a);
-                match &mut self.modal {
-                    Some(Modal::NewChild(f)) => f.account = a,
-                    Some(Modal::Group(f)) => f.account = a,
-                    _ => {}
+                if let Some(Modal::NewChild(f)) = &mut self.modal {
+                    f.account = a;
                 }
                 Task::none()
             }
             FamilyMsg::Configuration(v) => {
-                match &mut self.modal {
-                    Some(Modal::NewChild(f)) => f.configuration = v,
-                    Some(Modal::Group(f)) => f.configuration = v,
-                    _ => {}
+                if let Some(Modal::NewChild(f)) = &mut self.modal {
+                    f.configuration = v;
                 }
                 Task::none()
             }
@@ -274,90 +255,36 @@ impl ServerApp {
                 let (Some(i), true) = (first, self.connected()) else {
                     return Task::none();
                 };
+                // The new-session dialog, with the first session's agent, account and profile.
                 let (provider, account, configuration) =
                     (i.provider.clone(), i.account.clone(), i.configuration.clone());
-                self.modal = Some(Modal::Group(GroupForm {
+                let group = GroupPart {
                     pinned: ids.clone(),
                     ids,
-                    title: String::new(),
-                    provider,
-                    account,
-                    configuration,
                     filter: String::new(),
-                    error: None,
-                    busy: false,
-                }));
-                Task::none()
+                };
+                self.open_new_form(provider, account, configuration, Some(group))
             }
             FamilyMsg::GroupFilter(q) => {
-                if let Some(Modal::Group(f)) = &mut self.modal {
-                    f.filter = q;
-                    f.pinned = f.ids.clone();
+                if let Some(Modal::NewSession(f)) = &mut self.modal
+                    && let Some(g) = &mut f.group
+                {
+                    g.filter = q;
+                    g.pinned = g.ids.clone();
                 }
                 Task::none()
             }
             FamilyMsg::GroupPick(id, on) => {
-                if let Some(Modal::Group(f)) = &mut self.modal {
-                    f.ids.retain(|x| *x != id);
+                if let Some(Modal::NewSession(f)) = &mut self.modal
+                    && let Some(g) = &mut f.group
+                {
+                    g.ids.retain(|x| *x != id);
                     if on {
-                        f.ids.push(id);
+                        g.ids.push(id);
                     }
                 }
                 Task::none()
             }
-            FamilyMsg::GroupTitle(t) => {
-                if let Some(Modal::Group(f)) = &mut self.modal {
-                    f.title = t;
-                }
-                Task::none()
-            }
-            FamilyMsg::GroupSubmit => {
-                let Some(c) = self.online() else {
-                    return Task::none();
-                };
-                let Some(Modal::Group(f)) = &self.modal else {
-                    return Task::none();
-                };
-                if f.busy || f.ids.is_empty() {
-                    return Task::none();
-                }
-                let (ids, title) = (f.ids.clone(), f.title.trim().to_owned());
-                let agent = meninx_client::ChildAgent {
-                    provider: f.provider.clone(),
-                    account: f.account.clone(),
-                    configuration: f.configuration.clone(),
-                };
-                // The first session's agent goes as `None` (the server's default).
-                let same = self.live(&ids[0]).is_some_and(|l| {
-                    l.info.provider == agent.provider
-                        && l.info.account == agent.account
-                        && l.info.configuration == agent.configuration
-                });
-                let agent = (!same).then_some(agent);
-                if let Some(Modal::Group(f)) = &mut self.modal {
-                    f.busy = true;
-                    f.error = None;
-                }
-                crate::script::log(&format!("group sessions {ids:?} agent={agent:?}"));
-                Task::perform(
-                    async move { c.group_sessions(ids, &title, agent, true).await },
-                    |r| fm(FamilyMsg::Grouped(Box::new(r))),
-                )
-            }
-            FamilyMsg::Grouped(r) => match *r {
-                Ok(info) => {
-                    // The grouped sessions are its children now: leave the edit mode.
-                    self.session_edit = Default::default();
-                    self.on_created(pc, Ok((info, Vec::new(), Vec::new())))
-                }
-                Err(e) => {
-                    if let Some(Modal::Group(f)) = &mut self.modal {
-                        f.busy = false;
-                        f.error = Some(i18n::proto_error(&e));
-                    }
-                    Task::none()
-                }
-            },
             FamilyMsg::Shared(v) => {
                 if let Some(Modal::NewChild(f)) = &mut self.modal {
                     f.shared = v;
@@ -566,73 +493,11 @@ impl ServerApp {
         c.width(520).boxed()
     }
 
-    /// The 부모 세션으로 묶기 dialog.
-    pub(crate) fn group_card<'a>(&'a self, f: &'a GroupForm) -> El<'a> {
-        let c = Column::<El<'a>>::new()
-            .spacing(10)
-            .push(
-                column![
-                    text(tr::session_name_label()).size(12).font(style::bold()),
-                    text_input(tr::child_title_placeholder(), &f.title)
-                        .on_input(|v| fm(FamilyMsg::GroupTitle(v)))
-                        .on_submit(fm(FamilyMsg::GroupSubmit))
-                        .size(13)
-                        .padding([5, 8])
-                        .style(style::input),
-                ]
-                .spacing(4)
-                .boxed(),
-            )
-            .push(
-                self.agent_fields(
-                    &f.provider,
-                    f.account.as_deref(),
-                    &f.configuration,
-                    AgentFieldMsgs {
-                        provider: |v| fm(FamilyMsg::Provider(v)),
-                        account: |v| fm(FamilyMsg::Account(v)),
-                        configuration: |v| fm(FamilyMsg::Configuration(v)),
-                    },
-                )
-                .push(text(tr::group_agent_hint()).size(11).color(style::DIM).boxed())
-                .boxed(),
-            )
-            .push(self.group_sessions_section(f));
-        let mut c = column![
-            text(tr::group_dialog_title()).size(18).font(style::bold()),
-            text(tr::group_dialog_body()).size(12).color(style::DIM),
-            scroll(c).height(crate::view::fit_up_to_room()).spacing(6),
-        ]
-        .spacing(10);
-        if let Some(e) = &f.error {
-            c = c.push(crate::view::error_box(e));
-        }
-        let ready = !f.busy && self.connected() && !f.ids.is_empty();
-        c = c.push(
-            row![
-                space().width(Fill),
-                button(text(tr::cancel()).size(13))
-                    .padding([6, 14])
-                    .style(style::secondary)
-                    .on_press_maybe((!f.busy).then_some(Message::CloseModal)),
-                button(text(tr::group_create(i18n::count(f.ids.len()))).size(13))
-                    .padding([6, 14])
-                    .style(style::primary)
-                    .on_press_maybe(ready.then(|| fm(FamilyMsg::GroupSubmit))),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center)
-            .boxed(),
-        );
-        c.width(520).boxed()
-    }
-
-    /// The dialog's sessions, in a card like the new-session dialog's repositories: a checkbox
-    /// per offered session with its repositories' base branches; the list scrolls past
-    /// `REPO_LIST_MAX_H`, and from `SEARCH_MIN_SESSIONS` sessions on there is a search box, the
-    /// checked sessions as chips and their count. A session that has a repository on another
-    /// base branch than a checked one cannot be checked (the server would refuse the group).
-    fn group_sessions_section<'a>(&'a self, f: &'a GroupForm) -> El<'a> {
+    /// The 부모 세션으로 묶기 dialog's sessions, in a card like the new-session dialog's
+    /// repositories: a checkbox per offered session with its 작업 방식 and repositories; the
+    /// list scrolls past `REPO_LIST_MAX_H`, and from `SEARCH_MIN_SESSIONS` sessions on there is
+    /// a search box, the checked sessions as chips and their count.
+    pub(crate) fn group_sessions_section<'a>(&'a self, f: &'a GroupPart, busy: bool) -> El<'a> {
         use crate::icons::{self, Icon};
         use crate::view::tip;
         let choices = self.group_choices(f);
@@ -660,7 +525,7 @@ impl ServerApp {
                 )
                 .padding([2, 8])
                 .style(style::choice(true))
-                .on_press_maybe((!f.busy).then(|| fm(FamilyMsg::GroupPick(s.id.clone(), false))));
+                .on_press_maybe((!busy).then(|| fm(FamilyMsg::GroupPick(s.id.clone(), false))));
                 chips = chips.push(tip(chip.boxed(), tr::new_repo_chip_remove()));
             }
             c = c.push(chips.wrap().vertical_spacing(4).boxed());
@@ -679,46 +544,25 @@ impl ServerApp {
             let s = &l.info;
             let id = s.id.clone();
             let checked = f.ids.contains(&s.id);
-            let clash = (!checked).then(|| group_pick::base_clash(picked(), s)).flatten();
             let repos = s.repos.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ");
             let label = if repos.is_empty() {
                 s.title.clone()
             } else {
                 format!("{}  ·  {repos}", s.title)
             };
-            let mut bases: Vec<&str> = Vec::new();
-            for r in &s.repos {
-                if !r.base.is_empty() && !bases.contains(&r.base.as_str()) {
-                    bases.push(&r.base);
-                }
-            }
-            let mut line = row![
+            row![
                 checkbox(checked)
                     .label(label)
-                    .on_toggle_maybe(
-                        (!f.busy && clash.is_none())
-                            .then_some(move |v| fm(FamilyMsg::GroupPick(id.clone(), v)))
-                    )
+                    .on_toggle_maybe((!busy).then_some(move |v| fm(FamilyMsg::GroupPick(id.clone(), v))))
                     .size(15)
                     .text_size(12)
                     .width(Fill),
+                // How it works: 워크트리, 원본 레포, 지정 경로, 원격(SSH).
+                text(group_pick::kind_label(s)).size(11).color(style::DIM),
             ]
             .spacing(8)
-            .align_y(Alignment::Center);
-            if !bases.is_empty() {
-                // The session settings dialog's "← base".
-                line = line.push(
-                    text(format!("← {}", bases.join(", ")))
-                        .size(11)
-                        .font(style::mono())
-                        .color(if clash.is_some() { style::AMBER } else { style::DIM })
-                        .boxed(),
-                );
-            }
-            match clash {
-                Some(x) => tip(line.boxed(), tr::group_base_clash(x.name, x.base, x.picked)),
-                None => line.boxed(),
-            }
+            .align_y(Alignment::Center)
+            .boxed()
         };
         // The sessions checked when the dialog opened (or the search changed) first. The
         // filter is the search box's: none is shown, so none applies, with few sessions.
