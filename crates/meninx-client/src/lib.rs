@@ -31,6 +31,7 @@ pub use meninx_proto::{
     ProviderDetection, ProviderInfo, AutoAnswerInfo, RepoFailureInfo, RepoInfo, SessionKind, SessionMode,
     SessionRepo, Support, TokenUsageInfo, UsageInfo, UsageProblemInfo, UsageWindowInfo, WorkMode, WorkPath, RemoteTarget,
     ViaDetection, ViaEntry, ViaRootInfo, ViaRunner, ViaRuntime, ViaTarget,
+    AGENT_TOOL_OPEN_FILE, UiEntry, UiState, UiTab, UiTabKind,
 };
 pub use meninx_proto::{
     AheadBehind, Attached, BrowseEntry, BrowseListing, ByteRange, ChangeKind, CommitInfo,

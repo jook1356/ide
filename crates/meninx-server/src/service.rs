@@ -41,6 +41,7 @@ mod canvases;
 mod renderer_install;
 mod handoff;
 mod integrations;
+pub(crate) mod open_file;
 mod profile;
 pub(crate) mod remote_tools;
 mod signal_hook;
@@ -349,6 +350,8 @@ pub struct UserCtx {
     handoffs: Mutex<HashMap<String, handoff::Handoff>>,
     /// Events canvas pages sent to their session's agent (`docs/canvas-renderers.md`).
     canvas_events: canvases::CanvasEvents,
+    /// What the connected apps show (`ui.report`, `open_file.rs`).
+    ui_reports: open_file::UiReports,
     /// This context itself (set once by [`Server::authorize`]), for tasks that outlive a call.
     this: std::sync::OnceLock<std::sync::Weak<UserCtx>>,
     /// Sessions whose pending worktrees a background job is creating
@@ -437,6 +440,7 @@ impl UserCtx {
             at_input: Mutex::new(HashMap::new()),
             handoffs: Mutex::new(HashMap::new()),
             canvas_events: Default::default(),
+            ui_reports: Default::default(),
             this:std::sync::OnceLock::new(),
             preparing: Mutex::new(HashSet::new()),
             branch_badges,
@@ -1094,6 +1098,20 @@ impl UserCtx {
         if let Some(r) = self.explorer_tool(session, tool, args).await {
             return r;
         }
+        if let Some(r) = self.open_file_tool(session, tool, args).await {
+            return r;
+        }
+        if tool == crate::bridge::TOOL_SESSION {
+            // With what the app shows of it (`open_file.rs`); blocking: the session store.
+            let (me, sid) = (self.clone(), session.to_owned());
+            return tokio::task::spawn_blocking(move || me.session_tool(&sid)).await.unwrap_or_else(|_| {
+                meninx_proto::AgentToolResult {
+                    text: "the tool failed".into(),
+                    is_error: true,
+                    image: None,
+                }
+            });
+        }
         if meninx_proto::browser::TOOLS.contains(&tool) {
             return self.browser_tool(session, tool, args).await;
         }
@@ -1462,6 +1480,7 @@ impl UserCtx {
     /// An app connection closed.
     pub fn app_left(&self, conn: u64) {
         self.bridge.app_left(conn);
+        self.ui_forget(conn);
     }
 
     /// The user typed in app connection `conn` (the window in use gets calls that act).
