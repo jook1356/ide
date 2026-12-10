@@ -210,10 +210,12 @@ pub struct FileItem {
     pub close_after_save: bool,
     /// Go to (line, column) once loaded.
     pub pending_goto: Option<(usize, usize)>,
+    /// Loaded without taking the keyboard (an agent showed it, `follow.rs`).
+    pub quiet: bool,
 }
 
 impl FileItem {
-    fn new(path: &str) -> Self {
+    pub(crate) fn new(path: &str) -> Self {
         Self {
             path: path.into(),
             view: None,
@@ -228,6 +230,7 @@ impl FileItem {
             saving: false,
             close_after_save: false,
             pending_goto: None,
+            quiet: false,
         }
     }
 
@@ -391,6 +394,9 @@ pub struct Detail {
     /// Why folders of the shown repos could not be listed, by [`qualify`]d folder (the tree and
     /// [`Detail::tree_error`] show a few words; 자세히 opens the rest, `via_ui.rs`).
     pub tree_errors: HashMap<String, ProtoError>,
+    /// The file ([`qualify`]d) the explorer follows whose folders are still being listed: its
+    /// row is scrolled into view once it is there (`follow.rs`).
+    pub reveal_pending: Option<String>,
 }
 
 impl Detail {
@@ -448,6 +454,7 @@ impl Detail {
             scripts: Default::default(),
             via_blocked: Default::default(),
             tree_errors: Default::default(),
+            reveal_pending: None,
         }
     }
 
@@ -1845,6 +1852,20 @@ impl ServerApp {
                             d.tree_error = None;
                         }
                         d.loaded_dirs.insert(dir);
+                        // The followed file's folders arrived: its row is scrolled to.
+                        if let Some(q) = d.reveal_pending.clone() {
+                            let (r, rel) = split_q(&q);
+                            if r != repo {
+                                d.reveal_pending = None;
+                            } else if d.tree.row_of(rel).is_some() {
+                                d.reveal_pending = None;
+                                let sid2 = sid.to_owned();
+                                return d.tree.scroll_into_view(rel).map(move |m| msg(&sid2, DetailMsg::Tree(m)));
+                            } else if d.loaded_dirs.contains(parent(rel)) {
+                                // Its folder is listed without it (hidden, or gone).
+                                d.reveal_pending = None;
+                            }
+                        }
                     }
                     // No permission: a container may hold the folder (the button under the
                     // error, once the host answered; `via_ui.rs`).
@@ -2695,6 +2716,13 @@ impl ServerApp {
                 v.set_read_only(fc.truncated);
                 let goto = f.pending_goto.take();
                 let task = match goto {
+                    // Shown by an agent: the keyboard stays where the user has it.
+                    _ if std::mem::take(&mut f.quiet) => {
+                        if let Some((l, c)) = goto {
+                            v.place_cursor(l, c);
+                        }
+                        Task::none()
+                    }
                     Some((l, c)) => v.go_to::<Message>(l, c),
                     None => v.focus(),
                 };

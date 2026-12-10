@@ -39,6 +39,7 @@ mod history;
 mod i18n;
 mod icons;
 mod agent_bridge;
+mod follow;
 mod family_ui;
 mod handoff_ui;
 mod self_update;

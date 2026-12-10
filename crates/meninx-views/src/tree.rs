@@ -384,6 +384,37 @@ impl FileTree {
     /// Selects `path` (expanding its loaded ancestors) and scrolls it into view. Returns the
     /// ancestor folders that still need [`FileTree::set_children`] as `Expand` events.
     pub fn reveal(&mut self, path: &str) -> (Task<TreeMessage>, Vec<TreeEvent>) {
+        let events = self.select_expanding(path);
+        let task = match self.row_of(path) {
+            Some(i) => self.list.center(i, ROW_H),
+            None => Task::none(),
+        };
+        (task, events)
+    }
+
+    /// [`FileTree::reveal`] for a tree that follows something shown elsewhere (the editor's
+    /// tab): the row is scrolled to only when it is out of view.
+    pub fn follow(&mut self, path: &str) -> (Task<TreeMessage>, Vec<TreeEvent>) {
+        let events = self.select_expanding(path);
+        (self.scroll_into_view(path), events)
+    }
+
+    /// Scrolls the row of `path` into view (no-op when it is in view or not a shown row yet).
+    pub fn scroll_into_view(&mut self, path: &str) -> Task<TreeMessage> {
+        match self.row_of(path) {
+            Some(i) => self.list.ensure_visible(i, ROW_H),
+            None => Task::none(),
+        }
+    }
+
+    /// Whether listed entry `path` is a folder (`false`: a file, or not listed).
+    pub fn is_dir(&self, path: &str) -> bool {
+        let (dir, name) = split(path);
+        self.dirs.get(dir).is_some_and(|v| v.iter().any(|e| e.name == name && e.is_dir))
+    }
+
+    /// Selects `path` and expands its ancestors: those not listed yet as `Expand` events.
+    fn select_expanding(&mut self, path: &str) -> Vec<TreeEvent> {
         let mut events = Vec::new();
         let mut acc = String::new();
         let parts: Vec<&str> = path.split('/').collect();
@@ -398,11 +429,7 @@ impl FileTree {
         }
         self.select_only(path);
         self.rebuild();
-        let task = match self.row_of(path) {
-            Some(i) => self.list.center(i, ROW_H),
-            None => Task::none(),
-        };
-        (task, events)
+        events
     }
 
     /// Gives the tree keyboard focus.
