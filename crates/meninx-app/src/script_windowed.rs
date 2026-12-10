@@ -118,6 +118,22 @@ pub(super) enum WStep {
     /// Quit like the app's own quit (`Message::ExitApp`): the detail window's pages move back
     /// to the app window first, then the app exits (the script ends with it).
     QuitApp,
+    /// The session's agent shows canvas `id` (`meninx_canvas`, kind `url`: the fixture page),
+    /// as the server hands it over, with the settings that put a new canvas in the first detail
+    /// window quietly (`kind_places.canvas` = that window, `no_raise`).
+    AgentCanvas(&'static str),
+    /// Canvas `id`'s tab is the detail window's shown tab and its browser window is a child of
+    /// that window, shown, as the OS has it: with nothing else done (no click on the tab).
+    WaitCanvasShown(&'static str, u64),
+    /// Canvas `id` (fresh) and no tick for `ms`: the app redraws only as it does for a person
+    /// (no 50 ms tick redrawing every window); then canvas `id`'s browser window must be a
+    /// child of the detail window, shown, checked once.
+    QuietCanvas(&'static str, u64),
+    /// Move the first detail window to this position (logical px of the window's current
+    /// monitor, as `iced::window::move_to` takes it) and maximise it (`true`) or not.
+    PlaceDetail(f32, f32, bool),
+    /// Log the detail window's position, size and DPI.
+    LogDetail(&'static str),
 }
 
 /// A windowed view's state as a step asks for it: `shown` true, shown and taking input; false
@@ -349,6 +365,70 @@ pub(super) fn steps_detail_only() -> Vec<Step> {
         b(BStep::WaitDevTools(Some(crate::ui_state::DevToolsDock::Bottom), t)),
     ]);
     s.extend(detail_steps());
+    s.extend(quit_with_detail());
+    s
+}
+
+/// `MENINX_APP_SCRIPT_ONLY=windowed-canvas`: startup, the fixture tab moved into the detail
+/// window, then canvases the agent shows there quietly (`no_raise`): each new one must show
+/// at once, with no click on its tab; the same id again (a reload) too.
+pub(super) fn steps_canvas_only() -> Vec<Step> {
+    use super::detail_window_steps::PStep;
+    use crate::detail_window::WinMsg;
+    use BStep::{Call, Expect, SaveTab};
+    use Step::{App as A, FillNew, Log, MarkP2, Submit, Wait, WaitCreated, WaitText};
+    use WStep::*;
+    let t = 20_000;
+    let mut s = startup();
+    s.extend([
+        FillNew { repo: Repo::Test, provider: "shell", title: "windowed" },
+        Submit,
+        WaitCreated(90_000),
+        MarkP2,
+        WaitText(P2, ">", 15_000),
+        w(WriteFixture(false)),
+        b(Call(1, "meninx_browser_open", r#"{"url":"$URL"}"#)),
+        b(Expect(1, true, "\"tab\":\"tab-", t)),
+        b(SaveTab(1)),
+        w(WaitWindowed(t)),
+        w(WaitPainted(3.0, 3.0, GREEN, t)),
+        Log("--- canvases the agent shows in the detail window (no_raise)"),
+        A(Message::DetailWindow(WinMsg::Popout)),
+        Step::Pop(PStep::WaitWindows(1, 10_000)),
+        w(WaitParent(true, Some(true), t)),
+        // As the person's: the app window's pane shows a page too.
+        w(WriteFixture(true)),
+        b(Call(2, "meninx_browser_open", r#"{"url":"$URL"}"#)),
+        b(Expect(2, true, "\"tab\":\"tab-", t)),
+        Wait(1_500),
+        w(AgentCanvas("cv-one")),
+        w(WaitCanvasShown("cv-one", 8_000)),
+        w(AgentCanvas("cv-two")),
+        w(WaitCanvasShown("cv-two", 8_000)),
+        // The same id again: the open tab navigates.
+        w(AgentCanvas("cv-two")),
+        Wait(1_000),
+        w(WaitCanvasShown("cv-two", 8_000)),
+        // As for a person: no script tick redrawing every window meanwhile.
+        w(QuietCanvas("cv-quiet", 4_000)),
+        w(WaitCanvasShown("cv-quiet", 8_000)),
+        // As the person's: the detail window maximised on the monitor to the right, then on
+        // the small one below (other DPIs than the app window's, when the PC has them).
+        w(LogDetail("before the move")),
+        w(PlaceDetail(2700.0, 100.0, true)),
+        Wait(2_000),
+        w(LogDetail("right monitor, maximised")),
+        w(AgentCanvas("cv-three")),
+        w(WaitCanvasShown("cv-three", 8_000)),
+        w(PlaceDetail(800.0, 1500.0, false)),
+        Wait(2_000),
+        w(LogDetail("lower monitor")),
+        w(AgentCanvas("cv-four")),
+        w(WaitCanvasShown("cv-four", 8_000)),
+        A(Message::DetailWindow(WinMsg::Merge(None))),
+        Step::Pop(PStep::WaitWindows(0, 5_000)),
+        Wait(800),
+    ]);
     s.extend(quit_with_detail());
     s
 }
@@ -793,6 +873,8 @@ fn steps() -> Vec<Step> {
 
 /// Colours of the fixture pages.
 const GREEN: [u8; 3] = [0x0a, 0x7d, 0x32];
+/// The canvas page `AgentCanvas` shows: all [`GREEN`].
+const CANVAS_PAGE: &str = "<!doctype html><html><body style='margin:0;background:#0a7d32;height:100vh'><h1>canvas</h1></body></html>";
 const RED: [u8; 3] = [0xee, 0x33, 0x33];
 const BLUE: [u8; 3] = [0x33, 0x33, 0xee];
 const WHITE: [u8; 3] = [0xff, 0xff, 0xff];
@@ -1026,6 +1108,34 @@ fn run_check(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: &WStep) -> T
         _ => {}
     }
     task
+}
+
+/// The session's agent shows canvas `id` ([`WStep::AgentCanvas`]).
+fn agent_canvas(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, sid: &str, id: &str) -> Task<Message> {
+    if let Some(n) = pc.detail_wins.first().map(|w| w.no) {
+        pc.prefs.kind_places.insert("canvas".into(), n);
+    }
+    pc.prefs.tab_place.no_raise = true;
+    // As the person's: they work in the app window meanwhile (its pane is the one used last),
+    // so the window the canvas opens in is not `shown_browser`'s.
+    app.ui_host = crate::detail_hosts::Host::Main;
+    // What the daemon writes for `meninx_canvas` (`meninx_core::canvas`): an HTML page
+    // served from `meninx-canvas://`, green like the fixture's corner.
+    let dir = pc.data_dir.join("sessions").join(sid).join("canvases");
+    let rec = serde_json::json!({"id": id, "title": format!("Canvas {id}"), "kind": "html", "updated": 1});
+    let r = std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(dir.join(format!("{id}.html")), CANVAS_PAGE))
+        .and_then(|()| std::fs::write(dir.join(format!("{id}.json")), rec.to_string()));
+    sc.check(r.is_ok(), &format!("canvas {id} written to {} ({r:?})", dir.display()));
+    let args = serde_json::json!({
+        "action": "show",
+        "canvas": id,
+        "title": format!("Canvas {id}"),
+        "kind": "html",
+        "url": crate::canvas_ui::canvas_url(sid, id),
+    });
+    // As the server hands it over (the reply goes to an unknown request: ignored).
+    app.on_agent_request(pc, u64::MAX, sid.to_owned(), "meninx_canvas".into(), args.to_string())
 }
 
 pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, el: Duration) -> (bool, Task<Message>) {
@@ -1289,6 +1399,104 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: WStep, 
                 sc.check(
                     false,
                     &format!("timeout: the first tab's window in the {what} window {want:?} (shown {shown:?}, alive {alive}): {st:?}"),
+                );
+                true
+            } else {
+                false
+            }
+        }
+        WStep::PlaceDetail(x, y, max) => {
+            if let Some(id) = pc.detail_win().id {
+                task = Task::batch([
+                    iced::window::maximize(id, false),
+                    iced::window::move_to(id, iced::Point::new(x, y)),
+                    iced::window::maximize(id, max),
+                ]);
+            }
+            log(&format!("detail window to ({x}, {y}), maximised {max}"));
+            true
+        }
+        WStep::LogDetail(what) => {
+            let d = pc.detail_win();
+            log(&format!(
+                "{what}: detail window {:?} at {:?}, size {:?}, maximised {}, DPI {:?}; app window {:?} DPI {:?}",
+                d.hwnd,
+                d.pos,
+                d.size,
+                d.maximized,
+                d.hwnd.map(meninx_web::testing::window_dpi),
+                pc.win.hwnd,
+                pc.win.hwnd.map(meninx_web::testing::window_dpi),
+            ));
+            true
+        }
+        WStep::AgentCanvas(id) => {
+            task = agent_canvas(pc, sc, app, &sid, id);
+            true
+        }
+        WStep::QuietCanvas(id, ms) if el < Duration::from_millis(ms) => {
+            log(&format!("canvas {id}, then no tick for {ms} ms"));
+            task = Task::batch([agent_canvas(pc, sc, app, &sid, id), crate::script::quiet_for(ms)]);
+            false
+        }
+        WStep::QuietCanvas(id, _) => {
+            let view = app
+                .sessions
+                .iter()
+                .flat_map(|l| l.browsers.iter())
+                .find(|b| b.canvas.as_ref().is_some_and(|c| c.id == id))
+                .and_then(|b| app.browser_view_of(b.id));
+            let st = view.as_ref().and_then(meninx_web::windowed_state);
+            let want = pc.detail_win().hwnd;
+            sc.check(
+                want.is_some() && st.as_ref().is_some_and(|s| Some(s.parent) == want && shown_as(s, true)),
+                &format!("canvas {id} placed in the detail window {want:?} with only the app's own redraws: {st:?} (app window {:?})", pc.win.hwnd),
+            );
+            true
+        }
+        WStep::WaitCanvasShown(id, ms) => {
+            let tab = app
+                .sessions
+                .iter()
+                .flat_map(|l| l.browsers.iter())
+                .find(|b| b.canvas.as_ref().is_some_and(|c| c.id == id))
+                .map(|b| b.id);
+            let n = pc.detail_wins.first().map(|w| w.no);
+            let active = n.and_then(|n| app.win_active(n)).map(|(_, k)| k);
+            let in_front = tab.is_some() && active == tab.map(crate::detail::ItemKey::Browser);
+            let view = tab.and_then(|t| app.browser_view_of(t));
+            let st = view.as_ref().and_then(meninx_web::windowed_state);
+            let want = pc.detail_win().hwnd;
+            // The page's own picture (`PrintWindow`) where the detail window shows it: the
+            // fixture's green corner, not a blank window.
+            let painted = match (want, view.as_ref(), st.as_ref()) {
+                (Some(parent), Some(v), Some(s)) if s.visible => {
+                    let (x, y, pw, ph) = s.rect;
+                    let (w, h) = (x.max(0) as u32 + pw, y.max(0) as u32 + ph);
+                    let mut rgba = vec![0u8; w as usize * h as usize * 4];
+                    let pages = meninx_web::testing::composite_windowed_pages(parent, w, h, &mut rgba);
+                    let scale = v.last_bounds().map_or(1.0, |b| pw as f32 / b.width.max(1.0));
+                    pages
+                        .iter()
+                        .find(|p| p.view == v.id())
+                        .and_then(|_| rgb_at(&rgba, w, x + (3.0 * scale) as i32, y + (3.0 * scale) as i32))
+                }
+                _ => None,
+            };
+            let ok = in_front
+                && want.is_some()
+                && st.as_ref().is_some_and(|s| Some(s.parent) == want && shown_as(s, true))
+                && painted.is_some_and(|g| near(g, GREEN, 40));
+            if ok {
+                sc.check(true, &format!("canvas {id} shows in the detail window without a click, painted {painted:?}: {st:?}"));
+                true
+            } else if el > Duration::from_millis(ms) {
+                sc.check(
+                    false,
+                    &format!(
+                        "timeout: canvas {id} (tab {tab:?}, the window's tab {active:?}) in the detail window {want:?}, painted {painted:?}, shown: {st:?} (app window {:?})",
+                        pc.win.hwnd
+                    ),
                 );
                 true
             } else {

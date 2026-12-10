@@ -621,6 +621,9 @@ impl Script {
         // `windowed-detail`: startup, a windowed tab in the detail window and quitting with it
         // (`script_windowed.rs`).
         let only_windowed_detail = only == "windowed-detail";
+        // `windowed-canvas`: startup, canvases the agent shows in the detail window quietly
+        // (`script_windowed.rs`).
+        let only_windowed_canvas = only == "windowed-canvas";
         // `windowed-create`: startup, the creation flash checks (new tabs, DevTools, the detail
         // window; `script_windowed.rs` `flash_steps`), server stop.
         let only_windowed_create = only == "windowed-create";
@@ -681,6 +684,8 @@ impl Script {
                     windowed_steps::steps_create_only()
                 } else if only_windowed_detail {
                     windowed_steps::steps_detail_only()
+                } else if only_windowed_canvas {
+                    windowed_steps::steps_canvas_only()
                 } else if only_windowed {
                     windowed_steps::steps_only()
                 } else if only_osc52 {
@@ -714,7 +719,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_canvas && !only_browser && !only_new_repos && !only_group && !only_targets && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots && !only_windowed_trial && !only_composite && only != "via" && only != "openfile" {
+                if !only_pop && !only_widget && !only_canvas && !only_browser && !only_new_repos && !only_group && !only_targets && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_canvas && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots && !only_windowed_trial && !only_composite && only != "via" && only != "openfile" {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -3504,8 +3509,38 @@ fn step_p2(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: Step, el: Dura
     (next, task)
 }
 
+/// Until then the script sends no ticks: every message redraws every window, so the 50 ms tick
+/// would hide a window that does not redraw by itself (`windowed-canvas`, `WStep::Quiet`).
+static QUIET_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// No ticks for `ms`; one tick after them (the task to return).
+pub(crate) fn quiet_for(ms: u64) -> Task<Message> {
+    *QUIET_UNTIL.lock().unwrap() = Some(Instant::now() + Duration::from_millis(ms));
+    Task::future(async move {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+        Message::Tick
+    })
+}
+
+/// The script's tick is off for now (`quiet_for`).
+pub fn quiet() -> bool {
+    QUIET_UNTIL.lock().unwrap().is_some()
+}
+
 /// Called on every `Message::Tick` while the script runs.
 pub fn tick(pc: &mut Pc, app: &mut ServerApp) -> Task<Message> {
+    {
+        let mut q = QUIET_UNTIL.lock().unwrap();
+        match *q {
+            // A tick sent before the subscription stopped.
+            Some(t) if Instant::now() < t => {
+                log("tick during a quiet time (sent before it began)");
+                return Task::none();
+            }
+            Some(_) => *q = None,
+            None => {}
+        }
+    }
     let Some(mut script) = app.script.take() else {
         return Task::none();
     };

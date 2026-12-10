@@ -5045,7 +5045,7 @@ impl ServerApp {
                     .map(|_| Message::Usage(crate::usage_ui::UsageMsg::Tick)),
             );
         }
-        if self.script.as_ref().is_some_and(|s| !s.done()) {
+        if self.script.as_ref().is_some_and(|s| !s.done()) && !crate::script::quiet() {
             background.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::Tick));
         }
         if !foreground {

@@ -450,7 +450,11 @@ impl ServerApp {
     /// A page event of a browser tab (`false`: not one of them).
     pub(crate) fn browser_web_event(&mut self, pc: &mut Pc, ev: &meninx_web::WebViewEvent) {
         use meninx_web::WebEvent;
-        let shown = self.shown_browser();
+        // Every tab on screen, as `sync_web` has them: the app window's pane and each detached
+        // window's. Not only the pane used last (`shown_browser`): a page an agent opened
+        // quietly in another window (`no_raise`) would hide as it is created, until the next
+        // `sync_web` (a click on its tab).
+        let shown = if self.shown { self.shown_browsers(self.detail_in_app(pc)) } else { Vec::new() };
         // A remote server's tab: a page that failed from this PC may open through the server.
         let route_hint = match &ev.event {
             WebEvent::LoadError { url, error } => self.route_hint_for(url, error),
@@ -469,7 +473,7 @@ impl ServerApp {
         match &ev.event {
             WebEvent::Created => {
                 if let Some(v) = &b.view {
-                    v.set_hidden(shown != Some(b.id));
+                    v.set_hidden(!shown.contains(&b.id));
                 }
             }
             WebEvent::UrlChanged(u) => {
