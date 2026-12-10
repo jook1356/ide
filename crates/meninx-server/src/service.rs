@@ -686,7 +686,32 @@ impl UserCtx {
                 };
                 let prompt = text("prompt");
                 let first = Some(prompt.as_str()).filter(|p| !p.is_empty());
-                match self.group_sessions(&ids, &text("title"), Some(agent), Some(first), (0, 0)) {
+                // A worktree session of the sessions' registered repositories (made at once,
+                // no fetch), as the new-session dialog's 워크트리 would make it.
+                let mut repos: Vec<String> = Vec::new();
+                for m in all.iter().filter(|x| ids.iter().any(|i| i == x.id.as_str())) {
+                    for w in &m.worktrees {
+                        if !repos.contains(&w.repo.to_string()) {
+                            repos.push(w.repo.to_string());
+                        }
+                    }
+                }
+                let req = NewSession {
+                    provider: agent.provider,
+                    account: agent.account,
+                    configuration: agent.configuration,
+                    repos,
+                    original: false,
+                    work_path: None,
+                    refresh_base: false,
+                    bases: Default::default(),
+                    background: false,
+                    title: text("title"),
+                    start: true,
+                    cols: 0,
+                    rows: 0,
+                };
+                match self.group_sessions(&ids, req, first) {
                     Ok((Response::SessionCreated { session: p, .. }, in_args)) => {
                         if first.is_some() && !in_args {
                             self.bridge.enqueue(&p.id, Some(s.id.as_str()), prompt.clone());
@@ -2380,98 +2405,89 @@ impl UserCtx {
         Ok((r, prompt_in_args))
     }
 
-    /// `session.group` (`docs/session-family.md`): put `ids` under a new parent session.
-    /// `agent`: `None` = the first session's. `start`: `Some(first prompt)` starts the new
-    /// parent (as [`Self::create_child`]); the `bool`: the prompt went on its command line.
+    /// `session.group` (`docs/session-family.md`): put `ids` under a new parent session made
+    /// from `req` exactly as `session.create` makes one (any 작업 방식); the sessions only get
+    /// it as their parent (`family::adopt`). An empty title: the sessions' titles joined.
+    /// `first_prompt`: the bridge's first task for it (as [`Self::create_child`]); the `bool`:
+    /// it went on its command line.
     fn group_sessions(
         &self,
         ids: &[String],
-        title: &str,
-        agent: Option<SessionTarget>,
-        start: Option<Option<&str>>,
-        (cols, rows): (u16, u16),
+        mut req: NewSession,
+        first_prompt: Option<&str>,
     ) -> Result<(Response, bool), ProtoError> {
         let core = |e: meninx_core::Error| core_error(&e);
-        let mut members = Vec::new();
+        let mut member_ids = Vec::new();
         for id in ids {
             let s = self.resolve_session(id)?;
             Self::not_preparing(&s)?;
-            members.push(s);
+            member_ids.push(s.id);
         }
-        let Some(first) = members.first() else {
-            return Err(core(meninx_core::Error::GroupNoSessions));
+        // Checked before anything is made.
+        let (old_parent, titles) = {
+            let sessions = self.sessions.lock().unwrap();
+            let plan = meninx_core::family::check_group(sessions.list(), &member_ids).map_err(core)?;
+            (
+                plan.parent.cloned(),
+                plan.members.iter().map(|m| m.title.as_str()).collect::<Vec<_>>().join(" + "),
+            )
         };
-        let target = agent.unwrap_or_else(|| first.target());
-        let p = self.check_target(&target)?;
-        let req = meninx_core::family::NewGroup {
-            target,
-            title: title.to_owned(),
-            members: members.iter().map(|m| m.id.clone()).collect(),
+        if req.title.trim().is_empty() {
+            req.title = titles;
+        }
+        let start = std::mem::replace(&mut req.start, false);
+        let Response::SessionCreated { failures, base_changes, session } = self.session_create(req)? else {
+            return Err(ProtoError::new("bad-message").arg("detail", "expected a session"));
         };
-        let snapshot = self.repos.lock().unwrap().clone();
-        let all = self.sessions.lock().unwrap().list().to_vec();
-        let old_parent = first
-            .parent
-            .as_ref()
-            .and_then(|id| all.iter().find(|s| &s.id == id).cloned());
-        let grouped = meninx_core::family::group_sessions(&self.paths, &snapshot, &all, &req, |_| {
-            p.program_path(&self.launch_env).map(drop)
-        })
-        .map_err(core)?;
-        let parent = grouped.parent;
-        {
+        let pid = self.resolve_session(&session.id)?.id;
+        let parent = {
             let mut sessions = self.sessions.lock().unwrap();
-            sessions.upsert(parent.clone()).map_err(core)?;
-            for m in &grouped.members {
-                sessions.upsert(m.clone()).map_err(core)?;
+            // The family as it is now (the new parent exists; a member may have changed).
+            let all = sessions.list().to_vec();
+            let plan = meninx_core::family::check_group(&all, &member_ids).map_err(core)?;
+            let members = meninx_core::family::adopt(&plan, &pid);
+            if let Some(op) = &old_parent {
+                sessions.update(&pid, |s| s.parent = Some(op.id.clone())).map_err(core)?;
             }
+            for m in &members {
+                let p = pid.clone();
+                sessions.update(&m.id, |s| s.parent = Some(p)).map_err(core)?;
+            }
+            sessions.get(&pid).cloned()
         }
-        for m in &grouped.members {
-            // Their shared children work in the same worktrees: same bases.
-            self.sync_shared_children(m);
-            self.branch_badges.mark(m.id.as_str());
+        .ok_or_else(|| core(meninx_core::Error::SessionNotFound(pid.to_string())))?;
+        for m in &member_ids {
+            self.branch_badges.mark(m.as_str());
         }
-        self.host_sized(
-            parent.id.as_str(),
-            if cols == 0 { DEFAULT_COLS } else { cols },
-            if rows == 0 { DEFAULT_ROWS } else { rows },
-        );
         self.audit(
             "session.group",
             &format!(
-                "{} parent={} agent={} members={} repos={}",
+                "{} parent={} mode={:?} members={}",
                 parent.id,
                 parent.parent.as_ref().map_or("-", |p| p.as_str()),
-                parent.provider,
-                grouped.members.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(","),
-                parent.worktrees.iter().map(|w| w.repo.as_str()).collect::<Vec<_>>().join(","),
+                parent.mode,
+                member_ids.iter().map(|m| m.as_str()).collect::<Vec<_>>().join(","),
             ),
         );
         self.notify(Notify::SessionsChanged);
-        self.notify(Notify::ReposChanged);
-        let prompt_in_args = match start {
-            Some(prompt) => self.start_with(&parent, prompt)?,
-            None => {
-                self.refresh_root(&parent);
-                false
-            }
+        let prompt_in_args = if start {
+            self.start_with(&parent, first_prompt)?
+        } else {
+            self.refresh_root(&parent);
+            false
         };
-        // Every member's guidance names its new parent and base; its shared children's name
-        // the new bases; the old parent lists other children now.
+        // Every member's guidance names its new parent; the old parent lists other children.
         let now = self.sessions.lock().unwrap().list().to_vec();
-        for m in &grouped.members {
+        for m in now.iter().filter(|s| member_ids.contains(&s.id)) {
             self.refresh_root(m);
-            for c in meninx_core::family::children(&now, &m.id).into_iter().filter(|c| c.shared) {
-                self.refresh_root(c);
-            }
         }
         if let Some(op) = old_parent.and_then(|op| now.iter().find(|s| s.id == op.id).cloned()) {
             self.refresh_root(&op);
         }
         let r = Response::SessionCreated {
-            base_changes: Vec::new(),
+            base_changes,
             session: self.info(&parent),
-            failures: Vec::new(),
+            failures,
         };
         Ok((r, prompt_in_args))
     }
@@ -3306,21 +3322,8 @@ impl UserCtx {
                 cols,
                 rows,
             } => self.session_create_child(&parent, shared, &repos, &title, agent, start, (cols, rows)),
-            Request::SessionGroup {
-                sessions,
-                title,
-                agent,
-                start,
-                cols,
-                rows,
-            } => {
-                let agent = agent.map(|a| SessionTarget {
-                    provider: a.provider,
-                    account: a.account,
-                    configuration: a.configuration,
-                });
-                self.group_sessions(&sessions, &title, agent, start.then_some(None), (cols, rows))
-                    .map(|(r, _)| r)
+            Request::SessionGroup { sessions, session } => {
+                self.group_sessions(&sessions, session, None).map(|(r, _)| r)
             }
             Request::SessionMergeChild { id, squash } => {
                 Ok(Response::Merges(self.merge_child(&id, squash)?))
@@ -4773,7 +4776,7 @@ pub fn core_error(e: &meninx_core::Error) -> ProtoError {
         | ErrorMessage::GroupNoSessions
         | ErrorMessage::GroupParentsDiffer => p,
         ErrorMessage::GroupSharedChild { title } => p.arg("title", title),
-        ErrorMessage::GroupBasesDiffer { name, bases } => p.arg("name", name).arg("bases", bases),
+        ErrorMessage::GroupNotAgent { title } => p.arg("title", title),
         ErrorMessage::RepoNotInParent { name } => p.arg("name", name),
         ErrorMessage::SessionHasChildren { count } => p.arg("count", count.to_string()),
         ErrorMessage::RepoUsedByChildren { name, count } => {

@@ -206,6 +206,9 @@ pub struct NewForm {
     pub pinned: Vec<String>,
     pub error: Option<String>,
     pub busy: bool,
+    /// 부모 세션으로 묶기 (`family_ui.rs`): the dialog makes the new parent of these sessions
+    /// (any 작업 방식, as a new session) instead of a plain new session.
+    pub group: Option<crate::family_ui::GroupPart>,
 }
 
 /// The repos page's folder picker: any folder the server's OS user can read
@@ -615,8 +618,6 @@ pub enum Modal {
     AddProfile,
     /// 하위 세션 만들기 (`family_ui.rs`).
     NewChild(crate::family_ui::ChildForm),
-    /// 부모 세션으로 묶기 (`family_ui.rs`).
-    Group(crate::family_ui::GroupForm),
     /// 세션 인수인계 (`handoff_ui.rs`).
     Handoff(crate::handoff_ui::HandoffForm),
     /// The session list's edit mode: delete the checked sessions (`session_edit.rs`).
@@ -2910,39 +2911,9 @@ impl ServerApp {
                     .find(|p| p.detection.usable)
                     .map(|p| p.id.clone())
                     .unwrap_or_default();
+                let account = self.default_account(&provider);
                 let configuration = self.current_configuration();
-                let repos = self.default_repos_for(&configuration);
-                let (mode, work_path) = self.default_work_for(&configuration);
-                let (ssh_host, ssh_path) = self.default_ssh_for(&configuration);
-                self.modal = Some(Modal::NewSession(NewForm {
-                    ssh_host,
-                    ssh_path,
-                    ssh_password: String::new(),
-                    ssh_save_password: false,
-                    ssh_via: None,
-                    account: self.default_account(&provider),
-                    provider,
-                    configuration,
-                    title: String::new(),
-                    mode,
-                    work_path: work_path.clone(),
-                    pinned: repos.clone(),
-                    repos,
-                    refresh_base: true,
-                    bases: Default::default(),
-                    repo_filter: String::new(),
-                    error: None,
-                    busy: false,
-                }));
-                self.open_items = false;
-                Task::batch([
-                    operation::focus(NEW_TITLE_ID),
-                    self.load_repos(),
-                    self.load_origin_branches(),
-                    self.load_pc_starts(),
-                    self.load_ssh_hosts(),
-                    self.check_new_work_path(work_path),
-                ])
+                self.open_new_form(provider, account, configuration, None)
             }
             Message::WorkPath(m) => self.on_work_path(m),
             Message::NewRepoChecked(id, on) => {
@@ -3180,7 +3151,6 @@ impl ServerApp {
                     Some(Modal::DeleteEntry(f)) => f.busy,
                     Some(Modal::SessionRepos(f)) => f.busy,
                     Some(Modal::NewChild(f)) => f.busy,
-                    Some(Modal::Group(f)) => f.busy,
                     Some(Modal::Handoff(f)) => f.busy,
                     Some(Modal::ViaEnter(f)) => f.busy,
                     Some(Modal::ListDelete(f)) => f.busy,
@@ -4888,6 +4858,51 @@ impl ServerApp {
         }))
     }
 
+    /// Open the new-session dialog for `provider` / `account` / `configuration`, with the
+    /// profile's default 작업 방식, repositories and folders; `group`: as the 부모 세션으로 묶기
+    /// dialog (`family_ui.rs`).
+    pub(crate) fn open_new_form(
+        &mut self,
+        provider: String,
+        account: Option<String>,
+        configuration: String,
+        group: Option<crate::family_ui::GroupPart>,
+    ) -> Task<Message> {
+        let repos = self.default_repos_for(&configuration);
+        let (mode, work_path) = self.default_work_for(&configuration);
+        let (ssh_host, ssh_path) = self.default_ssh_for(&configuration);
+        self.modal = Some(Modal::NewSession(NewForm {
+            ssh_host,
+            ssh_path,
+            ssh_password: String::new(),
+            ssh_save_password: false,
+            ssh_via: None,
+            account,
+            provider,
+            configuration,
+            title: String::new(),
+            mode,
+            work_path: work_path.clone(),
+            pinned: repos.clone(),
+            repos,
+            refresh_base: true,
+            bases: Default::default(),
+            repo_filter: String::new(),
+            error: None,
+            busy: false,
+            group,
+        }));
+        self.open_items = false;
+        Task::batch([
+            operation::focus(NEW_TITLE_ID),
+            self.load_repos(),
+            self.load_origin_branches(),
+            self.load_pc_starts(),
+            self.load_ssh_hosts(),
+            self.check_new_work_path(work_path),
+        ])
+    }
+
     pub(crate) fn with_new(&mut self, f: impl FnOnce(&mut NewForm)) -> Task<Message> {
         if let Some(Modal::NewSession(form)) = &mut self.modal {
             f(form);
@@ -4916,6 +4931,12 @@ impl ServerApp {
             return Task::none();
         };
         if f.busy {
+            return Task::none();
+        }
+        // 부모 세션으로 묶기: the sessions that go under the new session.
+        let group = f.group.as_ref().map(|g| g.ids.clone());
+        if group.as_ref().is_some_and(Vec::is_empty) {
+            f.error = Some(tr::err_group_no_sessions());
             return Task::none();
         }
         let original = f.mode == WorkMode::Original;
@@ -4978,13 +4999,19 @@ impl ServerApp {
             cols,
             rows,
         };
+        if let Some(ids) = &group {
+            crate::script::log(&format!("group sessions {ids:?} mode={:?}", f.mode));
+        }
         // git runs on the server; the SSH password first, so the server has it when ssh asks.
         Task::perform(
             async move {
                 if let Some(p) = password {
                     crate::work_path_ui::give_ssh_password(&c, p).await;
                 }
-                c.create_session_full(req).await
+                match group {
+                    Some(ids) => c.group_sessions(ids, req).await,
+                    None => c.create_session_full(req).await,
+                }
             },
             Message::NewCreated,
         )
@@ -5056,6 +5083,10 @@ impl ServerApp {
             info.state
         ));
         self.worktree_notices(pc, &info.id, &failures, &base_changes);
+        if matches!(&self.modal, Some(Modal::NewSession(f)) if f.group.is_some()) {
+            // The grouped sessions are its children now: leave the list's edit mode.
+            self.session_edit = Default::default();
+        }
         let id = info.id.clone();
         // A session without a profile is listed under every profile: the picked one stays.
         let configuration = (info.kind == SessionKind::Agent

@@ -320,30 +320,6 @@ pub fn add_child_worktree(s: &mut Session, r: &RegisteredRepo, parent_branch: &s
     add_worktree_at(s, r, parent_branch, parent_branch)
 }
 
-/// Where a new parent of grouped sessions starts in `r` for their common base `base`
-/// (`docs/session-family.md`, no fetch): origin's `base` when the local branch is missing or
-/// only behind it (as [`crate::base::main_branch`]), else the local branch.
-pub fn group_start(r: &RegisteredRepo, base: &str) -> Result<String> {
-    let repo = Repo::open(&r.path)?;
-    let commit = |rf: &str| {
-        repo.git(["rev-parse", "--verify", "--quiet", &format!("{rf}^{{commit}}")])
-            .ok()
-            .map(|c| c.trim().to_owned())
-    };
-    let name = short_branch(base);
-    let local = commit(&format!("refs/heads/{name}"));
-    let origin = commit(&format!("refs/remotes/origin/{name}"));
-    match (local, origin) {
-        (Some(l), Some(o)) => {
-            let behind = repo.git(["merge-base", "--is-ancestor", &l, &o]).is_ok();
-            Ok(if behind { o } else { l })
-        }
-        (Some(l), None) => Ok(l),
-        (None, Some(o)) => Ok(o),
-        (None, None) => Err(Error::OriginBranchMissing(name)),
-    }
-}
-
 /// Add a worktree of `r` to `s` on its branch `meninx/<id>`, started at `start` (a branch or a
 /// commit) and measured against `base` (a separate child: both its parent's branch).
 pub fn add_worktree_at(s: &mut Session, r: &RegisteredRepo, start: &str, base: &str) -> Result<()> {

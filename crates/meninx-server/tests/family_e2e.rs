@@ -326,41 +326,64 @@ async fn grouping() {
     commit(&aw, "a.txt", "a\n");
     let find = async |id: &str| c.sessions().await.unwrap().into_iter().find(|x| x.id == id).unwrap();
 
-    // Top level: a new root with worktrees of every repo, from their common base.
-    assert_eq!(c.group_sessions(Vec::new(), "", None, false).await.unwrap_err().id, "group-no-sessions");
-    let g = c.group_sessions(vec![a.id.clone(), b.id.clone()], "G", None, false).await.unwrap();
+    let new = |title: &str, repos: Vec<String>| {
+        let mut n = shell_session(repos, false);
+        n.title = title.into();
+        n
+    };
+    // Sessions of every 작업 방식: an original-repo and a 지정 경로 one besides A and B.
+    let mut on = new("O", vec![id2.clone()]);
+    on.original = true;
+    let o = c.create_session(on).await.unwrap().0;
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut dn = new("W", Vec::new());
+    dn.work_path = Some(meninx_proto::WorkPath::Dir(work.display().to_string()));
+    let w = c.create_session(dn).await.unwrap().0;
+
+    assert_eq!(c.group_sessions(Vec::new(), new("", Vec::new())).await.unwrap_err().id, "group-no-sessions");
+    // The new parent is made as asked (here: a worktree of r1 only); the sessions only get it
+    // as their parent, their worktrees and bases stay.
+    let (g, failures, _) =
+        c.group_sessions(vec![a.id.clone(), b.id.clone(), o.id.clone(), w.id.clone()], new("G", vec![id1.clone()])).await.unwrap();
+    assert!(failures.is_empty());
     assert_eq!((g.title.as_str(), g.parent.as_deref(), g.shared), ("G", None, false));
-    assert_eq!(g.repos.len(), 2);
-    assert!(g.repos.iter().all(|r| r.base == "main"), "{:?}", g.repos);
-    assert!(g.root != a.root && g.root != b.root);
-    let g1 = g.repos.iter().find(|r| r.repo == id1).unwrap().clone();
-    let a_now = find(&a.id).await;
-    assert_eq!(a_now.parent.as_deref(), Some(g.id.as_str()));
-    assert_eq!((a_now.repos[0].base.as_str(), a_now.repos[0].path.as_str()), (g1.branch.as_str(), a.repos[0].path.as_str()));
-    let b_now = find(&b.id).await;
-    assert!(b_now.repos.iter().all(|r| r.base == g.repos.iter().find(|x| x.repo == r.repo).unwrap().branch));
-    // It merges an adopted child like any other.
+    assert_eq!(g.mode, meninx_proto::SessionMode::Workspace);
+    assert_eq!(g.repos.len(), 1);
+    assert_eq!(g.repos[0].base, "main");
+    let g1 = g.repos[0].clone();
+    for (before, now) in [(&a, find(&a.id).await), (&b, find(&b.id).await), (&o, find(&o.id).await), (&w, find(&w.id).await)] {
+        assert_eq!(now.parent.as_deref(), Some(g.id.as_str()), "{}", before.title);
+        assert_eq!(now.repos, before.repos, "{}: nothing else changes", before.title);
+    }
+    // It merges a child's branch like any other.
     let m = c.merge_child(&a.id, false).await.unwrap();
     assert_eq!(m[0].result, MergeResult::Merged);
     assert!(PathBuf::from(&g1.path).join("a.txt").is_file());
-    // Mixed parents are refused; a shared child cannot move.
+    // An empty title: the sessions' titles joined; the parent may be an original-repo session.
     let solo = top("C", vec![id1.clone()]).await;
+    let mut on = new("", vec![id2.clone()]);
+    on.original = true;
+    let (h, _, _) = c.group_sessions(vec![solo.id.clone()], on).await.unwrap();
+    assert_eq!((h.title.as_str(), h.mode), ("C", meninx_proto::SessionMode::OriginalRepo));
+    assert_eq!(find(&solo.id).await.parent.as_deref(), Some(h.id.as_str()));
+    // Mixed parents are refused (before anything is made); a shared child cannot move.
+    let before = c.sessions().await.unwrap().len();
     assert_eq!(
-        c.group_sessions(vec![solo.id.clone(), a.id.clone()], "", None, false).await.unwrap_err().id,
+        c.group_sessions(vec![solo.id.clone(), a.id.clone()], new("", Vec::new())).await.unwrap_err().id,
         "group-parents-differ"
     );
+    assert_eq!(c.sessions().await.unwrap().len(), before, "no session made");
     let (s, _) = c.create_child_session(&a.id, true, Vec::new(), "S", None, false, 80, 24).await.unwrap();
-    assert_eq!(c.group_sessions(vec![s.id.clone()], "", None, false).await.unwrap_err().id, "group-shared-child");
+    assert_eq!(c.group_sessions(vec![s.id.clone()], new("", Vec::new())).await.unwrap_err().id, "group-shared-child");
     // A below G already has a child: one more level would be too deep.
-    assert_eq!(c.group_sessions(vec![a.id.clone()], "", None, false).await.unwrap_err().id, "family-too-deep");
+    assert_eq!(c.group_sessions(vec![a.id.clone()], new("", Vec::new())).await.unwrap_err().id, "family-too-deep");
 
-    // Between G and B: a separate child of G, B below it.
-    let mid = c.group_sessions(vec![b.id.clone()], "M", None, false).await.unwrap();
+    // Between G and B: the new parent goes below G, B below it.
+    let (mid, _, _) = c.group_sessions(vec![b.id.clone()], new("M", vec![id2.clone()])).await.unwrap();
     assert_eq!(mid.parent.as_deref(), Some(g.id.as_str()));
-    assert!(mid.repos.iter().all(|r| r.base == g.repos.iter().find(|x| x.repo == r.repo).unwrap().branch));
-    let b_now = find(&b.id).await;
-    assert_eq!(b_now.parent.as_deref(), Some(mid.id.as_str()));
-    assert!(b_now.repos.iter().all(|r| r.base == mid.repos.iter().find(|x| x.repo == r.repo).unwrap().branch));
+    assert_eq!(find(&b.id).await.parent.as_deref(), Some(mid.id.as_str()));
+    let solo = top("C2", vec![id1.clone()]).await;
 
     // The bridge tool: the caller groups itself at once; other sessions need the user's yes.
     let answers = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::<Result<String, String>>::new()));

@@ -2948,7 +2948,14 @@ impl ServerApp {
                 } else {
                     space().height(0).boxed()
                 };
+                // 부모 세션으로 묶기: the sessions to group first, then the new parent as a new
+                // session.
+                let group: El<'_> = match &f.group {
+                    Some(g) => self.group_sessions_section(g, f.busy),
+                    None => space().height(0).boxed(),
+                };
                 let body = column![
+                    group,
                     label(tr::agent_label()),
                     providers,
                     account_row,
@@ -2960,7 +2967,10 @@ impl ServerApp {
                         .width(Fill),
                     config_note,
                     label(tr::title_label()),
-                    text_input(tr::title_placeholder(), &f.title)
+                    text_input(
+                        if f.group.is_some() { tr::child_title_placeholder() } else { tr::title_placeholder() },
+                        &f.title,
+                    )
                         .id(NEW_TITLE_ID)
                         .on_input(Message::NewTitle)
                         .on_submit(Message::NewSubmit)
@@ -2973,13 +2983,15 @@ impl ServerApp {
                 // The title and the buttons stay put; the fields between them scroll when the
                 // dialog would be taller than the window (`fit_up_to_room`: as tall as the
                 // fields, at most the room the title and buttons leave).
-                let mut c = column![
-                    text(tr::new_session())
-                        .size(18)
-                        .font(style::bold()),
-                    scroll(body).height(fit_up_to_room()).spacing(6),
-                ]
-                .spacing(8);
+                let mut c = match &f.group {
+                    Some(_) => column![
+                        text(tr::group_dialog_title()).size(18).font(style::bold()),
+                        text(tr::group_dialog_body()).size(12).color(style::DIM),
+                    ],
+                    None => column![text(tr::new_session()).size(18).font(style::bold())],
+                }
+                .spacing(8)
+                .push(scroll(body).height(fit_up_to_room()).spacing(6).boxed());
                 if let Some(e) = &f.error {
                     c = c.push(error_box(e));
                 }
@@ -2990,14 +3002,21 @@ impl ServerApp {
                             .padding([6, 14])
                             .style(style::secondary)
                             .on_press(Message::CloseModal),
-                        button(text(if f.busy { tr::creating() } else { tr::create() }).size(13))
-                            .padding([6, 14])
-                            .style(style::primary)
-                            .on_press_maybe(
-                                (!f.busy)
-                                    .then_some(Message::NewSubmit)
-                                    .filter(|_| self.connected())
-                            ),
+                        button(
+                            text(match &f.group {
+                                _ if f.busy => tr::creating(),
+                                Some(g) => tr::group_create(i18n::count(g.ids.len())),
+                                None => tr::create(),
+                            })
+                            .size(13)
+                        )
+                        .padding([6, 14])
+                        .style(style::primary)
+                        .on_press_maybe(
+                            (!f.busy && f.group.as_ref().is_none_or(|g| !g.ids.is_empty()))
+                                .then_some(Message::NewSubmit)
+                                .filter(|_| self.connected())
+                        ),
                     ]
                     .spacing(8)
                     .boxed(),
@@ -3082,7 +3101,6 @@ impl ServerApp {
             Modal::HookHelp => crate::bot_profile_ui::hook_help_card(),
             Modal::ViaEnter(f) => self.via_enter_card(f),
             Modal::NewChild(f) => self.child_card(f),
-            Modal::Group(f) => self.group_card(f),
             Modal::Handoff(f) => self.handoff_card(f),
             Modal::BulkDelete(f) => self.bulk_delete_card(f),
             Modal::ListDelete(f) => self.list_delete_card(f),

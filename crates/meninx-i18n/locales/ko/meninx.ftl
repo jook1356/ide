@@ -989,13 +989,11 @@ child-merge = 부모에 합치기
 child-sync = 부모 변경 가져오기
 group-menu = 부모 세션으로 묶기
 group-dialog-title = 새 부모 세션으로 묶기
-group-dialog-body = 고른 세션들이 새 부모 세션의 분리 하위 세션이 돼요. 폴더, 브랜치, 대화는 그대로예요. 부모는 이 세션들 레포의 워크트리를 공통 기준 브랜치에서 새로 만들고, 나중에 하위 세션의 작업을 합쳐요.
+group-dialog-body = 고른 세션들이 새 부모 세션의 하위 세션이 돼요. 폴더, 브랜치, 대화는 그대로예요. 새 부모 세션은 새 세션처럼 만들어요: 에이전트와 워크스페이스(워크트리, 원본 레포, 지정 경로, 원격(SSH))를 고르세요.
 group-sessions-label = 묶을 세션 (최상위 세션만)
 group-sessions-search = 세션 검색 (이름·레포)
 group-sessions-search-none = 맞는 세션이 없어요.
-group-sessions-note = 레포의 기준 브랜치가 같은 세션끼리 묶을 수 있어요.
-group-base-clash = “{ $name }” 레포의 기준 브랜치가 달라요 ({ $base }, 고른 세션은 { $picked }).
-group-agent-hint = 처음엔 처음 고른 세션의 에이전트, 계정, 프로필이 골라져 있어요.
+group-sessions-note = 제목을 비우면 고른 세션들의 제목을 이어 붙여요.
 group-create = 세션 { $count }개 묶기
 handoff-menu = 세션 인수인계
 handoff-cancel-menu = 인수인계 취소
@@ -1142,7 +1140,7 @@ err-shared-child-repos = 공유 하위 세션은 부모의 레포를 써요. 부
 err-group-no-sessions = 묶을 세션을 고르세요.
 err-group-parents-differ = 부모가 같은 세션끼리만 묶을 수 있어요.
 err-group-shared-child = “{ $title }” 세션은 부모 폴더를 같이 써서 다른 부모로 옮길 수 없어요.
-err-group-bases-differ = “{ $name }” 레포의 기준 브랜치가 세션마다 달라요 ({ $bases }). 기준 브랜치가 같은 세션끼리 묶으세요.
+err-group-not-agent = “{ $title }” 세션은 에이전트 세션이 아니라서(봇, 로그인 터미널) 묶을 수 없어요.
 
 ## Base branches, 기준 브랜치 최신화, git init of a plain folder (Hermes Desk)
 base-mode-fixed = 고정 브랜치

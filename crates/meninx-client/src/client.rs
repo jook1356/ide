@@ -1556,29 +1556,21 @@ impl Client {
         }
     }
 
-    /// `session.group`: put `sessions` (same parent, or none) under a new parent session.
-    /// `agent`: `None` = the first session's.
+    /// `session.group`: put `sessions` (same parent, or none) under a new parent session,
+    /// created from `req` as [`Self::create_session_full`] does (protocol 42).
     pub async fn group_sessions(
         &self,
         sessions: Vec<String>,
-        title: &str,
-        agent: Option<ChildAgent>,
-        start: bool,
-    ) -> Result<SessionInfo, ProtoError> {
-        match self
-            .call(Request::SessionGroup {
-                sessions,
-                title: title.into(),
-                agent,
-                start,
-                cols: 0,
-                rows: 0,
-            })
-            .await?
-        {
-            Response::SessionCreated { session, .. } => Ok(session),
-            _ => Err(ProtoError::new("bad-message").arg("detail", "expected a session")),
-        }
+        req: NewSession,
+    ) -> Result<(SessionInfo, Vec<RepoFailureInfo>, Vec<String>), ProtoError> {
+        expect(self.call(Request::SessionGroup { sessions, session: req }).await, |r| match r {
+            Response::SessionCreated {
+                session,
+                failures,
+                base_changes,
+            } => Some((session, failures, base_changes)),
+            _ => None,
+        })
     }
 
     /// `session.merge_child`: the child's branches into its parent's worktrees.

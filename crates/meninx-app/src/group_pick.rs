@@ -1,7 +1,7 @@
-//! The 부모 세션으로 묶기 dialog's session list: the search box's filter and which sessions
-//! cannot join the checked ones. Pure functions so both are unit-tested apart from the view.
+//! The 부모 세션으로 묶기 dialog's session list: which sessions it offers, how each works and
+//! the search box's filter. Pure functions so they are unit-tested apart from the view.
 
-use meninx_client::SessionInfo;
+use meninx_client::{SessionInfo, SessionKind, SessionMode};
 
 /// From this many offered sessions on, the dialog shows a search box and the checked sessions
 /// as chips above the (scrolling) list, like the new-session dialog's repositories
@@ -20,36 +20,21 @@ pub fn matches(query: &str, session: &SessionInfo) -> bool {
         .all(|w| title.contains(&w) || repos.iter().any(|r| r.contains(&w)))
 }
 
-/// A repository `session` has on another base branch than a checked session: grouping them is
-/// refused (the server's `GroupBasesDiffer`: one base per repository).
-pub struct BaseClash<'a> {
-    /// The repository's name.
-    pub name: &'a str,
-    /// `session`'s base branch of it.
-    pub base: &'a str,
-    /// The checked session's.
-    pub picked: &'a str,
+/// Whether `session` can be grouped at all (its parent aside): an agent session of any 작업 방식
+/// (워크트리, 원본 레포, 지정 경로, 원격(SSH)), not a bot or a login terminal.
+pub fn groupable(session: &SessionInfo) -> bool {
+    session.kind == SessionKind::Agent && session.mode != SessionMode::Bot
 }
 
-/// Why `session` cannot join the checked sessions `picked`, if it cannot: the first of its
-/// repositories that a checked session has on another base branch.
-pub fn base_clash<'a>(
-    picked: impl IntoIterator<Item = &'a SessionInfo> + Clone,
-    session: &'a SessionInfo,
-) -> Option<BaseClash<'a>> {
-    session.repos.iter().find_map(|r| {
-        picked
-            .clone()
-            .into_iter()
-            .filter(|p| p.id != session.id)
-            .flat_map(|p| &p.repos)
-            .find(|p| p.repo == r.repo && p.base != r.base)
-            .map(|p| BaseClash {
-                name: &r.name,
-                base: &r.base,
-                picked: &p.base,
-            })
-    })
+/// The 작업 방식 a session is shown with in the list (the new-session dialog's words).
+pub fn kind_label(session: &SessionInfo) -> String {
+    use crate::i18n::tr;
+    match session.mode {
+        SessionMode::Workspace | SessionMode::Bot => tr::session_kind_worktrees(),
+        SessionMode::OriginalRepo => tr::session_kind_original(),
+        SessionMode::Path if session.remote.is_some() => tr::session_kind_ssh(),
+        SessionMode::Path => tr::session_kind_path(),
+    }
 }
 
 #[cfg(test)]
@@ -89,18 +74,18 @@ mod tests {
     }
 
     #[test]
-    fn clash_is_another_base_of_a_shared_repo() {
-        let a = session("a", "A", &[("ide", "main")]);
-        let b = session("b", "B", &[("ide", "main"), ("web", "dev")]);
-        let c = session("c", "C", &[("web", "main"), ("ide", "release")]);
-        let d = session("d", "D", &[("api", "dev")]);
-        assert!(base_clash([], &c).is_none(), "nothing checked");
-        assert!(base_clash([&a], &b).is_none(), "same base");
-        assert!(base_clash([&a], &d).is_none(), "no repo in common");
-        let x = base_clash([&a, &b], &c).unwrap();
-        assert_eq!((x.name, x.base, x.picked), ("web-name", "main", "dev"), "its first clashing repo");
-        let x = base_clash([&a], &c).unwrap();
-        assert_eq!((x.name, x.base, x.picked), ("ide-name", "release", "main"));
-        assert!(base_clash([&c], &c).is_none(), "not with itself");
+    fn every_agent_session_can_be_grouped() {
+        let w = session("w", "W", &[("ide", "main")]);
+        let mut o = session("o", "O", &[("ide", "")]);
+        o.mode = SessionMode::OriginalRepo;
+        let mut d = session("d", "D", &[]);
+        d.mode = SessionMode::Path;
+        assert!(groupable(&w) && groupable(&o) && groupable(&d));
+        let mut bot = d.clone();
+        bot.mode = SessionMode::Bot;
+        assert!(!groupable(&bot));
+        let mut login = w.clone();
+        login.kind = SessionKind::Login;
+        assert!(!groupable(&login));
     }
 }
