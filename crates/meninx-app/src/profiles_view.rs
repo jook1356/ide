@@ -6,19 +6,16 @@
 //! `profile_secrets_ui.rs`); the rest waits for 저장.
 
 use crate::pc::Pc;
-use iced::widget::{
-    Column, button, column, container, row, space, text, text_editor,
-    text_input,
-};
-use meninx_views::scroll;
+use iced::widget::{Column, button, column, container, row, space, text, text_editor, text_input};
 use iced::{Alignment, Element, Fill, Widget as _};
+use meninx_views::scroll;
 
 use meninx_client::{ConfigurationInfo, Support};
 
-use crate::app::{ServerApp, CONFIG_NAME_ID, ConfigEdit, McpField, Message};
+use crate::app::{CONFIG_NAME_ID, ConfigEdit, McpField, Message, ServerApp};
 use crate::i18n::{self, tr};
-use crate::list_edit::ListKind;
 use crate::icons::{self, Icon};
+use crate::list_edit::ListKind;
 use crate::style;
 use crate::view::{card, error_box, svg_button, tip};
 
@@ -415,7 +412,7 @@ impl ServerApp {
         // (`docs/work-targets.md`).
         let targets = self.profile_targets().unwrap_or_default();
         let repos = column![
-            self.targets_list(&targets, true, true),
+            self.targets_list(&targets, true),
             row![
                 button(
                     row![icons::icon(Icon::Plus, 13.0, style::ACCENT_TEXT), text(tr::profile_targets_open()).size(13)]

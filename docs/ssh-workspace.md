@@ -134,7 +134,7 @@ Every `ssh` it starts for this feature gets `SSH_ASKPASS=<meninx-server>`,
   passwords (설정 → 서버; every `…password:` prompt is the prompt key `*password`: one value
   whatever ssh's exact text; keyed by the account, `docs/profile-editing.md` "SSH passwords").
   No answer, or the same question again (a wrong answer; a kept one is forgotten): cancelled →
-  `ssh-auth` ("type it in 작업 대상 선택 → 새 호스트 추가, use a key, or save it in 설정 → 서버").
+  `ssh-auth` ("type it with the host's 비밀번호 입력… (작업 대상 → 새 호스트 추가), use a key, or save it in 설정 → 서버").
 - a host key question: `no` → `ssh-host-key` ("open a terminal of the session and confirm it").
 - `SSH_ASKPASS_PROMPT=none` (touch a security key): cancelled at once.
 

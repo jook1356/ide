@@ -2176,7 +2176,6 @@ download-open-folder = Open folder
 
 ## Work targets: the new-session dialog's list and the 작업 대상 선택 picker (`target_pick.rs`)
 targets-label = Work targets
-targets-open = Choose work targets…
 targets-add = Add work targets…
 targets-none = No work target: the session works in its own folder only.
 targets-remove = Remove
@@ -2201,17 +2200,14 @@ tp-no-repos = No matching repository.
 tp-no-repos-registered = No repository is registered yet (Repositories page).
 tp-no-hosts = No matching host.
 tp-no-hosts-config = No host in ~/.ssh/config yet: type user@host:/folder above and press Enter.
-tp-original = As it is (original)
-tp-original-sub = Work right in the repository's own folder, on its current branch
-tp-worktree-bases = Worktree from base branch
+tp-original = Original repository
 tp-default = default
 tp-sum-worktree = worktree ← { $base }
-tp-sum-original = original
+tp-sum-original = original repository
 tp-pc = Whole PC
 tp-pc-sub = Every drive
 tp-pc-covers = Covers every folder below
 tp-host-home = Home folder (~)
-tp-folders = Folders
 tp-in-parent = Included in a parent folder
 tp-is-repo = Registered repository
 tp-use-repo = Pick in repositories
@@ -2243,3 +2239,15 @@ tp-connecting = Connecting…
 tp-connect = Connect
 tp-trust-connect = Trust and connect
 profile-targets-open = Choose default work targets…
+tp-worktree = worktree
+tp-more-branches = { $count ->
+    [one] Show { $count } more branch
+   *[other] Show { $count } more branches
+}
+tp-host-failed = Cannot connect
+tp-login-failed = Login failed. Enter the password, or use a key (ssh-agent).
+tp-enter-password = Enter the password…
+tp-only-none = Nothing is chosen.
+tp-chosen-title = Chosen
+tp-show-chosen = Show in the tree
+tp-show-all = Show all

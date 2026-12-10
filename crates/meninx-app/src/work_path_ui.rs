@@ -5,7 +5,7 @@
 use iced::Task;
 use meninx_client::{BrowseListing, ProtoError, WorkMode};
 
-use crate::app::{ServerApp, Message};
+use crate::app::{Message, ServerApp};
 
 #[derive(Debug, Clone)]
 pub enum WpMsg {
@@ -26,7 +26,7 @@ impl ServerApp {
         match m {
             WpMsg::Mode(mode) => self.with_new(|f| {
                 use crate::target_pick::RepoUse;
-                let t = &mut f.targets;
+                let t = &mut f.pick.picked;
                 match mode {
                     WorkMode::Worktrees | WorkMode::Original => {
                         let u = if mode == WorkMode::Original { RepoUse::Original } else { RepoUse::Worktree(None) };
@@ -64,7 +64,7 @@ impl ServerApp {
             }
             WpMsg::Checked(path, ok) => {
                 if !ok {
-                    self.with_new(|f| f.targets.dirs.retain(|d| d != &path))
+                    self.with_new(|f| f.pick.picked.dirs.retain(|d| d != &path))
                 } else {
                     Task::none()
                 }
@@ -88,18 +88,20 @@ impl ServerApp {
     }
 
     /// Load the server's `~/.ssh/config` hosts once (the 원격(SSH) suggestions).
-    pub(crate) fn load_ssh_hosts(&mut self) -> Task<Message> {
+    pub(crate) fn load_ssh_hosts(&self) -> Task<Message> {
         if self.ssh_hosts.is_some() {
             return Task::none();
         }
         let Some(c) = self.online() else {
             return Task::none();
         };
-        Task::perform(async move { c.ssh_hosts().await }, |r| Message::WorkPath(WpMsg::SshHosts(r)))
+        Task::perform(async move { c.ssh_hosts().await }, |r| {
+            Message::WorkPath(WpMsg::SshHosts(r))
+        })
     }
 
     /// Load the server's home folder and drives once (the 지정 경로 chips).
-    pub(crate) fn load_pc_starts(&mut self) -> Task<Message> {
+    pub(crate) fn load_pc_starts(&self) -> Task<Message> {
         if self.pc_starts.is_some() {
             return Task::none();
         }

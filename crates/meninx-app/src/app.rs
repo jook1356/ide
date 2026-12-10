@@ -28,10 +28,12 @@ use tokio::sync::mpsc;
 
 use crate::detail::{Detail, DetailMsg, ItemKey};
 use crate::i18n::{self, tr};
+use crate::pc::Pc;
 use crate::script::Script;
 use crate::session_sort::{SortCriterion, SortDir, SortKey};
-use crate::ui_state::{CloseAction, DetailUi, FontSlot, Page, SPLIT_RANGE, ServerPref, SettingsTab, ServerUi};
-use crate::pc::Pc;
+use crate::ui_state::{
+    CloseAction, DetailUi, FontSlot, Page, SPLIT_RANGE, ServerPref, ServerUi, SettingsTab,
+};
 
 /// Width of the navigation rail in logical pixels, its right border included.
 pub const RAIL_W: f32 = 64.0;
@@ -178,10 +180,10 @@ pub struct NewForm {
     /// Configuration slug.
     pub configuration: String,
     pub title: String,
-    /// The work targets (`target_pick.rs`; first the profile's defaults): worktrees,
-    /// original repositories, folders on the server's machine and on SSH hosts. None: the
-    /// session works in its own folder only.
-    pub targets: crate::target_pick::Picked,
+    /// The work targets' tree shown beside the fields (`target_pick.rs`); its `picked`, first
+    /// the profile's defaults: worktrees, original repositories, folders on the server's
+    /// machine and on SSH hosts. None: the session works in its own folder only.
+    pub pick: Box<crate::target_pick::TargetPickForm>,
     /// Desk's "기준 브랜치 최신화" (on each time the dialog opens).
     pub refresh_base: bool,
     pub error: Option<String>,
@@ -550,7 +552,7 @@ pub enum Modal {
     CloseDirty(CloseDirtyForm),
     /// Repos page: choose a folder on the server to register as a repository.
     PickRoot(PickRootForm),
-    /// 작업 대상 선택 (`target_pick.rs`), over the dialog it was opened from.
+    /// 작업 대상 선택 (`target_pick.rs`): the profile page's and session settings' picker.
     TargetPick(Box<crate::target_pick::TargetPickForm>),
     /// The session's repos (attach / detach).
     SessionRepos(SessionReposForm),
@@ -1039,8 +1041,6 @@ pub enum Message {
     OriginBranches(String, Result<Vec<String>, ProtoError>),
     /// New-session dialog: 기준 브랜치 최신화.
     NewRefreshBase(bool),
-    /// New-session dialog: base branch of a repo.
-    NewBase(String, String),
     /// Session repos dialog: base branch of a repo.
     SessionRepoBase(String, String),
     /// Repos page base editor.
@@ -1346,6 +1346,8 @@ pub struct ServerApp {
     pub repos: Vec<RepoInfo>,
     /// origin's branches per repo id, as of the last fetch (base pickers).
     pub origin_branches: std::collections::HashMap<String, Vec<String>>,
+    /// The app window's height (dialogs keep within 85 % of it).
+    pub win_h: f32,
     /// The server's home folder and drives (`browse.pick_list` start list): the 지정 경로
     /// chips (`work_path_ui.rs`).
     pub pc_starts: Option<Vec<meninx_client::BrowseEntry>>,
@@ -1556,6 +1558,7 @@ impl ServerApp {
             common_config: None,
             repos: Vec::new(),
             origin_branches: Default::default(),
+            win_h: 800.0,
             pc_starts: None,
             ssh_hosts: None,
             via: Default::default(),
@@ -1784,7 +1787,6 @@ impl ServerApp {
         self.sessions.iter().find(|l| l.id() == id)
     }
 
-
     /// Drops a deleted session from the app: its row, web view, saved detail state and the
     /// selection (which moves to the first listed session). The caller saves the UI state.
     pub(crate) fn forget_session(&mut self, pc: &mut Pc, id: &str) {
@@ -2007,8 +2009,16 @@ impl ServerApp {
         self.ui
             .configuration
             .clone()
-            .filter(|p| self.configs.is_empty() || self.configs.iter().any(|x| &x.slug == p && x.bot.is_none()))
-            .or_else(|| self.configs.iter().find(|x| x.bot.is_none()).map(|p| p.slug.clone()))
+            .filter(|p| {
+                self.configs.is_empty()
+                    || self.configs.iter().any(|x| &x.slug == p && x.bot.is_none())
+            })
+            .or_else(|| {
+                self.configs
+                    .iter()
+                    .find(|x| x.bot.is_none())
+                    .map(|p| p.slug.clone())
+            })
             .unwrap_or_else(|| DEFAULT_CONFIGURATION.to_owned())
     }
 
@@ -2486,7 +2496,9 @@ impl ServerApp {
                 tool,
                 args,
             } => self.on_agent_request(pc, request, session, tool, args),
-            Notify::AgentRequestEnded { request, timed_out } => self.agent_request_ended(pc, request, timed_out),
+            Notify::AgentRequestEnded { request, timed_out } => {
+                self.agent_request_ended(pc, request, timed_out)
+            }
             Notify::Title { session, title } => {
                 if self.uterm_notify(&session, None, Some(title.clone())) {
                     return Task::none();
@@ -2869,20 +2881,14 @@ impl ServerApp {
             Message::WorkPath(m) => self.on_work_path(m),
             // A worktree of a repo (from its default base) on or off; the picker does the rest.
             Message::NewRepoChecked(id, on) => self.with_new(|f| {
-                let keep = f.targets.repo(&id).filter(|_| on).cloned();
-                f.targets.set_repo(&id, keep.or(on.then_some(crate::target_pick::RepoUse::Worktree(None))));
+                let keep = f.pick.picked.repo(&id).filter(|_| on).cloned();
+                f.pick.picked.set_repo(
+                    &id,
+                    keep.or(on.then_some(crate::target_pick::RepoUse::Worktree(None))),
+                );
                 f.error = None;
             }),
             Message::NewRefreshBase(v) => self.with_new(|f| f.refresh_base = v),
-            Message::NewBase(repo, b) => {
-                let default = self.repos.iter().find(|r| r.id == repo).and_then(|r| r.default_base.clone());
-                self.with_new(|f| {
-                    if matches!(f.targets.repo(&repo), Some(crate::target_pick::RepoUse::Worktree(_))) {
-                        let b = (default.as_deref() != Some(b.as_str())).then_some(b);
-                        f.targets.set_repo(&repo, Some(crate::target_pick::RepoUse::Worktree(b)));
-                    }
-                })
-            }
             Message::Target(m) => self.target_pick(m),
             Message::OriginBranches(repo, r) => {
                 match r {
@@ -3080,7 +3086,7 @@ impl ServerApp {
                 let check = self.check_new_work_paths(targets.dirs.clone());
                 let t = self.with_new(|f| {
                     f.configuration = v;
-                    f.targets = targets;
+                    f.pick.picked = targets;
                 });
                 Task::batch([t, check])
             }
@@ -3184,15 +3190,15 @@ impl ServerApp {
                         let load = match page {
                             Page::Repos => self.load_repos(),
                             Page::Widgets => self.load_widgets(),
-                            Page::Configurations => Task::batch([self.load_profile_history(pc), self.load_pc_starts()]),
+                            Page::Configurations => {
+                                Task::batch([self.load_profile_history(pc), self.load_pc_starts()])
+                            }
                             // Logged in since (a login terminal)? Ask again.
                             Page::Agents => {
                                 self.settings.acct_status.clear();
                                 self.login_checks(pc)
                             }
-                            Page::Settings => {
-                                self.load_approvals()
-                            }
+                            Page::Settings => self.load_approvals(),
                             _ => Task::none(),
                         };
                         Task::batch([unfocus, load])
@@ -3387,9 +3393,10 @@ impl ServerApp {
                 };
                 // The session's current title, to rename only when changed (and not emptied).
                 let old_title = match &self.modal {
-                    Some(Modal::SessionRepos(f)) => {
-                        self.live(&f.session).map(|l| l.info.title.clone()).unwrap_or_default()
-                    }
+                    Some(Modal::SessionRepos(f)) => self
+                        .live(&f.session)
+                        .map(|l| l.info.title.clone())
+                        .unwrap_or_default(),
                     _ => String::new(),
                 };
                 // The attached repos' current (session) bases, to save only changed ones.
@@ -3935,8 +3942,13 @@ impl ServerApp {
             }),
             Message::CfgDefaultRepo(id, on) => {
                 // A repo as a default worktree, or not a default target.
-                let Some(mut t) = self.profile_targets() else { return Task::none() };
-                t.set_repo(&id, on.then_some(crate::target_pick::RepoUse::Worktree(None)));
+                let Some(mut t) = self.profile_targets() else {
+                    return Task::none();
+                };
+                t.set_repo(
+                    &id,
+                    on.then_some(crate::target_pick::RepoUse::Worktree(None)),
+                );
                 self.with_cfg(|e| e.targets = Some(t))
             }
             Message::CfgCancel => {
@@ -4014,9 +4026,13 @@ impl ServerApp {
                     async move {
                         // The daemon exits right after its reply: a connection lost while
                         // waiting for it means the server went away, which was asked for.
-                        c.shutdown_server()
-                            .await
-                            .or_else(|e| if e.id == "disconnected" { Ok(()) } else { Err(e) })
+                        c.shutdown_server().await.or_else(|e| {
+                            if e.id == "disconnected" {
+                                Ok(())
+                            } else {
+                                Err(e)
+                            }
+                        })
                     },
                     move |r| Message::ServerStopped(id.clone(), r),
                 )
@@ -4030,17 +4046,22 @@ impl ServerApp {
                         use meninx_client::remote_install as ri;
                         match force {
                             ForceStop::None => Err(ProtoError::new("disconnected")),
-                            ForceStop::Local => {
-                                tokio::task::spawn_blocking(move || crate::old_server::stop_daemon(&data))
-                                    .await
-                                    .unwrap_or_else(|e| Err(e.to_string()))
-                                    .map_err(|e| ProtoError::new("force-stop-failed").arg("detail", e))
-                            }
+                            ForceStop::Local => tokio::task::spawn_blocking(move || {
+                                crate::old_server::stop_daemon(&data)
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()))
+                            .map_err(|e| ProtoError::new("force-stop-failed").arg("detail", e)),
                             ForceStop::Remote { remote, windows } => {
-                                let platform = if windows { "windows-x86_64" } else { "linux-x86_64" };
-                                ri::restart(&remote, platform)
-                                    .await
-                                    .map_err(|e| ProtoError::new("force-stop-failed").arg("detail", e.to_string()))
+                                let platform = if windows {
+                                    "windows-x86_64"
+                                } else {
+                                    "linux-x86_64"
+                                };
+                                ri::restart(&remote, platform).await.map_err(|e| {
+                                    ProtoError::new("force-stop-failed")
+                                        .arg("detail", e.to_string())
+                                })
                             }
                         }
                     },
@@ -4109,7 +4130,9 @@ impl ServerApp {
                 self.ui_host = crate::detail_hosts::Host::Win(n);
                 let tasks: Vec<_> = owners
                     .into_iter()
-                    .map(|o| self.on_detail(pc, o, crate::detail::DetailMsg::CloseSome(set.clone())))
+                    .map(|o| {
+                        self.on_detail(pc, o, crate::detail::DetailMsg::CloseSome(set.clone()))
+                    })
                     .collect();
                 Task::batch(tasks)
             }
@@ -4398,6 +4421,7 @@ impl ServerApp {
                     return self.on_detail_window_resized(pc, id, size);
                 } else if Some(id) == pc.win.id {
                     pc.win.size = size;
+                    self.win_h = size.height;
                     return Task::batch([
                         crate::frame::query_maximized(id),
                         ServerApp::query_minimized(id),
@@ -4673,7 +4697,7 @@ impl ServerApp {
     }
 
     /// Load the registered repos (repos page, new-session dialog, configuration editor).
-    pub(crate) fn load_repos(&mut self) -> Task<Message> {
+    pub(crate) fn load_repos(&self) -> Task<Message> {
         let Some(c) = self.online() else {
             return Task::none();
         };
@@ -4787,7 +4811,12 @@ impl ServerApp {
             provider,
             configuration,
             title: String::new(),
-            targets,
+            pick: Box::new(crate::target_pick::TargetPickForm::new(
+                crate::target_pick::TpFor::New,
+                None,
+                targets,
+                Default::default(),
+            )),
             refresh_base: true,
             error: None,
             busy: false,
@@ -4796,10 +4825,7 @@ impl ServerApp {
         self.open_items = false;
         Task::batch([
             operation::focus(NEW_TITLE_ID),
-            self.load_repos(),
-            self.load_origin_branches(),
-            self.load_pc_starts(),
-            self.load_ssh_hosts(),
+            self.tp_lists(),
             self.check_new_work_paths(check),
         ])
     }
@@ -4840,10 +4866,10 @@ impl ServerApp {
             f.error = Some(tr::err_group_no_sessions());
             return Task::none();
         }
-        if f.targets.waiting() {
+        if f.pick.picked.waiting() {
             return Task::none();
         }
-        let t = f.targets.clone();
+        let t = f.pick.picked.clone();
         let repos = t.worktrees();
         f.busy = true;
         f.error = None;
@@ -4877,7 +4903,10 @@ impl ServerApp {
             rows,
         };
         if let Some(ids) = &group {
-            crate::script::log(&format!("group sessions {ids:?} targets={:?}", f.targets));
+            crate::script::log(&format!(
+                "group sessions {ids:?} targets={:?}",
+                f.pick.picked
+            ));
         }
         // git runs on the server.
         Task::perform(
@@ -5294,7 +5323,9 @@ pub(crate) fn installed_font_families() -> (Vec<String>, Vec<String>) {
     let mut all = Vec::new();
     let mut mono = Vec::new();
     for f in db.faces() {
-        let Some((name, _)) = f.families.first() else { continue };
+        let Some((name, _)) = f.families.first() else {
+            continue;
+        };
         if name.is_empty() || name.starts_with('.') || name == "Iced-Icons" {
             continue;
         }
@@ -5451,4 +5482,3 @@ mod tests {
         assert!(!same_path("C:/src/a", "C:/src/b"));
     }
 }
-

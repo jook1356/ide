@@ -5,9 +5,9 @@
 //! `MENINX_APP_SCRIPT_ONLY=newrepos` runs startup, these steps and the server stop.
 //! A child module of `script.rs`: it uses the script's helpers.
 
-use crate::pc::Pc;
 use super::*;
 use crate::new_session_repos::SEARCH_MIN_REPOS;
+use crate::pc::Pc;
 
 /// Folder names of the scratch repos (`Repo::Many(i)`, under `<data>/many-repos`).
 pub(super) const NAMES: [&str; 12] = [
@@ -197,7 +197,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: NStep, 
             }
             task = Task::batch(tasks);
             let mut checked = match &app.modal {
-                Some(Modal::NewSession(f)) => f.targets.worktrees(),
+                Some(Modal::NewSession(f)) => f.pick.picked.worktrees(),
                 _ => Vec::new(),
             };
             let mut sorted = want.clone();
@@ -207,21 +207,13 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: NStep, 
             true
         }
         NStep::Filter(q, which) => {
-            // The 작업 대상 선택 picker's input filters its repositories.
-            use crate::target_pick::{TpFor, TpMsg};
-            let mut tasks = Vec::new();
-            if matches!(app.modal, Some(Modal::NewSession(_))) {
-                tasks.push(app.update(pc, Message::Target(TpMsg::Open(TpFor::New))));
-            }
-            tasks.push(app.update(pc, Message::Target(TpMsg::Query(q.into()))));
-            let filter = match &app.modal {
-                Some(Modal::TargetPick(f)) => f.query.to_lowercase(),
-                _ => String::new(),
-            };
-            if q.is_empty() {
-                // Back to the dialog.
-                tasks.push(app.update(pc, Message::CloseModal));
-            }
+            // The dialog's tree: its input filters its repositories.
+            use crate::target_pick::TpMsg;
+            let tasks = vec![app.update(pc, Message::Target(TpMsg::Query(q.into())))];
+            let filter = app
+                .tp_view()
+                .map(|f| f.query.to_lowercase())
+                .unwrap_or_default();
             task = Task::batch(tasks);
             let shown: Vec<String> = app
                 .repos_by_recent()

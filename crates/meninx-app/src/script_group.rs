@@ -149,7 +149,13 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: GStep, 
             let id = registered(sc, app, Repo::Many(0));
             sc.check(id.is_some(), "the first scratch repo is registered");
             if let Some(id) = id {
-                task = app.update(pc, Message::NewBase(id, BRANCH.into()));
+                task = app.update(
+                    pc,
+                    Message::Target(crate::target_pick::TpMsg::Repo(
+                        id,
+                        Some(crate::target_pick::RepoUse::Worktree(Some(BRANCH.into()))),
+                    )),
+                );
             }
             true
         }
@@ -181,10 +187,9 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: GStep, 
             let ids: Vec<String> = MAIN[..2].iter().filter_map(|t| by_title(app, t)).map(|s| s.id.clone()).collect();
             task = app.update(pc, Message::Family(FamilyMsg::GroupOpen(ids.clone())));
             let (checked, offered) = match &app.modal {
-                Some(Modal::NewSession(f)) => f
-                    .group
-                    .as_ref()
-                    .map_or((Vec::new(), 0), |g| (g.ids.clone(), app.group_choices(g).len())),
+                Some(Modal::NewSession(f)) => f.group.as_ref().map_or((Vec::new(), 0), |g| {
+                    (g.ids.clone(), app.group_choices(g).len())
+                }),
                 _ => (Vec::new(), 0),
             };
             sc.check(
@@ -197,7 +202,9 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: GStep, 
             let id = by_title(app, CLASH).map(|s| s.id.clone()).unwrap_or_default();
             task = app.update(pc, Message::Family(FamilyMsg::GroupPick(id.clone(), true)));
             let checked = match &app.modal {
-                Some(Modal::NewSession(f)) => f.group.as_ref().map(|g| g.ids.clone()).unwrap_or_default(),
+                Some(Modal::NewSession(f)) => {
+                    f.group.as_ref().map(|g| g.ids.clone()).unwrap_or_default()
+                }
                 _ => Vec::new(),
             };
             sc.check(

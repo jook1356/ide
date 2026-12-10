@@ -8,21 +8,20 @@ use iced::widget::{
     popover, responsive,
     row, scrollable, space, stack, text, text_input, tooltip,
 };
-use meninx_views::scroll;
 use iced::{Alignment, Color, Element, Fill, FillPortion, Length, Widget as _, mouse};
 use meninx_client::BrowseEntry;
+use meninx_views::scroll;
 
 use meninx_term::TerminalView;
 
 use crate::app::{
-    ALL_CONFIGURATIONS, ServerApp, Choice, Conn, DIVIDER_W, Live, Message,
-    Modal, NEW_TITLE_ID, NewForm, PICK_LIST_ID, PICK_PATH_ID, PickRootForm, QuickForm, RAIL_W,
-    RunState, SessionReposForm, SettingsForm, SortChange,
-    TERM_ID,
+    ALL_CONFIGURATIONS, Choice, Conn, DIVIDER_W, Live, Message, Modal, NEW_TITLE_ID, PICK_LIST_ID,
+    PICK_PATH_ID, PickRootForm, QuickForm, RAIL_W, RunState, ServerApp, SessionReposForm,
+    SettingsForm, SortChange, TERM_ID,
 };
 use crate::i18n::{self, tr};
-use crate::list_edit::ListKind;
 use crate::icons::{self, Icon};
+use crate::list_edit::ListKind;
 use crate::new_session_repos;
 use crate::session_sort::{SortDir, SortItem, SortKey};
 use crate::style;
@@ -1032,11 +1031,15 @@ impl ServerApp {
         let phase = match s.activity {
             _ if s.preparing => Some((tr::activity_preparing(), style::AMBER)),
             _ if s.handoff.is_some() => Some((tr::activity_handoff(), style::AMBER)),
-            meninx_client::AgentActivity::Working => Some((tr::activity_working(), style::ACCENT_TEXT)),
+            meninx_client::AgentActivity::Working => {
+                Some((tr::activity_working(), style::ACCENT_TEXT))
+            }
             meninx_client::AgentActivity::NeedsInput => {
                 Some((tr::activity_needs_input(), style::AMBER))
             }
-            _ if self.new_answers.contains(&s.id) => Some((tr::activity_new_answer(), style::GREEN)),
+            _ if self.new_answers.contains(&s.id) => {
+                Some((tr::activity_new_answer(), style::GREEN))
+            }
             _ => None,
         };
         let subtitle = match phase {
@@ -1357,15 +1360,12 @@ impl ServerApp {
                 .height(Fill);
             // A file dragged in the app may drop on the terminal too (`composer.rs`).
             col = col.push(
-                mouse_area(
-                    container(view)
-                        .center_x(Fill)
-                        .height(Fill)
-                        .style(move |_| container::Style {
-                            background: Some(term_bg.into()),
-                            ..container::Style::default()
-                        }),
-                )
+                mouse_area(container(view).center_x(Fill).height(Fill).style(move |_| {
+                    container::Style {
+                        background: Some(term_bg.into()),
+                        ..container::Style::default()
+                    }
+                }))
                 .on_enter(Message::DropHover(crate::composer::Dest::Terminal, true))
                 .on_exit(Message::DropHover(crate::composer::Dest::Terminal, false))
                 .boxed(),
@@ -1620,53 +1620,19 @@ impl ServerApp {
     /// 지정 경로: no repo, a folder or this PC instead (`work_path_ui.rs`). Repos are listed most
     /// recently used first; the list scrolls past `REPO_LIST_MAX_H`, and from
     /// `SEARCH_MIN_REPOS` repos on it gets a search box and the checked repos as chips.
-    fn new_workspace_section<'a>(&'a self, f: &'a NewForm) -> El<'a> {
-        let mut c = column![label(tr::targets_label())].spacing(6);
-        c = c.push(self.targets_list(&f.targets, !f.busy, false));
-        c = c.push(
-            row![
-                button(
-                    row![icons::icon(Icon::Plus, 13.0, style::ACCENT_TEXT), text(tr::targets_open()).size(13)]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                )
-                .padding([5, 12])
-                .style(style::secondary)
-                .on_press_maybe((!f.busy).then_some(Message::Target(crate::target_pick::TpMsg::Open(crate::target_pick::TpFor::New)))),
-            ]
-            .boxed(),
-        );
-        if !f.targets.worktrees().is_empty() {
-            c = c.push(
-                column![
-                    checkbox(f.refresh_base)
-                        .label(tr::new_refresh_base())
-                        .on_toggle_maybe((!f.busy).then_some(Message::NewRefreshBase))
-                        .size(15)
-                        .text_size(12),
-                    text(tr::new_refresh_base_note()).size(11).color(style::FAINT),
-                ]
-                .spacing(3)
-                .boxed(),
-            );
-        }
-        container(c)
-            .padding(10)
-            .width(Fill)
-            .style(style::card)
-            .boxed()
-    }
-
-    /// The chosen work targets, one row each: its kind, its name, a worktree's base branch, ✕.
-    /// `profile`: the profile page's 기본 작업 대상 (no base branches; ✕ edits the profile).
-    pub(crate) fn targets_list<'a>(&'a self, t: &crate::target_pick::Picked, enabled: bool, profile: bool) -> El<'a> {
+    /// The profile page's 기본 작업 대상, one row each: its kind, its name, its folder, ✕.
+    pub(crate) fn targets_list<'a>(
+        &'a self,
+        t: &crate::target_pick::Picked,
+        enabled: bool,
+    ) -> El<'a> {
         use crate::target_pick::{Chosen, RepoUse, TpMsg};
-        let out = move |c: Chosen| Message::Target(if profile { TpMsg::RemoveProfile(c) } else { TpMsg::RemoveNew(c) });
         if t.is_empty() {
             return text(tr::targets_none()).size(12).color(style::DIM).boxed();
         }
-        let row_of = |kind: String, name: String, sub: String, extra: Option<El<'a>>, remove: Message| -> El<'a> {
-            let mut r = row![
+        let out = |c: Chosen| Message::Target(TpMsg::RemoveProfile(c));
+        let row_of = |kind: String, name: String, sub: String, remove: Message| -> El<'a> {
+            row![
                 container(text(kind).size(11).color(style::ACCENT_TEXT))
                     .padding([1, 7])
                     .style(style::bg(style::HEADER)),
@@ -1678,41 +1644,52 @@ impl ServerApp {
                     .wrapping(text::Wrapping::None)
                     .ellipsis(text::Ellipsis::Start)
                     .width(Fill),
+                svg_button(
+                    Icon::X,
+                    style::DIM,
+                    enabled.then_some(remove),
+                    tr::targets_remove()
+                ),
             ]
             .spacing(8)
-            .align_y(Alignment::Center);
-            if let Some(e) = extra {
-                r = r.push(e);
-            }
-            r = r.push(svg_button(Icon::X, style::DIM, enabled.then_some(remove), tr::targets_remove()));
-            r.boxed()
+            .align_y(Alignment::Center)
+            .boxed()
         };
         let mut list: Column<El<'a>> = Column::new().spacing(4);
         for (id, u) in &t.repos {
             let repo = self.repos.iter().find(|r| &r.id == id);
             let name = repo.map_or_else(|| id.clone(), |r| r.name.clone());
             let path = repo.map(|r| r.path.clone()).unwrap_or_default();
-            let remove = if profile { out(Chosen::Repo(id.clone())) } else { Message::NewRepoChecked(id.clone(), false) };
-            list = list.push(match u {
-                RepoUse::Worktree(_) if profile => row_of(tr::session_kind_worktrees(), name, path, None, remove),
-                RepoUse::Worktree(b) => {
-                    let fallback = repo.map(|r| r.default_base.clone().unwrap_or_else(|| r.base.clone())).unwrap_or_default();
-                    let rid = id.clone();
-                    let picker = self.base_picker(id, b.clone(), fallback, move |b| Message::NewBase(rid.clone(), b));
-                    row_of(tr::session_kind_worktrees(), name, path, Some(picker), remove)
-                }
-                RepoUse::Original => row_of(tr::tp_sum_original(), name, path, None, remove),
-            });
+            let kind = match u {
+                RepoUse::Worktree(_) => tr::session_kind_worktrees(),
+                RepoUse::Original => tr::tp_sum_original(),
+            };
+            list = list.push(row_of(kind, name, path, out(Chosen::Repo(id.clone()))));
         }
         if t.pc {
-            list = list.push(row_of(tr::session_kind_path(), tr::tp_pc(), tr::tp_pc_sub(), None, out(Chosen::Pc)));
+            list = list.push(row_of(
+                tr::session_kind_path(),
+                tr::tp_pc(),
+                tr::tp_pc_sub(),
+                out(Chosen::Pc),
+            ));
         }
         for d in &t.dirs {
-            list = list.push(row_of(tr::session_kind_path(), d.clone(), String::new(), None, out(Chosen::Dir(d.clone()))));
+            list = list.push(row_of(
+                tr::session_kind_path(),
+                d.clone(),
+                String::new(),
+                out(Chosen::Dir(d.clone())),
+            ));
         }
         for (i, s) in t.ssh.iter().enumerate() {
             let sub = s.via.clone().unwrap_or_default();
-            list = list.push(row_of(tr::session_kind_ssh(), format!("{}:{}", s.host, s.path), sub, None, out(Chosen::Ssh(i))));
+            list = list.push(row_of(
+                tr::session_kind_ssh(),
+                format!("{}:{}", s.host, s.path),
+                sub,
+                out(Chosen::Ssh(i)),
+            ));
         }
         list.boxed()
     }
@@ -2744,6 +2721,8 @@ impl ServerApp {
                         )
                     },
                 );
+                // The left column is narrow: the agents go on as many lines as they need.
+                let providers = providers.wrap().vertical_spacing(6);
                 let configs = self.session_config_choices();
                 let config_sel = configs.iter().find(|c| c.key == f.configuration).cloned();
                 let config_note: El<'_> = if f.configuration.is_empty() {
@@ -2790,7 +2769,10 @@ impl ServerApp {
                     Some(g) => self.group_sessions_section(g, f.busy),
                     None => space().height(0).boxed(),
                 };
-                let body = column![
+                // Two columns (`docs/work-targets.md`): what the session is (agent, account,
+                // profile, title and the chosen targets) on the left, the targets' tree on the
+                // right; at most 85 % of the window tall.
+                let left = column![
                     group,
                     label(tr::agent_label()),
                     providers,
@@ -2813,12 +2795,20 @@ impl ServerApp {
                         .size(13)
                         .padding([6, 8])
                         .style(style::input),
-                    self.new_workspace_section(f),
+                    space().height(4),
+                    self.tp_picked_list(&f.pick, !f.busy),
                 ]
-                .spacing(8);
-                // The title and the buttons stay put; the fields between them scroll when the
-                // dialog would be taller than the window (`fit_up_to_room`: as tall as the
-                // fields, at most the room the title and buttons leave).
+                .spacing(8)
+                .width(320)
+                .height(Fill);
+                let right = column![
+                    label(tr::targets_label()),
+                    self.tp_tree(&f.pick, Length::Fill)
+                ]
+                .spacing(8)
+                .width(Fill)
+                .height(Fill);
+                let body_h = (self.win_h * 0.85 - 48.0 - 40.0 - 100.0).clamp(320.0, 760.0);
                 let mut c = match &f.group {
                     Some(_) => column![
                         text(tr::group_dialog_title()).size(18).font(style::bold()),
@@ -2827,12 +2817,24 @@ impl ServerApp {
                     None => column![text(tr::new_session()).size(18).font(style::bold())],
                 }
                 .spacing(8)
-                .push(scroll(body).height(fit_up_to_room()).spacing(6).boxed());
+                .push(row![left, right].spacing(22).height(body_h).boxed());
                 if let Some(e) = &f.error {
                     c = c.push(error_box(e));
                 }
+                // 기준 브랜치 최신화 applies to worktrees: off without one.
+                let worktrees = !f.pick.picked.worktrees().is_empty();
+                let refresh = tip(
+                    checkbox(f.refresh_base)
+                        .label(tr::new_refresh_base())
+                        .on_toggle_maybe((worktrees && !f.busy).then_some(Message::NewRefreshBase))
+                        .size(15)
+                        .text_size(12)
+                        .boxed(),
+                    tr::new_refresh_base_note(),
+                );
                 c = c.push(
                     row![
+                        refresh,
                         space().width(Fill),
                         button(text(tr::cancel()).size(13))
                             .padding([6, 14])
@@ -2855,9 +2857,10 @@ impl ServerApp {
                         ),
                     ]
                     .spacing(8)
+                    .align_y(Alignment::Center)
                     .boxed(),
                 );
-                c.width(520).boxed()
+                c.width(Length::Fill.max(1080.0)).boxed()
             }
             Modal::Delete(f) => {
                 let s = self.live(&f.id).map(|l| &l.info);
@@ -3136,7 +3139,6 @@ impl ServerApp {
     }
 }
 
-
 /// The navigation rail: the app's (its page and the notification bell), whichever server is shown.
 impl Pc {
     // ------------------------------------------------------------------ rail
@@ -3266,7 +3268,6 @@ impl Pc {
         ]
         .boxed()
     }
-
 }
 
 #[cfg(test)]

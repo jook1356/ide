@@ -29,6 +29,10 @@ pub(super) enum TStep {
     GoFolder,
     /// Check the scratch folder.
     PickFolder,
+    /// Double-click a scratch repo's row: highlighted and opened (원본 레포, its branches).
+    Activate(u8),
+    /// 고른 것만 on: only the way down to each chosen target is listed.
+    Only(bool),
     /// 선택: the dialog lists a worktree, an original repository and the folder.
     Confirm,
     /// The session made has these target kinds.
@@ -118,6 +122,18 @@ pub(super) fn steps_only() -> Vec<Step> {
         Wait(300),
         Shot("ko_targets_picker_folder"),
         SetLang(LanguagePref::Fixed(Lang::En)),
+        App(Message::Target(TpMsg::Jump(0))),
+        t(TStep::Activate(0)),
+        Wait(300),
+        Shot("targets_repo_branches"),
+        t(TStep::Only(true)),
+        Wait(300),
+        Shot("targets_only"),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        Wait(300),
+        Shot("ko_targets_only"),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+        t(TStep::Only(false)),
         Log("--- 새 호스트 추가"),
         t(TStep::NewHostBox),
         Wait(300),
@@ -218,7 +234,9 @@ fn shown(p: &std::path::Path) -> String {
 
 pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, el: Duration) -> (bool, Task<Message>) {
     let mut task = Task::none();
-    let id = |sc: &mut Script, app: &ServerApp, i: u8| registered(sc, app, Repo::Many(i)).unwrap_or_default();
+    let id = |sc: &mut Script, app: &ServerApp, i: u8| {
+        registered(sc, app, Repo::Many(i)).unwrap_or_default()
+    };
     let next = match st {
         TStep::MakeFolder => {
             let root = folder(sc);
@@ -227,8 +245,11 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
             true
         }
         TStep::OpenPicker => {
-            task = app.update(pc, Message::Target(TpMsg::Open(TpFor::New)));
-            sc.check(matches!(app.modal, Some(Modal::TargetPick(_))), "the picker is open");
+            // The new-session dialog shows the tree itself.
+            sc.check(
+                matches!(app.modal, Some(Modal::NewSession(_))) && app.tp_view().is_some(),
+                "the dialog shows the targets' tree",
+            );
             true
         }
         TStep::OpenRepo(i) => {
@@ -239,7 +260,9 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
         TStep::Original(i) => {
             let r = id(sc, app, i);
             task = app.update(pc, Message::Target(TpMsg::Repo(r.clone(), Some(RepoUse::Original))));
-            let ok = matches!(&app.modal, Some(Modal::TargetPick(f)) if f.picked.repo(&r) == Some(&RepoUse::Original));
+            let ok = app
+                .tp_view()
+                .is_some_and(|f| f.picked.repo(&r) == Some(&RepoUse::Original));
             sc.check(ok, "the second scratch repo is an original repository");
             true
         }
@@ -249,7 +272,11 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
             tasks.push(app.update(pc, Message::Target(TpMsg::QuerySubmit)));
             task = Task::batch(tasks);
             let want = p.replace('/', "\\");
-            let open = matches!(&app.modal, Some(Modal::TargetPick(f)) if f.open.iter().any(|n| matches!(n, Node::Dir(pl) if pl.path == want)));
+            let open = app.tp_view().is_some_and(|f| {
+                f.open
+                    .iter()
+                    .any(|n| matches!(n, Node::Dir(pl) if pl.path == want))
+            });
             sc.check(open, &format!("the tree opened down to {p}"));
             true
         }
@@ -257,18 +284,35 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
             // As its row in the tree has it.
             let p = shown(&folder(sc)).replace('/', "\\");
             task = app.update(pc, Message::Target(TpMsg::Dir(p.clone(), true)));
-            let ok = matches!(&app.modal, Some(Modal::TargetPick(f)) if f.picked.dirs == [p.clone()]);
+            let ok = app.tp_view().is_some_and(|f| f.picked.dirs == [p.clone()]);
             sc.check(ok, &format!("{p} chosen"));
+            true
+        }
+        TStep::Activate(i) => {
+            let r = id(sc, app, i);
+            task = app.update(pc, Message::Target(TpMsg::Activate(Node::Repo(r.clone()))));
+            let ok = app.tp_view().is_some_and(|f| {
+                f.sel == Some(Node::Repo(r.clone())) && f.open.contains(&Node::Repo(r.clone()))
+            });
+            sc.check(ok, "a double click highlights and opens the repository");
+            true
+        }
+        TStep::Only(on) => {
+            task = app.update(pc, Message::Target(TpMsg::Only(on)));
+            sc.check(
+                app.tp_view().is_some_and(|f| f.only == on),
+                &format!("고른 것만 {on}"),
+            );
             true
         }
         TStep::Confirm => {
             task = app.update(pc, Message::Target(TpMsg::Confirm));
             let ok = match &app.modal {
                 Some(Modal::NewSession(f)) => {
-                    f.targets.worktrees().len() == 1
-                        && f.targets.originals().len() == 1
-                        && f.targets.dirs.len() == 1
-                        && f.targets.ssh.len() <= usize::from(real_host().is_some())
+                    f.pick.picked.worktrees().len() == 1
+                        && f.pick.picked.originals().len() == 1
+                        && f.pick.picked.dirs.len() == 1
+                        && f.pick.picked.ssh.len() <= usize::from(real_host().is_some())
                 }
                 _ => false,
             };
@@ -285,7 +329,16 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
             true
         }
         TStep::ShowFolder => {
-            let s = app.selected_live().map(|l| (l.info.id.clone(), l.info.repos.iter().find(|r| r.kind == meninx_client::TargetKind::Dir).map(|r| r.repo.clone())));
+            let s = app.selected_live().map(|l| {
+                (
+                    l.info.id.clone(),
+                    l.info
+                        .repos
+                        .iter()
+                        .find(|r| r.kind == meninx_client::TargetKind::Dir)
+                        .map(|r| r.repo.clone()),
+                )
+            });
             if let Some((sid, Some(key))) = s {
                 task = app.update(pc, Message::Detail(sid, crate::detail::DetailMsg::PickRepo(key)));
             } else {
@@ -298,7 +351,11 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
             tasks.push(app.update(pc, Message::Target(TpMsg::HostText("dev@10.0.0.7".into()))));
             tasks.push(app.update(pc, Message::Target(TpMsg::PassText("not-a-real-password".into()))));
             task = Task::batch(tasks);
-            let ok = matches!(&app.modal, Some(Modal::TargetPick(f)) if f.new_host.as_ref().is_some_and(|n| n.host == "dev@10.0.0.7"));
+            let ok = app.tp_view().is_some_and(|f| {
+                f.new_host
+                    .as_ref()
+                    .is_some_and(|n| n.host == "dev@10.0.0.7")
+            });
             sc.check(ok, "the new-host box is open with a host typed");
             true
         }
@@ -312,7 +369,11 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
                 ],
             };
             task = app.update(pc, Message::Target(TpMsg::HostKey("dev@10.0.0.7".into(), Ok(k))));
-            let ok = matches!(&app.modal, Some(Modal::TargetPick(f)) if f.new_host.as_ref().is_some_and(|n| matches!(n.stage, HostStage::Confirm(_))));
+            let ok = app.tp_view().is_some_and(|f| {
+                f.new_host
+                    .as_ref()
+                    .is_some_and(|n| matches!(n.stage, HostStage::Confirm(_)))
+            });
             sc.check(ok, "a host met for the first time shows its keys");
             true
         }
@@ -339,8 +400,11 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
             if real_host().is_none() {
                 return (true, task);
             }
-            let stage = match &app.modal {
-                Some(Modal::TargetPick(f)) => f.new_host.as_ref().map(|n| (matches!(n.stage, HostStage::Confirm(_)), n.error.clone())),
+            let stage = match app.tp_view() {
+                Some(f) => f
+                    .new_host
+                    .as_ref()
+                    .map(|n| (matches!(n.stage, HostStage::Confirm(_)), n.error.clone())),
                 _ => None,
             };
             match stage {
@@ -368,9 +432,11 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
             true
         }
         TStep::WaitHost(ms) => {
-            let Some(h) = real_host() else { return (true, task) };
-            let listed = match &app.modal {
-                Some(Modal::TargetPick(f)) => {
+            let Some(h) = real_host() else {
+                return (true, task);
+            };
+            let listed = match app.tp_view() {
+                Some(f) => {
                     let root = f.lists.get(&Place { host: Some(h.clone()), path: "/".into(), via: None });
                     match root {
                         Some(crate::target_pick::Listing::Ready(..)) => Some(Ok(())),
@@ -412,8 +478,17 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
             let c = app.configs.iter().find(|c| c.slug == slug);
             let done = c.is_some_and(|c| c.default_originals.len() == 1 && c.default_work_paths.len() == 1);
             if done || el > Duration::from_millis(ms) {
-                let got = c.map(|c| (&c.default_repos, &c.default_originals, &c.default_work_paths));
-                sc.check(done, &format!("profile {slug} saved with default targets {got:?}"));
+                let got = c.map(|c| {
+                    (
+                        &c.default_repos,
+                        &c.default_originals,
+                        &c.default_work_paths,
+                    )
+                });
+                sc.check(
+                    done,
+                    &format!("profile {slug} saved with default targets {got:?}"),
+                );
                 true
             } else {
                 false
@@ -424,14 +499,16 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
             let mut ts = vec![app.update(pc, Message::OpenNew)];
             ts.push(app.update(pc, Message::NewConfiguration(slug)));
             task = Task::batch(ts);
-            let ok = matches!(&app.modal, Some(Modal::NewSession(f)) if f.targets.originals().len() == 1 && f.targets.dirs.len() == 1);
+            let ok = matches!(&app.modal, Some(Modal::NewSession(f)) if f.pick.picked.originals().len() == 1 && f.pick.picked.dirs.len() == 1);
             sc.check(ok, "the new-session dialog starts with the profile's targets");
             true
         }
         TStep::Containers(ms) => {
-            let Some(h) = real_host() else { return (true, task) };
-            let found = match &app.modal {
-                Some(Modal::TargetPick(f)) => match f.containers.get(&h) {
+            let Some(h) = real_host() else {
+                return (true, task);
+            };
+            let found = match app.tp_view() {
+                Some(f) => match f.containers.get(&h) {
                     Some(Containers::Ready(t)) => Some(Ok(t.first().map(|t| t.via.clone()))),
                     Some(Containers::Failed(e)) => Some(Err(e.clone())),
                     _ => None,
@@ -472,7 +549,7 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
             let mut tasks = vec![app.update(pc, Message::SessionRepos(sid.clone()))];
             tasks.push(app.update(pc, Message::Target(TpMsg::Open(TpFor::Add(sid)))));
             task = Task::batch(tasks);
-            let locked = matches!(&app.modal, Some(Modal::TargetPick(f)) if f.locked.count() >= 2);
+            let locked = app.tp_view().is_some_and(|f| f.locked.count() >= 2);
             sc.check(locked, "the add picker locks what the session has");
             true
         }

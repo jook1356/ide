@@ -83,22 +83,38 @@ branched); picking an original repo for it is `repo-not-in-parent`.
 
 ## App
 
-- **New-session dialog** (`view.rs` `new_workspace_section`): the chosen targets as a list (a
-  kind badge, name and path, a worktree's base branch, ✕), then 작업 대상 선택…. 기준 브랜치
-  최신화 is shown while a worktree is chosen. The profile's default 작업 방식 fills the list when
-  the dialog opens (`work_path_ui.rs` `default_targets_for`).
-- **작업 대상 선택 picker** (`target_pick.rs`, `Modal::TargetPick`, over the dialog it was opened
-  from): a search / path input, jump buttons and 고른 것만, then three foldable sections.
-  - 레포: each registered repository is a tree row; its checkbox means a worktree from the
-    default base; opened, 원본 그대로 and each base branch are radios. A closed row sums up the
-    choice (`워크트리 ← main`, `원본`).
+- **New-session dialog** (`view.rs`, `NewForm.pick`: a `TargetPickForm` of purpose
+  `TpFor::New`): two columns, at most 85 % of the window tall (`ServerApp::win_h`). Left: agent,
+  account, profile, title, then **고른 대상 N** (`tp_picked_list`): one entry per target, a
+  colored kind icon (worktree blue, original amber, SSH teal, local purple), its name and, faint
+  under it, what it is; a click shows it in the tree (`TpMsg::Reveal`: opens the way down,
+  highlights it, scrolls there), ✕ takes it out, 트리에서 보기 / 모두 보기 is 고른 것만. Right:
+  작업 대상 and the tree (`tp_tree`). Under both: 기준 브랜치 최신화 (off and dimmed without a
+  worktree; its tooltip says what it does), 취소, 만들기. The profile's default targets fill
+  it when the dialog opens and when the profile changes (`work_path_ui.rs` `default_targets_for`).
+- **The tree** (`target_pick.rs`; the same in the dialog and in the picker): a search / path
+  input, jump buttons and 고른 것만, then three foldable sections. Every row (sections included)
+  is highlighted on a click and opens or closes on a double click (`TpMsg::Select` /
+  `Activate`).
+  - 레포: each registered repository is a row; its checkbox means a worktree from the default
+    base and a closed row sums up the choice (`워크트리 ← main`, `원본 레포`). Opened: 원본 레포,
+    a line, then the branches (the default first, marked 기본; the first 10, then 브랜치 N개 더
+    보기), each with a checkbox (a worktree from that branch); one per repository. The search
+    matches branch names too and then lists only those branches.
   - 원격(SSH): the hosts of `~/.ssh/config`, recent and typed ones; a host's checkbox means its
-    home folder; opened, its folders.
+    home folder; opened, its containers, a line, its folders. A host whose listing failed shows
+    접속 실패 (red) instead of a checkbox and, opened, only the error with 비밀번호 입력…, which
+    opens ＋ 새 호스트 추가… for it with the password input focused.
   - 로컬(이 PC): 이 PC 전체, the home folder and each drive, as folder trees.
-  - A folder under a chosen one is checked and locked (상위 폴더에 포함됨); a folder that is a
+  - A folder (host, container, drive) above a chosen one shows a partly checked box (–). A
+    folder under a chosen one is checked and locked (상위 폴더에 포함됨); a folder that is a
     registered repository is chosen as one (레포에서 고르기). A path typed and Enter opens the
     tree down to it and scrolls there (`user@host:/path` for a host).
-  - The chosen targets are chips at the bottom; 선택 writes them back to the dialog.
+  - 고른 것만 lists only the way down to each chosen target (a repository with only its chosen
+    child), opened; nothing chosen says so.
+- **작업 대상 선택 picker** (`Modal::TargetPick`, `target_pick_card`): the tree in a dialog of
+  its own, for the profile page and session settings, at most 85 % of the window tall with the
+  tree scrolling inside; the chosen count, 취소, 선택.
 - **Session settings**: 작업 대상 추가… opens the same picker in add mode: what the session has
   is checked and locked (세션에 있음); 선택 calls `session.add_targets`, then
   `session.attach_repo` (in the background) for each worktree.
@@ -136,7 +152,7 @@ box (no password, no key check: a new key fails with `ssh-host-key`).
 
 ## Containers
 
-An opened host first lists **컨테이너 N** (`via.detect` with the host's runner: docker / podman
+An opened host first lists **컨테이너 N** (then a line and its folders) (`via.detect` with the host's runner: docker / podman
 containers). Opened, each container is a row whose checkbox means its `/` and whose folders are
 listed behind its suggested prefix (`via.browse { runner, prefix, dir }`, protocol 43: the
 sub-folders behind a prefix without a session; hidden ones left out). ＋ 다른 컨테이너 (명령

@@ -179,7 +179,11 @@ pub(crate) fn has_agent(provider: &str) -> bool {
 /// refusal and of the containers holding it, and what to do. One line (a prompt).
 pub(crate) fn ask_prompt(f: &ViaEnterForm) -> String {
     let e = f.fs_error.as_ref();
-    let arg = |name: &str| e.and_then(|e| e.args.iter().find(|(k, _)| k == name)).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty());
+    let arg = |name: &str| {
+        e.and_then(|e| e.args.iter().find(|(k, _)| k == name))
+            .map(|(_, v)| v.as_str())
+            .filter(|v| !v.is_empty())
+    };
     let path = f.blocked.as_deref().or(arg("path")).unwrap_or("/");
     let mut out = vec![match &f.runner {
         ViaRunner::Ssh { host } => tr::via_ask_blocked_ssh(path, host),
@@ -249,7 +253,9 @@ impl ServerApp {
         let Some(c) = self.client() else {
             return Task::none();
         };
-        Task::perform(async move { c.via_entries().await }, |r| Message::Via(ViaMsg::Entries(r)))
+        Task::perform(async move { c.via_entries().await }, |r| {
+            Message::Via(ViaMsg::Entries(r))
+        })
     }
 
     /// A folder of a 원격(SSH) session could not be listed for lack of permission: ask the host
@@ -268,9 +274,10 @@ impl ServerApp {
         let runner = ViaRunner::Ssh { host: remote.host.clone() };
         let abs = join_abs(&remote.path, dir);
         let (sid, repo, dir) = (sid.to_owned(), repo.to_owned(), dir.to_owned());
-        Task::perform(async move { c.via_detect(runner, Some(&abs)).await }, move |r| {
-            Message::Via(ViaMsg::Blocked(sid.clone(), repo.clone(), dir.clone(), r))
-        })
+        Task::perform(
+            async move { c.via_detect(runner, Some(&abs)).await },
+            move |r| Message::Via(ViaMsg::Blocked(sid.clone(), repo.clone(), dir.clone(), r)),
+        )
     }
 
     fn via_form(&mut self) -> Option<&mut ViaEnterForm> {
@@ -295,7 +302,9 @@ impl ServerApp {
         };
         self.via.busy = true;
         self.via.error = None;
-        Task::perform(async move { c.via_entries_set(list).await }, |r| Message::Via(ViaMsg::Entries(r)))
+        Task::perform(async move { c.via_entries_set(list).await }, |r| {
+            Message::Via(ViaMsg::Entries(r))
+        })
     }
 
     pub(crate) fn on_via(&mut self, pc: &mut Pc, m: ViaMsg) -> Task<Message> {
@@ -323,7 +332,9 @@ impl ServerApp {
                 };
                 self.modal = Some(Modal::ViaEnter(form));
                 Task::batch([
-                    Task::perform(async move { c.via_detect(runner, None).await }, |r| Message::Via(ViaMsg::Detected(r))),
+                    Task::perform(async move { c.via_detect(runner, None).await }, |r| {
+                        Message::Via(ViaMsg::Detected(r))
+                    }),
                     iced::widget::operation::focus(VIA_PREFIX_ID),
                 ])
             }
@@ -409,7 +420,9 @@ impl ServerApp {
                 let text = ask_prompt(&f);
                 crate::script::log(&format!("via {}: 세션에 맡기기 ({} chars)", f.session, text.chars().count()));
                 let (s, s2) = (f.session.clone(), f.session);
-                Task::perform(async move { c.send_prompt(&s, &text).await }, move |r| Message::Via(ViaMsg::Asked(s2.clone(), r)))
+                Task::perform(async move { c.send_prompt(&s, &text).await }, move |r| {
+                    Message::Via(ViaMsg::Asked(s2.clone(), r))
+                })
             }
             ViaMsg::Asked(sid, r) => {
                 let (tone, msg) = match r {
@@ -553,7 +566,13 @@ impl ServerApp {
                 // Its open files go with it (unsaved ones ask first).
                 let keys: Vec<ItemKey> = self
                     .detail(&sid)
-                    .map(|d| d.items.iter().filter(|(k, _)| k.repo() == Some(key.as_str())).map(|(k, _)| k.clone()).collect())
+                    .map(|d| {
+                        d.items
+                            .iter()
+                            .filter(|(k, _)| k.repo() == Some(key.as_str()))
+                            .map(|(k, _)| k.clone())
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let closed = self.close_keys(pc, &sid, keys);
                 Task::batch([closed, self.sync_detail(pc)])
@@ -588,7 +607,9 @@ impl ServerApp {
                         st.error = None;
                     }
                     // A refused change keeps the list shown.
-                    Err(e) if st.entries.as_ref().is_some_and(Result::is_ok) => st.error = Some(i18n::proto_error(&e)),
+                    Err(e) if st.entries.as_ref().is_some_and(Result::is_ok) => {
+                        st.error = Some(i18n::proto_error(&e))
+                    }
                     Err(e) => st.entries = Some(Err(i18n::proto_error(&e))),
                 }
                 Task::none()
@@ -652,7 +673,9 @@ impl ServerApp {
                 let runner = settings_runner(&self.via.host);
                 self.via.detecting = true;
                 self.via.detect = None;
-                Task::perform(async move { c.via_detect(runner, None).await }, |r| Message::Via(ViaMsg::SetDetected(r)))
+                Task::perform(async move { c.via_detect(runner, None).await }, |r| {
+                    Message::Via(ViaMsg::SetDetected(r))
+                })
             }
             ViaMsg::SetDetected(r) => {
                 self.via.detecting = false;
@@ -679,7 +702,7 @@ impl ServerApp {
             ViaMsg::NewVia(v) => {
                 let typing = v.as_deref() == Some("");
                 let t = self.with_new(|f| {
-                    if let Some(s) = f.targets.ssh.last_mut() {
+                    if let Some(s) = f.pick.picked.ssh.last_mut() {
                         s.via = v.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
                     }
                     f.error = None;
@@ -692,7 +715,7 @@ impl ServerApp {
             ViaMsg::NewEntry(i) => {
                 let e = self.via.list().get(i).cloned();
                 self.with_new(|f| {
-                    if let (Some(e), Some(s)) = (e, f.targets.ssh.last_mut()) {
+                    if let (Some(e), Some(s)) = (e, f.pick.picked.ssh.last_mut()) {
                         s.via = Some(e.prefix);
                         if !e.path.is_empty() {
                             s.path = e.path;
@@ -922,8 +945,23 @@ impl ServerApp {
         // Detected containers (and locally WSL distributions).
         body = body.push(label(tr::via_detected_label()));
         match &f.detection {
-            None => body = body.push(text(tr::via_detecting()).size(11).color(style::FAINT).boxed()),
-            Some(Err(e)) => body = body.push(text(e.clone()).size(11).color(style::RED).wrapping(text::Wrapping::WordOrGlyph).boxed()),
+            None => {
+                body = body.push(
+                    text(tr::via_detecting())
+                        .size(11)
+                        .color(style::FAINT)
+                        .boxed(),
+                )
+            }
+            Some(Err(e)) => {
+                body = body.push(
+                    text(e.clone())
+                        .size(11)
+                        .color(style::RED)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .boxed(),
+                )
+            }
             Some(Ok(d)) => {
                 // From a refused folder: only what holds it. Otherwise everything running.
                 let shown: Vec<(usize, &ViaTarget)> =
@@ -1010,7 +1048,11 @@ impl ServerApp {
     fn via_details_card<'a>(&'a self, f: &'a ViaEnterForm) -> El<'a> {
         let e = f.fs_error.as_ref();
         let denied = e.is_some_and(|e| e.id.starts_with("fs-permission"));
-        let arg = |name: &str| e.and_then(|e| e.args.iter().find(|(k, _)| k == name)).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty());
+        let arg = |name: &str| {
+            e.and_then(|e| e.args.iter().find(|(k, _)| k == name))
+                .map(|(_, v)| v.as_str())
+                .filter(|v| !v.is_empty())
+        };
         let fact = |label: String, value: &'a str| -> El<'a> {
             row![
                 text(label).size(12).color(style::DIM).width(96),
@@ -1309,7 +1351,15 @@ impl ServerApp {
         );
         match &st.detect {
             None => {}
-            Some(Err(e)) => c = c.push(text(e.clone()).size(11).color(style::RED).wrapping(text::Wrapping::WordOrGlyph).boxed()),
+            Some(Err(e)) => {
+                c = c.push(
+                    text(e.clone())
+                        .size(11)
+                        .color(style::RED)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .boxed(),
+                )
+            }
             Some(Ok(d)) if d.targets.is_empty() => c = c.push(nothing_found(d, false)),
             Some(Ok(d)) => {
                 let runner = settings_runner(&st.host);
@@ -1334,7 +1384,6 @@ impl ServerApp {
     }
 
     // ------------------------------------------------------------------ 새 세션
-
 }
 
 /// Folders that could not be listed and the containers holding them, by [`qualify`]d folder
@@ -1432,8 +1481,18 @@ mod tests {
     #[test]
     fn saved_entries_follow_the_runner() {
         let ssh = |h: &str| ViaRunner::Ssh { host: h.into() };
-        let list = vec![entry("a", ViaRunner::Local), entry("b", ssh("box")), entry("c", ssh("other")), entry("d", ssh("BOX"))];
-        let names = |r: &ViaRunner| entries_for(&list, r).into_iter().map(|(i, e)| (i, e.name.clone())).collect::<Vec<_>>();
+        let list = vec![
+            entry("a", ViaRunner::Local),
+            entry("b", ssh("box")),
+            entry("c", ssh("other")),
+            entry("d", ssh("BOX")),
+        ];
+        let names = |r: &ViaRunner| {
+            entries_for(&list, r)
+                .into_iter()
+                .map(|(i, e)| (i, e.name.clone()))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(names(&ViaRunner::Local), [(0, "a".to_owned())]);
         assert_eq!(names(&ssh("box")), [(1, "b".to_owned()), (3, "d".to_owned())]);
         assert!(names(&ssh("none")).is_empty());
