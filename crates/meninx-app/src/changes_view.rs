@@ -48,7 +48,7 @@ impl<'a> Add<'a> for Row<El<'a>> {
 
 /// `content` as it is when its estimated height fits `cap`, else scrolled in `cap` px (Desk's
 /// `ScrollArea.Autosize mah`).
-fn capped<'a>(content: impl iced::Widget<Message> + 'a, est: f32, cap: f32) -> El<'a> {
+pub(crate) fn capped<'a>(content: impl iced::Widget<Message> + 'a, est: f32, cap: f32) -> El<'a> {
     if est <= cap {
         content.boxed()
     } else {
@@ -791,6 +791,10 @@ impl ServerApp {
                 Some(act(sid, ActMsg::PickRepo(r.repo.clone()))),
             ));
         }
+        // Folders entered behind a command prefix (`via_ui.rs`): shown like a repo, ✕ closes.
+        for row in self.via_root_rows(live, |key| act(sid, ActMsg::PickRepo(key))) {
+            repos = repos.add(row);
+        }
         // Branches.
         let q = a.branch.query.trim().to_lowercase();
         let current = a.branch_name();
@@ -930,7 +934,7 @@ impl ServerApp {
             section(tr::chg_picker_repos()),
             capped(
                 container(repos).padding([0, 4]),
-                live.info.repos.len() as f32 * 28.0,
+                (live.info.repos.len() + live.info.via_roots.len()) as f32 * 28.0,
                 160.0
             ),
             container(space())
@@ -1321,7 +1325,7 @@ fn changes_choice<'a>(sid: &str, dirty: usize, mode: SwitchMode) -> El<'a> {
 }
 
 /// One picker row (Desk's `PickerRow`): a check when current, the label, an optional badge.
-fn picker_row<'a>(
+pub(crate) fn picker_row<'a>(
     label: String,
     active: bool,
     disabled: bool,

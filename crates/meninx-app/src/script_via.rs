@@ -24,6 +24,8 @@ const DIR: &str = "/var/tmp/meninx-via-app-script";
 
 #[derive(Debug, Clone)]
 pub(super) enum VStep {
+    /// The `repo / branch` dropdown opened / closed.
+    BranchMenu(bool),
     /// Run a shell script behind the prefix on a helper thread (not on the UI thread).
     Sh(&'static str),
     /// Keep something running behind the prefix while the script runs (a WSL distribution stops
@@ -312,6 +314,12 @@ pub(super) fn steps_only() -> Vec<Step> {
         v(WaitRoots(1, false, 60_000)),
         Wait(800),
         Shot("via_21_root_closed"),
+        // The repo's `repo / branch` dropdown lists the root left (✕ closes it there too).
+        v(BranchMenu(true)),
+        Wait(500),
+        Shot("via_21_branch_dropdown_roots"),
+        v(BranchMenu(false)),
+        Wait(200),
         // The agent's meninx_explorer_open_via asks the user (the question as the daemon hands
         // it over; closing it refuses).
         v(AskApproval),
@@ -731,6 +739,13 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
         VStep::ExpectApproval(want) => {
             let shown = matches!(&app.modal, Some(Modal::Approval(f)) if f.capability == "explorer.via");
             sc.check(shown == want, &format!("the explorer.via question is shown: {shown} (want {want})"));
+            true
+        }
+        VStep::BranchMenu(open) => {
+            let shown = app.detail(&sid).is_some_and(|d| d.acts.branch.open);
+            if shown != open {
+                task = app.update(pc, Message::Detail(sid, crate::detail::DetailMsg::Acts(crate::changes_actions::ActMsg::BranchToggle)));
+            }
             true
         }
         VStep::CloseShown => {
