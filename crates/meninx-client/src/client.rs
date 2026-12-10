@@ -1247,6 +1247,12 @@ impl Client {
         expect_unit(self.call(Request::AgentReply { request, result }).await)
     }
 
+    /// `ui.report`: what this app shows now (the selected session's tab in use and its
+    /// explorer's selection), for the agent's `meninx_session`.
+    pub async fn ui_report(&self, state: meninx_proto::UiState) -> Result<(), ProtoError> {
+        expect_unit(self.call(Request::UiReport { state }).await)
+    }
+
     /// `widget.list`: the registered widgets (`docs/widgets.md`).
     pub async fn widget_list(&self) -> Result<Vec<meninx_proto::WidgetInfo>, ProtoError> {
         match self.call(Request::WidgetList).await? {

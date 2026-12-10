@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 39;
+pub const PROTO_VERSION: u32 = 40;
 /// A `Host` of the server's `~/.ssh/config` (`ssh.hosts`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshHost {
@@ -1087,6 +1087,11 @@ pub enum Request {
         request: u64,
         result: Result<String, String>,
     },
+    /// App connections: what this app shows now (`Unit`; protocol 40). Sent when it changes;
+    /// the last report of the connected apps answers `meninx_session`'s `ui`.
+    UiReport {
+        state: crate::ui::UiState,
+    },
     /// Open (or replace) this connection's terminal stream for `session`.
     TermAttach {
         session: String,
@@ -1803,6 +1808,7 @@ impl Request {
             Request::AgentCancel => "agent.cancel",
             Request::AgentCancelCall { .. } => "agent.cancel_call",
             Request::AgentReply { .. } => "agent.reply",
+            Request::UiReport { .. } => "ui.report",
             Request::AgentHook { .. } => "agent.hook",
             Request::TermAttach { .. } => "term.attach",
             Request::TermDetach { .. } => "term.detach",

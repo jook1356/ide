@@ -345,6 +345,10 @@ where
                 conn.ctx.agent_reply(request, app, result);
                 conn.reply(id, Ok(Response::Unit));
             }
+            Request::UiReport { state } => {
+                conn.ctx.ui_report(app, state);
+                conn.reply(id, Ok(Response::Unit));
+            }
             Request::WidgetCall { session, widget, tool, args } => {
                 // Async: an app-carried tool waits for an app's answer.
                 let conn = conn.clone();

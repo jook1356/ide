@@ -91,6 +91,10 @@ mod browser_mode_steps;
 /// 들어가기: folders entered through a command prefix (`script_via.rs`).
 #[path = "script_via.rs"]
 mod via_steps;
+/// `meninx_open_file`, the explorer following the tab in use, `meninx_session`'s `ui`
+/// (`script_open_file.rs`).
+#[path = "script_open_file.rs"]
+mod open_file_steps;
 /// The trial use checklist items a script can check (`script_windowed_trial.rs`).
 #[path = "script_windowed_trial.rs"]
 mod trial_steps;
@@ -452,6 +456,7 @@ enum Step {
     Group(group_steps::GStep),
     BrowserMode(browser_mode_steps::MStep),
     Via(via_steps::VStep),
+    OpenFile(open_file_steps::OStep),
     Trial(trial_steps::TStep),
 }
 
@@ -650,6 +655,8 @@ impl Script {
             steps: {
                 let mut s = if only == "via" {
                     via_steps::steps_only()
+                } else if only == "openfile" {
+                    open_file_steps::steps_only()
                 } else if only_windowed_trial {
                     trial_steps::steps_only()
                 } else if only_browser_mode {
@@ -701,7 +708,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_canvas && !only_browser && !only_new_repos && !only_group && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots && !only_windowed_trial && !only_composite && only != "via" {
+                if !only_pop && !only_widget && !only_canvas && !only_browser && !only_new_repos && !only_group && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots && !only_windowed_trial && !only_composite && only != "via" && only != "openfile" {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -4900,6 +4907,11 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             }
             Step::Via(x) => {
                 let (n, t) = via_steps::run(pc, sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
+            Step::OpenFile(x) => {
+                let (n, t) = open_file_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }

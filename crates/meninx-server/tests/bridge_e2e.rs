@@ -297,6 +297,7 @@ async fn agent_connection_tools_and_app_round_trip() {
             "meninx_browser_act",
             "meninx_browser_screenshot",
             "meninx_explorer_open_via",
+            "meninx_open_file",
         ]
     );
     for t in &tools {

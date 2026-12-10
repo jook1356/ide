@@ -18,6 +18,7 @@ pub mod mux;
 pub mod pr;
 pub mod rpc;
 pub mod term;
+pub mod ui;
 pub mod via;
 
 pub use agents::{
@@ -49,6 +50,7 @@ pub use rpc::{
     BranchBadge, BranchState, Elevation, RepoBranch, Landed, ResumeToken, RpcMessage, PortInfo, ScriptGroup, ScriptItem, SessionInfo, ShellInfo, SessionState, UserInfo, UserTerm, Welcome,
 };
 pub use term::{ChunkDecoder, TermChunk, encode_chunk};
+pub use ui::{AGENT_TOOL_OPEN_FILE, UI_SELECTED_MAX, UiEntry, UiState, UiTab, UiTabKind};
 pub use via::{ViaDetection, ViaEntry, ViaRootInfo, ViaRunner, ViaRuntime, ViaTarget};
 // --- pull requests and agent prompts
 pub use pr::{
