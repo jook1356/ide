@@ -70,6 +70,7 @@ never resolves the remote key: git, `fs.watch`, `scripts.list`, definitions get
   `not-supported`; copy / cut / paste inside the folder and to or from any other folder is
   `fs.copy_between` (protocol 41, `docs/via.md` "Copy and paste"). The menu's 다운로드… writes
   entries into a folder of this PC (`docs/via.md` "Download").
+- `ssh.host_key` / `ssh.trust_host` (protocol 43): a new host's keys shown and trusted from the target picker (`docs/work-targets.md` "Adding a host").
 - `remote.browse { host, dir }`: the folder picker (the app's `PickRootForm` with
   `PickPurpose::NewSshPath` / `ProfileSshPath`); no `dir` = the login folder (`realpath .`).
 
@@ -133,7 +134,7 @@ Every `ssh` it starts for this feature gets `SSH_ASKPASS=<meninx-server>`,
   passwords (설정 → 서버; every `…password:` prompt is the prompt key `*password`: one value
   whatever ssh's exact text; keyed by the account, `docs/profile-editing.md` "SSH passwords").
   No answer, or the same question again (a wrong answer; a kept one is forgotten): cancelled →
-  `ssh-auth` ("type it in the new-session dialog, use a key, or save it in 설정 → 서버").
+  `ssh-auth` ("type it in 작업 대상 선택 → 새 호스트 추가, use a key, or save it in 설정 → 서버").
 - a host key question: `no` → `ssh-host-key` ("open a terminal of the session and confirm it").
 - `SSH_ASKPASS_PROMPT=none` (touch a security key): cancelled at once.
 

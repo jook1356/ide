@@ -31,6 +31,8 @@ type El<'a> = Element<'a, Message>;
 const ROW_H: f32 = 30.0;
 const LIST_ID: &str = "target-pick-list";
 const QUERY_ID: &str = "target-pick-query";
+const HOST_ID: &str = "target-pick-host";
+const VIA_ID: &str = "target-pick-via";
 
 /// How a repository is used: a worktree from a base branch (`None`: the repo's default) or
 /// its own checkout.
@@ -149,11 +151,49 @@ pub enum TpFor {
     Add(String),
 }
 
-/// A folder of this PC (`host: None`) or of an SSH host.
+/// A folder of this PC (`host: None`) or of an SSH host (behind `via`, a command prefix
+/// there such as `docker exec -i box`, when given).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Place {
     pub host: Option<String>,
     pub path: String,
+    pub via: Option<String>,
+}
+
+/// A host's containers (`via.detect`).
+#[derive(Debug, Clone)]
+pub enum Containers {
+    Loading,
+    Ready(Vec<meninx_client::ViaTarget>),
+    Failed(String),
+}
+
+/// Where the 새 호스트 추가 box is.
+#[derive(Debug, Clone)]
+pub enum HostStage {
+    Edit,
+    /// `ssh.host_key` asked.
+    Checking,
+    /// A host met for the first time: its keys, to be trusted.
+    Confirm(meninx_proto::rpc::SshHostKey),
+    /// Trusting or giving the password.
+    Connecting,
+}
+
+/// The 새 호스트 추가 box (no `Debug`: it holds a password).
+pub struct NewHost {
+    pub host: String,
+    pub password: String,
+    /// Keep the password in the server's SSH passwords (설정 → 서버), not only until it exits.
+    pub save: bool,
+    pub stage: HostStage,
+    pub error: Option<String>,
+}
+
+impl NewHost {
+    fn new() -> Self {
+        Self { host: String::new(), password: String::new(), save: false, stage: HostStage::Edit, error: None }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +208,10 @@ pub enum Listing {
 pub enum Node {
     Repo(String),
     Host(String),
+    /// A host's 컨테이너 row.
+    Containers(String),
+    /// A container (host, prefix).
+    Container(String, String),
     Dir(Place),
 }
 
@@ -193,6 +237,16 @@ pub struct TargetPickForm {
     pub goto: Option<Place>,
     /// Where `goto`'s row was when the list was last built.
     pub goto_row: std::cell::Cell<Option<usize>>,
+    /// Each opened host's containers.
+    pub containers: HashMap<String, Containers>,
+    /// Prefixes typed under a host (＋ 다른 컨테이너): `(host, prefix)`.
+    pub extra_vias: Vec<(String, String)>,
+    /// The prefix being typed under a host.
+    pub via_input: Option<(String, String)>,
+    /// The 새 호스트 추가 box, when open.
+    pub new_host: Option<NewHost>,
+    /// Where its first row was when the list was last built.
+    pub box_row: std::cell::Cell<Option<usize>>,
     pub busy: bool,
     pub error: Option<String>,
 }
@@ -211,6 +265,26 @@ pub enum TpMsg {
     Dir(String, bool),
     /// Host, folder (`""`: its home folder), on.
     Ssh(String, String, bool),
+    /// Host, prefix, folder behind it, on.
+    InVia(String, String, String, bool),
+    /// A host's containers (`via.detect`).
+    Detected(String, Result<meninx_client::ViaDetection, ProtoError>),
+    /// ＋ 다른 컨테이너: the prefix typed under a host (`None`: closed), then Enter.
+    ViaInput(Option<(String, String)>),
+    ViaSubmit,
+    /// 새 호스트 추가: the box opened / closed, its fields.
+    NewHost(bool),
+    HostText(String),
+    PassText(String),
+    SavePass(bool),
+    /// 연결: the host's keys asked first.
+    Connect,
+    HostKey(String, Result<meninx_proto::rpc::SshHostKey, ProtoError>),
+    /// 신뢰하고 연결.
+    Trust,
+    Trusted(String, Result<(), ProtoError>),
+    /// The password given (or none): the host is listed and opened.
+    HostReady(String),
     Listed(Place, Result<BrowseListing, ProtoError>),
     Home(String, Result<BrowseListing, ProtoError>),
     /// "레포에서 고르기": filter the repositories by this repo's name.
@@ -255,14 +329,14 @@ fn typed_path(q: &str) -> Option<Place> {
     let q = q.trim().trim_matches('"');
     let b = q.as_bytes();
     if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b.len() == 2 || b[2] == b'\\' || b[2] == b'/') {
-        return Some(Place { host: None, path: q.to_owned() });
+        return Some(Place { host: None, path: q.to_owned(), via: None });
     }
     if q.starts_with('/') || q.starts_with("\\\\") {
-        return Some(Place { host: None, path: q.to_owned() });
+        return Some(Place { host: None, path: q.to_owned(), via: None });
     }
     let (host, path) = q.split_once(':')?;
     let ok = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c));
-    (ok && path.starts_with('/')).then(|| Place { host: Some(host.to_owned()), path: path.to_owned() })
+    (ok && path.starts_with('/')).then(|| Place { host: Some(host.to_owned()), path: path.to_owned(), via: None })
 }
 
 /// The folders from the top down to `p` (`C:\`, `C:\a`, `C:\a\b`; `/`, `/srv`, `/srv/app`).
@@ -319,12 +393,31 @@ impl ServerApp {
         let p = place.clone();
         Task::perform(
             async move {
-                match &p.host {
-                    Some(h) => c.remote_browse(h, Some(&p.path)).await,
-                    None => c.browse_pick_list(Some(&p.path)).await,
+                match (&p.host, &p.via) {
+                    (Some(h), Some(v)) => c.via_browse(meninx_client::ViaRunner::Ssh { host: h.clone() }, v, Some(&p.path)).await,
+                    (Some(h), None) => c.remote_browse(h, Some(&p.path)).await,
+                    (None, _) => c.browse_pick_list(Some(&p.path)).await,
                 }
             },
             move |r| tm(TpMsg::Listed(place.clone(), r)),
+        )
+    }
+
+    /// Ask a host's containers once (its row opened).
+    fn tp_detect(&mut self, host: &str) -> Task<Message> {
+        let Some(c) = self.online() else { return Task::none() };
+        let Some(f) = self.tp() else { return Task::none() };
+        if matches!(f.containers.get(host), Some(Containers::Ready(_) | Containers::Loading)) {
+            return Task::none();
+        }
+        f.containers.insert(host.to_owned(), Containers::Loading);
+        let h = host.to_owned();
+        Task::perform(
+            async move { c.via_detect(meninx_client::ViaRunner::Ssh { host: h }, None).await },
+            {
+                let h = host.to_owned();
+                move |r| tm(TpMsg::Detected(h.clone(), r))
+            },
         )
     }
 
@@ -373,6 +466,11 @@ impl ServerApp {
             extra_hosts: Vec::new(),
             goto: None,
             goto_row: Default::default(),
+            containers: HashMap::new(),
+            extra_vias: Vec::new(),
+            via_input: None,
+            new_host: None,
+            box_row: Default::default(),
             busy: false,
             error: None,
         })));
@@ -413,7 +511,7 @@ impl ServerApp {
                 }
                 let mut last = None;
                 for p in ancestors(&place.path, remote) {
-                    let pl = Place { host: place.host.clone(), path: p };
+                    let pl = Place { host: place.host.clone(), path: p, via: None };
                     self.tp().expect("picker").open.insert(Node::Dir(pl.clone()));
                     tasks.push(self.tp_load(pl.clone()));
                     last = Some(pl);
@@ -430,8 +528,12 @@ impl ServerApp {
                     f.open.insert(n.clone());
                     return match n {
                         Node::Dir(p) => self.tp_load(p),
-                        Node::Host(h) => self.tp_load(Place { host: Some(h), path: "/".into() }),
-                        Node::Repo(_) => Task::none(),
+                        Node::Host(h) => Task::batch([
+                            self.tp_load(Place { host: Some(h.clone()), path: "/".into(), via: None }),
+                            self.tp_detect(&h),
+                        ]),
+                        Node::Container(h, v) => self.tp_load(Place { host: Some(h), path: "/".into(), via: Some(v) }),
+                        Node::Repo(_) | Node::Containers(_) => Task::none(),
                     };
                 }
                 Task::none()
@@ -507,6 +609,159 @@ impl ServerApp {
                     return self.tp_home(&host);
                 }
                 Task::none()
+            }
+            TpMsg::InVia(host, via, path, on) => {
+                let Some(f) = self.tp() else { return Task::none() };
+                let same = |s: &SshPick| s.host == host && s.via.as_deref() == Some(via.as_str());
+                f.picked.ssh.retain(|s| !(same(s) && s.path == path));
+                if on {
+                    f.picked.ssh.retain(|s| !(same(s) && under_remote(&s.path, &path)));
+                    f.picked.ssh.push(SshPick { host, path, via: Some(via) });
+                }
+                Task::none()
+            }
+            TpMsg::Detected(host, r) => {
+                if let Some(f) = self.tp() {
+                    let c = match r {
+                        Ok(d) => Containers::Ready(d.targets.into_iter().filter(|t| !t.via.is_empty()).collect()),
+                        Err(e) => Containers::Failed(i18n::proto_error(&e)),
+                    };
+                    f.containers.insert(host, c);
+                }
+                Task::none()
+            }
+            TpMsg::ViaInput(v) => {
+                if let Some(f) = self.tp() {
+                    let opened = f.via_input.is_none() && v.is_some();
+                    f.via_input = v;
+                    if opened {
+                        return iced::widget::operation::focus(VIA_ID);
+                    }
+                }
+                Task::none()
+            }
+            TpMsg::ViaSubmit => {
+                let Some(f) = self.tp() else { return Task::none() };
+                let Some((host, text)) = f.via_input.take() else { return Task::none() };
+                let prefix = text.trim().to_owned();
+                if prefix.is_empty() {
+                    return Task::none();
+                }
+                if !f.extra_vias.contains(&(host.clone(), prefix.clone())) {
+                    f.extra_vias.push((host.clone(), prefix.clone()));
+                }
+                let node = Node::Container(host.clone(), prefix.clone());
+                f.open.insert(node);
+                self.tp_load(Place { host: Some(host), path: "/".into(), via: Some(prefix) })
+            }
+            TpMsg::NewHost(open) => {
+                let Some(f) = self.tp() else { return Task::none() };
+                f.new_host = open.then(NewHost::new);
+                f.folded[1] = false;
+                if open {
+                    return Task::batch([iced::widget::operation::focus(HOST_ID), self.tp_scroll_box()]);
+                }
+                Task::none()
+            }
+            TpMsg::HostText(t) => {
+                if let Some(n) = self.tp().and_then(|f| f.new_host.as_mut()) {
+                    n.host = t;
+                    // Another host: its keys are asked again.
+                    n.stage = HostStage::Edit;
+                    n.error = None;
+                }
+                Task::none()
+            }
+            TpMsg::PassText(t) => {
+                if let Some(n) = self.tp().and_then(|f| f.new_host.as_mut()) {
+                    n.password = t;
+                }
+                Task::none()
+            }
+            TpMsg::SavePass(on) => {
+                if let Some(n) = self.tp().and_then(|f| f.new_host.as_mut()) {
+                    n.save = on;
+                }
+                Task::none()
+            }
+            TpMsg::Connect => {
+                let Some(c) = self.online() else { return Task::none() };
+                let Some(n) = self.tp().and_then(|f| f.new_host.as_mut()) else { return Task::none() };
+                if matches!(n.stage, HostStage::Confirm(_)) {
+                    return Task::done(tm(TpMsg::Trust));
+                }
+                let host = n.host.trim().to_owned();
+                if host.is_empty() || !matches!(n.stage, HostStage::Edit) {
+                    return Task::none();
+                }
+                n.stage = HostStage::Checking;
+                n.error = None;
+                // The server gets the password first (ssh sends it to the host only after its
+                // key was checked), then the host's keys are asked.
+                let pass = (!n.password.is_empty())
+                    .then(|| crate::work_path_ui::SshPassword::new(format!("ssh {host}"), n.password.clone(), n.save));
+                let h = host.clone();
+                Task::perform(
+                    async move {
+                        if let Some(p) = pass {
+                            crate::work_path_ui::give_ssh_password(&c, p).await;
+                        }
+                        c.ssh_host_key(&h).await
+                    },
+                    move |r| tm(TpMsg::HostKey(host.clone(), r)),
+                )
+            }
+            TpMsg::HostKey(host, r) => {
+                let Some(n) = self.tp().and_then(|f| f.new_host.as_mut()) else { return Task::none() };
+                if n.host.trim() != host {
+                    return Task::none();
+                }
+                match r {
+                    Ok(k) if k.known => Task::done(tm(TpMsg::HostReady(host))),
+                    Ok(k) => {
+                        n.stage = HostStage::Confirm(k);
+                        self.tp_scroll_box()
+                    }
+                    Err(e) => {
+                        n.stage = HostStage::Edit;
+                        n.error = Some(i18n::proto_error(&e));
+                        Task::none()
+                    }
+                }
+            }
+            TpMsg::Trust => {
+                let Some(c) = self.online() else { return Task::none() };
+                let Some(n) = self.tp().and_then(|f| f.new_host.as_mut()) else { return Task::none() };
+                let HostStage::Confirm(k) = &n.stage else { return Task::none() };
+                let fps: Vec<String> = k.keys.iter().map(|(_, fp)| fp.clone()).collect();
+                let host = n.host.trim().to_owned();
+                n.stage = HostStage::Connecting;
+                let h = host.clone();
+                Task::perform(async move { c.ssh_trust_host(&h, fps).await }, move |r| tm(TpMsg::Trusted(host.clone(), r)))
+            }
+            TpMsg::Trusted(host, r) => match r {
+                Ok(()) => Task::done(tm(TpMsg::HostReady(host))),
+                Err(e) => {
+                    if let Some(n) = self.tp().and_then(|f| f.new_host.as_mut()) {
+                        n.stage = HostStage::Edit;
+                        n.error = Some(i18n::proto_error(&e));
+                    }
+                    Task::none()
+                }
+            },
+            TpMsg::HostReady(host) => {
+                let Some(f) = self.tp() else { return Task::none() };
+                f.new_host = None;
+                f.folded[1] = false;
+                if !f.extra_hosts.contains(&host) {
+                    f.extra_hosts.push(host.clone());
+                }
+                f.open.insert(Node::Host(host.clone()));
+                Task::batch([
+                    self.tp_load(Place { host: Some(host.clone()), path: "/".into(), via: None }),
+                    self.tp_home(&host),
+                    self.tp_detect(&host),
+                ])
             }
             TpMsg::Listed(place, r) => {
                 let Some(f) = self.tp() else { return Task::none() };
@@ -634,7 +889,7 @@ impl ServerApp {
         let remote = goal.host.is_some();
         let done = ancestors(&goal.path, remote)
             .into_iter()
-            .all(|p| matches!(f.lists.get(&Place { host: goal.host.clone(), path: p }), Some(Listing::Ready(..) | Listing::Failed(_))));
+            .all(|p| matches!(f.lists.get(&Place { host: goal.host.clone(), path: p, via: None }), Some(Listing::Ready(..) | Listing::Failed(_))));
         f.goto_row.set(None);
         let _ = self.tp_rows(f);
         let row = f.goto_row.get();
@@ -645,6 +900,21 @@ impl ServerApp {
             Some(r) => iced::widget::operation::scrollable::scroll_to(
                 LIST_ID,
                 iced::widget::operation::scrollable::AbsoluteOffset { x: None, y: Some(r.saturating_sub(3) as f32 * ROW_H) },
+                iced::widget::operation::Animation::Instant,
+            ),
+            None => Task::none(),
+        }
+    }
+
+    /// Scroll the 새 호스트 추가 box into view (the row above it on top).
+    fn tp_scroll_box(&self) -> Task<Message> {
+        let Some(Modal::TargetPick(f)) = &self.modal else { return Task::none() };
+        f.box_row.set(None);
+        let _ = self.tp_rows(f);
+        match f.box_row.get() {
+            Some(r) => iced::widget::operation::scrollable::scroll_to(
+                LIST_ID,
+                iced::widget::operation::scrollable::AbsoluteOffset { x: None, y: Some(r.saturating_sub(2) as f32 * ROW_H) },
                 iced::widget::operation::Animation::Instant,
             ),
             None => Task::none(),
@@ -712,7 +982,7 @@ impl ServerApp {
                 if f.only && !has {
                     continue;
                 }
-                let place = Place { host: Some(h.clone()), path: "/".into() };
+                let place = Place { host: Some(h.clone()), path: "/".into(), via: None };
                 let hit = filter.is_empty()
                     || h.to_lowercase().contains(filter)
                     || account.as_deref().is_some_and(|a| a.to_lowercase().contains(filter))
@@ -725,6 +995,9 @@ impl ServerApp {
             if rows.len() == before {
                 let t = if hosts.is_empty() { tr::tp_no_hosts_config() } else { tr::tp_no_hosts() };
                 rows.push(note_row(t));
+            }
+            if !f.only {
+                self.tp_new_host_rows(f, &mut rows);
             }
         }
 
@@ -753,7 +1026,7 @@ impl ServerApp {
                 }
             } else {
                 for e in self.pc_starts.iter().flatten() {
-                    let place = Place { host: None, path: e.path.clone() };
+                    let place = Place { host: None, path: e.path.clone(), via: None };
                     let hit = filter.is_empty() || e.name.to_lowercase().contains(filter) || self.tp_deep(f, &place, filter);
                     if hit {
                         self.tp_dir_rows(f, &place, e.name.clone(), e.path.clone(), 0, filter, &mut rows);
@@ -771,7 +1044,7 @@ impl ServerApp {
         }
         let Some(Listing::Ready(entries, _)) = f.lists.get(place) else { return false };
         entries.iter().any(|e| {
-            let c = Place { host: place.host.clone(), path: e.path.clone() };
+            let c = Place { host: place.host.clone(), path: e.path.clone(), via: None };
             e.name.to_lowercase().contains(filter) || self.tp_deep(f, &c, filter)
         })
     }
@@ -872,9 +1145,183 @@ impl ServerApp {
             }
             return;
         }
+        self.tp_container_rows(f, h, filter, rows);
         rows.push(label_row(1, tr::tp_folders()));
-        let root = Place { host: Some(h.to_owned()), path: "/".into() };
+        let root = Place { host: Some(h.to_owned()), path: "/".into(), via: None };
         self.tp_children(f, &root, 1, filter, rows);
+    }
+
+    /// Under an opened host: 컨테이너 N, opened into each container (its folders behind its
+    /// prefix) and ＋ 다른 컨테이너 (명령 입력)….
+    fn tp_container_rows<'a>(&'a self, f: &'a TargetPickForm, h: &str, filter: &str, rows: &mut Vec<El<'a>>) {
+        let node = Node::Containers(h.to_owned());
+        let open = f.open.contains(&node);
+        let mine: Vec<&(String, String)> = f.extra_vias.iter().filter(|(x, _)| x == h).collect();
+        let (name, sub, list): (String, String, &[meninx_client::ViaTarget]) = match f.containers.get(h) {
+            Some(Containers::Ready(t)) => (tr::tp_containers(t.len() as i64 + mine.len() as i64), String::new(), t),
+            Some(Containers::Failed(e)) => (tr::tp_containers(mine.len() as i64), e.clone(), &[]),
+            _ => (tr::tp_containers_name(), tr::tree_loading(), &[]),
+        };
+        let chosen = f.picked.ssh.iter().filter(|s| s.host == h && s.via.is_some()).count();
+        let right = if chosen > 0 { vec![hint(tr::tp_chosen(chosen as i64), false)] } else { Vec::new() };
+        rows.push(line(1, Some((open, tm(TpMsg::Toggle(node)))), Icon::Package, name, sub, right, false));
+        if !open {
+            return;
+        }
+        for t in list {
+            self.tp_via_rows(f, h, &t.via, t.name.clone(), t.image.clone(), filter, rows);
+        }
+        for (_, v) in mine {
+            self.tp_via_rows(f, h, v, v.clone(), String::new(), filter, rows);
+        }
+        match &f.via_input {
+            Some((x, text)) if x == h => {
+                let input = text_input(tr::tp_via_placeholder(), text)
+                    .id(VIA_ID)
+                    .style(style::input)
+                    .on_submit(tm(TpMsg::ViaSubmit))
+                    .size(12)
+                    .padding([3, 6])
+                    .font(style::mono());
+                let host = h.to_owned();
+                let input = input.on_input(move |t| tm(TpMsg::ViaInput(Some((host.clone(), t)))));
+                rows.push(
+                    container(row![space().width(2.0 * 18.0 + 22.0), input].align_y(Alignment::Center))
+                        .padding([0, 10])
+                        .height(ROW_H)
+                        .width(Fill)
+                        .align_y(Alignment::Center)
+                        .boxed(),
+                );
+            }
+            _ => {
+                let host = h.to_owned();
+                rows.push(
+                    container(
+                        row![
+                            space().width(2.0 * 18.0 + 22.0),
+                            button(text(tr::tp_other_container()).size(12).color(style::ACCENT_TEXT))
+                                .padding([0, 4])
+                                .style(button::text)
+                                .on_press(tm(TpMsg::ViaInput(Some((host, String::new()))))),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .padding([0, 10])
+                    .height(ROW_H)
+                    .width(Fill)
+                    .align_y(Alignment::Center)
+                    .boxed(),
+                );
+            }
+        }
+    }
+
+    /// A container row (its checkbox: its `/`) and, when open, its folders.
+    #[allow(clippy::too_many_arguments)]
+    fn tp_via_rows<'a>(
+        &'a self,
+        f: &'a TargetPickForm,
+        h: &str,
+        via: &str,
+        name: String,
+        sub: String,
+        filter: &str,
+        rows: &mut Vec<El<'a>>,
+    ) {
+        let node = Node::Container(h.to_owned(), via.to_owned());
+        let open = f.open.contains(&node);
+        let same = |s: &SshPick| s.host == h && s.via.as_deref() == Some(via) && s.path == "/";
+        let locked = f.locked.ssh.iter().any(same);
+        let on = locked || f.picked.ssh.iter().any(same);
+        let mut right: Vec<El<'a>> = Vec::new();
+        if locked {
+            right.push(hint(tr::tp_has(), false));
+        }
+        let (host, v) = (h.to_owned(), via.to_owned());
+        right.push(tip(check(on, (!locked).then_some(move |x| tm(TpMsg::InVia(host.clone(), v.clone(), "/".into(), x)))), via.to_owned()));
+        rows.push(line(2, Some((open, tm(TpMsg::Toggle(node)))), Icon::Package, name, sub, right, false));
+        if open {
+            let root = Place { host: Some(h.to_owned()), path: "/".into(), via: Some(via.to_owned()) };
+            self.tp_children(f, &root, 3, filter, rows);
+        }
+    }
+
+    /// ＋ 새 호스트 추가… and, open, its box: 호스트 and 비밀번호 on their own rows, 저장, the
+    /// keys of a host met for the first time, then a note on the left and 연결 on the right.
+    fn tp_new_host_rows<'a>(&'a self, f: &'a TargetPickForm, rows: &mut Vec<El<'a>>) {
+        let open = f.new_host.is_some();
+        f.box_row.set(Some(rows.len()));
+        rows.push(
+            button(
+                row![
+                    space().width(16),
+                    icons::icon(if open { Icon::Minus } else { Icon::Plus }, 13.0, style::ACCENT_TEXT),
+                    text(tr::tp_new_host()).size(13).color(style::ACCENT_TEXT),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([0, 10])
+            .height(ROW_H)
+            .width(Fill)
+            .style(button::text)
+            .on_press(tm(TpMsg::NewHost(!open)))
+            .boxed(),
+        );
+        let Some(n) = &f.new_host else { return };
+        let busy = matches!(n.stage, HostStage::Checking | HostStage::Connecting);
+        let boxed = |content: El<'a>| -> El<'a> {
+            container(row![space().width(40), content].align_y(Alignment::Center))
+                .padding([0, 10])
+                .height(ROW_H)
+                .width(Fill)
+                .align_y(Alignment::Center)
+                .boxed()
+        };
+        let field = |label: String, input: El<'a>| -> El<'a> {
+            row![text(label).size(12).color(style::DIM).width(80), input].spacing(8).align_y(Alignment::Center).boxed()
+        };
+        let mut host = text_input(tr::tp_host_placeholder(), &n.host).id(HOST_ID).size(12).padding([3, 6]).font(style::mono()).style(style::input);
+        let mut pass = text_input(tr::tp_password_placeholder(), &n.password).secure(true).size(12).padding([3, 6]).style(style::input);
+        if !busy {
+            host = host.on_input(|t| tm(TpMsg::HostText(t))).on_submit(tm(TpMsg::Connect));
+            pass = pass.on_input(|t| tm(TpMsg::PassText(t))).on_submit(tm(TpMsg::Connect));
+        }
+        rows.push(boxed(field(tr::tp_host(), host.boxed())));
+        rows.push(boxed(field(tr::tp_password(), pass.boxed())));
+        rows.push(boxed(
+            checkbox(n.save)
+                .label(tr::tp_save_password())
+                .on_toggle_maybe((!busy).then_some(|v| tm(TpMsg::SavePass(v))))
+                .size(14)
+                .text_size(12)
+                .boxed(),
+        ));
+        if let HostStage::Confirm(k) = &n.stage {
+            rows.push(boxed(text(tr::tp_first_connect(&k.address)).size(12).color(style::AMBER).boxed()));
+            for (kind, fp) in &k.keys {
+                rows.push(boxed(
+                    row![
+                        text(kind.clone()).size(11).color(style::DIM).width(150),
+                        text(fp.clone()).size(12).font(style::mono()).wrapping(text::Wrapping::None),
+                    ]
+                    .align_y(Alignment::Center)
+                    .boxed(),
+                ));
+            }
+        }
+        let note: El<'a> = match (&n.error, &n.stage) {
+            (Some(e), _) => text(e.clone()).size(11).color(style::RED).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End).width(Fill).boxed(),
+            (None, HostStage::Checking | HostStage::Connecting) => hint(tr::tp_connecting(), false),
+            (None, _) => text(tr::tp_new_host_note()).size(11).color(style::FAINT).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End).width(Fill).boxed(),
+        };
+        let label = if matches!(n.stage, HostStage::Confirm(_)) { tr::tp_trust_connect() } else { tr::tp_connect() };
+        let go = button(text(label).size(12))
+            .padding([2, 12])
+            .style(button::primary)
+            .on_press_maybe((!busy && !n.host.trim().is_empty()).then(|| tm(TpMsg::Connect)));
+        rows.push(boxed(row![container(note).width(Fill), go].spacing(8).align_y(Alignment::Center).boxed()));
     }
 
     /// A folder row and, when open, its sub-folders.
@@ -927,7 +1374,7 @@ impl ServerApp {
                 }
             }
             Some(h) => {
-                let same = |s: &SshPick| &s.host == h && s.via.is_none();
+                let same = |s: &SshPick| &s.host == h && s.via == place.via;
                 let mine = f.picked.ssh.iter().any(|s| same(s) && s.path == path);
                 let locked = f.locked.ssh.iter().any(|s| same(s) && s.path == path);
                 let parent = f.picked.ssh.iter().chain(&f.locked.ssh).any(|s| same(s) && !s.path.is_empty() && under_remote(&path, &s.path));
@@ -943,10 +1390,11 @@ impl ServerApp {
                 }
             }
         };
-        let (host, p) = (place.host.clone(), path.clone());
-        let toggle = move |v: bool| match &host {
-            Some(h) => tm(TpMsg::Ssh(h.clone(), p.clone(), v)),
-            None => tm(TpMsg::Dir(p.clone(), v)),
+        let (host, p, via) = (place.host.clone(), path.clone(), place.via.clone());
+        let toggle = move |v: bool| match (&host, &via) {
+            (Some(h), Some(x)) => tm(TpMsg::InVia(h.clone(), x.clone(), p.clone(), v)),
+            (Some(h), None) => tm(TpMsg::Ssh(h.clone(), p.clone(), v)),
+            (None, _) => tm(TpMsg::Dir(p.clone(), v)),
         };
         right.push(check(on, enabled.then_some(toggle)));
         let sub = if depth == 0 { path.clone() } else { String::new() };
@@ -964,7 +1412,7 @@ impl ServerApp {
             Some(Listing::Ready(entries, truncated)) => {
                 let before = rows.len();
                 for e in entries {
-                    let c = Place { host: place.host.clone(), path: e.path.clone() };
+                    let c = Place { host: place.host.clone(), path: e.path.clone(), via: None };
                     if filter.is_empty() || e.name.to_lowercase().contains(filter) || self.tp_deep(f, &c, filter) {
                         self.tp_dir_rows(f, &c, e.name.clone(), e.path.clone(), depth, filter, rows);
                     }
@@ -1186,7 +1634,7 @@ mod tests {
     #[test]
     fn typed_paths_and_their_folders() {
         assert_eq!(typed_path("D:\\data").unwrap().host, None);
-        assert_eq!(typed_path("box:/srv/app").unwrap(), Place { host: Some("box".into()), path: "/srv/app".into() });
+        assert_eq!(typed_path("box:/srv/app").unwrap(), Place { host: Some("box".into()), path: "/srv/app".into(), via: None });
         assert_eq!(typed_path("dev@10.0.0.2:/srv").unwrap().host.as_deref(), Some("dev@10.0.0.2"));
         assert!(typed_path("ide").is_none() && typed_path("box:srv").is_none());
         assert_eq!(ancestors("D:\\data\\x", false), ["D:\\", "D:\\data", "D:\\data\\x"]);

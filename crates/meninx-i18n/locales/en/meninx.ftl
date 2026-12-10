@@ -2096,10 +2096,11 @@ err-ssh-failed = SSH connection to { $host } failed: { $detail }
 err-via-invalid = Invalid command prefix “{ $via }”: { $detail }
 err-via-no-shell = There is no shell behind “{ $via }”, so files cannot be opened through it.
 err-via-failed = The command prefix “{ $via }” failed: { $detail }
-err-ssh-auth = Could not log in to { $host }. Type the password in the new-session dialog, use a key (ssh-agent), or save it in Settings → Server, SSH passwords.
+err-ssh-auth = Could not log in to { $host }. Type its password in Choose work targets → Add a new host…, use a key (ssh-agent), or save it in Settings → Server, SSH passwords.
 err-ssh-host-key = The host key of { $host } is not trusted yet. Open a terminal of the session (or run ssh { $host } in a terminal) and confirm it once.
 err-ssh-target-invalid = Not a valid SSH target: host "{ $host }", folder "{ $path }" (the folder must be absolute).
 err-ssh-missing = The ssh program was not found on the server.
+err-ssh-host-key-changed = { $host } no longer offers the key you saw. Check its fingerprint again before trusting it.
 delete-remote-body = On an SSH host there is no recycle bin: this deletes for good.
 # 들어가기: folders opened through a command prefix (docs/via.md)
 via-enter-tip = Enter a folder through a command prefix (a container, another user, WSL)
@@ -2241,3 +2242,21 @@ tp-chosen = { $count ->
 tp-select = Select
 tp-adding = Adding…
 side-session-folder = Session folder
+tp-containers = { $count ->
+    [one] 1 container
+   *[other] { $count } containers
+}
+tp-containers-name = Containers
+tp-other-container = ＋ Another container (type a command)…
+tp-via-placeholder = docker exec -i -u 1000 my-container, then Enter
+tp-new-host = Add a new host…
+tp-host = Host
+tp-password = Password
+tp-host-placeholder = user@host, user@host:2222 or a Host of ~/.ssh/config
+tp-password-placeholder = Leave empty to log in with a key or ssh-agent
+tp-save-password = Save the password on this server (Settings → Server → SSH passwords)
+tp-first-connect = First connection to { $address }: check that the fingerprint is the host's.
+tp-new-host-note = The host key's fingerprint is checked on the first connection; the password goes only to this server's ssh.
+tp-connecting = Connecting…
+tp-connect = Connect
+tp-trust-connect = Trust and connect

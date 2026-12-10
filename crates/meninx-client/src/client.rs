@@ -2110,6 +2110,46 @@ impl Client {
     /// `browse.pick_list`: folders anywhere the server's OS user can read, for choosing a
     /// repository to register (`None` = the start list: drives or `/`, plus the home dir; path `""`).
     /// The `Host` names of the server's `~/.ssh/config` (protocol 37).
+    /// `ssh.host_key`: the keys `host` offers and whether the server's ssh knows them.
+    pub async fn ssh_host_key(&self, host: &str) -> Result<meninx_proto::rpc::SshHostKey, ProtoError> {
+        expect(self.call(Request::SshHostKey { host: host.to_owned() }).await, |r| match r {
+            Response::SshHostKey(k) => Some(k),
+            _ => None,
+        })
+    }
+
+    /// `ssh.trust_host`: the keys with these fingerprints go to the server's `known_hosts`.
+    pub async fn ssh_trust_host(&self, host: &str, fingerprints: Vec<String>) -> Result<(), ProtoError> {
+        expect_unit(
+            self.call(Request::SshTrustHost {
+                host: host.to_owned(),
+                fingerprints,
+            })
+            .await,
+        )
+    }
+
+    /// `via.browse`: the sub-folders of `dir` behind `prefix` (no session).
+    pub async fn via_browse(
+        &self,
+        runner: meninx_proto::ViaRunner,
+        prefix: &str,
+        dir: Option<&str>,
+    ) -> Result<meninx_proto::BrowseListing, ProtoError> {
+        expect(
+            self.call(Request::ViaBrowse {
+                runner,
+                prefix: prefix.to_owned(),
+                dir: dir.map(str::to_owned),
+            })
+            .await,
+            |r| match r {
+                Response::Browse(b) => Some(b),
+                _ => None,
+            },
+        )
+    }
+
     pub async fn ssh_hosts(&self) -> Result<Vec<meninx_proto::rpc::SshHost>, ProtoError> {
         expect(self.call(Request::SshHosts).await, |r| match r {
             Response::SshHosts(h) => Some(h),

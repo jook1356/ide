@@ -1646,21 +1646,22 @@ fn steps_common_only() -> Vec<Step> {
         Wait(800),
         sec(S::Delete("SHARED_TOKEN".into())),
         Wait(1500),
-        // 새 세션 → 원격(SSH): the host chips with the account each reaches (a scratch ssh
+        // 새 세션 → 작업 대상 선택: the SSH hosts with the account each reaches (a scratch ssh
         // config through MENINX_SSH_CONFIG gives `alias · me@10.9.8.7` and `10.9.8.8 · me`).
         App(Message::OpenNew),
         Wait(800),
-        App(Message::WorkPath(crate::work_path_ui::WpMsg::Mode(
-            crate::work_path_ui::WpTarget::New,
-            meninx_proto::agents::WorkMode::Ssh,
-        ))),
+        App(Message::Target(crate::target_pick::TpMsg::Open(crate::target_pick::TpFor::New))),
+        App(Message::Target(crate::target_pick::TpMsg::Jump(1))),
         Wait(2500),
         Wait(300),
         Shot("common_06_ssh_host_chips"),
-        // 찾아보기… gives the server the password first (저장: under the account `alias` reaches,
-        // `ssh me@10.9.8.7`); the unreachable host then fails the listing.
-        App(Message::WorkPath(crate::work_path_ui::WpMsg::SshHost(crate::work_path_ui::WpTarget::New, "alias".into()))),
-        App(Message::WorkPath(crate::work_path_ui::WpMsg::SshBrowse(crate::work_path_ui::WpTarget::New))),
+        // 새 호스트 추가 → 연결 gives the server the password first (저장: under the account
+        // `alias` reaches, `ssh me@10.9.8.7`); the unreachable host then fails.
+        App(Message::Target(crate::target_pick::TpMsg::NewHost(true))),
+        App(Message::Target(crate::target_pick::TpMsg::HostText("alias".into()))),
+        App(Message::Target(crate::target_pick::TpMsg::PassText("pw-alias".into()))),
+        App(Message::Target(crate::target_pick::TpMsg::SavePass(true))),
+        App(Message::Target(crate::target_pick::TpMsg::Connect)),
         Wait(4000),
         CloseModal,
         Wait(500),

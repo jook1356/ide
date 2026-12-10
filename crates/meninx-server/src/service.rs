@@ -3698,6 +3698,22 @@ impl UserCtx {
                 }
                 Ok(Response::SshHosts(crate::remote::ssh_host_accounts(extra)))
             }
+            Request::SshHostKey { host } => {
+                let host = host.trim();
+                if !meninx_core::valid_ssh_target(host, "/") {
+                    return Err(ProtoError::new("ssh-target-invalid").arg("host", host).arg("path", ""));
+                }
+                crate::remote::hostkey::host_key(host).map(Response::SshHostKey)
+            }
+            Request::SshTrustHost { host, fingerprints } => {
+                let host = host.trim();
+                if !meninx_core::valid_ssh_target(host, "/") {
+                    return Err(ProtoError::new("ssh-target-invalid").arg("host", host).arg("path", ""));
+                }
+                let address = crate::remote::hostkey::trust(host, &fingerprints)?;
+                self.audit("ssh.trust_host", &format!("{host} ({address}) {}", fingerprints.join(" ")));
+                Ok(Response::Unit)
+            }
             Request::RemoteBrowse { host, dir } => {
                 let host = host.trim();
                 if !meninx_core::valid_ssh_target(host, "/") {

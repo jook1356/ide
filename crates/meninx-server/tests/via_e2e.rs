@@ -98,6 +98,16 @@ async fn an_entered_folder_is_a_root_of_the_explorer() {
     assert_eq!(add(&prefix, "relative").await.unwrap_err().id, "path-invalid");
     assert!(c.sessions().await.unwrap()[0].via_roots.is_empty());
 
+    // The target picker lists folders behind a prefix without a session (`via.browse`):
+    // folders only, hidden ones left out, absolute paths, the parent.
+    let b = c.via_browse(ViaRunner::Local, &prefix, Some(&format!("{root}/"))).await.unwrap();
+    assert_eq!(b.path, root);
+    assert_eq!(b.entries.iter().map(|e| (e.name.as_str(), e.path.clone())).collect::<Vec<_>>(), [("sub", format!("{root}/sub"))]);
+    assert_eq!(b.parent.as_deref(), Some("/tmp"));
+    assert_eq!(c.via_browse(ViaRunner::Local, &prefix, Some("relative")).await.unwrap_err().id, "path-invalid");
+    assert_eq!(c.via_browse(ViaRunner::Local, "wsl -e; rm -rf /", None).await.unwrap_err().id, "via-invalid");
+    assert!(c.via_browse(ViaRunner::Local, &prefix, None).await.unwrap().entries.iter().any(|e| e.path == "/tmp"));
+
     // Entered (and saved in the server's 들어가기): a root beside the session's repo.
     let v = c
         .via_root_add(&s.id, ViaRunner::Local, &format!(" {prefix} "), &format!("{root}/"), Some("상자"), true)

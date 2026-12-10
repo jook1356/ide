@@ -301,6 +301,7 @@ impl UserCtx {
             } => self.via_root_add(&session, &runner, &prefix, &path, name.as_deref(), save),
             Request::ViaRootRemove { session, key } => self.via_root_remove(&session, &key),
             Request::ViaDetect { runner, path } => self.via_detect(&runner, path.as_deref()).map(Response::ViaDetection),
+            Request::ViaBrowse { runner, prefix, dir } => self.via_browse(&runner, &prefix, dir.as_deref()).map(Response::Browse),
             Request::ViaEntries => Ok(Response::ViaEntries(
                 meninx_core::via::entries(&self.paths).iter().map(entry_to_proto).collect(),
             )),
@@ -416,6 +417,45 @@ impl UserCtx {
             self.notify(Notify::SessionsChanged);
         }
         Ok(Response::Unit)
+    }
+
+    /// `via.browse`: the sub-folders of `dir` behind `prefix` (hidden ones left out).
+    fn via_browse(
+        &self,
+        runner: &meninx_proto::ViaRunner,
+        prefix: &str,
+        dir: Option<&str>,
+    ) -> Result<meninx_proto::BrowseListing, ProtoError> {
+        const MAX: usize = 500;
+        let path = match dir.map(str::trim).filter(|d| !d.is_empty()) {
+            Some(d) if d.len() > 1 => d.trim_end_matches('/').to_owned(),
+            Some(d) => d.to_owned(),
+            None => "/".to_owned(),
+        };
+        if !meninx_core::via::valid_via_path(&path) {
+            return Err(crate::jail::invalid(&path));
+        }
+        let runner = runner_from_proto(runner)?;
+        let all = self.with_via(&runner, prefix, |v| v.list(&path))?;
+        let mut entries: Vec<meninx_proto::BrowseEntry> = all
+            .into_iter()
+            .filter(|e| e.kind == meninx_proto::EntryKind::Dir && !e.name.starts_with('.'))
+            .map(|e| meninx_proto::BrowseEntry {
+                path: crate::remote::join(&path, &e.name),
+                name: e.name,
+                is_git_repo: false,
+                is_file: false,
+            })
+            .collect();
+        let truncated = entries.len() > MAX;
+        entries.truncate(MAX);
+        Ok(meninx_proto::BrowseListing {
+            parent: (path != "/").then(|| crate::via::parent_of(&path)),
+            path,
+            is_git_repo: false,
+            entries,
+            truncated,
+        })
     }
 
     fn via_detect(&self, runner: &meninx_proto::ViaRunner, path: Option<&str>) -> Result<meninx_proto::ViaDetection, ProtoError> {

@@ -10,7 +10,7 @@
 use super::new_repos_steps::NStep;
 use super::*;
 use crate::pc::Pc;
-use crate::target_pick::{Node, RepoUse, TpFor, TpMsg};
+use crate::target_pick::{Containers, HostStage, Node, Place, RepoUse, TpFor, TpMsg};
 
 const TITLE: &str = "mixed targets";
 
@@ -36,6 +36,29 @@ pub(super) enum TStep {
     ShowFolder,
     /// Open the session settings, then the picker in add mode.
     OpenAdd,
+    /// ＋ 새 호스트 추가…: the box with a host and a password typed.
+    NewHostBox,
+    /// A host met for the first time: its keys shown (an answer made up for the picture).
+    FakeKey,
+    /// Close the box.
+    CloseBox,
+    /// `MENINX_APP_TEST_SSH_HOST` (with `MENINX_SSH_CONFIG` naming a scratch
+    /// `UserKnownHostsFile`; `MENINX_APP_TEST_SSH_PASS` when it takes no key): type it and
+    /// 연결. Skipped without it.
+    RealConnect,
+    /// The real host's keys are shown (first connection), or it was known already.
+    WaitKey(u64),
+    /// 신뢰하고 연결 (when asked).
+    Trust,
+    /// The real host is listed and opened, its containers asked.
+    WaitHost(u64),
+    /// Open its 컨테이너 row and the first container; choose the container's `/`.
+    Containers(u64),
+}
+
+/// The real SSH host of the run, if any.
+fn real_host() -> Option<String> {
+    std::env::var("MENINX_APP_TEST_SSH_HOST").ok().filter(|h| !h.trim().is_empty())
 }
 
 fn t(x: TStep) -> Step {
@@ -81,6 +104,27 @@ pub(super) fn steps_only() -> Vec<Step> {
         Wait(300),
         Shot("ko_targets_picker_folder"),
         SetLang(LanguagePref::Fixed(Lang::En)),
+        Log("--- 새 호스트 추가"),
+        t(TStep::NewHostBox),
+        Wait(300),
+        Shot("targets_new_host"),
+        t(TStep::FakeKey),
+        Wait(300),
+        Shot("targets_new_host_key"),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        Wait(300),
+        Shot("ko_targets_new_host_key"),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+        t(TStep::CloseBox),
+        t(TStep::RealConnect),
+        t(TStep::WaitKey(30_000)),
+        Wait(300),
+        Shot("targets_real_key"),
+        t(TStep::Trust),
+        t(TStep::WaitHost(60_000)),
+        t(TStep::Containers(60_000)),
+        Wait(300),
+        Shot("targets_containers"),
         t(TStep::Confirm),
         Wait(300),
         Shot("targets_new_list"),
@@ -135,7 +179,7 @@ fn shown(p: &std::path::Path) -> String {
     p.display().to_string()
 }
 
-pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, _el: Duration) -> (bool, Task<Message>) {
+pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, el: Duration) -> (bool, Task<Message>) {
     let mut task = Task::none();
     let id = |sc: &mut Script, app: &ServerApp, i: u8| registered(sc, app, Repo::Many(i)).unwrap_or_default();
     let next = match st {
@@ -184,7 +228,10 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
             task = app.update(pc, Message::Target(TpMsg::Confirm));
             let ok = match &app.modal {
                 Some(Modal::NewSession(f)) => {
-                    f.targets.worktrees().len() == 1 && f.targets.originals().len() == 1 && f.targets.dirs.len() == 1
+                    f.targets.worktrees().len() == 1
+                        && f.targets.originals().len() == 1
+                        && f.targets.dirs.len() == 1
+                        && f.targets.ssh.len() <= usize::from(real_host().is_some())
                 }
                 _ => false,
             };
@@ -208,6 +255,144 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
                 sc.check(false, "the selected session has a folder");
             }
             true
+        }
+        TStep::NewHostBox => {
+            let mut tasks = vec![app.update(pc, Message::Target(TpMsg::NewHost(true)))];
+            tasks.push(app.update(pc, Message::Target(TpMsg::HostText("dev@10.0.0.7".into()))));
+            tasks.push(app.update(pc, Message::Target(TpMsg::PassText("not-a-real-password".into()))));
+            task = Task::batch(tasks);
+            let ok = matches!(&app.modal, Some(Modal::TargetPick(f)) if f.new_host.as_ref().is_some_and(|n| n.host == "dev@10.0.0.7"));
+            sc.check(ok, "the new-host box is open with a host typed");
+            true
+        }
+        TStep::FakeKey => {
+            let k = meninx_proto::rpc::SshHostKey {
+                address: "10.0.0.7".into(),
+                known: false,
+                keys: vec![
+                    ("ssh-ed25519".into(), "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU".into()),
+                    ("ecdsa-sha2-nistp256".into(), "SHA256:0q8tV3m7Xh2c1yFv9uYb6e4kJ5nPqRsTuVwXyZaBcDe".into()),
+                ],
+            };
+            task = app.update(pc, Message::Target(TpMsg::HostKey("dev@10.0.0.7".into(), Ok(k))));
+            let ok = matches!(&app.modal, Some(Modal::TargetPick(f)) if f.new_host.as_ref().is_some_and(|n| matches!(n.stage, HostStage::Confirm(_))));
+            sc.check(ok, "a host met for the first time shows its keys");
+            true
+        }
+        TStep::CloseBox => {
+            task = app.update(pc, Message::Target(TpMsg::NewHost(false)));
+            true
+        }
+        TStep::RealConnect => {
+            let Some(h) = real_host() else {
+                log("no MENINX_APP_TEST_SSH_HOST: the real host steps are skipped");
+                return (true, task);
+            };
+            let mut tasks = vec![app.update(pc, Message::Target(TpMsg::NewHost(true)))];
+            tasks.push(app.update(pc, Message::Target(TpMsg::HostText(h))));
+            // Its password, when it takes no key (never logged).
+            if let Ok(p) = std::env::var("MENINX_APP_TEST_SSH_PASS") {
+                tasks.push(app.update(pc, Message::Target(TpMsg::PassText(p))));
+            }
+            tasks.push(app.update(pc, Message::Target(TpMsg::Connect)));
+            task = Task::batch(tasks);
+            true
+        }
+        TStep::WaitKey(ms) => {
+            if real_host().is_none() {
+                return (true, task);
+            }
+            let stage = match &app.modal {
+                Some(Modal::TargetPick(f)) => f.new_host.as_ref().map(|n| (matches!(n.stage, HostStage::Confirm(_)), n.error.clone())),
+                _ => None,
+            };
+            match stage {
+                // Known already: it went on to list the host.
+                None => true,
+                Some((true, _)) => {
+                    sc.check(true, "the real host's keys are shown");
+                    true
+                }
+                Some((false, Some(e))) => {
+                    sc.check(false, &format!("connecting failed: {e}"));
+                    true
+                }
+                Some(_) if el > Duration::from_millis(ms) => {
+                    sc.check(false, "no answer about the host's keys");
+                    true
+                }
+                Some(_) => false,
+            }
+        }
+        TStep::Trust => {
+            if real_host().is_some() {
+                task = app.update(pc, Message::Target(TpMsg::Connect));
+            }
+            true
+        }
+        TStep::WaitHost(ms) => {
+            let Some(h) = real_host() else { return (true, task) };
+            let listed = match &app.modal {
+                Some(Modal::TargetPick(f)) => {
+                    let root = f.lists.get(&Place { host: Some(h.clone()), path: "/".into(), via: None });
+                    match root {
+                        Some(crate::target_pick::Listing::Ready(..)) => Some(Ok(())),
+                        Some(crate::target_pick::Listing::Failed(e)) => Some(Err(e.clone())),
+                        _ => f.new_host.as_ref().and_then(|n| n.error.clone()).map(Err),
+                    }
+                }
+                _ => None,
+            };
+            match listed {
+                Some(r) => {
+                    sc.check(r.is_ok(), &format!("{h} listed after 연결 {r:?}"));
+                    true
+                }
+                None if el > Duration::from_millis(ms) => {
+                    sc.check(false, &format!("{h} not listed"));
+                    true
+                }
+                None => false,
+            }
+        }
+        TStep::Containers(ms) => {
+            let Some(h) = real_host() else { return (true, task) };
+            let found = match &app.modal {
+                Some(Modal::TargetPick(f)) => match f.containers.get(&h) {
+                    Some(Containers::Ready(t)) => Some(Ok(t.first().map(|t| t.via.clone()))),
+                    Some(Containers::Failed(e)) => Some(Err(e.clone())),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match found {
+                Some(Ok(first)) => {
+                    let mut tasks = vec![app.update(pc, Message::Target(TpMsg::Toggle(Node::Containers(h.clone()))))];
+                    match first {
+                        Some(v) => {
+                            tasks.push(app.update(pc, Message::Target(TpMsg::Toggle(Node::Container(h.clone(), v.clone())))));
+                            tasks.push(app.update(pc, Message::Target(TpMsg::InVia(h.clone(), v.clone(), "/".into(), true))));
+                            sc.check(true, &format!("{h}: a container to choose ({v})"));
+                        }
+                        None => {
+                            // No container: the host's home folder instead.
+                            tasks.push(app.update(pc, Message::Target(TpMsg::Ssh(h.clone(), String::new(), true))));
+                            log(&format!("{h} has no running container"));
+                        }
+                    }
+                    task = Task::batch(tasks);
+                    true
+                }
+                Some(Err(e)) => {
+                    sc.check(false, &format!("{h}: containers not listed: {e}"));
+                    true
+                }
+                None if el > Duration::from_millis(ms) => {
+                    sc.check(false, &format!("{h}: no answer about containers"));
+                    true
+                }
+                None => false,
+            }
         }
         TStep::OpenAdd => {
             let sid = app.selected_live().map(|l| l.info.id.clone()).unwrap_or_default();

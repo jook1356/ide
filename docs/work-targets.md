@@ -108,9 +108,41 @@ branched); picking an original repo for it is `repo-not-in-parent`.
   git work tree shows only 탐색기. Under the tabs, 변경 사항 and 히스토리 keep the
   `repo / branch` picker.
 
+## Adding a host
+
+The picker's 원격(SSH) section ends with **＋ 새 호스트 추가…**: an inline box with 호스트 (`user@host`,
+`user@host:2222` or a `Host` of `~/.ssh/config`) and 비밀번호 on rows of their own, 이 서버에
+비밀번호 저장, then a note on the left and 연결 on the right.
+
+1. 연결 gives the server the password first, when one was typed (`ssh_secret.set` with 저장, else
+   `ssh_secret.keep`, under `ssh <host>`; ssh sends it to the host only after the host key was
+   checked), then asks `ssh.host_key`.
+2. `ssh.host_key` (`meninx-server/src/remote/hostkey.rs`): `ssh -G` says the address
+   (`HostKeyAlias` or the host name, `[name]:port` unless 22) and the `known_hosts` files;
+   `ssh-keygen -F` whether one knows it. Unknown: one `ssh` with a scratch `UserKnownHostsFile`,
+   `StrictHostKeyChecking=accept-new` and `PreferredAuthentications=none` records the key it is
+   offered without logging in (ssh's config counts: `ProxyJump`, algorithms; `ssh-keyscan` was
+   dropped because Windows OpenSSH's cannot speak every key exchange), and the answer carries each
+   key's type and `SHA256:` fingerprint.
+3. A host met for the first time shows the fingerprints in the box (amber) and 신뢰하고 연결:
+   `ssh.trust_host { host, fingerprints }` asks again and appends only the keys whose fingerprints
+   were shown to the first user `known_hosts` file (`ssh-host-key-changed` when none match;
+   audited `ssh.trust_host`).
+4. The host is then listed after the known ones and opened: its folders (`remote.browse`), its
+   home folder and its containers. A login that fails shows under it (`ssh-auth`).
+
+A path typed in the input as `user@host:/path` + Enter adds the host the same way, without the
+box (no password, no key check: a new key fails with `ssh-host-key`).
+
+## Containers
+
+An opened host first lists **컨테이너 N** (`via.detect` with the host's runner: docker / podman
+containers). Opened, each container is a row whose checkbox means its `/` and whose folders are
+listed behind its suggested prefix (`via.browse { runner, prefix, dir }`, protocol 43: the
+sub-folders behind a prefix without a session; hidden ones left out). ＋ 다른 컨테이너 (명령
+입력)… takes any prefix (`kubectl exec -i pod --`, `sudo -n -u svc`), listed under the host
+for this picker. A folder chosen there is `WorkPath::Ssh { host, path, via }`.
+
 ## Still to do (later steps of this feature)
 
 - Profile settings: default targets (several, of every kind) instead of one default 작업 방식.
-- SSH: adding a host in the picker (address and password on their own rows, saving the password
-  to the profile's secrets, the fingerprint asked on the first connection) and listing a host's
-  containers.

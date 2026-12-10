@@ -97,6 +97,7 @@ pub fn proto_error(e: &ProtoError) -> String {
         "ssh-failed" => tr::err_ssh_failed(&a("host"), &a("detail")),
         "ssh-auth" => tr::err_ssh_auth(&a("host")),
         "ssh-host-key" => tr::err_ssh_host_key(&a("host")),
+        "ssh-host-key-changed" => tr::err_ssh_host_key_changed(&a("host")),
         "via-invalid" => tr::err_via_invalid(&a("via"), &a("detail")),
         "via-no-shell" => tr::err_via_no_shell(&a("via")),
         "via-failed" => tr::err_via_failed(&a("via"), &a("detail")),

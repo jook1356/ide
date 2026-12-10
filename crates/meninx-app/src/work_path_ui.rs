@@ -561,6 +561,13 @@ pub(crate) struct SshPassword {
     save: bool,
 }
 
+impl SshPassword {
+    /// `who`: `ssh <host>`, as the server's askpass names the host.
+    pub(crate) fn new(who: String, value: String, save: bool) -> Self {
+        Self { who, value, save }
+    }
+}
+
 /// Give the session's server the password before its ssh asks: saved in its SSH passwords
 /// (설정 → 서버) with 저장, else kept in the daemon's memory until it exits. A failure is
 /// logged; ssh then reports the login itself.

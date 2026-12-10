@@ -15,6 +15,17 @@ use crate::files::{
 
 /// Major protocol version. Peers with a different major version refuse each other.
 pub const PROTO_VERSION: u32 = 43;
+/// An SSH host's keys as the server's ssh would meet them (`ssh.host_key`, protocol 43).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SshHostKey {
+    /// Where ssh connects (`hostname` or `[hostname]:port`, as `known_hosts` names it).
+    pub address: String,
+    /// `known_hosts` already has a key of the address: ssh connects without asking.
+    pub known: bool,
+    /// The keys the host offers: `(type, SHA256:… fingerprint)`.
+    pub keys: Vec<(String, String)>,
+}
+
 /// A `Host` of the server's `~/.ssh/config` (`ssh.hosts`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshHost {
@@ -1294,6 +1305,26 @@ pub enum Request {
     /// The `Host` names of the server's `~/.ssh/config` (protocol 37): suggestions for a
     /// 원격(SSH) session's host.
     SshHosts,
+    /// The keys SSH host `host` offers and whether `known_hosts` knows it (protocol 43, the
+    /// target picker's 연결). Answers `SshHostKey`.
+    SshHostKey {
+        host: String,
+    },
+    /// Trust `host`: its keys whose fingerprints are in `fingerprints` (the ones the user saw)
+    /// go to the server's `known_hosts` (protocol 43). Answers `Unit`; `ssh-host-key-changed`
+    /// when the host no longer offers them.
+    SshTrustHost {
+        host: String,
+        fingerprints: Vec<String>,
+    },
+    /// The sub-folders of `dir` behind a command prefix where `runner` runs, without a session
+    /// (protocol 43, the target picker's containers; `None` / empty: `/`). Answers `Browse`.
+    ViaBrowse {
+        runner: crate::via::ViaRunner,
+        prefix: String,
+        #[serde(default)]
+        dir: Option<String>,
+    },
     /// The sub-folders of `dir` on SSH host `host` (protocol 37; `None` / empty: the login
     /// folder), for picking a 원격(SSH) session's folder. Answered with `Response::Browse`
     /// (`entries` only folders; `is_git_repo` only for the listed folder).
@@ -1897,6 +1928,9 @@ impl Request {
             Request::FsUnwatch { .. } => "fs.unwatch",
             Request::BrowsePickList { .. } => "browse.pick_list",
             Request::SshHosts => "ssh.hosts",
+            Request::SshHostKey { .. } => "ssh.host_key",
+            Request::SshTrustHost { .. } => "ssh.trust_host",
+            Request::ViaBrowse { .. } => "via.browse",
             Request::RemoteBrowse { .. } => "remote.browse",
             Request::ViaRootAdd { .. } => "via.root_add",
             Request::ViaRootRemove { .. } => "via.root_remove",
@@ -1997,6 +2031,8 @@ pub enum Response {
     SshSecretValues(Vec<(String, String, String)>),
     /// `ssh.hosts` (protocol 37; with the account since 38).
     SshHosts(Vec<SshHost>),
+    /// `ssh.host_key`.
+    SshHostKey(SshHostKey),
     /// `via.root_add`: the entered folder.
     ViaRoot(crate::via::ViaRootInfo),
     /// `via.detect`.
