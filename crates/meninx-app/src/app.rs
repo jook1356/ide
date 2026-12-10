@@ -909,6 +909,8 @@ pub enum Message {
     ProfileSecrets(crate::profile_secrets_ui::SecretsMsg),
     /// 들어가기 (`via_ui.rs`).
     Via(crate::via_ui::ViaMsg),
+    /// Explore's 다운로드… (`download.rs`).
+    Download(crate::download::DownloadMsg),
     CfgMcp(usize, McpField, String),
     CfgMcpAdd,
     CfgMcpRemove(usize),
@@ -1527,6 +1529,11 @@ pub struct ServerApp {
     /// it would drop (the pointer is over the input box / the terminal), and the pointer
     /// (for the label following it).
     pub file_drag: Option<(String, Vec<String>)>,
+    /// That drag is of a folder behind a command prefix: its repo (the root's key) and the
+    /// root-relative paths (attached as copies, `explore_actions.rs`).
+    pub file_drag_via: Option<(String, Vec<String>)>,
+    /// The downloads running (`download.rs`).
+    pub downloads: crate::download::Downloads,
     /// Entries cut or copied in Explore (`explore_actions.rs`).
     pub explore_clip: Option<crate::explore_actions::ExploreClip>,
     pub drop_target: Option<crate::composer::Dest>,
@@ -1658,6 +1665,8 @@ impl ServerApp {
             main_common: None,
             shells: None,
             file_drag: None,
+            file_drag_via: None,
+            downloads: Default::default(),
             explore_clip: None,
             drop_target: None,
             drag_pointer: None,
@@ -4001,6 +4010,7 @@ impl ServerApp {
             Message::ProfileHistory(m) => self.on_profile_history(pc, m),
             Message::ProfileSecrets(m) => self.on_profile_secrets(pc, m),
             Message::Via(m) => self.on_via(pc, m),
+            Message::Download(m) => self.on_download(pc, m),
             Message::CfgMcp(i, field, v) => self.with_cfg(|e| {
                 if let Some(m) = e.mcp.get_mut(i) {
                     match field {

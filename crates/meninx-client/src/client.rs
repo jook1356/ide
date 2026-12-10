@@ -1943,6 +1943,89 @@ impl Client {
         )
     }
 
+    /// `fs.copy_between` (protocol 41): copy entries of one shown folder into a folder of
+    /// another (or the same), whatever each is; `remove`: a cut.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn fs_copy_between(
+        &self,
+        from_session: &str,
+        from_repo: &str,
+        from: Vec<String>,
+        to_session: &str,
+        to_repo: &str,
+        to_dir: &str,
+        remove: bool,
+    ) -> Result<meninx_proto::FsTransfer, ProtoError> {
+        expect(
+            self.call(Request::FsCopyBetween {
+                from_session: from_session.into(),
+                from_repo: from_repo.into(),
+                from,
+                to_session: to_session.into(),
+                to_repo: to_repo.into(),
+                to_dir: to_dir.into(),
+                remove,
+            })
+            .await,
+            |r| match r {
+                Response::FsTransferred(t) => Some(t),
+                _ => None,
+            },
+        )
+    }
+
+    /// `attach.from` (protocol 41): a file the agent cannot read by path, copied to
+    /// `session`'s attachments; the path of the copy on the server.
+    pub async fn attach_from(&self, session: &str, from_session: &str, from_repo: &str, path: &str) -> Result<String, ProtoError> {
+        expect(
+            self.call(Request::AttachFrom {
+                session: session.into(),
+                from_session: from_session.into(),
+                from_repo: from_repo.into(),
+                path: path.into(),
+            })
+            .await,
+            |r| match r {
+                Response::AttachPath { path, .. } => Some(path),
+                _ => None,
+            },
+        )
+    }
+
+    /// `fs.download_list` (protocol 41): the folders and files a download of `paths` holds.
+    pub async fn fs_download_list(&self, session: &str, repo: &str, paths: Vec<String>) -> Result<meninx_proto::DownloadList, ProtoError> {
+        expect(
+            self.call(Request::FsDownloadList {
+                session: session.into(),
+                repo: repo.into(),
+                paths,
+            })
+            .await,
+            |r| match r {
+                Response::DownloadList(l) => Some(l),
+                _ => None,
+            },
+        )
+    }
+
+    /// `fs.download_read` (protocol 41): a piece of `path` from `offset`: the bytes, the file's
+    /// size, whether the file ends there.
+    pub async fn fs_download_read(&self, session: &str, repo: &str, path: &str, offset: u64) -> Result<(Vec<u8>, u64, bool), ProtoError> {
+        expect(
+            self.call(Request::FsDownloadRead {
+                session: session.into(),
+                repo: repo.into(),
+                path: path.into(),
+                offset,
+            })
+            .await,
+            |r| match r {
+                Response::DownloadChunk { data, total, eof } => Some((data, total, eof)),
+                _ => None,
+            },
+        )
+    }
+
     /// `fs.copy`: copy `from` (root-relative, or an absolute server path with `external`) into
     /// `to_dir`; returns the copy's root-relative path.
     pub async fn fs_copy(

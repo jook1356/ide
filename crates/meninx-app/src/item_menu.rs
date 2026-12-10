@@ -301,6 +301,14 @@ impl ServerApp {
                         self.deliver_ref(pc, sid, &crate::composer::ref_label(&url), &url)
                     }
                     _ => {
+                        // A file of a folder behind a command prefix: attached as a copy the
+                        // agent can read (`explore_actions.rs`).
+                        if let Some((repo, rel)) = path.as_deref().map(split_q)
+                            && crate::via_ui::root_of(live, repo).is_some()
+                        {
+                            let dest = self.attach_dest(sid);
+                            return self.attach_via(sid, repo, vec![rel.to_owned()], dest);
+                        }
                         // The server's path separators (a remote server may differ from this computer).
                         let Some(file) = path.as_deref().and_then(|q| {
                             let (repo, rel) = split_q(q);
@@ -448,9 +456,16 @@ impl ServerApp {
                 items.push(entry(tr::item_copy_path(), act(ItemAct::CopyPath)));
                 items.push(entry(tr::item_copy_rel(), act(ItemAct::CopyRelPath)));
                 items.push(entry(tr::chg_reveal(), act(ItemAct::RevealExplore)));
-                // The server's disk is this computer's only with a local server.
-                items.push(entry(reveal_os_label(), local.then(|| Message::ItemAct(ItemAct::RevealOs))));
-                items.push(entry(tr::item_open_vscode(), local.then(|| Message::ItemAct(ItemAct::OpenVsCode))));
+                // A file that is not on this PC's disk (another server, an SSH host, behind a
+                // prefix: where Explore offers 다운로드…) has no place in its file manager.
+                let on_pc = match &m.key {
+                    ItemKey::File(q) | ItemKey::Diff { path: q, .. } | ItemKey::Compare(q) => !self.can_download(sid, split_q(q).0),
+                    _ => local,
+                };
+                if on_pc {
+                    items.push(entry(reveal_os_label(), Some(Message::ItemAct(ItemAct::RevealOs))));
+                }
+                items.push(entry(tr::item_open_vscode(), on_pc.then(|| Message::ItemAct(ItemAct::OpenVsCode))));
                 if !local {
                     items.push(remote_note(&self.server_name));
                 }

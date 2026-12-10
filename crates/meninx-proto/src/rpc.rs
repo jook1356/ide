@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 40;
+pub const PROTO_VERSION: u32 = 41;
 /// A `Host` of the server's `~/.ssh/config` (`ssh.hosts`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshHost {
@@ -1211,6 +1211,49 @@ pub enum Request {
         external: bool,
         to_dir: String,
     },
+    /// Copy entries between any two folders the explorer shows (protocol 41, `docs/via.md`
+    /// "Copy and paste"): `from` (root-relative paths of `(from_session, from_repo)`) into the
+    /// folder `to_dir` of `(to_session, to_repo)`, each of them a local folder, a 원격(SSH)
+    /// folder or a folder behind a command prefix. Folders are copied with what is in them
+    /// (links are not); a taken name gets ` copy`. With `remove` (a cut) each source is removed
+    /// after its copy. Refused beyond its limits (`fs-copy-too-many` / `-too-large` /
+    /// `-too-much`) before anything is written. Answers `FsTransferred`.
+    FsCopyBetween {
+        from_session: String,
+        from_repo: String,
+        from: Vec<String>,
+        to_session: String,
+        to_repo: String,
+        to_dir: String,
+        #[serde(default)]
+        remove: bool,
+    },
+    /// A file of `(from_session, from_repo)` the agent cannot read by its path (behind a
+    /// command prefix, on an SSH host) copied to `session`'s attachments (protocol 41; at most
+    /// [`ATTACH_MAX`]). Answers `AttachPath`.
+    AttachFrom {
+        session: String,
+        from_session: String,
+        from_repo: String,
+        path: String,
+    },
+    /// What a download of `paths` (root-relative entries of `(session, repo)`) holds (protocol
+    /// 40, `docs/via.md` "Download"): every folder and file below them, folders before what is
+    /// in them; links are left out. What cannot be listed is answered in `failed`, the rest
+    /// still is. Answers `DownloadList`.
+    FsDownloadList {
+        session: String,
+        repo: String,
+        paths: Vec<String>,
+    },
+    /// A piece of the file `path` from byte `offset` (protocol 41): at most [`ATTACH_CHUNK`]
+    /// bytes, the file's size, and whether it ends there. Answers `DownloadChunk`.
+    FsDownloadRead {
+        session: String,
+        repo: String,
+        path: String,
+        offset: u64,
+    },
     /// The web address of `path` (root-relative) on the repo's `origin` at its current branch
     /// (Explore's 원격 파일 URL 복사); `git-no-origin` without one. Answers `Url`.
     GitRemoteUrl {
@@ -1826,6 +1869,10 @@ impl Request {
             Request::FsRename { .. } => "fs.rename",
             Request::FsDelete { .. } => "fs.delete",
             Request::FsCopy { .. } => "fs.copy",
+            Request::FsCopyBetween { .. } => "fs.copy_between",
+            Request::AttachFrom { .. } => "attach.from",
+            Request::FsDownloadList { .. } => "fs.download_list",
+            Request::FsDownloadRead { .. } => "fs.download_read",
             Request::GitRemoteUrl { .. } => "git.remote_url",
             Request::FsWatch { .. } => "fs.watch",
             Request::FsUnwatch { .. } => "fs.unwatch",
@@ -1945,6 +1992,17 @@ pub enum Response {
     },
     /// Where `fs.copy` put the copy (root-relative).
     FsCopied(String),
+    /// What `fs.copy_between` did.
+    FsTransferred(crate::files::FsTransfer),
+    /// What a download holds (`fs.download_list`).
+    DownloadList(crate::files::DownloadList),
+    /// A piece of a downloaded file (`fs.download_read`).
+    DownloadChunk {
+        #[serde(with = "crate::bin")]
+        data: Vec<u8>,
+        total: u64,
+        eof: bool,
+    },
     /// A web address (`git.remote_url`).
     Url(String),
     /// A skill's `SKILL.md`.

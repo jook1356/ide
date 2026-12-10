@@ -46,6 +46,7 @@ mod profile;
 pub(crate) mod remote_tools;
 mod signal_hook;
 mod signals;
+pub(crate) mod transfer;
 pub(crate) mod via_roots;
 mod wait;
 
@@ -362,6 +363,9 @@ pub struct UserCtx {
     /// Detected base branches of repos without a configured one, by repo folder, with when
     /// they were detected ([`BASE_CACHE_TTL`]): `repo.list` follows every `ReposChanged`.
     detected_bases: Mutex<HashMap<PathBuf, (std::time::Instant, String)>>,
+    /// The file being downloaded from an SSH host or from behind a prefix (`transfer.rs`): read
+    /// whole once, kept while its pieces are asked for.
+    download: Mutex<Option<(String, Arc<Vec<u8>>)>>,
     /// What the bots' signals are made from (`signals.rs`).
     signals: Mutex<signals::Watch>,
 }
@@ -445,6 +449,7 @@ impl UserCtx {
             preparing: Mutex::new(HashSet::new()),
             branch_badges,
             detected_bases: Mutex::new(HashMap::new()),
+            download: Mutex::new(None),
             signals: Mutex::new(signals::Watch::default()),
         })
     }
@@ -3486,6 +3491,31 @@ impl UserCtx {
     /// Phase 2 requests: files, folder picker, file search, git, go-to-definition. Every
     /// session request is confined to the worktree of `repo` in `session`.
     fn handle_files(&self, req: Request) -> Result<Response, ProtoError> {
+        match &req {
+            Request::FsCopyBetween {
+                from_session,
+                from_repo,
+                from,
+                to_session,
+                to_repo,
+                to_dir,
+                remove,
+            } => return self.fs_copy_between(from_session, from_repo, from, to_session, to_repo, to_dir, *remove),
+            Request::AttachFrom {
+                session,
+                from_session,
+                from_repo,
+                path,
+            } => return self.attach_from(session, from_session, from_repo, path),
+            Request::FsDownloadList { session, repo, paths } => return self.fs_download_list(session, repo, paths),
+            Request::FsDownloadRead {
+                session,
+                repo,
+                path,
+                offset,
+            } => return self.fs_download_read(session, repo, path, *offset),
+            _ => {}
+        }
         if let Some(r) = self.handle_remote_files(&req) {
             return r;
         }
@@ -5578,7 +5608,7 @@ impl UserCtx {
 
 /// A safe file name for an attachment: the last component of `name`, characters Windows
 /// forbids replaced with `_`, "attachment" when nothing is left.
-fn attachment_name(name: &str) -> String {
+pub(crate) fn attachment_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or("");
     let clean: String = last
         .chars()
@@ -5593,7 +5623,7 @@ fn attachment_name(name: &str) -> String {
 }
 
 /// `name` in `dir`, or `stem-2.ext`, `stem-3.ext`, ... when it is taken.
-fn unique_name(dir: &std::path::Path, name: &str) -> String {
+pub(crate) fn unique_name(dir: &std::path::Path, name: &str) -> String {
     if !dir.join(name).exists() {
         return name.to_owned();
     }

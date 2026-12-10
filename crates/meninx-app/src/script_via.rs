@@ -73,6 +73,30 @@ pub(super) enum VStep {
     ExpectDetails(usize),
     /// The same popup is the choice of where to open, the first container picked.
     ExpectBlockedDialog,
+    /// Remember these entries of the shown folder as 복사 (or 잘라내기) does.
+    Clip(&'static [&'static str], bool),
+    /// 붙여넣기 into this folder of the shown one.
+    Paste(&'static str),
+    /// Show the entered root (`true`) or the session's own folder.
+    Show(bool),
+    /// The session's own folder holds this entry on disk (or not).
+    ExpectLocal(&'static str, bool),
+    /// Open the tree's menu on this entry (`None`: close it); it offers 다운로드… (or not).
+    Menu(Option<&'static str>, bool),
+    /// 다운로드… of these entries of the shown folder into the script's folder (no dialog).
+    Download(&'static [&'static str]),
+    /// The script's download folder does not hold this.
+    NotDownloaded(&'static str),
+    /// Open (or close) the 열린 항목 menu of the shown item; the file is on this PC's disk (or not).
+    ItemMenu(bool, bool),
+    /// 취소 of every download running.
+    CancelDownloads,
+    /// The script's download folder holds this file with these bytes (`None`: any).
+    Downloaded(&'static str, Option<&'static [u8]>),
+    /// At least this many notices (the session's toasts) say this.
+    WaitNotice(&'static str, usize, u64),
+    /// The session's attachments hold a file of this name.
+    WaitAttached(&'static str, u64),
     /// The session's provider as the app knows it (the popup's 세션에 맡기기 follows it).
     Provider(&'static str),
     /// The open popup offers 세션에 맡기기 (or not).
@@ -247,6 +271,131 @@ pub(super) fn steps_only() -> Vec<Step> {
         v(Sh("ls -1 /var/tmp/meninx-via-app-script /var/tmp/meninx-via-app-script/sub")),
         v(WaitSh(30_000)),
         v(ExpectSh("made")),
+        // ---- copy / cut / paste and 입력창에 첨부 behind the prefix and between folders
+        // (`explore_actions.rs`; the entries are remembered as 복사 / 잘라내기 does, without
+        // the OS clipboard, which a script leaves alone).
+        v(Sh("mkdir -p /var/tmp/meninx-via-app-script/ro && printf 'stay\\n' > /var/tmp/meninx-via-app-script/ro/keep.txt \
+              && chmod 755 /var/tmp/meninx-via-app-script/ro && chmod 644 /var/tmp/meninx-via-app-script/ro/keep.txt && echo made-ro")),
+        v(WaitSh(30_000)),
+        v(ExpectSh("made-ro")),
+        // Inside the root: a copy, and a second one beside it (` copy`).
+        v(Clip(&["hello.txt"], false)),
+        v(Paste("sub")),
+        v(WaitEntry("sub/hello.txt", true, 60_000)),
+        v(Paste("sub")),
+        v(WaitEntry("sub/hello copy.txt", true, 60_000)),
+        Wait(400),
+        Shot("via_13a_paste_in_root"),
+        // From the root into the session's own folder: a folder with what is in it.
+        v(Clip(&["sub"], false)),
+        v(Show(false)),
+        Wait(800),
+        v(Paste("")),
+        v(WaitEntry("sub", true, 60_000)),
+        v(WaitNotice("항목 1개를 붙여넣었어요", 3, 60_000)),
+        v(ExpectLocal("sub/made", true)),
+        v(ExpectLocal("sub/hello copy.txt", true)),
+        Wait(400),
+        Shot("via_13b_paste_into_session_folder"),
+        // A cut in the session's folder pasted behind the prefix: moved there.
+        v(TreeEv(TreeEvent::CreateFile { dir: String::new(), name: "moved.txt".into() })),
+        v(WaitEntry("moved.txt", true, 30_000)),
+        v(Clip(&["moved.txt"], true)),
+        v(Show(true)),
+        v(WaitEntry("hello.txt", true, 60_000)),
+        v(Paste("sub")),
+        v(WaitEntry("sub/moved.txt", true, 60_000)),
+        v(ExpectLocal("moved.txt", false)),
+        Wait(400),
+        Shot("via_13c_cut_moved_behind_prefix"),
+        // A cut of what the prefix's user may not remove: copied, and the toast says the
+        // original is still there.
+        v(Clip(&["ro/keep.txt"], true)),
+        v(Show(false)),
+        Wait(800),
+        v(Paste("")),
+        v(WaitEntry("keep.txt", true, 60_000)),
+        v(WaitNotice("지우지 못했어요", 1, 60_000)),
+        Wait(300),
+        Shot("via_13d_cut_original_kept"),
+        v(Sh("cat /var/tmp/meninx-via-app-script/ro/keep.txt")),
+        v(WaitSh(30_000)),
+        v(ExpectSh("stay")),
+        // 입력창에 첨부 of a file behind the prefix: a copy in the session's attachments.
+        v(Show(true)),
+        v(WaitEntry("hello.txt", true, 60_000)),
+        v(TreeEv(TreeEvent::Attach(vec!["hello.txt".into()]))),
+        v(WaitAttached("hello.txt", 60_000)),
+        Wait(500),
+        Shot("via_13e_attached_from_prefix"),
+        // Into another session: what was copied behind the prefix of the first.
+        v(Clip(&["sub/inner.txt", "hello.txt"], false)),
+        FillNew { repo: Repo::Test, provider: "shell", title: "via 2" },
+        Submit,
+        WaitCreated(90_000),
+        Wait(1500),
+        v(Paste("")),
+        v(WaitEntry("inner.txt", true, 60_000)),
+        v(WaitEntry("hello.txt", true, 60_000)),
+        v(WaitNotice("항목 2개를 붙여넣었어요", 1, 60_000)),
+        Wait(400),
+        Shot("via_13f_paste_into_other_session"),
+        Select(0),
+        Wait(1500),
+        // ---- 다운로드… (`download.rs`): offered where the entries are not on this PC's disk.
+        // The session's own folder is: its menu has the file manager instead.
+        v(Show(false)),
+        Wait(800),
+        v(Menu(Some("keep.txt"), false)),
+        Wait(400),
+        Shot("via_13g_menu_local_no_download"),
+        v(Menu(None, false)),
+        v(Sh("cd /var/tmp/meninx-via-app-script && mkdir -p dl/deep/er dl/empty && : > dl/zero && printf 'a\\0b\\377' > dl/deep/bin               && printf 'x\n' > dl/deep/er/x.txt && head -c 40000000 /dev/zero > dl/big.bin && echo made-dl")),
+        v(WaitSh(60_000)),
+        v(ExpectSh("made-dl")),
+        v(Show(true)),
+        v(WaitEntry("dl", true, 60_000)),
+        v(Menu(Some("dl"), true)),
+        Wait(400),
+        Shot("via_13h_menu_download"),
+        v(Menu(None, true)),
+        // The open file of the root: its 열린 항목 menu has no file manager either.
+        v(ItemMenu(true, false)),
+        Wait(400),
+        Shot("via_13h2_item_menu_no_reveal"),
+        v(ItemMenu(false, false)),
+        // A folder (sub-folders, an empty one, a binary and an empty file, a large one) and a
+        // file: the notice follows it, then says what came and offers the folder.
+        v(Download(&["dl", "hello.txt", "dl/zero"])),
+        v(WaitNotice("내려받는 중", 1, 10_000)),
+        Wait(2500),
+        Shot("via_13i_download_running"),
+        v(WaitNotice("개를 내려받았어요", 1, 300_000)),
+        Wait(300),
+        Shot("via_13j_download_done"),
+        v(Downloaded("hello.txt", None)),
+        v(Downloaded("dl/zero", Some(b""))),
+        v(Downloaded("dl/deep/bin", Some(b"a\0b\xff"))),
+        v(Downloaded("dl/deep/er/x.txt", Some(b"x\n"))),
+        v(Downloaded("dl/big.bin", None)),
+        // Again: nothing is overwritten, the new ones get ` (1)`. One that is not there is
+        // said at the end, the rest still comes.
+        v(Download(&["hello.txt", "dl/deep", "gone.txt"])),
+        v(WaitNotice("실패 1개", 1, 120_000)),
+        Wait(300),
+        Shot("via_13k_download_one_failed"),
+        v(Downloaded("hello (1).txt", None)),
+        v(Downloaded("deep/er/x.txt", Some(b"x\n"))),
+        // 취소 while the large file comes: it stops, and the piece of a file is not kept.
+        v(Download(&["dl/big.bin"])),
+        v(CancelDownloads),
+        v(WaitNotice("내려받기를 취소했어요", 1, 120_000)),
+        v(NotDownloaded("big.bin")),
+        Wait(300),
+        Shot("via_13l_download_cancelled"),
+        v(Sh("rm -rf /var/tmp/meninx-via-app-script/dl && echo gone-dl")),
+        v(WaitSh(30_000)),
+        v(ExpectSh("gone-dl")),
         // A folder the account may not list: its error row; a container holding it (injected)
         // puts the button under it, which opens the dialog on that folder.
         v(Click("locked")),
@@ -391,6 +540,12 @@ static LAST: Mutex<String> = Mutex::new(String::new());
 static KEEP: Mutex<Option<std::process::Child>> = Mutex::new(None);
 
 /// The prefix's program with its words, without a console window.
+/// Where the script downloads to: beside its data folder.
+fn download_dir() -> std::path::PathBuf {
+    let data = std::env::var("MENINX_DATA_DIR").map(std::path::PathBuf::from).unwrap_or_default();
+    data.parent().map(|p| p.join("downloads")).unwrap_or_else(|| data.join("downloads"))
+}
+
 fn command(words: &[String]) -> std::process::Command {
     let mut cmd = std::process::Command::new(&words[0]);
     cmd.args(&words[1..]);
@@ -706,6 +861,114 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
                 _ => sc.check(false, "the popup stays open for the choice"),
             }
             true
+        }
+        VStep::Clip(paths, cut) => {
+            let repo = app.detail(&sid).map(|d| d.repo.clone()).unwrap_or_default();
+            let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
+            let abs: Vec<String> = paths.iter().filter_map(|p| app.explore_abs(&sid, &repo, p)).collect();
+            sc.check(abs.len() == paths.len(), &format!("remembered (cut {cut}) of {repo}: {abs:?}"));
+            app.explore_clip = Some(crate::explore_actions::ExploreClip { session: sid.clone(), repo, paths, abs, cut });
+            true
+        }
+        VStep::Paste(dir) => {
+            let repo = app.detail(&sid).map(|d| d.repo.clone()).unwrap_or_default();
+            log(&format!("via paste into {repo} {dir:?}"));
+            task = app.update(pc, Message::Detail(sid, crate::detail::DetailMsg::ExplorePaste(repo, dir.to_owned(), None)));
+            true
+        }
+        VStep::Show(root) => {
+            let key = app.live(&sid).and_then(|l| {
+                if root {
+                    l.info.via_roots.first().map(|r| r.key.clone())
+                } else {
+                    l.info.repos.first().map(|r| r.repo.clone())
+                }
+            });
+            sc.check(key.is_some(), &format!("a folder to show (entered root: {root}): {key:?}"));
+            if let Some(key) = key {
+                task = app.update(pc, Message::Detail(sid, crate::detail::DetailMsg::PickRepo(key)));
+            }
+            true
+        }
+        VStep::ExpectLocal(rel, there) => {
+            let base = app.live(&sid).and_then(|l| l.info.repos.first().map(|r| std::path::PathBuf::from(&r.path)));
+            let is = base.as_ref().is_some_and(|b| b.join(rel).exists());
+            sc.check(is == there, &format!("the session's folder {} {rel} ({base:?})", if there { "holds" } else { "no longer holds" }));
+            true
+        }
+        VStep::Menu(path, download) => {
+            let m = |t| Message::Detail(sid.clone(), crate::detail::DetailMsg::Tree(t));
+            use meninx_views::TreeMessage;
+            match path {
+                None => task = app.update(pc, m(TreeMessage::Menu(meninx_views::MenuAction::Close))),
+                Some(path) => {
+                    let row = app.detail(&sid).and_then(|d| d.tree.row_of(path));
+                    sc.check(row.is_some(), &format!("a row for the menu on {path}"));
+                    if let Some(row) = row {
+                        let t1 = app.update(pc, m(TreeMessage::Context(row)));
+                        let t2 = app.update(pc, m(TreeMessage::ContextAt(iced::Point::new(120.0, 200.0))));
+                        task = Task::batch([t1, t2]);
+                        let offers = app.detail(&sid).is_some_and(|d| d.tree.offers_download());
+                        sc.check(offers == download, &format!("the menu on {path} offers 다운로드…: {offers} (want {download})"));
+                    }
+                }
+            }
+            true
+        }
+        VStep::Download(paths) => {
+            let repo = app.detail(&sid).map(|d| d.repo.clone()).unwrap_or_default();
+            let dir = download_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
+            task = app.update(pc, Message::Download(crate::download::DownloadMsg::Start(sid, repo, paths, dir)));
+            true
+        }
+        VStep::NotDownloaded(rel) => {
+            let file = download_dir().join(rel);
+            sc.check(!file.exists(), &format!("nothing is kept at {}", file.display()));
+            true
+        }
+        VStep::ItemMenu(open, on_pc) => {
+            let key = app.detail(&sid).map(|d| d.active.clone());
+            let menu = match (open, key) {
+                (true, Some(key)) => {
+                    let is = match &key {
+                        crate::detail::ItemKey::File(q) => !app.can_download(&sid, crate::detail::split_q(q).0),
+                        _ => true,
+                    };
+                    sc.check(is == on_pc, &format!("the shown item {key:?} is on this PC's disk: {is} (want {on_pc})"));
+                    Some(crate::item_menu::ItemMenu { session: sid.clone(), key, at: iced::Point::new(700.0, 60.0) })
+                }
+                _ => None,
+            };
+            task = app.update(pc, Message::ItemMenu(menu));
+            true
+        }
+        VStep::CancelDownloads => {
+            let ids = app.downloads.ids();
+            sc.check(!ids.is_empty(), &format!("downloads to cancel: {ids:?}"));
+            task = Task::batch(ids.into_iter().map(|id| app.update(pc, Message::Download(crate::download::DownloadMsg::Cancel(id)))));
+            true
+        }
+        VStep::Downloaded(rel, want) => {
+            let file = download_dir().join(rel);
+            let got = std::fs::read(&file).ok();
+            let ok = match want {
+                Some(w) => got.as_deref() == Some(w),
+                None => got.is_some(),
+            };
+            sc.check(ok, &format!("downloaded {}: {:?} bytes", file.display(), got.map(|g| g.len())));
+            true
+        }
+        VStep::WaitNotice(needle, n, ms) => {
+            let got = pc.notices.iter().filter(|x| x.title.get().contains(needle)).count();
+            wait(sc, got >= n, ms, &format!("{got} notice(s) say {needle:?} (want {n})"))
+        }
+        VStep::WaitAttached(name, ms) => {
+            let dir = std::env::var("MENINX_DATA_DIR").map(std::path::PathBuf::from).unwrap_or_default();
+            let file = dir.join("sessions").join(&sid).join("attachments").join(name);
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            wait(sc, !text.is_empty(), ms, &format!("the attachment {} is there: {text:?}", file.display()))
         }
         VStep::Provider(p) => {
             if let Some(l) = app.live_mut(&sid) {

@@ -31,6 +31,7 @@ mod detail_rail;
 mod detail_view;
 mod detail_window;
 mod devtools_ui;
+mod download;
 mod explore_actions;
 mod footer;
 mod footer_view;

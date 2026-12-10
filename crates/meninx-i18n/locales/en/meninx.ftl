@@ -692,10 +692,8 @@ explore-copied-done = { $count ->
     [one] Copied 1 item
    *[other] Copied { $count } items
 }
-explore-reveal-remote = The files are on the remote server: they cannot be shown in this machine's file manager.
 remote-files-note = Files of the server ({ $server }): this PC cannot open them.
 explore-paste-remote = Files from this machine cannot be pasted on a remote server yet.
-explore-paste-other-repo = Cut or copied in another repository: paste it there.
 explore-remote-url-copied = Copied the remote file URL
 tree-loading = Loading…
 tree-name-placeholder = Name
@@ -2159,7 +2157,7 @@ via-detected-added = Added
 via-new-label = Enter (optional)
 via-new-none = None (SFTP)
 via-new-type = + Type a prefix
-via-new-note = The remote folder below is then a folder behind this prefix: the explorer and the agent's remote tools work inside it.
+via-new-note = The remote folder above is then a folder behind this prefix: the explorer and the agent's remote tools work inside it.
 delete-via-body = There is no recycle bin behind a command prefix: this deletes permanently.
 tree-error-details = Details
 fs-error-short-denied = No permission.
@@ -2190,3 +2188,29 @@ via-ask-found = Running containers that mount it: { $names }.
 via-ask-do = Please find out where it can be opened and open it in the explorer with the meninx_explorer_open_via tool through a command prefix that works. If it cannot be opened, tell me why.
 approval-explorer-via = The agent of “{ $who }” wants to open a folder in the explorer through a command prefix: { $whom }. Its files can then be read and changed in the explorer with the permissions of the prefix's user.
 approval-cap-explorer-via = open a folder in the explorer through a command prefix
+err-fs-copy-too-many = Too many entries to copy at once (at most { $max }).
+err-fs-copy-too-large = A file is too large to copy: { $path } (at most { $max } MB).
+err-fs-copy-too-much = Too much to copy at once (at most { $max } MB in all).
+explore-pasted-done = { $count ->
+    [one] Pasted 1 entry
+   *[other] Pasted { $count } entries
+}
+explore-cut-kept = { $count ->
+    [one] Copied, but the original could not be removed: { $error }
+   *[other] Copied, but { $count } originals could not be removed: { $error }
+}
+
+# Explore's 다운로드… (download.rs): entries that are not on this PC's disk.
+tree-download = Download…
+tree-download-many = Download { NUMBER($count) } items…
+download-pick-title = Download into
+download-running = Downloading…
+download-progress = { NUMBER($files) } of { NUMBER($total) } files · { $bytes } of { $size }
+download-done = { $count ->
+    [one] Downloaded 1 file ({ $size })
+   *[other] Downloaded { $count } files ({ $size })
+}
+download-done-failed = Downloaded { NUMBER($count) } files, { NUMBER($failed) } failed
+download-cancelled = Download cancelled after { NUMBER($count) } files
+download-failed-more = … and { NUMBER($count) } more
+download-open-folder = Open folder

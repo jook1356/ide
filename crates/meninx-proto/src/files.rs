@@ -62,6 +62,45 @@ pub struct FsEntry {
     pub ignored: bool,
 }
 
+/// `fs.copy_between`'s answer.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FsTransfer {
+    /// The copies made, root-relative in the destination, in the order asked.
+    pub paths: Vec<String>,
+    /// A cut: the sources removed after their copy.
+    #[serde(default)]
+    pub removed: Vec<String>,
+    /// A cut: the sources copied but still there, and why the first could not be removed.
+    #[serde(default)]
+    pub kept: Vec<String>,
+    #[serde(default)]
+    pub kept_error: Option<crate::ProtoError>,
+}
+
+/// `fs.download_list`'s answer.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DownloadList {
+    /// Folders and files, root-relative, a folder before what is in it.
+    pub items: Vec<DownloadItem>,
+    /// What could not be listed (no permission, gone), and why.
+    #[serde(default)]
+    pub failed: Vec<DownloadFailed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadItem {
+    pub path: String,
+    pub dir: bool,
+    /// Bytes (0 for a folder).
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadFailed {
+    pub path: String,
+    pub error: crate::ProtoError,
+}
+
 /// `fs.stat` result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FsStat {
