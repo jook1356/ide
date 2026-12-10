@@ -456,9 +456,16 @@ impl ServerApp {
                 items.push(entry(tr::item_copy_path(), act(ItemAct::CopyPath)));
                 items.push(entry(tr::item_copy_rel(), act(ItemAct::CopyRelPath)));
                 items.push(entry(tr::chg_reveal(), act(ItemAct::RevealExplore)));
-                // The server's disk is this computer's only with a local server.
-                items.push(entry(reveal_os_label(), local.then(|| Message::ItemAct(ItemAct::RevealOs))));
-                items.push(entry(tr::item_open_vscode(), local.then(|| Message::ItemAct(ItemAct::OpenVsCode))));
+                // A file that is not on this PC's disk (another server, an SSH host, behind a
+                // prefix: where Explore offers 다운로드…) has no place in its file manager.
+                let on_pc = match &m.key {
+                    ItemKey::File(q) | ItemKey::Diff { path: q, .. } | ItemKey::Compare(q) => !self.can_download(sid, split_q(q).0),
+                    _ => local,
+                };
+                if on_pc {
+                    items.push(entry(reveal_os_label(), Some(Message::ItemAct(ItemAct::RevealOs))));
+                }
+                items.push(entry(tr::item_open_vscode(), on_pc.then(|| Message::ItemAct(ItemAct::OpenVsCode))));
                 if !local {
                     items.push(remote_note(&self.server_name));
                 }

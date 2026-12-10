@@ -628,7 +628,6 @@ tree-paste = 붙여넣기
 tree-copy-remote-url = 원격 파일 URL 복사
 explore-cut-done = 항목 { $count }개를 잘라냈어요
 explore-copied-done = 항목 { $count }개를 복사했어요
-explore-reveal-remote = 원격 서버의 파일이라 이 컴퓨터의 파일 탐색기에서 볼 수 없어요.
 remote-files-note = 서버({ $server })의 파일이라 이 PC에서 열 수 없어요.
 explore-paste-remote = 이 컴퓨터의 파일은 아직 원격 서버에 붙여넣을 수 없어요.
 explore-remote-url-copied = 원격 파일 URL을 복사했어요

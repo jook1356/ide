@@ -692,7 +692,6 @@ explore-copied-done = { $count ->
     [one] Copied 1 item
    *[other] Copied { $count } items
 }
-explore-reveal-remote = The files are on the remote server: they cannot be shown in this machine's file manager.
 remote-files-note = Files of the server ({ $server }): this PC cannot open them.
 explore-paste-remote = Files from this machine cannot be pasted on a remote server yet.
 explore-remote-url-copied = Copied the remote file URL

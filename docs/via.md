@@ -215,7 +215,8 @@ App (`meninx-app/src/via_ui.rs`):
   connected to another Meninx server (`!target.local`), the folder is a 원격(SSH) session's, or
   it is a root behind a prefix. There it takes the place of "show in the file manager"; a local
   server's local folder keeps the file manager and the OS clipboard and has no 다운로드…
-  (`FileTree::set_download`, `ServerApp::can_download`). Files, folders and several selected
+  (`FileTree::set_download`, `ServerApp::can_download`). The 열린 항목 menu follows the same
+  test: for such a file it has no "show in the file manager" (and VS Code is off). Files, folders and several selected
   entries; an entry inside another selected one is not downloaded twice.
 - A folder dialog of this PC (`rfd`, starting in the user's Downloads folder) asks where to. A
   name already there is never overwritten: `name (1).ext`, `name (2).ext`, ... (`download.rs`
@@ -276,7 +277,8 @@ App (`meninx-app/src/via_ui.rs`):
   original stays, into another session; the entries are remembered without the OS clipboard)
   and 입력창에 첨부 of a file behind the prefix, and 다운로드… (the menu with and without it, a
   folder with a 40 MB file and a file into a folder of this PC, ` (1)` names, one entry that
-  fails, 취소; the folder is given, no dialog). 118 checks passed 2026-12-10.
+  fails, 취소; the folder is given, no dialog; the 열린 항목 menu without the file manager). 119 checks
+  passed 2026-12-10.
   `via_e2e.rs` `entries_are_copied_between_folders_of_any_kind`: local ↔ prefix, prefix ↔ prefix,
   session ↔ session, cuts (also refused), the limits, `attach.from`, the audit. The SFTP side of
   `fs.copy_between` has no automatic test (no fake host at this level).

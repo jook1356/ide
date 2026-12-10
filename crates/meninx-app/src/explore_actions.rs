@@ -77,8 +77,8 @@ impl ServerApp {
         };
         let is_cut = matches!(ev, TreeEvent::Cut(_));
         let via = self.live(sid).is_some_and(|l| crate::via_ui::root_of(l, repo).is_some());
-        // Behind a command prefix there is no file manager and no git remote.
-        if via && matches!(ev, TreeEvent::Reveal(_) | TreeEvent::CopyRemoteUrl(_)) {
+        // Behind a command prefix there is no git remote.
+        if via && matches!(ev, TreeEvent::CopyRemoteUrl(_)) {
             self.explore_toast(sid, crate::notices::Tone::Warning, tr::via_unsupported());
             return Task::none();
         }
@@ -160,8 +160,8 @@ impl ServerApp {
                 paths,
             ))),
             TreeEvent::Reveal(path) => {
-                if !self.target.local {
-                    self.explore_toast(sid, crate::notices::Tone::Warning, tr::explore_reveal_remote());
+                // Not on this PC's disk: the menu has 다운로드… in its place (`can_download`).
+                if self.can_download(sid, repo) {
                     return Task::none();
                 }
                 let Some(p) = self.explore_abs(sid, repo, path.as_deref().unwrap_or("")) else {

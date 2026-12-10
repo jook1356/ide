@@ -87,6 +87,8 @@ pub(super) enum VStep {
     Download(&'static [&'static str]),
     /// The script's download folder does not hold this.
     NotDownloaded(&'static str),
+    /// Open (or close) the 열린 항목 menu of the shown item; the file is on this PC's disk (or not).
+    ItemMenu(bool, bool),
     /// 취소 of every download running.
     CancelDownloads,
     /// The script's download folder holds this file with these bytes (`None`: any).
@@ -357,6 +359,11 @@ pub(super) fn steps_only() -> Vec<Step> {
         Wait(400),
         Shot("via_13h_menu_download"),
         v(Menu(None, true)),
+        // The open file of the root: its 열린 항목 menu has no file manager either.
+        v(ItemMenu(true, false)),
+        Wait(400),
+        Shot("via_13h2_item_menu_no_reveal"),
+        v(ItemMenu(false, false)),
         // A folder (sub-folders, an empty one, a binary and an empty file, a large one) and a
         // file: the notice follows it, then says what came and offers the folder.
         v(Download(&["dl", "hello.txt", "dl/zero"])),
@@ -919,6 +926,22 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
         VStep::NotDownloaded(rel) => {
             let file = download_dir().join(rel);
             sc.check(!file.exists(), &format!("nothing is kept at {}", file.display()));
+            true
+        }
+        VStep::ItemMenu(open, on_pc) => {
+            let key = app.detail(&sid).map(|d| d.active.clone());
+            let menu = match (open, key) {
+                (true, Some(key)) => {
+                    let is = match &key {
+                        crate::detail::ItemKey::File(q) => !app.can_download(&sid, crate::detail::split_q(q).0),
+                        _ => true,
+                    };
+                    sc.check(is == on_pc, &format!("the shown item {key:?} is on this PC's disk: {is} (want {on_pc})"));
+                    Some(crate::item_menu::ItemMenu { session: sid.clone(), key, at: iced::Point::new(700.0, 60.0) })
+                }
+                _ => None,
+            };
+            task = app.update(pc, Message::ItemMenu(menu));
             true
         }
         VStep::CancelDownloads => {
