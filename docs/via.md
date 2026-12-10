@@ -174,6 +174,8 @@ App (`meninx-app/src/via_ui.rs`):
   (`approval`, `explorer.via.open`, `via.root.add`). The 원격(SSH) guidance tells the agent the
   flow (`meninx_remote_containers` → list with the `via` → the tool) and to answer the user
   with the reason when no prefix works. No protocol change (tool, capability and prompt only).
+- The agent shows a file of an entered root with `meninx_open_file {path, via}` (`docs/open-file.md`):
+  only inside a root that is already open; it never enters one.
 - Not there for entered roots: OS clipboard copy / paste, 파일 관리자에서 보기, attaching to the
   agent, git remote URL (a toast says so); moving inside the tree and copying paths work.
 
