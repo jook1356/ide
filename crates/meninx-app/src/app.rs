@@ -1533,6 +1533,8 @@ pub struct ServerApp {
     /// Where the side panel's open menu was asked for.
     pub side_menu_at: Option<Point>,
     pub explore_settings: bool,
+    /// The explorer's roots dropdown (session folder / entered folders) is open.
+    pub via_roots_open: bool,
     /// The session list's sort menu is open.
     pub sort_open: bool,
     /// The session list's edit mode (`session_edit.rs`).
@@ -1657,6 +1659,7 @@ impl ServerApp {
             next_browser: 0,
             side_menu_at: None,
             explore_settings: false,
+            via_roots_open: false,
             sort_open: false,
             session_edit: Default::default(),
             list_edit: Default::default(),

@@ -139,8 +139,9 @@ App (`meninx-app/src/via_ui.rs`):
 
 - Explorer header: a 들어가기 button (the package icon) opens the dialog: what was detected
   (containers; WSL distributions locally), the saved entries of that runner, the prefix, the
-  folder inside, "이 서버의 들어가기에 저장". Entered roots are listed under the header (세션 폴더,
-  then `name:/path` with the prefix's user as a badge and ✕); picking one shows its tree
+  folder inside, "이 서버의 들어가기에 저장". Entered roots are a dropdown under the header: its button
+  shows the root shown (세션 폴더, or `name:/path` with the prefix's user as a badge) and ⌄; its
+  list has 세션 폴더, then each entered root with ✕ to close it; picking one shows its tree
   (탐색기 only: no 변경 사항 / 히스토리 / footer / scripts / search). Files open in the editor with
   a badge of the root beside the title; the subtitle is `name:/absolute/folder`.
 - A folder that could not be listed is **one line** in the tree: a padlock (a refusal) or a

@@ -57,6 +57,10 @@ pub enum ViaMsg {
     Submit,
     /// `via.root_add` answered (session).
     Added(String, Result<ViaRootInfo, ProtoError>),
+    /// The explorer's roots dropdown opened / closed.
+    RootsMenu(bool),
+    /// A root picked in it (session, repo or root key): shown, the dropdown closed.
+    ShowRoot(String, String),
     /// ✕ on an entered root (session, key), and its answer.
     Remove(String, String),
     Removed(String, String, Result<(), ProtoError>),
@@ -515,7 +519,16 @@ impl ServerApp {
                     Task::none()
                 }
             },
+            ViaMsg::RootsMenu(open) => {
+                self.via_roots_open = open;
+                Task::none()
+            }
+            ViaMsg::ShowRoot(sid, key) => {
+                self.via_roots_open = false;
+                Task::done(Message::Detail(sid, DetailMsg::PickRepo(key)))
+            }
             ViaMsg::Remove(sid, key) => {
+                self.via_roots_open = false;
                 let Some(c) = self.online() else {
                     return Task::none();
                 };
@@ -811,72 +824,94 @@ impl ServerApp {
         )
     }
 
-    /// The roots of the explorer when folders were entered: the session's own folder, then each
-    /// entered one (`📦 name:/path`, its user, ✕).
+    /// The roots of the explorer when folders were entered, as a dropdown: the one shown (the
+    /// session's own folder or `name:/path` with its user) and ⌄; its list switches between
+    /// them and closes an entered one (✕).
     pub(crate) fn via_roots_bar<'a>(&'a self, live: &'a Live) -> Option<El<'a>> {
         if live.info.via_roots.is_empty() {
             return None;
         }
         let d = &live.detail;
         let sid = live.info.id.clone();
-        let own_on = !live.info.via_roots.iter().any(|r| r.key == d.repo);
-        // Back to the session's own folder (the first repo; the header picks among several).
-        let own = live.info.repos.first().map(|r| {
-            button(
-                row![
-                    icons::icon(Icon::FolderOpen, 13.0, if own_on { style::ACCENT_TEXT } else { style::DIM }),
-                    text(tr::via_root_session()).size(11),
-                ]
-                .spacing(5)
-                .align_y(Alignment::Center),
-            )
-            .padding([2, 8])
-            .style(style::choice(own_on))
-            .on_press(Message::Detail(sid.clone(), DetailMsg::PickRepo(r.repo.clone())))
-            .boxed()
-        });
-        // One root a line: a path is long, the panel narrow.
-        let mut chips: Column<El<'a>> = Column::new().spacing(3);
-        if let Some(own) = own {
-            chips = chips.push(own);
-        }
-        for r in &live.info.via_roots {
-            let on = r.key == d.repo;
-            let mut inner = row![
-                icons::icon(Icon::Package, 13.0, if on { style::ACCENT_TEXT } else { style::DIM }),
-                text(root_title(r))
-                    .size(11)
-                    .font(style::mono())
-                    .wrapping(text::Wrapping::None)
-                    .ellipsis(text::Ellipsis::Start)
-                    .width(Fill),
-            ]
-            .spacing(5)
-            .align_y(Alignment::Center);
-            if let Some(u) = &r.user {
-                inner = inner.push(badge(u.clone(), if on { style::ACCENT_TEXT } else { style::DIM }));
+        let shown = root_of(live, &d.repo);
+        let open = self.via_roots_open;
+        // A line of the dropdown or its button: icon, title, the user's badge.
+        let line = |r: Option<&'a ViaRootInfo>, on: bool| -> Row<El<'a>> {
+            let color = if on { style::ACCENT_TEXT } else { style::DIM };
+            let mut l = match r {
+                None => row![
+                    icons::icon(Icon::FolderOpen, 13.0, color),
+                    text(tr::via_root_session()).size(11).width(Fill),
+                ],
+                Some(r) => row![
+                    icons::icon(Icon::Package, 13.0, color),
+                    text(root_title(r))
+                        .size(11)
+                        .font(style::mono())
+                        .wrapping(text::Wrapping::None)
+                        .ellipsis(text::Ellipsis::Start)
+                        .width(Fill),
+                ],
+            };
+            if let Some(u) = r.and_then(|r| r.user.clone()) {
+                l = l.push(badge(u, color));
             }
-            let open = button(inner)
-                .width(Fill)
-                .padding([2, 8])
-                .style(style::choice(on))
-                .on_press(Message::Detail(sid.clone(), DetailMsg::PickRepo(r.key.clone())));
-            let close = button(icons::icon(Icon::X, 11.0, style::DIM))
-                .padding(3)
-                .style(style::icon)
-                .on_press_maybe(self.connected().then(|| Message::Via(ViaMsg::Remove(sid.clone(), r.key.clone()))));
-            chips = chips.push(
-                row![
-                    tip(open.boxed(), tr::via_root_tip(&runner_label(&r.runner), &r.prefix, &r.path)),
-                    tip(close.boxed(), tr::via_root_close()),
-                ]
-                .spacing(1)
-                .align_y(Alignment::Center)
-                .boxed(),
-            );
-        }
+            l.spacing(5).align_y(Alignment::Center)
+        };
+        let trigger = button(
+            line(shown, false)
+                .push(icons::icon(if open { Icon::ChevronUp } else { Icon::ChevronDown }, 12.0, style::DIM)),
+        )
+        .width(Fill)
+        .padding([3, 8])
+        .style(style::choice(open))
+        .on_press(Message::Via(ViaMsg::RootsMenu(!open)));
+        let trigger: El<'a> = match shown {
+            Some(r) => tip(trigger.boxed(), tr::via_root_tip(&runner_label(&r.runner), &r.prefix, &r.path)),
+            None => trigger.boxed(),
+        };
+        let popup = open.then(|| {
+            let mut list: Column<El<'a>> = Column::new().spacing(2);
+            // The session's own folder (the first repo; the header picks among several).
+            if let Some(own) = live.info.repos.first() {
+                list = list.push(
+                    button(line(None, shown.is_none()))
+                        .width(Fill)
+                        .padding([4, 8])
+                        .style(style::row(shown.is_none()))
+                        .on_press(Message::Via(ViaMsg::ShowRoot(sid.clone(), own.repo.clone())))
+                        .boxed(),
+                );
+            }
+            for r in &live.info.via_roots {
+                let on = r.key == d.repo;
+                let pick = button(line(Some(r), on))
+                    .width(Fill)
+                    .padding([4, 8])
+                    .style(style::row(on))
+                    .on_press(Message::Via(ViaMsg::ShowRoot(sid.clone(), r.key.clone())));
+                let close = button(icons::icon(Icon::X, 11.0, style::DIM))
+                    .padding(4)
+                    .style(style::icon)
+                    .on_press_maybe(self.connected().then(|| Message::Via(ViaMsg::Remove(sid.clone(), r.key.clone()))));
+                list = list.push(
+                    row![
+                        tip(pick.boxed(), tr::via_root_tip(&runner_label(&r.runner), &r.prefix, &r.path)),
+                        tip(close.boxed(), tr::via_root_close()),
+                    ]
+                    .spacing(2)
+                    .align_y(Alignment::Center)
+                    .boxed(),
+                );
+            }
+            container(scroll(list).height(iced::Length::Shrink))
+                .padding(6)
+                .width(380)
+                .style(style::modal_card)
+        });
+        let dropdown = crate::side_popover::start_popover(trigger, popup, 4.0, Message::Via(ViaMsg::RootsMenu(false)));
         Some(
-            container(chips)
+            container(dropdown)
                 .padding(iced::Padding {
                     top: 2.0,
                     right: 8.0,
