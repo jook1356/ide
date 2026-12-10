@@ -208,6 +208,11 @@ impl CodeView {
         self.focus()
     }
 
+    /// [`CodeView::go_to`] without taking the keyboard (a file something else showed).
+    pub fn place_cursor(&mut self, line: usize, column: usize) {
+        self.reveal(line, column);
+    }
+
     /// Focuses the editor.
     pub fn focus<M: Send + 'static>(&self) -> Task<M> {
         iced::widget::operation::focus(self.editor_id.clone())

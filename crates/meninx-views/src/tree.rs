@@ -91,6 +91,8 @@ pub enum TreeEvent {
     Copy(Vec<String>),
     Paste(String),
     Reveal(Option<String>),
+    /// 다운로드…: these entries, to a folder of this PC.
+    Download(Vec<String>),
     CopyPath(String),
     CopyRelPath(String),
     CopyRemoteUrl(String),
@@ -133,6 +135,7 @@ pub enum MenuAction {
     Copy,
     Paste,
     Reveal,
+    Download,
     CopyPath,
     CopyRelPath,
     CopyRemoteUrl,
@@ -189,6 +192,7 @@ pub struct FileTree {
     list: VList,
     edit: Option<Edit>,
     menu: Option<Menu>,
+    download: bool,
     pending_menu_row: Option<usize>,
     /// The row of a new-entry input removed by the message just handled: a right press below
     /// it ends the edit first, and its `Context(i)` (same event) still counts the removed row.
@@ -223,6 +227,7 @@ impl FileTree {
             list: VList::default(),
             edit: None,
             menu: None,
+            download: false,
             pending_menu_row: None,
             removed_row: None,
             focus_id: iced::widget::Id::unique(),
@@ -238,6 +243,16 @@ impl FileTree {
 
     /// The keyboard modifiers for the next click (Ctrl toggles, Shift takes a range). The
     /// owner tracks them (the tree only sees key presses).
+    /// The entries are not on this PC's disk: the menu offers 다운로드… in place of the file manager.
+    pub fn set_download(&mut self, on: bool) {
+        self.download = on;
+    }
+
+    /// Does the menu offer 다운로드…?
+    pub fn offers_download(&self) -> bool {
+        self.download
+    }
+
     pub fn set_modifiers(&mut self, m: Modifiers) {
         self.modifiers = m;
     }
@@ -384,6 +399,37 @@ impl FileTree {
     /// Selects `path` (expanding its loaded ancestors) and scrolls it into view. Returns the
     /// ancestor folders that still need [`FileTree::set_children`] as `Expand` events.
     pub fn reveal(&mut self, path: &str) -> (Task<TreeMessage>, Vec<TreeEvent>) {
+        let events = self.select_expanding(path);
+        let task = match self.row_of(path) {
+            Some(i) => self.list.center(i, ROW_H),
+            None => Task::none(),
+        };
+        (task, events)
+    }
+
+    /// [`FileTree::reveal`] for a tree that follows something shown elsewhere (the editor's
+    /// tab): the row is scrolled to only when it is out of view.
+    pub fn follow(&mut self, path: &str) -> (Task<TreeMessage>, Vec<TreeEvent>) {
+        let events = self.select_expanding(path);
+        (self.scroll_into_view(path), events)
+    }
+
+    /// Scrolls the row of `path` into view (no-op when it is in view or not a shown row yet).
+    pub fn scroll_into_view(&mut self, path: &str) -> Task<TreeMessage> {
+        match self.row_of(path) {
+            Some(i) => self.list.ensure_visible(i, ROW_H),
+            None => Task::none(),
+        }
+    }
+
+    /// Whether listed entry `path` is a folder (`false`: a file, or not listed).
+    pub fn is_dir(&self, path: &str) -> bool {
+        let (dir, name) = split(path);
+        self.dirs.get(dir).is_some_and(|v| v.iter().any(|e| e.name == name && e.is_dir))
+    }
+
+    /// Selects `path` and expands its ancestors: those not listed yet as `Expand` events.
+    fn select_expanding(&mut self, path: &str) -> Vec<TreeEvent> {
         let mut events = Vec::new();
         let mut acc = String::new();
         let parts: Vec<&str> = path.split('/').collect();
@@ -398,11 +444,7 @@ impl FileTree {
         }
         self.select_only(path);
         self.rebuild();
-        let task = match self.row_of(path) {
-            Some(i) => self.list.center(i, ROW_H),
-            None => Task::none(),
-        };
-        (task, events)
+        events
     }
 
     /// Gives the tree keyboard focus.
@@ -649,6 +691,7 @@ impl FileTree {
                     MenuAction::Copy => some(TreeEvent::Copy(self.selected_paths())),
                     MenuAction::Paste => some(TreeEvent::Paste(folder)),
                     MenuAction::Reveal => some(TreeEvent::Reveal(menu.path.clone())),
+                    MenuAction::Download => some(TreeEvent::Download(self.selected_paths())),
                     MenuAction::CopyPath => some(TreeEvent::CopyPath(path)),
                     MenuAction::CopyRelPath => some(TreeEvent::CopyRelPath(path)),
                     MenuAction::CopyRemoteUrl => some(TreeEvent::CopyRemoteUrl(path)),
@@ -945,9 +988,18 @@ impl FileTree {
                 .push(item(tr::tree_copy(), "Ctrl+C", MenuAction::Copy));
         }
         items = items
-            .push(item(tr::tree_paste(), "Ctrl+V", MenuAction::Paste))
-            .push(divider())
-            .push(item(reveal_os_label(), "", MenuAction::Reveal));
+            .push(item(tr::tree_paste(), "Ctrl+V", MenuAction::Paste));
+        if on_row || !self.download {
+            items = items.push(divider());
+        }
+        // Entries that are not on this PC's disk are downloaded instead of shown in its file manager.
+        let download = self.download && on_row;
+        if download {
+            let label = if count > 1 { tr::tree_download_many(count as i64) } else { tr::tree_download() };
+            items = items.push(item(label, "", MenuAction::Download));
+        } else if !self.download {
+            items = items.push(item(reveal_os_label(), "", MenuAction::Reveal));
+        }
         if on_row {
             // Path items are for one entry only (VS Code's single-selection menu, Desk).
             if single {
@@ -969,8 +1021,8 @@ impl FileTree {
         // pushed above: new file / folder, paste, reveal; on a row attach, cut, copy, delete,
         // and for one entry the path items and rename.
         let b = |c: bool| if c { 1.0f32 } else { 0.0 };
-        let rows = 4.0 + b(on_row) * 4.0 + b(single) * (3.0 + b(!menu.is_dir));
-        let dividers = 2.0 + b(on_row) * 2.0 + b(single);
+        let rows = 3.0 + b(download || !self.download) + b(on_row) * 4.0 + b(single) * (3.0 + b(!menu.is_dir));
+        let dividers = 2.0 + b(on_row) * 2.0 + b(single) - b(self.download && !on_row);
         // Items, 1 px dividers, 1 px spacing between children, the card's padding.
         let menu_h = rows * MENU_ITEM_H + dividers + (rows + dividers - 1.0) + 8.0;
         let at = match menu.area {

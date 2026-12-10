@@ -35,6 +35,10 @@ impl ServerApp {
             // Opens or reloads the canvas tab (`canvas_ui.rs`).
             return self.agent_canvas(pc, request, session, &args);
         }
+        if tool == meninx_client::AGENT_TOOL_OPEN_FILE {
+            // Opens the file in the editor (`follow.rs`).
+            return self.agent_open_file(pc, request, session, &args);
+        }
         let result: Result<String, String> = match tool.as_str() {
             meninx_proto::browser::OPEN_URL => {
                 // A program in a terminal of the server opened a browser (`$BROWSER`,
