@@ -909,6 +909,8 @@ pub enum Message {
     ProfileSecrets(crate::profile_secrets_ui::SecretsMsg),
     /// 들어가기 (`via_ui.rs`).
     Via(crate::via_ui::ViaMsg),
+    /// Explore's 다운로드… (`download.rs`).
+    Download(crate::download::DownloadMsg),
     CfgMcp(usize, McpField, String),
     CfgMcpAdd,
     CfgMcpRemove(usize),
@@ -1184,6 +1186,8 @@ pub enum Message {
     Browser(crate::browser::BrowserMsg),
     Widget(crate::widgets_ui::WidgetMsg),
     Canvas(crate::canvas_ui::CanvasMsg),
+    /// The explorer following the tab in use, and the report of what is shown (`follow.rs`).
+    Follow(crate::follow::FollowMsg),
     /// 개발자 도구 of browser tabs (`devtools_ui.rs`).
     DevTools(crate::devtools_ui::DevToolsMsg),
     Approval(crate::approvals_ui::ApprovalMsg),
@@ -1485,6 +1489,10 @@ pub struct ServerApp {
     pub focus_stamps: std::collections::HashMap<crate::detail_hosts::Entry, u64>,
     pub focus_clock: u64,
     pub focus_last: Option<crate::detail_hosts::Entry>,
+    /// The tab in use and the explorer's root the explorer followed last (`follow.rs`).
+    pub follow_last: Option<(crate::detail_hosts::Entry, String)>,
+    /// What the server was told this app shows (`follow.rs`).
+    pub ui_report: crate::follow::UiReport,
     /// The detail area used last (the window a message came from): its menus show there and
     /// new items open there.
     pub ui_host: crate::detail_hosts::Host,
@@ -1521,6 +1529,11 @@ pub struct ServerApp {
     /// it would drop (the pointer is over the input box / the terminal), and the pointer
     /// (for the label following it).
     pub file_drag: Option<(String, Vec<String>)>,
+    /// That drag is of a folder behind a command prefix: its repo (the root's key) and the
+    /// root-relative paths (attached as copies, `explore_actions.rs`).
+    pub file_drag_via: Option<(String, Vec<String>)>,
+    /// The downloads running (`download.rs`).
+    pub downloads: crate::download::Downloads,
     /// Entries cut or copied in Explore (`explore_actions.rs`).
     pub explore_clip: Option<crate::explore_actions::ExploreClip>,
     pub drop_target: Option<crate::composer::Dest>,
@@ -1635,6 +1648,8 @@ impl ServerApp {
             focus_stamps: Default::default(),
             focus_clock: 0,
             focus_last: None,
+            follow_last: None,
+            ui_report: Default::default(),
             ui_host: crate::detail_hosts::Host::Main,
             detail_menu: false,
             new_menu: false,
@@ -1650,6 +1665,8 @@ impl ServerApp {
             main_common: None,
             shells: None,
             file_drag: None,
+            file_drag_via: None,
+            downloads: Default::default(),
             explore_clip: None,
             drop_target: None,
             drag_pointer: None,
@@ -2631,7 +2648,10 @@ impl ServerApp {
         self.note_focus(pc);
         self.track_widget_places();
         self.note_areas();
-        Task::batch([task, usage, follow, self.sync_detail_window(pc), self.sync_devtools_windows(pc)])
+        // The explorer follows the tab in use; the server hears what is shown (`follow.rs`).
+        let reveal = self.follow_active(pc);
+        let report = self.report_ui();
+        Task::batch([task, usage, follow, reveal, report, self.sync_detail_window(pc), self.sync_devtools_windows(pc)])
     }
 
     fn update_inner(&mut self, pc: &mut Pc, message: Message) -> Task<Message> {
@@ -3990,6 +4010,7 @@ impl ServerApp {
             Message::ProfileHistory(m) => self.on_profile_history(pc, m),
             Message::ProfileSecrets(m) => self.on_profile_secrets(pc, m),
             Message::Via(m) => self.on_via(pc, m),
+            Message::Download(m) => self.on_download(pc, m),
             Message::CfgMcp(i, field, v) => self.with_cfg(|e| {
                 if let Some(m) = e.mcp.get_mut(i) {
                     match field {
@@ -4567,6 +4588,7 @@ impl ServerApp {
             }
             Message::Widget(m) => self.on_widget(pc, m),
             Message::Canvas(m) => self.on_canvas(m),
+            Message::Follow(m) => self.on_follow(m),
             Message::DevTools(m) => self.on_devtools(pc, m),
             Message::Approval(m) => self.on_approval(m),
             Message::AutoAnswer(m) => self.on_auto_answer(m),

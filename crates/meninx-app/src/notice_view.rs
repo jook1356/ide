@@ -743,6 +743,19 @@ impl Pc {
                 col = col.push(text(b).size(11).color(style::DIM).boxed());
             }
         }
+        if n.toast_actions && !n.actions.is_empty() {
+            let mut acts = row![].spacing(4);
+            for (i, a) in n.actions.iter().enumerate() {
+                acts = acts.push(
+                    button(text(a.label.get()).size(11))
+                        .padding([2, 8])
+                        .style(action_btn(a.style))
+                        .on_press(nm(NoticeMsg::Action(n.id, i)))
+                        .boxed(),
+                );
+            }
+            col = col.push(container(acts).padding(iced::Padding { top: 3.0, ..iced::Padding::ZERO }).boxed());
+        }
         let content = row![
             icons::icon(tone_icon(n.tone), 16.0, c),
             col.width(Fill),

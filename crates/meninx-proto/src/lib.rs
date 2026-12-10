@@ -18,6 +18,7 @@ pub mod mux;
 pub mod pr;
 pub mod rpc;
 pub mod term;
+pub mod ui;
 pub mod via;
 
 pub use agents::{
@@ -30,7 +31,7 @@ pub use error::ProtoError;
 pub use files::{
     AheadBehind, BrowseEntry, BrowseListing, ByteRange, ChangeKind, CommitInfo, DefResult,
     DefTarget, DiffAgainst, DiffFile, DiffHunk, DiffLine, EntryKind, FileContent, FileMatch, PathMatch, PathMatches,
-    FsEntry, FsStat, GIT_LOG_PAGE, GIT_UNPUSHED_MAX, GitChange, GitLog, GitRev, GitStatus,
+    DownloadFailed, DownloadItem, DownloadList, FsEntry, FsStat, FsTransfer, GIT_LOG_PAGE, GIT_UNPUSHED_MAX, GitChange, GitLog, GitRev, GitStatus,
     LineKind, SearchMatch, SearchSummary, TextEncoding, TextSearch, path_marks,
 };
 pub use git_actions::{
@@ -49,6 +50,7 @@ pub use rpc::{
     BranchBadge, BranchState, Elevation, RepoBranch, Landed, ResumeToken, RpcMessage, PortInfo, ScriptGroup, ScriptItem, SessionInfo, ShellInfo, SessionState, UserInfo, UserTerm, Welcome,
 };
 pub use term::{ChunkDecoder, TermChunk, encode_chunk};
+pub use ui::{AGENT_TOOL_OPEN_FILE, UI_SELECTED_MAX, UiEntry, UiState, UiTab, UiTabKind};
 pub use via::{ViaDetection, ViaEntry, ViaRootInfo, ViaRunner, ViaRuntime, ViaTarget};
 // --- pull requests and agent prompts
 pub use pr::{

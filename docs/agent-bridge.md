@@ -263,7 +263,8 @@ start go to stderr.
 
 | Tool | Answered by | What |
 |---|---|---|
-| `meninx_session` | daemon | this session as JSON: id, title, agent, mode, folder, repositories (name, worktree folder, branch, base) |
+| `meninx_session` | daemon | this session as JSON: id, title, agent, mode, folder, repositories (name, worktree folder, branch, base), and `ui`: what the app shows of it (the tab in use, the explorer's selection; apps report it with `ui.report`, protocol 40: `docs/open-file.md`) |
+| `meninx_open_file` | daemon (resolves and checks the path), app (opens the editor tab) | `{path, line?, column?, via?}`: shows a file of the session in the editor, no approval: `docs/open-file.md` |
 | `meninx_show_message` | app | `{message}`: an unread notice of the session with a toast (`docs/notifications.md`) |
 | `meninx_list_related_sessions`, `meninx_create_child_session`, `meninx_send_to_session`, `meninx_sent_messages`, `meninx_read_session`, `meninx_merge_child`, `meninx_sync_from_parent` | daemon (the user's approval of `steer` / `interrupt` through the app: `docs/approvals.md`) | session families: `docs/session-family.md` |
 | `meninx_widget` | daemon (`guide`, `list`, `register`, `unregister`), app (`open`, `close`, the registration question) | widgets: `docs/widgets.md` |
