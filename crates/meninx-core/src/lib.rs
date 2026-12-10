@@ -19,8 +19,8 @@
 //!     title: String::new(),
 //!     provider_name: "Shell".into(),
 //!     repos: vec![repo.id.clone()],
-//!     original: false,
-//!     work_path: None,
+//!     originals: Vec::new(),
+//!     work_paths: Vec::new(),
 //!     refresh_base: true, // 기준 브랜치 최신화
 //!     background: false,
 //!     bases: Default::default(),
@@ -90,7 +90,7 @@ pub use bot::{BotSettings, BotWritePolicy, NewBot, bot_guidance, bot_home, bots_
 pub use base::{BasePlan, BaseBranchRule, BaseRuleResult, repo_default_base, short_branch};
 pub use registry::{BaseBranch, RegisteredRepo, RepoId, RepoStore, detect_base};
 pub use workspace::{
-    NewSession, PENDING_MARKER, RepoFailure, add_worktree, attach_repo, attach_repo_pending,
+    NewSession, PENDING_MARKER, RepoFailure, add_work_path, add_worktree, attach_original, attach_repo, attach_repo_pending,
     create_session, detach_repo, is_managed_path, pin_session_bases,
     remove_session_files, session_guidance, set_session_base, write_pending_marker,
 };
@@ -99,7 +99,7 @@ pub use paths::{DATA_DIR_ENV, Paths, TempDir, ensure_dir, now_unix, read_json, w
 pub use repo::{GitOutput, Repo, git_raw, same_path};
 pub use session::{
     AutoTitle,
-    PendingWorktree, PreviousConversation, Session, SessionId, SessionKind, SessionMode, SessionStatus, SessionStore,
+    LegacyWorkPath, PendingWorktree, PreviousConversation, RemoteTarget, Session, SessionId, SessionKind, SessionMode, SessionStatus, SessionStore,
     SessionTarget, SessionWorktree, WorkPath, pc_roots, remote_key, valid_ssh_target, work_dir_key,
 };
 pub use skill::{SKILL_FILE, SkillEntry};

@@ -36,6 +36,9 @@ pub enum WorkMode {
     Path,
     /// 원격(SSH): no repository; a folder on an SSH host (`docs/ssh-workspace.md`).
     Ssh,
+    /// 없음: no repository and no work folder; the session folder only (it can have child
+    /// sessions, `docs/session-family.md`).
+    SessionFolder,
 }
 
 impl WorkMode {
@@ -104,7 +107,16 @@ pub struct Configuration {
     /// starts unchecked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_repos: Option<Vec<crate::registry::RepoId>>,
-    /// The work mode the new-session dialog starts with.
+    /// Registered repositories a new session uses in their own checkout (원본) by default
+    /// (`docs/work-targets.md`): not also in `default_repos`' worktrees.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_originals: Vec<crate::registry::RepoId>,
+    /// Folders a new session works in by default: this PC, folders, SSH folders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_work_paths: Vec<crate::WorkPath>,
+    /// The work mode the new-session dialog started with before a profile had several default
+    /// targets: read from older profiles and turned into the fields above
+    /// ([`Configuration::migrate_work_mode`]); only 원본 레포 over every repository is kept.
     #[serde(default, skip_serializing_if = "WorkMode::is_default")]
     pub default_mode: WorkMode,
     /// The folder a 지정 경로 session starts with (on the server); `None` = this PC (every
@@ -176,6 +188,41 @@ impl Configuration {
         }
     }
 
+    /// A profile saved with one 기본 작업 방식 (before several default targets) in the new
+    /// fields: 지정 경로's folder (or this PC), 원격(SSH)'s folder and 없음 become default work
+    /// paths without repositories; 원본 레포 over saved repositories becomes those originals.
+    /// 원본 레포 over every repository (`default_repos: None`) stays as it is: which repositories
+    /// those are is known only when the dialog opens.
+    pub fn migrate_work_mode(&mut self) {
+        let none = || Some(Vec::new());
+        match self.default_mode {
+            WorkMode::Worktrees => return,
+            WorkMode::Original => match self.default_repos.take() {
+                Some(r) => {
+                    self.default_originals = r;
+                    self.default_repos = none();
+                }
+                None => return,
+            },
+            WorkMode::Path => {
+                let p = self.default_path.take().map_or(crate::WorkPath::Pc, |p| crate::WorkPath::Dir(p.into()));
+                self.default_work_paths = vec![p];
+                self.default_repos = none();
+            }
+            WorkMode::Ssh => {
+                if let (Some(host), Some(path)) = (self.default_ssh_host.take(), self.default_ssh_path.take()) {
+                    self.default_work_paths = vec![crate::WorkPath::Ssh { host, path, via: None }];
+                }
+                self.default_repos = none();
+            }
+            WorkMode::SessionFolder => self.default_repos = none(),
+        }
+        self.default_mode = WorkMode::Worktrees;
+        self.default_path = None;
+        self.default_ssh_host = None;
+        self.default_ssh_path = None;
+    }
+
     /// An empty configuration.
     pub fn empty(slug: &str, name: &str) -> Self {
         Configuration {
@@ -188,6 +235,8 @@ impl Configuration {
             instructions: String::new(),
             memory: Vec::new(),
             default_repos: None,
+            default_originals: Vec::new(),
+            default_work_paths: Vec::new(),
             default_mode: WorkMode::Worktrees,
             default_path: None,
             default_ssh_host: None,
@@ -264,6 +313,10 @@ struct ProfileMeta {
     created_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default_repos: Option<Vec<crate::registry::RepoId>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    default_originals: Vec<crate::registry::RepoId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    default_work_paths: Vec<crate::WorkPath>,
     #[serde(default, skip_serializing_if = "WorkMode::is_default")]
     default_mode: WorkMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -367,7 +420,7 @@ fn load_profile(paths: &Paths, slug: &str) -> Result<Option<Configuration>> {
         }
         b.fill_face(&meta.name);
     }
-    Ok(Some(Configuration {
+    let mut c = Configuration {
         slug: slug.to_owned(),
         name: meta.name,
         skills: Vec::new(),
@@ -377,13 +430,19 @@ fn load_profile(paths: &Paths, slug: &str) -> Result<Option<Configuration>> {
         instructions,
         memory: Vec::new(),
         default_repos: meta.default_repos,
+        default_originals: meta.default_originals,
+        default_work_paths: meta.default_work_paths,
         default_mode: meta.default_mode,
         default_path: meta.default_path,
         default_ssh_host: meta.default_ssh_host,
         default_ssh_path: meta.default_ssh_path,
         bot,
         created_at: meta.created_at,
-    }))
+    };
+    // An older profile's one 기본 작업 방식 becomes its default targets (saved so with its
+    // next change).
+    c.migrate_work_mode();
+    Ok(Some(c))
 }
 
 /// Write `path` unless it already holds `bytes`.
@@ -404,6 +463,8 @@ fn store_profile(paths: &Paths, c: &Configuration) -> Result<()> {
         name: c.name.clone(),
         created_at: c.created_at,
         default_repos: c.default_repos.clone(),
+        default_originals: c.default_originals.clone(),
+        default_work_paths: c.default_work_paths.clone(),
         default_mode: c.default_mode,
         default_path: c.default_path.clone(),
         default_ssh_host: c.default_ssh_host.clone(),
@@ -859,6 +920,8 @@ impl ConfigurationStore {
             // Only its instructions and MCP servers are edited (skills and secrets elsewhere).
             config.name = self.configs[idx].name.clone();
             config.default_repos = None;
+            config.default_originals = Vec::new();
+            config.default_work_paths = Vec::new();
             config.default_mode = WorkMode::default();
             config.default_path = None;
             config.default_ssh_host = None;
@@ -1299,5 +1362,45 @@ mod tests {
         let again = ConfigurationStore::open(&paths).unwrap();
         assert_eq!(again.common().instructions, "Answer in Korean.");
         assert_eq!(again.list().len(), 1);
+    }
+
+    #[test]
+    fn older_work_modes_become_default_targets() {
+        let r = crate::registry::RepoId::new();
+        let mut c = Configuration::empty("a", "A");
+        c.default_mode = WorkMode::Path;
+        c.default_path = Some("D:\\data".into());
+        c.migrate_work_mode();
+        assert_eq!(c.default_work_paths, [crate::WorkPath::Dir("D:\\data".into())]);
+        assert_eq!((c.default_repos, c.default_mode, c.default_path), (Some(Vec::new()), WorkMode::Worktrees, None));
+
+        let mut c = Configuration::empty("a", "A");
+        c.default_mode = WorkMode::Path;
+        c.migrate_work_mode();
+        assert_eq!(c.default_work_paths, [crate::WorkPath::Pc]);
+
+        let mut c = Configuration::empty("a", "A");
+        c.default_mode = WorkMode::Ssh;
+        c.default_ssh_host = Some("box".into());
+        c.default_ssh_path = Some("/srv".into());
+        c.migrate_work_mode();
+        assert_eq!(c.default_work_paths, [crate::WorkPath::Ssh { host: "box".into(), path: "/srv".into(), via: None }]);
+        assert!(c.default_ssh_host.is_none() && c.default_ssh_path.is_none());
+
+        let mut c = Configuration::empty("a", "A");
+        c.default_mode = WorkMode::SessionFolder;
+        c.migrate_work_mode();
+        assert!(c.default_work_paths.is_empty() && c.default_repos == Some(Vec::new()));
+
+        let mut c = Configuration::empty("a", "A");
+        c.default_mode = WorkMode::Original;
+        c.default_repos = Some(vec![r.clone()]);
+        c.migrate_work_mode();
+        assert_eq!((c.default_originals, c.default_repos), (vec![r], Some(Vec::new())));
+        // Over every repository: kept for the dialog to resolve.
+        let mut c = Configuration::empty("a", "A");
+        c.default_mode = WorkMode::Original;
+        c.migrate_work_mode();
+        assert_eq!((c.default_mode, c.default_repos), (WorkMode::Original, None));
     }
 }

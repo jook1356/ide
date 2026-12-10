@@ -26,15 +26,34 @@ pub fn groupable(session: &SessionInfo) -> bool {
     session.kind == SessionKind::Agent && session.mode != SessionMode::Bot
 }
 
-/// The 작업 방식 a session is shown with in the list (the new-session dialog's words).
+/// The kinds of work target a session has, in the new-session dialog's words (`워크트리 +
+/// 원격(SSH)`); 없음 for none.
 pub fn kind_label(session: &SessionInfo) -> String {
     use crate::i18n::tr;
-    match session.mode {
-        SessionMode::Workspace | SessionMode::Bot => tr::session_kind_worktrees(),
-        SessionMode::OriginalRepo => tr::session_kind_original(),
-        SessionMode::Path if session.remote.is_some() => tr::session_kind_ssh(),
-        SessionMode::Path => tr::session_kind_path(),
+    use meninx_client::TargetKind;
+    if session.mode == SessionMode::OriginalRepo {
+        return tr::session_kind_original();
     }
+    let mut kinds: Vec<TargetKind> = Vec::new();
+    for r in &session.repos {
+        if r.kind != TargetKind::SessionFolder && !kinds.contains(&r.kind) {
+            kinds.push(r.kind);
+        }
+    }
+    if kinds.is_empty() {
+        return tr::session_kind_none();
+    }
+    kinds
+        .iter()
+        .map(|k| match k {
+            TargetKind::Worktree => tr::session_kind_worktrees(),
+            TargetKind::Original => tr::session_kind_original(),
+            TargetKind::Dir => tr::session_kind_path(),
+            TargetKind::Remote => tr::session_kind_ssh(),
+            TargetKind::SessionFolder => tr::session_kind_none(),
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
 }
 
 #[cfg(test)]
@@ -78,8 +97,7 @@ mod tests {
         let w = session("w", "W", &[("ide", "main")]);
         let mut o = session("o", "O", &[("ide", "")]);
         o.mode = SessionMode::OriginalRepo;
-        let mut d = session("d", "D", &[]);
-        d.mode = SessionMode::Path;
+        let d = session("d", "D", &[]);
         assert!(groupable(&w) && groupable(&o) && groupable(&d));
         let mut bot = d.clone();
         bot.mode = SessionMode::Bot;

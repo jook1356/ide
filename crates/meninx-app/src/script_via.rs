@@ -142,10 +142,7 @@ pub(super) fn steps_only() -> Vec<Step> {
     use Step::*;
     use VStep::*;
     let ssh_mode = || {
-        App(Message::WorkPath(crate::work_path_ui::WpMsg::Mode(
-            crate::work_path_ui::WpTarget::New,
-            meninx_proto::agents::WorkMode::Ssh,
-        )))
+        App(Message::WorkPath(crate::work_path_ui::WpMsg::Mode(meninx_proto::agents::WorkMode::Ssh)))
     };
     vec![
         Log("--- startup (via only)"),
@@ -487,11 +484,6 @@ pub(super) fn steps_only() -> Vec<Step> {
         Wait(800),
         ssh_mode(),
         Wait(1500),
-        App(Message::WorkPath(crate::work_path_ui::WpMsg::SshHost(
-            crate::work_path_ui::WpTarget::New,
-            "tester@box.invalid".into(),
-        ))),
-        Wait(400),
         v(ExpectNewVia(None, "")),
         Shot("via_22_new_session_none"),
         v(PickNewEntry("gateway")),
@@ -891,7 +883,12 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
             true
         }
         VStep::ExpectLocal(rel, there) => {
-            let base = app.live(&sid).and_then(|l| l.info.repos.first().map(|r| std::path::PathBuf::from(&r.path)));
+            let base = app.live(&sid).and_then(|l| {
+                l.info
+                    .repos
+                    .first()
+                    .map(|r| std::path::PathBuf::from(&r.path))
+            });
             let is = base.as_ref().is_some_and(|b| b.join(rel).exists());
             sc.check(is == there, &format!("the session's folder {} {rel} ({base:?})", if there { "holds" } else { "no longer holds" }));
             true
@@ -900,7 +897,9 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
             let m = |t| Message::Detail(sid.clone(), crate::detail::DetailMsg::Tree(t));
             use meninx_views::TreeMessage;
             match path {
-                None => task = app.update(pc, m(TreeMessage::Menu(meninx_views::MenuAction::Close))),
+                None => {
+                    task = app.update(pc, m(TreeMessage::Menu(meninx_views::MenuAction::Close)))
+                }
                 Some(path) => {
                     let row = app.detail(&sid).and_then(|d| d.tree.row_of(path));
                     sc.check(row.is_some(), &format!("a row for the menu on {path}"));
@@ -933,7 +932,9 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
             let menu = match (open, key) {
                 (true, Some(key)) => {
                     let is = match &key {
-                        crate::detail::ItemKey::File(q) => !app.can_download(&sid, crate::detail::split_q(q).0),
+                        crate::detail::ItemKey::File(q) => {
+                            !app.can_download(&sid, crate::detail::split_q(q).0)
+                        }
                         _ => true,
                     };
                     sc.check(is == on_pc, &format!("the shown item {key:?} is on this PC's disk: {is} (want {on_pc})"));
@@ -947,7 +948,12 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
         VStep::CancelDownloads => {
             let ids = app.downloads.ids();
             sc.check(!ids.is_empty(), &format!("downloads to cancel: {ids:?}"));
-            task = Task::batch(ids.into_iter().map(|id| app.update(pc, Message::Download(crate::download::DownloadMsg::Cancel(id)))));
+            task = Task::batch(ids.into_iter().map(|id| {
+                app.update(
+                    pc,
+                    Message::Download(crate::download::DownloadMsg::Cancel(id)),
+                )
+            }));
             true
         }
         VStep::Downloaded(rel, want) => {
@@ -1030,10 +1036,11 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
         }
         VStep::ExpectNewVia(via, path) => {
             match &app.modal {
-                Some(Modal::NewSession(f)) => sc.check(
-                    f.ssh_via.as_deref() == via && f.ssh_path == path,
-                    &format!("새 세션: 들어가기 {:?}, folder {:?} (want {via:?}, {path:?})", f.ssh_via, f.ssh_path),
-                ),
+                Some(Modal::NewSession(f)) => {
+                    let last = f.pick.picked.ssh.last();
+                    let (v, p) = (last.and_then(|s| s.via.as_deref()), last.map_or("", |s| s.path.as_str()));
+                    sc.check(v == via && p == path, &format!("새 세션: 들어가기 {v:?}, folder {p:?} (want {via:?}, {path:?})"))
+                }
                 _ => sc.check(false, "the 새 세션 dialog is open"),
             }
             true

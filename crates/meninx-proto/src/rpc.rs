@@ -14,7 +14,18 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 42;
+pub const PROTO_VERSION: u32 = 43;
+/// An SSH host's keys as the server's ssh would meet them (`ssh.host_key`, protocol 43).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SshHostKey {
+    /// Where ssh connects (`hostname` or `[hostname]:port`, as `known_hosts` names it).
+    pub address: String,
+    /// `known_hosts` already has a key of the address: ssh connects without asking.
+    pub known: bool,
+    /// The keys the host offers: `(type, SHA256:… fingerprint)`.
+    pub keys: Vec<(String, String)>,
+}
+
 /// A `Host` of the server's `~/.ssh/config` (`ssh.hosts`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshHost {
@@ -411,22 +422,35 @@ pub struct SessionInfo {
     /// A handoff to a new conversation is running (`docs/session-handoff.md`).
     #[serde(default)]
     pub handoff: Option<HandoffStatus>,
-    /// A 원격(SSH) session's target (protocol 37; `docs/ssh-workspace.md`): its one entry in
-    /// `repos` is the remote folder (`path` = `host:folder`), served over SFTP.
+    /// The session's first folder on an SSH host (protocol 37; `docs/ssh-workspace.md`): the
+    /// remote tools' default target. Every remote folder is an entry of `repos`
+    /// ([`crate::TargetKind::Remote`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<crate::agents::RemoteTarget>,
     /// Folders entered through a command prefix (protocol 39, `docs/via.md`): shown in the
     /// explorer beside `repos`; the `fs.*` requests take a root's `key` as `repo`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub via_roots: Vec<crate::via::ViaRootInfo>,
+    /// No work target at all (protocol 43): the session works in its session folder only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder_only: bool,
+    /// The key the session's own folder is browsed by (`fs.*`, like a folder's; protocol 43):
+    /// the side panel's 세션 폴더.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub root_key: String,
 }
 
 impl SessionInfo {
-    /// A 지정 경로 session without git: its work folder is no git work tree's root, or it is
-    /// 이 PC. Only its files are shown (no Changes, History or commit footer) and nothing is
-    /// watched. With a git root ([`SessionRepo::git`]) those work like a repository's.
-    pub fn plain_path(&self) -> bool {
-        self.mode == SessionMode::Path && !matches!(self.repos.as_slice(), [one] if one.git)
+    /// Whether the work target `key` is a git work tree (worktrees, original repositories,
+    /// folders that are a git root): Changes, History, the commit footer and scripts are
+    /// shown and it is watched. Other folders (they can be whole drives) show only their files.
+    pub fn git_target(&self, key: &str) -> bool {
+        self.repos.iter().any(|r| r.repo == key && r.git)
+    }
+
+    /// The SSH folder the work target `key` is (`None`: a target on the server's machine).
+    pub fn remote_of(&self, key: &str) -> Option<&crate::RemoteTarget> {
+        self.repos.iter().find(|r| r.repo == key).and_then(|r| r.remote.as_ref())
     }
 }
 
@@ -587,17 +611,16 @@ pub struct NewSession {
     pub account: Option<String>,
     /// Configuration slug.
     pub configuration: String,
-    /// Registered repos: each gets a worktree (workspace mode; empty = an empty workspace), or
-    /// with `original` the session works in their own checkouts.
+    /// Registered repos that each get a worktree (may be empty).
     pub repos: Vec<String>,
-    /// Original-repo mode: the session folder is the cwd and `repos` are worked on in place
-    /// (no worktree, no session branch).
-    #[serde(default)]
-    pub original: bool,
-    /// 지정 경로 mode (with no `repos`, `original` off): the session folder is the cwd and the
-    /// agent works under this folder, or every drive.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub work_path: Option<crate::WorkPath>,
+    /// Registered repos worked on in their own checkouts (원본; protocol 43). Not also in
+    /// `repos`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub originals: Vec<String>,
+    /// Folders worked in besides the repositories: on the server's machine or on SSH hosts
+    /// (protocol 43). No repo and no folder: the session folder only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work_paths: Vec<crate::WorkPath>,
     /// 기준 브랜치 최신화: fetch each base from its remote before creating the worktree (a
     /// failed fetch fails that repo).
     #[serde(default)]
@@ -647,6 +670,8 @@ pub struct Attached {
 /// Client -> server request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(missing_docs)]
+// A request is built once and sent: a large variant (a whole profile) costs nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum Request {
     Hello(Hello),
     Ping,
@@ -909,6 +934,17 @@ pub enum Request {
         /// while the session is preparing. Children attach synchronously.
         #[serde(default)]
         background: bool,
+    },
+    /// Add work targets other than worktrees to a workspace session (protocol 43,
+    /// `docs/work-targets.md`): registered repos worked on in their own checkouts and folders
+    /// (on the server's machine or SSH hosts). Targets it has already are skipped; worktrees are
+    /// `session.attach_repo`. Not for shared children (their parent's targets are theirs).
+    SessionAddTargets {
+        id: String,
+        #[serde(default)]
+        originals: Vec<String>,
+        #[serde(default)]
+        work_paths: Vec<crate::WorkPath>,
     },
     /// Remove a repo's worktree from a workspace session (uncommitted changes are discarded;
     /// the branch is kept).
@@ -1271,6 +1307,26 @@ pub enum Request {
     /// The `Host` names of the server's `~/.ssh/config` (protocol 37): suggestions for a
     /// 원격(SSH) session's host.
     SshHosts,
+    /// The keys SSH host `host` offers and whether `known_hosts` knows it (protocol 43, the
+    /// target picker's 연결). Answers `SshHostKey`.
+    SshHostKey {
+        host: String,
+    },
+    /// Trust `host`: its keys whose fingerprints are in `fingerprints` (the ones the user saw)
+    /// go to the server's `known_hosts` (protocol 43). Answers `Unit`; `ssh-host-key-changed`
+    /// when the host no longer offers them.
+    SshTrustHost {
+        host: String,
+        fingerprints: Vec<String>,
+    },
+    /// The sub-folders of `dir` behind a command prefix where `runner` runs, without a session
+    /// (protocol 43, the target picker's containers; `None` / empty: `/`). Answers `Browse`.
+    ViaBrowse {
+        runner: crate::via::ViaRunner,
+        prefix: String,
+        #[serde(default)]
+        dir: Option<String>,
+    },
     /// The sub-folders of `dir` on SSH host `host` (protocol 37; `None` / empty: the login
     /// folder), for picking a 원격(SSH) session's folder. Answered with `Response::Browse`
     /// (`entries` only folders; `is_git_repo` only for the listed folder).
@@ -1818,6 +1874,7 @@ impl Request {
             Request::BotHookImport { .. } => "bot.hook_import",
             Request::SessionAttachRepo { .. } => "session.attach_repo",
             Request::SessionDetachRepo { .. } => "session.detach_repo",
+            Request::SessionAddTargets { .. } => "session.add_targets",
             Request::SessionStart { .. } => "session.start",
             Request::SessionStop { .. } => "session.stop",
             Request::SessionRestart { .. } => "session.restart",
@@ -1873,6 +1930,9 @@ impl Request {
             Request::FsUnwatch { .. } => "fs.unwatch",
             Request::BrowsePickList { .. } => "browse.pick_list",
             Request::SshHosts => "ssh.hosts",
+            Request::SshHostKey { .. } => "ssh.host_key",
+            Request::SshTrustHost { .. } => "ssh.trust_host",
+            Request::ViaBrowse { .. } => "via.browse",
             Request::RemoteBrowse { .. } => "remote.browse",
             Request::ViaRootAdd { .. } => "via.root_add",
             Request::ViaRootRemove { .. } => "via.root_remove",
@@ -1973,6 +2033,8 @@ pub enum Response {
     SshSecretValues(Vec<(String, String, String)>),
     /// `ssh.hosts` (protocol 37; with the account since 38).
     SshHosts(Vec<SshHost>),
+    /// `ssh.host_key`.
+    SshHostKey(SshHostKey),
     /// `via.root_add`: the entered folder.
     ViaRoot(crate::via::ViaRootInfo),
     /// `via.detect`.
@@ -2348,6 +2410,8 @@ mod tests {
                     }],
                     instructions: "Use pnpm.".into(),
                     default_repos: Some(vec!["0a1b2c3d".into()]),
+                    default_originals: vec!["1a2b3c4d".into()],
+                    default_work_paths: vec![crate::WorkPath::Pc, crate::WorkPath::Dir("D:/data".into())],
                     default_mode: crate::WorkMode::Path,
                     default_path: Some("D:/work".into()),
                     default_ssh_host: Some("box".into()),

@@ -57,8 +57,8 @@ fn new_session(work_path: Option<WorkPath>, repos: Vec<String>) -> NewSession {
         account: None,
         configuration: "default".into(),
         repos,
-        original: false,
-        work_path,
+        originals: Vec::new(),
+        work_paths: work_path.into_iter().collect(),
         refresh_base: false,
         background: false,
         bases: Default::default(),
@@ -97,6 +97,16 @@ async fn an_entered_folder_is_a_root_of_the_explorer() {
     assert_eq!(add(&prefix, &format!("{root}/a.txt")).await.unwrap_err().id, "fs-io");
     assert_eq!(add(&prefix, "relative").await.unwrap_err().id, "path-invalid");
     assert!(c.sessions().await.unwrap()[0].via_roots.is_empty());
+
+    // The target picker lists folders behind a prefix without a session (`via.browse`):
+    // folders only, hidden ones left out, absolute paths, the parent.
+    let b = c.via_browse(ViaRunner::Local, &prefix, Some(&format!("{root}/"))).await.unwrap();
+    assert_eq!(b.path, root);
+    assert_eq!(b.entries.iter().map(|e| (e.name.as_str(), e.path.clone())).collect::<Vec<_>>(), [("sub", format!("{root}/sub"))]);
+    assert_eq!(b.parent.as_deref(), Some("/tmp"));
+    assert_eq!(c.via_browse(ViaRunner::Local, &prefix, Some("relative")).await.unwrap_err().id, "path-invalid");
+    assert_eq!(c.via_browse(ViaRunner::Local, "wsl -e; rm -rf /", None).await.unwrap_err().id, "via-invalid");
+    assert!(c.via_browse(ViaRunner::Local, &prefix, None).await.unwrap().entries.iter().any(|e| e.path == "/tmp"));
 
     // Entered (and saved in the server's 들어가기): a root beside the session's repo.
     let v = c
@@ -232,7 +242,7 @@ async fn an_entered_folder_is_a_root_of_the_explorer() {
     let ctx = server.authorize(server.user()).unwrap();
     let session = ctx.resolve_session(&r.id).unwrap();
     let g = meninx_core::session_guidance(&session, &meninx_core::RepoStore::open(&Paths::new(&data)).unwrap()).unwrap();
-    assert!(g.contains("`via` defaults to `docker exec -i -u 10000:10000 gw`"), "{g}");
+    assert!(g.contains("the first folder listed: `/opt/data` behind `docker exec -i -u 10000:10000 gw` on `box`"), "{g}");
     assert!(g.contains("`/opt/data` behind the command prefix") && g.contains("via: \"-\""), "{g}");
     // A blank prefix is plain SFTP.
     let (p, _) = c.create_session(new_session(Some(ssh_path("  ")), Vec::new())).await.unwrap();

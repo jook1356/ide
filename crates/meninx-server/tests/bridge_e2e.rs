@@ -74,9 +74,9 @@ fn new_session(provider: &str, original_repo: Option<String>, repos: Vec<String>
         provider: provider.into(),
         account: None,
         configuration: "default".into(),
-        original: original_repo.is_some(),
-        work_path: None,
-        repos: original_repo.into_iter().chain(repos).collect(),
+        originals: original_repo.into_iter().collect(),
+        work_paths: Vec::new(),
+        repos,
         refresh_base: false,
         background: false,
         bases: Default::default(),
@@ -274,6 +274,7 @@ async fn agent_connection_tools_and_app_round_trip() {
             "meninx_show_message",
             "meninx_list_related_sessions",
             "meninx_create_child_session",
+            "meninx_add_work_targets",
             "meninx_group_sessions",
             "meninx_send_to_session",
             "meninx_read_session",
@@ -312,7 +313,7 @@ async fn agent_connection_tools_and_app_round_trip() {
     assert!(!r.is_error, "{}", r.text);
     let v: serde_json::Value = serde_json::from_str(&r.text).unwrap();
     assert_eq!(v["id"], s.id.as_str());
-    assert_eq!(v["mode"], "original-repo");
+    assert_eq!(v["mode"], "workspace");
     assert_eq!(v["repositories"][0]["name"], "repo");
     let r = call(&mux, &mut rx, 5, "nope", "{}").await;
     assert!(r.is_error && r.text.contains("unknown tool"), "{}", r.text);

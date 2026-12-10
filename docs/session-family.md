@@ -20,6 +20,10 @@ its own worktrees branched from the parent's, and the parent merges them back.
   branch tip and its base is the parent's branch (`meninx/<parent>`, a local branch: status,
   diffs and badges resolve it in the worktree, which shares the repository's refs). Repos
   attached later must also be the parent's; base again the parent's branch.
+- **Mixed targets** (protocol 43, `docs/work-targets.md`): every workspace session has children,
+  whatever its targets. A separate child branches only the parent's worktree repos and takes its
+  original repos and folders as they are; a parent with no target (없음) gives a separate child a
+  folder of its own and nothing else.
 - **Shared child** (`shared = true`): the parent's folder and worktrees, as they are (no disk
   changes). It cannot attach or detach repos (`shared-child-repos`: change the parent). Its
   provider files are not written into the shared folder (`SessionContext::shared_root`): the

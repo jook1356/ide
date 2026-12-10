@@ -122,10 +122,18 @@ impl UserCtx {
             Ok(s) => s,
             Err(e) => return res(format!("session not available: {}", e.id), true),
         };
-        // Where the prefix runs: the session's SSH host, else this machine.
-        let runner = match s.remote() {
-            Some((host, _)) => meninx_proto::ViaRunner::Ssh { host: host.to_owned() },
-            None => meninx_proto::ViaRunner::Local,
+        // Where the prefix runs: the session's SSH host named by `host` (else its first one),
+        // else this machine.
+        let remotes = s.remotes();
+        let runner = match arg("host") {
+            Some(h) => match remotes.iter().find(|r| r.host == h) {
+                Some(r) => meninx_proto::ViaRunner::Ssh { host: r.host.to_owned() },
+                None => return res(format!("`{h}` is not one of this session's SSH hosts"), true),
+            },
+            None => match remotes.first() {
+                Some(r) => meninx_proto::ViaRunner::Ssh { host: r.host.to_owned() },
+                None => meninx_proto::ViaRunner::Local,
+            },
         };
         let (place, place_words) = match &runner {
             meninx_proto::ViaRunner::Ssh { host } => (host.clone(), format!("on {host}")),
@@ -188,18 +196,16 @@ impl UserCtx {
     /// folder or of an entered folder; `None`: a local folder (or nothing).
     pub(crate) fn remote_fs(&self, session: &str, repo: &str) -> Result<Option<RemoteFs>, ProtoError> {
         let s = self.resolve_session(session)?;
-        if let Some((host, path)) = s.remote()
-            && meninx_core::remote_key(host, path) == repo
-        {
-            return Ok(Some(match s.remote_via() {
+        if let Some(r) = s.remote_by_key(repo) {
+            return Ok(Some(match r.via {
                 Some(via) => RemoteFs::Via {
-                    runner: ViaRunner::Ssh { host: host.to_owned() },
+                    runner: ViaRunner::Ssh { host: r.host.to_owned() },
                     prefix: via.to_owned(),
-                    root: path.to_owned(),
+                    root: r.path.to_owned(),
                 },
                 None => RemoteFs::Sftp {
-                    host: host.to_owned(),
-                    root: path.to_owned(),
+                    host: r.host.to_owned(),
+                    root: r.path.to_owned(),
                 },
             }));
         }
@@ -295,6 +301,7 @@ impl UserCtx {
             } => self.via_root_add(&session, &runner, &prefix, &path, name.as_deref(), save),
             Request::ViaRootRemove { session, key } => self.via_root_remove(&session, &key),
             Request::ViaDetect { runner, path } => self.via_detect(&runner, path.as_deref()).map(Response::ViaDetection),
+            Request::ViaBrowse { runner, prefix, dir } => self.via_browse(&runner, &prefix, dir.as_deref()).map(Response::Browse),
             Request::ViaEntries => Ok(Response::ViaEntries(
                 meninx_core::via::entries(&self.paths).iter().map(entry_to_proto).collect(),
             )),
@@ -410,6 +417,45 @@ impl UserCtx {
             self.notify(Notify::SessionsChanged);
         }
         Ok(Response::Unit)
+    }
+
+    /// `via.browse`: the sub-folders of `dir` behind `prefix` (hidden ones left out).
+    fn via_browse(
+        &self,
+        runner: &meninx_proto::ViaRunner,
+        prefix: &str,
+        dir: Option<&str>,
+    ) -> Result<meninx_proto::BrowseListing, ProtoError> {
+        const MAX: usize = 500;
+        let path = match dir.map(str::trim).filter(|d| !d.is_empty()) {
+            Some(d) if d.len() > 1 => d.trim_end_matches('/').to_owned(),
+            Some(d) => d.to_owned(),
+            None => "/".to_owned(),
+        };
+        if !meninx_core::via::valid_via_path(&path) {
+            return Err(crate::jail::invalid(&path));
+        }
+        let runner = runner_from_proto(runner)?;
+        let all = self.with_via(&runner, prefix, |v| v.list(&path))?;
+        let mut entries: Vec<meninx_proto::BrowseEntry> = all
+            .into_iter()
+            .filter(|e| e.kind == meninx_proto::EntryKind::Dir && !e.name.starts_with('.'))
+            .map(|e| meninx_proto::BrowseEntry {
+                path: crate::remote::join(&path, &e.name),
+                name: e.name,
+                is_git_repo: false,
+                is_file: false,
+            })
+            .collect();
+        let truncated = entries.len() > MAX;
+        entries.truncate(MAX);
+        Ok(meninx_proto::BrowseListing {
+            parent: (path != "/").then(|| crate::via::parent_of(&path)),
+            path,
+            is_git_repo: false,
+            entries,
+            truncated,
+        })
     }
 
     fn via_detect(&self, runner: &meninx_proto::ViaRunner, path: Option<&str>) -> Result<meninx_proto::ViaDetection, ProtoError> {

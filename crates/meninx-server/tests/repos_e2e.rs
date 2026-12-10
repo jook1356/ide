@@ -44,8 +44,8 @@ fn shell(repos: Vec<String>) -> NewSession {
         account: None,
         configuration: "default".into(),
         repos,
-        original: false,
-        work_path: None,
+        originals: Vec::new(),
+        work_paths: Vec::new(),
         refresh_base: false,
         background: false,
         bases: Default::default(),
@@ -177,26 +177,25 @@ async fn registry_workspaces_attach_detach_delete() {
     // Original-repo sessions run in the repo itself and cannot attach.
     let (o, _) = c
         .create_session(NewSession {
-            original: true,
-            work_path: None,
+            originals: vec![rx.id.clone()],
+            work_paths: Vec::new(),
             refresh_base: false,
             background: false,
             bases: Default::default(),
-            ..shell(vec![rx.id.clone()])
+            ..shell(vec![])
         })
         .await
         .unwrap();
-    assert_eq!(o.mode, SessionMode::OriginalRepo);
+    assert_eq!(o.mode, SessionMode::Workspace);
+    assert_eq!(o.repos[0].kind, meninx_proto::TargetKind::Original);
     // Its cwd is its own session folder; the repo is worked on in place, on its branch.
     let o_root = PathBuf::from(&o.root);
     assert!(o_root.is_dir() && !meninx_core::same_path(&o_root, &extra));
     assert_eq!(o.repos.len(), 1);
     assert!(meninx_core::same_path(Path::new(&o.repos[0].path), &extra));
     let worktrees_before = git_out(&extra, &["worktree", "list"]);
-    assert_eq!(
-        c.attach_repo(&o.id, &ra.id).await.unwrap_err().id,
-        "not-a-workspace-session"
-    );
+    // The same repo cannot also be a worktree of it.
+    assert_eq!(c.attach_repo(&o.id, &rx.id).await.unwrap_err().id, "repo-already-attached");
     // Deleting it removes the session folder only: the original repo stays as it was.
     c.delete_session(&o.id, true, true).await.unwrap();
     assert!(!o_root.exists());
@@ -215,7 +214,7 @@ async fn registry_workspaces_attach_detach_delete() {
     assert_eq!(c.repos().await.unwrap().len(), 2);
     // An empty workspace (no repos) is allowed.
     let (e, _) = c.create_session(shell(Vec::new())).await.unwrap();
-    assert!(e.repos.is_empty() && Path::new(&e.root).is_dir());
+    assert!(e.folder_only && Path::new(&e.root).is_dir());
     c.delete_session(&e.id, true, true).await.unwrap();
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
@@ -276,7 +275,7 @@ async fn base_branches_fetch_offline_and_plain_folder_init() {
     assert!(names.contains(&"main".to_owned()), "{names:?}");
     let (s, f) = c.create_session(req(false, Some("release/2026.19.0"))).await.unwrap();
     assert_eq!(f[0].error.id, "origin-branch-missing");
-    assert!(s.repos.is_empty());
+    assert!(s.folder_only, "{:?}", s.repos);
     made.push(s.id.clone());
     let (s, f) = c.create_session(req(true, Some("release/2026.19.0"))).await.unwrap();
     assert!(f.is_empty(), "{f:?}");
@@ -352,7 +351,7 @@ async fn base_branches_fetch_offline_and_plain_folder_init() {
     git_ok(&app, &["remote", "set-url", "origin", &dir.join("gone.git").display().to_string()]);
     let (s, f) = c.create_session(req(true, None)).await.unwrap();
     assert_eq!(f[0].error.id, "base-refresh-failed");
-    assert!(s.repos.is_empty());
+    assert!(s.folder_only);
     made.push(s.id.clone());
     let (s, f) = c.create_session(req(false, None)).await.unwrap();
     assert!(f.is_empty(), "{f:?}");
@@ -453,7 +452,7 @@ async fn background_worktrees() {
     assert!(root.join("app").join("README.md").is_file());
     assert!(!root.join("lib").exists());
     // Ready: attaching works again.
-    assert_eq!(c.detach_repo(&s.id, &ra.id).await.unwrap().repos.len(), 0);
+    assert!(c.detach_repo(&s.id, &ra.id).await.unwrap().folder_only);
     // The session settings' add: answered at once with the repos pending, a second one while
     // the first is still being made, both made by the background job.
     let first = c.attach_repo_background(&s.id, &ra.id, None).await.unwrap();

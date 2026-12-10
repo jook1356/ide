@@ -117,6 +117,8 @@ the same version on both sides, so an older server is refused with `proto-versio
 - **Runner**: a 원격(SSH) session's roots run on its host (`ViaRunner::Ssh {host}`), any other
   session's on the server's own machine (`ViaRunner::Local`: `wsl -d Ubuntu -e`, Docker Desktop's
   `docker exec -i <name>`). The server accepts either for any session (a valid host).
+- **`via.browse {runner, prefix, dir?}`** → `Browse`: the sub-folders behind a prefix without a
+  session, for the target picker's containers (protocol 43, `docs/work-targets.md`).
 - **Requests**: `via.root_add {session, runner, prefix, path, name?, save}` (the folder must be a
   folder behind the prefix; `save` also adds a saved entry) → the root; `via.root_remove
   {session, key}`; `via.detect {runner, path?}` → `ViaDetection {runtimes, targets, path, owner}`

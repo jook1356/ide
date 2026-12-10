@@ -59,6 +59,9 @@ pub use meninx_proto::AGENT_TOOL_CANVAS as TOOL_CANVAS;
 pub const TOOL_LIST_RELATED: &str = "meninx_list_related_sessions";
 pub const TOOL_CREATE_CHILD: &str = "meninx_create_child_session";
 pub const TOOL_GROUP: &str = "meninx_group_sessions";
+/// `meninx_add_work_targets`: add worktrees, original repositories, folders and SSH folders to
+/// the calling session (`docs/work-targets.md`).
+pub const TOOL_ADD_TARGETS: &str = "meninx_add_work_targets";
 pub const TOOL_SEND: &str = "meninx_send_to_session";
 pub const TOOL_MERGE_CHILD: &str = "meninx_merge_child";
 pub const TOOL_SYNC_PARENT: &str = "meninx_sync_from_parent";
@@ -86,6 +89,7 @@ pub fn is_family_tool(tool: &str) -> bool {
         TOOL_LIST_RELATED,
         TOOL_CREATE_CHILD,
         TOOL_GROUP,
+        TOOL_ADD_TARGETS,
         TOOL_SEND,
         TOOL_MERGE_CHILD,
         TOOL_SYNC_PARENT,
@@ -1145,6 +1149,27 @@ fn core_tools() -> Vec<AgentTool> {
                 .into(),
         },
         AgentTool {
+            name: TOOL_ADD_TARGETS.into(),
+            description: "Add work targets to this session, when the work needs another \
+                          repository or folder (they are listed in meninx_session and in this \
+                          session's guidance; nothing is ever removed). Each target is one of: \
+                          `{\"kind\":\"worktree\",\"repo\":<registered repository name>,\"base\":<branch, \
+                          optional>}` (a worktree in this session's folder on its branch, made \
+                          in the background), `{\"kind\":\"original\",\"repo\":<name>}` (the \
+                          repository's own checkout, worked on in place), `{\"kind\":\"folder\",\
+                          \"path\":<absolute folder on this machine, or \"pc\" for every drive>}`, \
+                          `{\"kind\":\"ssh\",\"host\":<SSH host>,\"path\":<absolute folder there>,\
+                          \"via\":<command prefix such as `docker exec -i app`, optional: a folder \
+                          inside a container>}`. A repository is a worktree or an original, not \
+                          both. Worktrees are added at once; the other kinds give access to the \
+                          user's own files, so the user is asked first. The guidance file is \
+                          rewritten for the next start; read the targets back with \
+                          meninx_session."
+                .into(),
+            input_schema: r#"{"type":"object","properties":{"targets":{"type":"array","minItems":1,"items":{"type":"object","properties":{"kind":{"type":"string","enum":["worktree","original","folder","ssh"]},"repo":{"type":"string"},"base":{"type":"string"},"path":{"type":"string"},"host":{"type":"string"},"via":{"type":"string"}},"required":["kind"],"additionalProperties":false}}},"required":["targets"],"additionalProperties":false}"#
+                .into(),
+        },
+        AgentTool {
             name: TOOL_GROUP.into(),
             description: "Put top-level sessions (sessions without a parent) under a new parent \
                           session, when the user asks to group them. `sessions`: their ids or \
@@ -1412,54 +1437,30 @@ pub fn session_json(s: &SessionInfo) -> String {
     serde_json::to_string_pretty(&session_value(s)).expect("json")
 }
 
-/// [`session_json`] as a value.
+/// [`session_json`] as a value: the session folder and every work target by kind
+/// (`docs/work-targets.md`).
 pub fn session_value(s: &SessionInfo) -> serde_json::Value {
-    // A 원격(SSH) session: its work target is a folder on an SSH host.
-    if let Some(r) = &s.remote {
-        let v = serde_json::json!({
-            "id": s.id,
-            "title": s.title,
-            "agent": s.provider,
-            "mode": "ssh",
-            "folder": s.root,
-            "remote": {
-                "host": r.host,
-                "path": r.path,
-                "target": format!("{}:{}", r.host, r.path),
-                "tools": crate::service::remote_tools::ALL,
-                "note": "The work target is on the SSH host: use the meninx_remote_* tools for its files and commands; this PC's file tools and shell do not reach it.",
-            },
-            "repositories": [],
-        });
-        return v;
-    }
-    // A 지정 경로 session: its `repos` are its work folders.
-    if s.mode == meninx_proto::SessionMode::Path {
-        let dirs: Vec<&str> = s.repos.iter().map(|r| r.path.as_str()).collect();
-        let v = serde_json::json!({
-            "id": s.id,
-            "title": s.title,
-            "agent": s.provider,
-            "mode": "path",
-            "folder": s.root,
-            "work_folders": dirs,
-            "repositories": [],
-        });
-        return v;
-    }
+    use meninx_proto::TargetKind as K;
+    let of = |k: K| s.repos.iter().filter(move |r| r.kind == k);
     let repos: Vec<serde_json::Value> = s
         .repos
         .iter()
+        .filter(|r| matches!(r.kind, K::Worktree | K::Original))
         .map(|r| {
-            serde_json::json!({
+            let mut v = serde_json::json!({
                 "name": r.name,
                 "folder": r.path,
                 "branch": r.branch,
                 "base": r.base,
-            })
+            });
+            if r.kind == K::Original {
+                v["original"] = serde_json::json!(true);
+                v["note"] = serde_json::json!("the repository's own checkout, worked on in place: no worktree, no branch of this session");
+            }
+            v
         })
         .collect();
-    serde_json::json!({
+    let mut v = serde_json::json!({
         "id": s.id,
         "title": s.title,
         "agent": s.provider,
@@ -1471,7 +1472,36 @@ pub fn session_value(s: &SessionInfo) -> serde_json::Value {
         },
         "folder": s.root,
         "repositories": repos,
-    })
+    });
+    let dirs: Vec<&str> = of(K::Dir).map(|r| r.path.as_str()).collect();
+    if !dirs.is_empty() {
+        v["work_folders"] = serde_json::json!(dirs);
+    }
+    let remotes: Vec<serde_json::Value> = of(K::Remote)
+        .filter_map(|r| r.remote.as_ref())
+        .map(|r| {
+            let mut x = serde_json::json!({
+                "host": r.host,
+                "path": r.path,
+                "target": format!("{}:{}", r.host, r.path),
+            });
+            if let Some(via) = &r.via {
+                x["via"] = serde_json::json!(via);
+            }
+            x
+        })
+        .collect();
+    if !remotes.is_empty() {
+        v["remote_folders"] = serde_json::json!(remotes);
+        v["remote_tools"] = serde_json::json!(crate::service::remote_tools::ALL);
+        v["remote_note"] = serde_json::json!(
+            "Remote folders are on SSH hosts: use the meninx_remote_* tools for their files and commands (the first folder by default; `host` and `via` pick another); this PC's file tools and shell do not reach them."
+        );
+    }
+    if s.folder_only {
+        v["note"] = serde_json::json!("no work target: this session works in its folder only (meninx_add_work_targets adds some)");
+    }
+    v
 }
 
 /// Carry out a tool call of `session`'s agent. `info` resolves the session (blocking); `apps`

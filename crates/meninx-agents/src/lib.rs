@@ -131,7 +131,7 @@ impl Caps {
     /// Support in a session mode.
     pub fn mode(&self, mode: SessionMode) -> ModeSupport {
         match mode {
-            // A 지정 경로 session launches from its own session folder like a workspace.
+            // Stored 지정 경로 sessions become workspace sessions when loaded.
             SessionMode::Workspace | SessionMode::Path => ModeSupport {
                 skills: self.skills,
                 mcp: self.mcp,
@@ -664,11 +664,11 @@ impl<'a> SessionInput<'a> {
             title: &session.title,
             auto_title: !session.auto_title.is_off(),
             ctx: SessionContext {
-                // An original-repo session with its own session folder and a 지정 경로 session
-                // launch like a workspace session: their files (guidance, skills) go into that
-                // folder and their repositories or work folders, outside it, are passed as
-                // outside dirs.
-                mode: if session.is_original_in_folder() || session.is_path() {
+                // A stored original-repo session with its own session folder launches like a
+                // workspace session: its files (guidance, skills) go into that folder and its
+                // repositories, outside it, are passed as outside dirs (like a workspace
+                // session's original repositories and folders).
+                mode: if session.is_original_in_folder() {
                     SessionMode::Workspace
                 } else {
                     session.mode

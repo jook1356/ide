@@ -110,27 +110,33 @@ pub enum SessionKind {
     Login,
 }
 
-/// Where a session's agent runs (Hermes Desk's "워크트리 사용" checkbox).
+/// Where a session's agent runs. Every session made now is [`SessionMode::Workspace`]: a session
+/// folder with any mix of work targets (worktrees, original repositories, folders, SSH folders,
+/// `docs/work-targets.md`); the other modes are bots and sessions stored before targets could be
+/// mixed ([`SessionStore::open`] turns those into workspace sessions where it can).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionMode {
-    /// A session folder (`workspaces/<id>`) with one worktree per attached repository.
+    /// A session folder (`workspaces/<id>`) as cwd, with its work targets: worktrees inside it,
+    /// original repositories ([`SessionWorktree::original`]) and [`Session::work_paths`]
+    /// outside it.
     #[default]
     Workspace,
-    /// The registered repository's own checkout (no workspace, no worktree; nothing may be
-    /// written into it).
+    /// A session stored before original repositories got a session folder: its cwd is the
+    /// repository itself (`root` = its path; nothing may be written into it).
     OriginalRepo,
     /// A bot (Orca's Bots, `docs/bots.md`): no workspace or worktree of its own; its cwd is the
     /// parent folder of every session workspace (`workspaces/`), so it reads all of them.
     /// Writes there are not its own area (the write guard asks); its own files go in
     /// [`crate::bot::bot_home`].
     Bot,
-    /// 지정 경로: a session folder (`workspaces/<id>`) as cwd and no repository; the agent works
-    /// under [`Session::work_path`] (a folder, or every drive), written without asking.
+    /// 지정 경로, as stored before targets could be mixed: read only, [`SessionStore::open`]
+    /// turns it into [`SessionMode::Workspace`] with the folder in [`Session::work_paths`].
     Path,
 }
 
-/// The folder a 지정 경로 session ([`SessionMode::Path`]) works under.
+/// A folder a session works in besides its worktrees and original repositories
+/// ([`Session::work_paths`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkPath {
@@ -150,6 +156,51 @@ pub enum WorkPath {
         /// (`docker exec -i -u 10000:10000 box`, `docs/via.md`) instead of SFTP; `path` is
         /// then the folder behind it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<String>,
+    },
+}
+
+/// An SSH folder of a session ([`Session::remotes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemoteTarget<'a> {
+    /// The SSH target.
+    pub host: &'a str,
+    /// The folder there (behind `via` when there is one).
+    pub path: &'a str,
+    /// 들어가기: the command prefix the folder is behind (a container).
+    pub via: Option<&'a str>,
+}
+
+impl RemoteTarget<'_> {
+    /// The key the folder is browsed by: [`remote_key`] of host and path, with the prefix when
+    /// there is one (so a host's folder and a container's same path differ).
+    pub fn key(&self) -> String {
+        match self.via {
+            None => remote_key(self.host, self.path),
+            Some(v) => remote_key(&format!("{}|{v}", self.host), self.path),
+        }
+    }
+}
+
+/// [`WorkPath`] as a 지정 경로 session stored it (`work_path`), with the 없음 choice some
+/// development builds wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LegacyWorkPath {
+    /// [`WorkPath::Pc`].
+    Pc,
+    /// No folder: the session folder only.
+    SessionFolder,
+    /// [`WorkPath::Dir`].
+    Dir(PathBuf),
+    /// [`WorkPath::Ssh`].
+    Ssh {
+        /// Host.
+        host: String,
+        /// Folder.
+        path: String,
+        /// Prefix.
+        #[serde(default)]
         via: Option<String>,
     },
 }
@@ -215,9 +266,13 @@ pub struct SessionWorktree {
     pub path: PathBuf,
     /// Checked-out branch at creation (`meninx/<id>`; original repo: its current branch).
     pub branch: String,
-    /// Branch the worktree was cut from (empty for original-repo sessions).
+    /// Branch the worktree was cut from (empty for original repositories).
     #[serde(default)]
     pub base: String,
+    /// The repository's own checkout, worked on in place (원본): `path` is the repository, no
+    /// worktree or branch of the session's; it is never removed with the session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub original: bool,
 }
 
 /// Which provider, account and configuration a session uses.
@@ -258,12 +313,18 @@ pub struct Session {
     /// empty dir.
     #[serde(default)]
     pub root: PathBuf,
-    /// Attached repositories.
+    /// Attached repositories: worktrees, and original repositories
+    /// ([`SessionWorktree::original`]).
     #[serde(default)]
     pub worktrees: Vec<SessionWorktree>,
-    /// A 지정 경로 session's work folder ([`SessionMode::Path`]; `None` otherwise).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub work_path: Option<WorkPath>,
+    /// Folders the session works in besides its repositories: on this PC (a folder, or every
+    /// drive) or on SSH hosts (a folder, or one behind a command prefix such as a container).
+    /// Written without asking (`docs/work-targets.md`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work_paths: Vec<WorkPath>,
+    /// Legacy `work_path` of a 지정 경로 session (read only, [`SessionStore::open`] moves it).
+    #[serde(default, rename = "work_path", skip_serializing)]
+    pub legacy_work_path: Option<LegacyWorkPath>,
     /// The session's own base branch per repository (Desk `SessionWorkspace.bases`): set to the
     /// worktree's base on creation, changed in the session repos dialog; what the session is
     /// measured against. Missing = the repository's default ([`Session::base_of`]).
@@ -396,7 +457,8 @@ impl Session {
             mode,
             root,
             worktrees: Vec::new(),
-            work_path: None,
+            work_paths: Vec::new(),
+            legacy_work_path: None,
             bases: Default::default(),
             pending: Vec::new(),
             created_at: now,
@@ -425,6 +487,9 @@ impl Session {
     /// repository's default (rule pick or fixed setting), else the branch the worktree was cut
     /// from. Empty for original-repo worktrees (no base).
     pub fn base_of(&self, r: Option<&crate::registry::RegisteredRepo>, wt: &SessionWorktree) -> String {
+        if wt.original {
+            return String::new();
+        }
         if let Some(own) = self.bases.get(&wt.repo).filter(|b| !b.is_empty()) {
             return crate::base::short_branch(own);
         }
@@ -450,39 +515,53 @@ impl Session {
         self.kind == SessionKind::Agent && self.mode == SessionMode::Workspace
     }
 
-    /// Whether this session is a 지정 경로 session ([`SessionMode::Path`]).
-    pub fn is_path(&self) -> bool {
-        self.kind == SessionKind::Agent && self.mode == SessionMode::Path
-    }
-
-    /// A 지정 경로 session's work folders: its folder, or every drive ([`pc_roots`]); empty for
-    /// other sessions.
+    /// The local folders of [`Session::work_paths`]: each folder, every drive for 이 PC
+    /// ([`pc_roots`]). SSH folders are not on this PC.
     pub fn work_dirs(&self) -> Vec<PathBuf> {
-        if !self.is_path() {
-            return Vec::new();
+        let mut out: Vec<PathBuf> = Vec::new();
+        for w in &self.work_paths {
+            let dirs = match w {
+                WorkPath::Dir(d) => vec![d.clone()],
+                WorkPath::Pc => pc_roots(),
+                WorkPath::Ssh { .. } => Vec::new(),
+            };
+            for d in dirs {
+                if !out.iter().any(|o| crate::repo::same_path(o, &d)) {
+                    out.push(d);
+                }
+            }
         }
-        match &self.work_path {
-            Some(WorkPath::Dir(d)) => vec![d.clone()],
-            Some(WorkPath::Pc) | None => pc_roots(),
-            // Not on this PC: reached through the daemon's SFTP connection.
-            Some(WorkPath::Ssh { .. }) => Vec::new(),
-        }
+        out
     }
 
-    /// A 원격(SSH) session's target: (host, remote folder).
-    pub fn remote(&self) -> Option<(&str, &str)> {
-        match &self.work_path {
-            Some(WorkPath::Ssh { host, path, .. }) if self.is_path() => Some((host, path)),
-            _ => None,
-        }
+    /// Whether the session works on the whole PC ([`WorkPath::Pc`]).
+    pub fn works_on_pc(&self) -> bool {
+        self.work_paths.contains(&WorkPath::Pc)
     }
 
-    /// A 원격(SSH) session's 들어가기: the command prefix its remote folder is behind.
-    pub fn remote_via(&self) -> Option<&str> {
-        match &self.work_path {
-            Some(WorkPath::Ssh { via: Some(v), .. }) if self.is_path() => Some(v.as_str()).filter(|v| !v.trim().is_empty()),
-            _ => None,
-        }
+    /// The SSH folders of [`Session::work_paths`], in order.
+    pub fn remotes(&self) -> Vec<RemoteTarget<'_>> {
+        self.work_paths
+            .iter()
+            .filter_map(|w| match w {
+                WorkPath::Ssh { host, path, via } => Some(RemoteTarget {
+                    host,
+                    path,
+                    via: via.as_deref().filter(|v| !v.trim().is_empty()),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The SSH folder whose key ([`remote_key`]) is `key`.
+    pub fn remote_by_key(&self, key: &str) -> Option<RemoteTarget<'_>> {
+        self.remotes().into_iter().find(|r| r.key() == key)
+    }
+
+    /// The first SSH folder: the default target of the remote tools.
+    pub fn remote(&self) -> Option<RemoteTarget<'_>> {
+        self.remotes().into_iter().next()
     }
 
     /// The entered folder with this key ([`crate::via::ViaRoot::key`]).
@@ -490,17 +569,27 @@ impl Session {
         self.via_roots.iter().find(|r| r.key() == key)
     }
 
-    /// A 지정 경로 session's folder when it is the root of a git work tree (it has a `.git`):
-    /// Changes and History are shown for it and it is watched, like a repository. Never a
-    /// drive of 이 PC.
-    pub fn git_work_dir(&self) -> Option<PathBuf> {
-        if !self.is_path() {
-            return None;
-        }
-        match &self.work_path {
-            Some(WorkPath::Dir(d)) if d.join(".git").exists() => Some(d.clone()),
-            _ => None,
-        }
+    /// The local folders of [`Session::work_paths`] that are the root of a git work tree (they
+    /// have a `.git`): Changes and History are shown for them and they are watched, like
+    /// repositories. Never a drive of 이 PC.
+    pub fn git_work_dirs(&self) -> Vec<PathBuf> {
+        self.work_paths
+            .iter()
+            .filter_map(|w| match w {
+                WorkPath::Dir(d) if d.join(".git").exists() => Some(d.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The worktrees the session made (not original repositories).
+    pub fn own_worktrees(&self) -> impl Iterator<Item = &SessionWorktree> {
+        self.worktrees.iter().filter(|w| !w.original)
+    }
+
+    /// Whether the session has no work target at all: it works in its session folder only.
+    pub fn folder_only(&self) -> bool {
+        self.worktrees.is_empty() && self.pending.is_empty() && self.work_paths.is_empty()
     }
 
     /// The folders the session works in: its root, then attached repositories outside it (an
@@ -517,13 +606,48 @@ impl Session {
         out
     }
 
-    /// An original-repo session whose cwd is its own session folder (`workspaces/<id>`), with
-    /// the repositories worked on in place outside it. Original-repo sessions made before that
-    /// ran in the repository itself (`root` = its path) and get no files written into it.
+    /// A stored original-repo session whose cwd is its own session folder (`workspaces/<id>`)
+    /// ([`SessionStore::open`] turns these into workspace sessions). Original-repo sessions
+    /// made before that ran in the repository itself (`root` = its path) and get no files
+    /// written into it.
     pub fn is_original_in_folder(&self) -> bool {
         self.kind == SessionKind::Agent
             && self.mode == SessionMode::OriginalRepo
             && !self.worktrees.iter().any(|w| crate::repo::same_path(&w.path, &self.root))
+    }
+
+    /// Turn a session stored with one kind of work target into a workspace session with the
+    /// same targets (`docs/work-targets.md` "Stored sessions"): a 지정 경로 session's folder
+    /// moves to [`Session::work_paths`], an original-repo session in its own folder marks its
+    /// repositories [`SessionWorktree::original`]. Returns whether anything changed.
+    pub fn mix_targets(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(w) = self.legacy_work_path.take() {
+            let w = match w {
+                LegacyWorkPath::Pc => Some(WorkPath::Pc),
+                LegacyWorkPath::SessionFolder => None,
+                LegacyWorkPath::Dir(d) => Some(WorkPath::Dir(d)),
+                LegacyWorkPath::Ssh { host, path, via } => Some(WorkPath::Ssh { host, path, via }),
+            };
+            if let Some(w) = w
+                && !self.work_paths.contains(&w)
+            {
+                self.work_paths.push(w);
+            }
+            changed = true;
+        }
+        if self.kind == SessionKind::Agent && self.mode == SessionMode::Path {
+            self.mode = SessionMode::Workspace;
+            changed = true;
+        }
+        if self.is_original_in_folder() {
+            self.mode = SessionMode::Workspace;
+            for w in &mut self.worktrees {
+                w.original = true;
+            }
+            changed = true;
+        }
+        changed
     }
 
     /// The provider, account and configuration of this session.
@@ -563,11 +687,19 @@ pub struct SessionStore {
 impl SessionStore {
     /// Load `sessions.json` (empty if missing).
     pub fn open(paths: &Paths) -> Result<Self> {
-        let file: SessionsFile = read_json(&paths.sessions_file())?.unwrap_or_default();
-        Ok(Self {
+        let mut file: SessionsFile = read_json(&paths.sessions_file())?.unwrap_or_default();
+        let mut changed = false;
+        for s in &mut file.sessions {
+            changed |= s.mix_targets();
+        }
+        let store = Self {
             paths: paths.clone(),
             sessions: file.sessions,
-        })
+        };
+        if changed {
+            store.save()?;
+        }
+        Ok(store)
     }
 
     /// All sessions in insertion (= creation) order.
@@ -909,6 +1041,41 @@ mod tests {
         store.set_flags(&other.id, Some(true), None).unwrap();
         assert!(store.get(&other.id).unwrap().pinned);
         assert!(!store.get(&root.id).unwrap().pinned);
+    }
+
+    #[test]
+    fn stored_sessions_mix_targets() {
+        let t = TempDir::new("sess-mix");
+        let paths = Paths::new(t.0.clone());
+        let root = paths.workspace_dir("p1");
+        std::fs::create_dir_all(paths.sessions_file().parent().unwrap()).unwrap();
+        let repo = t.0.join("repo").display().to_string().replace('\\', "/");
+        let json = serde_json::json!({ "sessions": [
+            { "id": "p1", "title": "P", "provider": "shell", "configuration": "default", "mode": "path",
+              "root": root, "work_path": { "dir": "/srv" }, "created_at": 1, "last_active": 1 },
+            { "id": "n1", "title": "N", "provider": "shell", "configuration": "default", "mode": "path",
+              "root": root, "work_path": "session_folder", "created_at": 1, "last_active": 1 },
+            { "id": "o1", "title": "O", "provider": "shell", "configuration": "default", "mode": "original_repo",
+              "root": root, "worktrees": [{ "repo": "0123abcd", "name": "repo", "path": repo, "branch": "main" }],
+              "created_at": 1, "last_active": 1 },
+            { "id": "o2", "title": "Old", "provider": "shell", "configuration": "default", "mode": "original_repo",
+              "root": repo, "worktrees": [{ "repo": "0123abcd", "name": "repo", "path": repo, "branch": "main" }],
+              "created_at": 1, "last_active": 1 }
+        ]});
+        std::fs::write(paths.sessions_file(), json.to_string()).unwrap();
+        let store = SessionStore::open(&paths).unwrap();
+        let get = |id: &str| store.get(&SessionId::parse(id).unwrap()).unwrap().clone();
+        let p = get("p1");
+        assert!(p.is_workspace() && p.work_paths == vec![WorkPath::Dir("/srv".into())]);
+        let n = get("n1");
+        assert!(n.is_workspace() && n.folder_only());
+        let o = get("o1");
+        assert!(o.is_workspace() && o.worktrees[0].original);
+        // An original-repo session that ran in the repository itself stays as it was.
+        assert_eq!(get("o2").mode, SessionMode::OriginalRepo);
+        // Written back in the new form.
+        let text = std::fs::read_to_string(paths.sessions_file()).unwrap();
+        assert!(text.contains("work_paths") && !text.contains("\"work_path\""), "{text}");
     }
 
     #[test]

@@ -28,10 +28,12 @@ use tokio::sync::mpsc;
 
 use crate::detail::{Detail, DetailMsg, ItemKey};
 use crate::i18n::{self, tr};
+use crate::pc::Pc;
 use crate::script::Script;
 use crate::session_sort::{SortCriterion, SortDir, SortKey};
-use crate::ui_state::{CloseAction, DetailUi, FontSlot, Page, SPLIT_RANGE, ServerPref, SettingsTab, ServerUi};
-use crate::pc::Pc;
+use crate::ui_state::{
+    CloseAction, DetailUi, FontSlot, Page, SPLIT_RANGE, ServerPref, ServerUi, SettingsTab,
+};
 
 /// Width of the navigation rail in logical pixels, its right border included.
 pub const RAIL_W: f32 = 64.0;
@@ -178,32 +180,12 @@ pub struct NewForm {
     /// Configuration slug.
     pub configuration: String,
     pub title: String,
-    /// 작업 방식 (워크트리 / 원본 레포 / 지정 경로; first the profile's default): one worktree
-    /// per checked repo, the checked repos worked on in their own checkouts, or no repo and a
-    /// work folder. Each gets a session folder as the agent's cwd.
-    pub mode: WorkMode,
-    /// 지정 경로's folder (on the server); `None` = this PC (every drive).
-    pub work_path: Option<String>,
-    /// 원격(SSH)'s host (a `~/.ssh/config` Host or `user@host`) and folder there.
-    pub ssh_host: String,
-    pub ssh_path: String,
-    /// 원격(SSH)'s 들어가기: the command prefix the folder is behind (`None` = SFTP).
-    pub ssh_via: Option<String>,
-    /// 원격(SSH)'s optional password, given to the server before it connects
-    /// (`ssh_secret.set` with 저장, else `ssh_secret.keep`); never logged.
-    pub ssh_password: String,
-    pub ssh_save_password: bool,
-    /// Checked repos (ids; pre-checked: the configuration's default repos).
-    pub repos: Vec<String>,
+    /// The work targets' tree shown beside the fields (`target_pick.rs`); its `picked`, first
+    /// the profile's defaults: worktrees, original repositories, folders on the server's
+    /// machine and on SSH hosts. None: the session works in its own folder only.
+    pub pick: Box<crate::target_pick::TargetPickForm>,
     /// Desk's "기준 브랜치 최신화" (on each time the dialog opens).
     pub refresh_base: bool,
-    /// Base branch picked per repo id (origin's branch); missing = the repo's default.
-    pub bases: std::collections::BTreeMap<String, String>,
-    /// The repo list's search box (shown from `new_session_repos::SEARCH_MIN_REPOS` repos).
-    pub repo_filter: String,
-    /// Repos listed first, above a divider: the ones checked when the dialog opened, the
-    /// profile changed or the search text last changed (`new_session_repos::split_pinned`).
-    pub pinned: Vec<String>,
     pub error: Option<String>,
     pub busy: bool,
     /// 부모 세션으로 묶기 (`family_ui.rs`): the dialog makes the new parent of these sessions
@@ -222,15 +204,6 @@ pub enum PickPurpose {
     Terminal,
     /// A skill folder to copy into profile `.0`.
     Skill(String),
-    /// The new-session dialog's 지정 경로 (the dialog waits in [`PickRootForm::back`]).
-    NewWorkPath,
-    /// The profile page's 기본 작업 경로.
-    ProfileWorkPath,
-    /// The new-session dialog's 원격(SSH) folder on host `.0` (listed over SFTP by the
-    /// server, `remote.browse`).
-    NewSshPath(String),
-    /// The profile page's 원격(SSH) folder on host `.0`.
-    ProfileSshPath(String),
     /// A canvas renderer to install (`renderers_ui.rs`): its folder, or (`true`) its `.zip`.
     Renderer(bool),
     /// A file to copy into the hooks folder of bot profile `.0`.
@@ -238,22 +211,6 @@ pub enum PickPurpose {
 }
 
 impl PickPurpose {
-    /// A whole drive (`C:\`, `/`) may be picked: a work folder, never a repository.
-    pub fn takes_roots(&self) -> bool {
-        matches!(
-            self,
-            PickPurpose::NewWorkPath | PickPurpose::ProfileWorkPath | PickPurpose::NewSshPath(_) | PickPurpose::ProfileSshPath(_)
-        )
-    }
-
-    /// The SSH host whose folders are listed (`remote.browse`), if any.
-    pub fn ssh_host(&self) -> Option<&str> {
-        match self {
-            PickPurpose::NewSshPath(h) | PickPurpose::ProfileSshPath(h) => Some(h),
-            _ => None,
-        }
-    }
-
     /// Files with these extensions are listed (and only such a file may be picked); `*`:
     /// every file.
     pub fn files(&self) -> Vec<String> {
@@ -282,17 +239,15 @@ pub struct PickRootForm {
     /// The path input above the list: the listed folder, or what the user typed / pasted
     /// (Enter opens it).
     pub path: String,
-    /// The dialog the picker was opened from, shown again when it closes (the new-session
-    /// dialog for [`PickPurpose::NewWorkPath`]).
+    /// The dialog the picker was opened from, shown again when it closes (the renderer
+    /// install dialog).
     pub back: Option<Box<Modal>>,
 }
 
 impl PickRootForm {
     /// The folder "Select this folder" registers: the highlighted entry, else the listed
-    /// folder. `None` for the start list without a highlight and for filesystem roots (unless
-    /// the purpose [`PickPurpose::takes_roots`]).
+    /// folder. `None` for the start list without a highlight and for filesystem roots.
     pub fn target(&self) -> Option<&str> {
-        let roots = self.purpose.takes_roots();
         let l = self.listing.as_ref()?;
         // Picking a file: only a highlighted file.
         if !self.purpose.files().is_empty() {
@@ -300,10 +255,10 @@ impl PickRootForm {
         }
         let p = match self.selected.and_then(|i| l.entries.get(i)) {
             Some(e) => e.path.as_str(),
-            None if l.path.is_empty() || (l.parent.is_none() && !roots) => return None,
+            None if l.path.is_empty() || l.parent.is_none() => return None,
             None => l.path.as_str(),
         };
-        (roots || !is_fs_root(p)).then_some(p)
+        (!is_fs_root(p)).then_some(p)
     }
 }
 
@@ -428,11 +383,6 @@ pub struct SessionReposForm {
     pub title: String,
     /// Registered repos checked to be attached on save.
     pub add: Vec<String>,
-    /// The search box of the repos to add (shown from `new_session_repos::SEARCH_MIN_REPOS`).
-    pub filter: String,
-    /// Repos to add listed first, above a divider: the ones checked when the search text last
-    /// changed (`new_session_repos::split_pinned`).
-    pub pinned: Vec<String>,
     /// Base branch chosen per repo id (attached: the session's base, saved with
     /// `session.set_base` when changed; added: the new worktree's base).
     pub bases: std::collections::BTreeMap<String, String>,
@@ -602,6 +552,8 @@ pub enum Modal {
     CloseDirty(CloseDirtyForm),
     /// Repos page: choose a folder on the server to register as a repository.
     PickRoot(PickRootForm),
+    /// 작업 대상 선택 (`target_pick.rs`): the profile page's and session settings' picker.
+    TargetPick(Box<crate::target_pick::TargetPickForm>),
     /// The session's repos (attach / detach).
     SessionRepos(SessionReposForm),
     /// Register a plain folder: `git init` it first?
@@ -644,15 +596,8 @@ pub struct ConfigEdit {
     /// The skills part (its changes apply at once; the list is `base.skills`).
     pub skills: crate::skills_ui::SkillsEdit,
     pub mcp: Vec<McpRow>,
-    /// Desk's "기본 레포" (`None` = every registered repo).
-    pub default_repos: Option<Vec<String>>,
-    /// 기본 작업 방식.
-    pub default_mode: WorkMode,
-    /// 기본 작업 경로 (`None` = this PC).
-    pub default_path: Option<String>,
-    /// 원격(SSH)'s default host and folder.
-    pub default_ssh_host: String,
-    pub default_ssh_path: String,
+    /// 기본 작업 대상 as picked on the page (`None`: as saved, `base`'s fields).
+    pub targets: Option<crate::target_pick::Picked>,
     /// A bot profile's settings (`docs/bots.md`).
     pub bot: Option<meninx_client::BotInfo>,
     /// The saved profile changed elsewhere (e.g. a session's `meninx_profile_edit`) while this
@@ -669,11 +614,7 @@ impl ConfigEdit {
             instructions: text_editor::Content::with_text(&c.instructions),
             skills: Default::default(),
             bot: c.bot.clone(),
-            default_repos: c.default_repos.clone(),
-            default_mode: c.default_mode,
-            default_path: c.default_path.clone(),
-            default_ssh_host: c.default_ssh_host.clone().unwrap_or_default(),
-            default_ssh_path: c.default_ssh_path.clone().unwrap_or_default(),
+            targets: None,
             mcp: c
                 .mcp_servers
                 .iter()
@@ -719,21 +660,12 @@ impl ConfigEdit {
                 })
                 .collect(),
             bot: self.bot.clone(),
-            default_repos: self.default_repos.clone(),
-            default_mode: self.default_mode,
-            default_path: self
-                .default_path
-                .as_deref()
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .map(str::to_owned),
-            default_ssh_host: Some(self.default_ssh_host.trim().to_owned()).filter(|p| !p.is_empty()),
-            default_ssh_path: Some(self.default_ssh_path.trim().to_owned()).filter(|p| !p.is_empty()),
             ..self.base.clone()
         }
+        .with_targets(self.targets.as_ref())
     }
 
-    /// Edits not saved yet (name, instructions, MCP servers, default work mode and repos).
+    /// Edits not saved yet (name, instructions, MCP servers, default work targets).
     pub fn dirty(&self) -> bool {
         let i = self.to_info();
         let b = &self.base;
@@ -741,11 +673,34 @@ impl ConfigEdit {
             || i.instructions != b.instructions
             || i.mcp_servers != b.mcp_servers
             || i.default_repos != b.default_repos
+            || i.default_originals != b.default_originals
+            || i.default_work_paths != b.default_work_paths
             || i.default_mode != b.default_mode
             || i.default_path != b.default_path
             || i.default_ssh_host != b.default_ssh_host
             || i.default_ssh_path != b.default_ssh_path
             || !crate::bot_profile_ui::same_bot(i.bot.as_ref(), b.bot.as_ref())
+    }
+}
+
+/// A profile with 기본 작업 대상 picked on the page: its worktree repos, originals and folders
+/// replace the saved ones (and an older single 작업 방식).
+trait WithTargets {
+    fn with_targets(self, t: Option<&crate::target_pick::Picked>) -> Self;
+}
+
+impl WithTargets for ConfigurationInfo {
+    fn with_targets(mut self, t: Option<&crate::target_pick::Picked>) -> Self {
+        if let Some(t) = t {
+            self.default_repos = Some(t.worktrees());
+            self.default_originals = t.originals();
+            self.default_work_paths = t.work_paths();
+            self.default_mode = WorkMode::Worktrees;
+            self.default_path = None;
+            self.default_ssh_host = None;
+            self.default_ssh_path = None;
+        }
+        self
     }
 }
 
@@ -850,10 +805,11 @@ pub enum Message {
     /// 작업 방식 and 지정 경로 of the new-session dialog and the profile page
     /// (`work_path_ui.rs`).
     WorkPath(crate::work_path_ui::WpMsg),
+    /// 작업 대상 선택 (`target_pick.rs`).
+    Target(crate::target_pick::TpMsg),
     /// Check / uncheck a repo for the session folder.
     NewRepoChecked(String, bool),
     /// The repo list's search box.
-    NewRepoFilter(String),
     NewProvider(String),
     /// Account slug; `""` = the CLI's default login.
     NewAccount(String),
@@ -1085,8 +1041,6 @@ pub enum Message {
     OriginBranches(String, Result<Vec<String>, ProtoError>),
     /// New-session dialog: 기준 브랜치 최신화.
     NewRefreshBase(bool),
-    /// New-session dialog: base branch of a repo.
-    NewBase(String, String),
     /// Session repos dialog: base branch of a repo.
     SessionRepoBase(String, String),
     /// Repos page base editor.
@@ -1107,8 +1061,6 @@ pub enum Message {
     /// Open the session's repos dialog.
     SessionRepos(String),
     SessionReposTitle(String),
-    /// The search box of the 세션 설정 dialog's repos to add.
-    SessionRepoFilter(String),
     SessionRepoAdd(String, bool),
     SessionReposSave,
     SessionRepoDetach(String),
@@ -1394,6 +1346,8 @@ pub struct ServerApp {
     pub repos: Vec<RepoInfo>,
     /// origin's branches per repo id, as of the last fetch (base pickers).
     pub origin_branches: std::collections::HashMap<String, Vec<String>>,
+    /// The app window's height (dialogs keep within 85 % of it).
+    pub win_h: f32,
     /// The server's home folder and drives (`browse.pick_list` start list): the 지정 경로
     /// chips (`work_path_ui.rs`).
     pub pc_starts: Option<Vec<meninx_client::BrowseEntry>>,
@@ -1548,7 +1502,7 @@ pub struct ServerApp {
     pub side_menu_at: Option<Point>,
     pub explore_settings: bool,
     /// The explorer's roots dropdown (session folder / entered folders) is open.
-    pub via_roots_open: bool,
+
     /// The session list's sort menu is open.
     pub sort_open: bool,
     /// The session list's edit mode (`session_edit.rs`).
@@ -1604,6 +1558,7 @@ impl ServerApp {
             common_config: None,
             repos: Vec::new(),
             origin_branches: Default::default(),
+            win_h: 800.0,
             pc_starts: None,
             ssh_hosts: None,
             via: Default::default(),
@@ -1677,7 +1632,6 @@ impl ServerApp {
             next_browser: 0,
             side_menu_at: None,
             explore_settings: false,
-            via_roots_open: false,
             sort_open: false,
             session_edit: Default::default(),
             list_edit: Default::default(),
@@ -1832,7 +1786,6 @@ impl ServerApp {
     pub fn live(&self, id: &str) -> Option<&Live> {
         self.sessions.iter().find(|l| l.id() == id)
     }
-
 
     /// Drops a deleted session from the app: its row, web view, saved detail state and the
     /// selection (which moves to the first listed session). The caller saves the UI state.
@@ -2056,8 +2009,16 @@ impl ServerApp {
         self.ui
             .configuration
             .clone()
-            .filter(|p| self.configs.is_empty() || self.configs.iter().any(|x| &x.slug == p && x.bot.is_none()))
-            .or_else(|| self.configs.iter().find(|x| x.bot.is_none()).map(|p| p.slug.clone()))
+            .filter(|p| {
+                self.configs.is_empty()
+                    || self.configs.iter().any(|x| &x.slug == p && x.bot.is_none())
+            })
+            .or_else(|| {
+                self.configs
+                    .iter()
+                    .find(|x| x.bot.is_none())
+                    .map(|p| p.slug.clone())
+            })
             .unwrap_or_else(|| DEFAULT_CONFIGURATION.to_owned())
     }
 
@@ -2535,7 +2496,9 @@ impl ServerApp {
                 tool,
                 args,
             } => self.on_agent_request(pc, request, session, tool, args),
-            Notify::AgentRequestEnded { request, timed_out } => self.agent_request_ended(pc, request, timed_out),
+            Notify::AgentRequestEnded { request, timed_out } => {
+                self.agent_request_ended(pc, request, timed_out)
+            }
             Notify::Title { session, title } => {
                 if self.uterm_notify(&session, None, Some(title.clone())) {
                     return Task::none();
@@ -2916,26 +2879,17 @@ impl ServerApp {
                 self.open_new_form(provider, account, configuration, None)
             }
             Message::WorkPath(m) => self.on_work_path(m),
-            Message::NewRepoChecked(id, on) => {
-                let order: Vec<String> = self.repos.iter().map(|r| r.id.clone()).collect();
-                self.with_new(|f| {
-                    f.repos.retain(|r| *r != id);
-                    if on {
-                        f.repos.push(id);
-                    }
-                    // Keep the registry order (worktree folders are made in this order).
-                    f.repos
-                        .sort_by_key(|r| order.iter().position(|o| o == r).unwrap_or(usize::MAX));
-                })
-            }
-            Message::NewRepoFilter(v) => self.with_new(|f| {
-                f.repo_filter = v;
-                f.pinned = f.repos.clone();
+            // A worktree of a repo (from its default base) on or off; the picker does the rest.
+            Message::NewRepoChecked(id, on) => self.with_new(|f| {
+                let keep = f.pick.picked.repo(&id).filter(|_| on).cloned();
+                f.pick.picked.set_repo(
+                    &id,
+                    keep.or(on.then_some(crate::target_pick::RepoUse::Worktree(None))),
+                );
+                f.error = None;
             }),
             Message::NewRefreshBase(v) => self.with_new(|f| f.refresh_base = v),
-            Message::NewBase(repo, b) => self.with_new(|f| {
-                f.bases.insert(repo, b);
-            }),
+            Message::Target(m) => self.target_pick(m),
             Message::OriginBranches(repo, r) => {
                 match r {
                     Ok(list) => {
@@ -3127,19 +3081,12 @@ impl ServerApp {
                 if v.is_empty() {
                     return self.with_new(|f| f.configuration = v);
                 }
-                // Desk: the agent's default repos are the first selection.
-                let repos = self.default_repos_for(&v);
-                let (mode, work_path) = self.default_work_for(&v);
-                let (ssh_host, ssh_path) = self.default_ssh_for(&v);
-                let check = self.check_new_work_path(work_path.clone());
+                // Desk: the profile's default targets are the first selection.
+                let targets = self.default_targets_for(&v);
+                let check = self.check_new_work_paths(targets.dirs.clone());
                 let t = self.with_new(|f| {
                     f.configuration = v;
-                    f.pinned = repos.clone();
-                    f.repos = repos;
-                    f.mode = mode;
-                    f.work_path = work_path;
-                    f.ssh_host = ssh_host;
-                    f.ssh_path = ssh_path;
+                    f.pick.picked = targets;
                 });
                 Task::batch([t, check])
             }
@@ -3156,6 +3103,7 @@ impl ServerApp {
                     Some(Modal::ListDelete(f)) => f.busy,
                     Some(Modal::Changes(f)) => f.busy,
                     Some(Modal::Footer(f)) => f.busy(),
+                    Some(Modal::TargetPick(f)) => f.busy,
                     _ => false,
                 };
                 if busy {
@@ -3165,6 +3113,12 @@ impl ServerApp {
                 let refused = Task::batch([self.widget_register_closed(), self.approval_closed()]);
                 // A folder picker opened from a dialog returns to it.
                 if let Some(Modal::PickRoot(f)) = &mut self.modal
+                    && let Some(back) = f.back.take()
+                {
+                    self.modal = Some(*back);
+                    return refused;
+                }
+                if let Some(Modal::TargetPick(f)) = &mut self.modal
                     && let Some(back) = f.back.take()
                 {
                     self.modal = Some(*back);
@@ -3236,15 +3190,15 @@ impl ServerApp {
                         let load = match page {
                             Page::Repos => self.load_repos(),
                             Page::Widgets => self.load_widgets(),
-                            Page::Configurations => Task::batch([self.load_profile_history(pc), self.load_pc_starts()]),
+                            Page::Configurations => {
+                                Task::batch([self.load_profile_history(pc), self.load_pc_starts()])
+                            }
                             // Logged in since (a login terminal)? Ask again.
                             Page::Agents => {
                                 self.settings.acct_status.clear();
                                 self.login_checks(pc)
                             }
-                            Page::Settings => {
-                                self.load_approvals()
-                            }
+                            Page::Settings => self.load_approvals(),
                             _ => Task::none(),
                         };
                         Task::batch([unfocus, load])
@@ -3412,8 +3366,6 @@ impl ServerApp {
                     session: sid,
                     title,
                     add: Vec::new(),
-                    filter: String::new(),
-                    pinned: Vec::new(),
                     bases: Default::default(),
                     error: None,
                     busy: false,
@@ -3423,13 +3375,6 @@ impl ServerApp {
             Message::SessionReposTitle(t) => {
                 if let Some(Modal::SessionRepos(f)) = &mut self.modal {
                     f.title = t;
-                }
-                Task::none()
-            }
-            Message::SessionRepoFilter(q) => {
-                if let Some(Modal::SessionRepos(f)) = &mut self.modal {
-                    f.filter = q;
-                    f.pinned = f.add.clone();
                 }
                 Task::none()
             }
@@ -3448,9 +3393,10 @@ impl ServerApp {
                 };
                 // The session's current title, to rename only when changed (and not emptied).
                 let old_title = match &self.modal {
-                    Some(Modal::SessionRepos(f)) => {
-                        self.live(&f.session).map(|l| l.info.title.clone()).unwrap_or_default()
-                    }
+                    Some(Modal::SessionRepos(f)) => self
+                        .live(&f.session)
+                        .map(|l| l.info.title.clone())
+                        .unwrap_or_default(),
                     _ => String::new(),
                 };
                 // The attached repos' current (session) bases, to save only changed ones.
@@ -3669,9 +3615,6 @@ impl ServerApp {
                 let Some(path) = target else {
                     return Task::none();
                 };
-                if purpose.takes_roots() {
-                    return self.work_path_picked(purpose, path);
-                }
                 if purpose == PickPurpose::Terminal {
                     self.modal = None;
                     return self.on_uterm(pc, crate::uterm::UTermMsg::PickedDir(path));
@@ -3998,17 +3941,15 @@ impl ServerApp {
                 }
             }),
             Message::CfgDefaultRepo(id, on) => {
-                let registered: Vec<String> = self.repos.iter().map(|r| r.id.clone()).collect();
-                self.with_cfg(|e| {
-                    // `None` (every repo) becomes an explicit list on the first change.
-                    let mut list = crate::app::default_repos_for(e.default_repos.as_ref(), &registered);
-                    list.retain(|r| *r != id);
-                    if on {
-                        list.push(id);
-                    }
-                    list.sort_by_key(|r| registered.iter().position(|o| o == r));
-                    e.default_repos = Some(list);
-                })
+                // A repo as a default worktree, or not a default target.
+                let Some(mut t) = self.profile_targets() else {
+                    return Task::none();
+                };
+                t.set_repo(
+                    &id,
+                    on.then_some(crate::target_pick::RepoUse::Worktree(None)),
+                );
+                self.with_cfg(|e| e.targets = Some(t))
             }
             Message::CfgCancel => {
                 // 되돌리기: the editor starts again from the saved profile.
@@ -4085,9 +4026,13 @@ impl ServerApp {
                     async move {
                         // The daemon exits right after its reply: a connection lost while
                         // waiting for it means the server went away, which was asked for.
-                        c.shutdown_server()
-                            .await
-                            .or_else(|e| if e.id == "disconnected" { Ok(()) } else { Err(e) })
+                        c.shutdown_server().await.or_else(|e| {
+                            if e.id == "disconnected" {
+                                Ok(())
+                            } else {
+                                Err(e)
+                            }
+                        })
                     },
                     move |r| Message::ServerStopped(id.clone(), r),
                 )
@@ -4101,17 +4046,22 @@ impl ServerApp {
                         use meninx_client::remote_install as ri;
                         match force {
                             ForceStop::None => Err(ProtoError::new("disconnected")),
-                            ForceStop::Local => {
-                                tokio::task::spawn_blocking(move || crate::old_server::stop_daemon(&data))
-                                    .await
-                                    .unwrap_or_else(|e| Err(e.to_string()))
-                                    .map_err(|e| ProtoError::new("force-stop-failed").arg("detail", e))
-                            }
+                            ForceStop::Local => tokio::task::spawn_blocking(move || {
+                                crate::old_server::stop_daemon(&data)
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()))
+                            .map_err(|e| ProtoError::new("force-stop-failed").arg("detail", e)),
                             ForceStop::Remote { remote, windows } => {
-                                let platform = if windows { "windows-x86_64" } else { "linux-x86_64" };
-                                ri::restart(&remote, platform)
-                                    .await
-                                    .map_err(|e| ProtoError::new("force-stop-failed").arg("detail", e.to_string()))
+                                let platform = if windows {
+                                    "windows-x86_64"
+                                } else {
+                                    "linux-x86_64"
+                                };
+                                ri::restart(&remote, platform).await.map_err(|e| {
+                                    ProtoError::new("force-stop-failed")
+                                        .arg("detail", e.to_string())
+                                })
                             }
                         }
                     },
@@ -4180,7 +4130,9 @@ impl ServerApp {
                 self.ui_host = crate::detail_hosts::Host::Win(n);
                 let tasks: Vec<_> = owners
                     .into_iter()
-                    .map(|o| self.on_detail(pc, o, crate::detail::DetailMsg::CloseSome(set.clone())))
+                    .map(|o| {
+                        self.on_detail(pc, o, crate::detail::DetailMsg::CloseSome(set.clone()))
+                    })
                     .collect();
                 Task::batch(tasks)
             }
@@ -4469,6 +4421,7 @@ impl ServerApp {
                     return self.on_detail_window_resized(pc, id, size);
                 } else if Some(id) == pc.win.id {
                     pc.win.size = size;
+                    self.win_h = size.height;
                     return Task::batch([
                         crate::frame::query_maximized(id),
                         ServerApp::query_minimized(id),
@@ -4702,6 +4655,8 @@ impl ServerApp {
                     || b.instructions != shown.instructions
                     || b.mcp_servers != shown.mcp_servers
                     || b.default_repos != shown.default_repos
+                    || b.default_originals != shown.default_originals
+                    || b.default_work_paths != shown.default_work_paths
                     || b.default_mode != shown.default_mode
                     || b.default_path != shown.default_path
                     || b.default_ssh_host != shown.default_ssh_host
@@ -4742,23 +4697,11 @@ impl ServerApp {
     }
 
     /// Load the registered repos (repos page, new-session dialog, configuration editor).
-    pub(crate) fn load_repos(&mut self) -> Task<Message> {
+    pub(crate) fn load_repos(&self) -> Task<Message> {
         let Some(c) = self.online() else {
             return Task::none();
         };
         Task::perform(async move { c.repos().await }, Message::ReposLoaded)
-    }
-
-    /// Desk's `defaultReposFor` for a configuration: its saved default repos that are still
-    /// registered, or every registered repo when none were saved.
-    pub fn default_repos_for(&self, configuration: &str) -> Vec<String> {
-        let registered: Vec<String> = self.repos.iter().map(|r| r.id.clone()).collect();
-        let saved = self
-            .configs
-            .iter()
-            .find(|c| c.slug == configuration)
-            .and_then(|c| c.default_repos.as_ref());
-        default_repos_for(saved, &registered)
     }
 
     fn exit_app(&mut self, pc: &mut Pc) -> Task<Message> {
@@ -4781,13 +4724,6 @@ impl ServerApp {
         f.dir = dir.clone();
         let seq = f.seq;
         let files = f.purpose.files();
-        // 원격(SSH): the host's folders, listed by the server over SFTP.
-        if let Some(host) = f.purpose.ssh_host().map(str::to_owned) {
-            return Task::perform(
-                async move { c.remote_browse(&host, dir.as_deref()).await },
-                move |r| Message::PickListed(seq, r),
-            );
-        }
         Task::perform(
             async move { c.browse_pick(dir.as_deref(), &files).await },
             move |r| Message::PickListed(seq, r),
@@ -4868,26 +4804,20 @@ impl ServerApp {
         configuration: String,
         group: Option<crate::family_ui::GroupPart>,
     ) -> Task<Message> {
-        let repos = self.default_repos_for(&configuration);
-        let (mode, work_path) = self.default_work_for(&configuration);
-        let (ssh_host, ssh_path) = self.default_ssh_for(&configuration);
+        let targets = self.default_targets_for(&configuration);
+        let check = targets.dirs.clone();
         self.modal = Some(Modal::NewSession(NewForm {
-            ssh_host,
-            ssh_path,
-            ssh_password: String::new(),
-            ssh_save_password: false,
-            ssh_via: None,
             account,
             provider,
             configuration,
             title: String::new(),
-            mode,
-            work_path: work_path.clone(),
-            pinned: repos.clone(),
-            repos,
+            pick: Box::new(crate::target_pick::TargetPickForm::new(
+                crate::target_pick::TpFor::New,
+                None,
+                targets,
+                Default::default(),
+            )),
             refresh_base: true,
-            bases: Default::default(),
-            repo_filter: String::new(),
             error: None,
             busy: false,
             group,
@@ -4895,11 +4825,8 @@ impl ServerApp {
         self.open_items = false;
         Task::batch([
             operation::focus(NEW_TITLE_ID),
-            self.load_repos(),
-            self.load_origin_branches(),
-            self.load_pc_starts(),
-            self.load_ssh_hosts(),
-            self.check_new_work_path(work_path),
+            self.tp_lists(),
+            self.check_new_work_paths(check),
         ])
     }
 
@@ -4939,75 +4866,51 @@ impl ServerApp {
             f.error = Some(tr::err_group_no_sessions());
             return Task::none();
         }
-        let original = f.mode == WorkMode::Original;
-        let ssh = f.mode == WorkMode::Ssh;
-        let path_mode = f.mode == WorkMode::Path || ssh;
-        if !path_mode && f.repos.is_empty() {
-            f.error = Some(tr::err_choose_repo());
+        if f.pick.picked.waiting() {
             return Task::none();
         }
-        let (host, folder) = (f.ssh_host.trim(), f.ssh_path.trim());
-        if ssh && (host.is_empty() || !folder.starts_with('/')) {
-            f.error = Some(tr::err_ssh_choose_target());
-            return Task::none();
-        }
-        let password = crate::work_path_ui::ssh_password_of(f).filter(|_| ssh);
-        // 지정 경로: no repository; an empty folder is this PC. 원격(SSH): a folder on a host.
-        let work_path = path_mode.then(|| match f.work_path.as_deref().map(str::trim) {
-            _ if ssh => meninx_client::WorkPath::Ssh {
-                host: host.to_owned(),
-                path: folder.to_owned(),
-                via: f.ssh_via.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned),
-            },
-            Some(p) if !p.is_empty() => meninx_client::WorkPath::Dir(p.to_owned()),
-            _ => meninx_client::WorkPath::Pc,
-        });
-        let repos = if path_mode { Vec::new() } else { f.repos.clone() };
-        let original = original && !path_mode;
+        let t = f.pick.picked.clone();
+        let repos = t.worktrees();
         f.busy = true;
         f.error = None;
         // Desk: only bases that differ from the repo default (the default keeps following the
         // repo's rule). Original repos have no base: they stay on their own branch.
-        let bases = f
-            .bases
-            .iter()
+        let bases = t
+            .bases()
+            .into_iter()
             .filter(|(id, b)| {
-                !original
-                    && repos.contains(id)
-                    && self
-                        .repos
-                        .iter()
-                        .find(|r| &r.id == *id)
-                        .is_none_or(|r| r.default_base.as_deref() != Some(b.as_str()))
+                self.repos
+                    .iter()
+                    .find(|r| &r.id == id)
+                    .is_none_or(|r| r.default_base.as_deref() != Some(b.as_str()))
             })
-            .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         let req = NewSession {
             provider: f.provider.clone(),
             account: f.account.clone(),
             configuration: f.configuration.clone(),
-            refresh_base: f.refresh_base && !original && !path_mode,
+            refresh_base: f.refresh_base && !repos.is_empty(),
             bases,
             // The dialog closes once the session folder exists; the worktrees follow in the
             // background (the session list shows 워크트리 생성 중 meanwhile).
-            background: !original && !repos.is_empty(),
+            background: !repos.is_empty(),
+            originals: t.originals(),
             repos,
-            original,
-            work_path,
+            work_paths: t.work_paths(),
             title: f.title.clone(),
             start: true,
             cols,
             rows,
         };
         if let Some(ids) = &group {
-            crate::script::log(&format!("group sessions {ids:?} mode={:?}", f.mode));
+            crate::script::log(&format!(
+                "group sessions {ids:?} targets={:?}",
+                f.pick.picked
+            ));
         }
-        // git runs on the server; the SSH password first, so the server has it when ssh asks.
+        // git runs on the server.
         Task::perform(
             async move {
-                if let Some(p) = password {
-                    crate::work_path_ui::give_ssh_password(&c, p).await;
-                }
                 match group {
                     Some(ids) => c.group_sessions(ids, req).await,
                     None => c.create_session_full(req).await,
@@ -5420,7 +5323,9 @@ pub(crate) fn installed_font_families() -> (Vec<String>, Vec<String>) {
     let mut all = Vec::new();
     let mut mono = Vec::new();
     for f in db.faces() {
-        let Some((name, _)) = f.families.first() else { continue };
+        let Some((name, _)) = f.families.first() else {
+            continue;
+        };
         if name.is_empty() || name.starts_with('.') || name == "Iced-Icons" {
             continue;
         }
@@ -5577,4 +5482,3 @@ mod tests {
         assert!(!same_path("C:/src/a", "C:/src/b"));
     }
 }
-

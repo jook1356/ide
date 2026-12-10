@@ -35,62 +35,63 @@ use iced::{Task, window};
 use meninx_i18n::{Lang, LanguagePref, tr};
 use meninx_views::{ChangeGroup, ChangesMessage, CodeMessage, DiffMode, DiffViewMessage, TreeMessage};
 
-use crate::app::{ALL_CONFIGURATIONS, ServerApp, Conn, McpField, Message, Modal, RunState, SortChange};
+use crate::app::{
+    ALL_CONFIGURATIONS, Conn, McpField, Message, Modal, RunState, ServerApp, SortChange,
+};
 use crate::detail::{DetailMsg, FileBar, Item, ItemKey, SideTab};
 use crate::list_edit::{ListEditMsg, ListKind};
 use crate::session_sort::SortKey;
 use crate::ui_state::{CloseAction, LOCAL_SERVER, LOGIN_GROUP, Page, SESSION_GROUP, SettingsTab};
 use meninx_client::{AccountState, SessionKind};
 
-/// Changes / History tab action steps (`script_changes.rs`).
-#[path = "script_changes.rs"]
-mod changes;
-/// Changes / History footer steps (`script_footer.rs`).
-#[path = "script_footer.rs"]
-mod footer_steps;
-/// Detail window steps (`script_detail_window.rs`).
-#[path = "script_detail_window.rs"]
-mod detail_window_steps;
-/// Widget steps (`script_widgets.rs`).
-#[path = "script_widgets.rs"]
-mod widget_steps;
-/// Canvas steps (`script_canvas.rs`).
-#[path = "script_canvas.rs"]
-mod canvas_steps;
 /// Browser control steps (`script_browser.rs`).
 #[path = "script_browser.rs"]
 mod browser_steps;
-/// New-session dialog with many repos (`script_new_repos.rs`).
-#[path = "script_new_repos.rs"]
-mod new_repos_steps;
+/// Canvas steps (`script_canvas.rs`).
+#[path = "script_canvas.rs"]
+mod canvas_steps;
+/// Changes / History tab action steps (`script_changes.rs`).
+#[path = "script_changes.rs"]
+mod changes;
+/// Detail window steps (`script_detail_window.rs`).
+#[path = "script_detail_window.rs"]
+mod detail_window_steps;
+/// Changes / History footer steps (`script_footer.rs`).
+#[path = "script_footer.rs"]
+mod footer_steps;
 /// 부모 세션으로 묶기 dialog with many sessions (`script_group.rs`).
 #[path = "script_group.rs"]
 mod group_steps;
-/// Terminal OSC 52 copy steps (`script_osc52.rs`).
-#[path = "script_osc52.rs"]
-mod osc52_steps;
-/// The browser of a remote server (`script_remote_browser.rs`).
-#[path = "script_remote_browser.rs"]
-mod rbrowser_steps;
-/// Windowed browsers (spike, `script_windowed.rs`).
-#[path = "script_windowed.rs"]
-mod windowed_steps;
-/// Scroll smoothness of a browser tab (`script_scroll.rs`).
-#[path = "script_scroll.rs"]
-mod scroll_steps;
 /// Input to windowed pages: focus, activation, mouse buttons, drag and drop (`script_windowed_input.rs`).
 #[path = "script_windowed_input.rs"]
 mod input_steps;
+/// New-session dialog with many repos (`script_new_repos.rs`).
+#[path = "script_new_repos.rs"]
+mod new_repos_steps;
+/// Terminal OSC 52 copy steps (`script_osc52.rs`).
+#[path = "script_osc52.rs"]
+mod osc52_steps;
 /// Overlays over windowed pages: every one cut out of the browser window (`script_overlays.rs`).
 #[path = "script_overlays.rs"]
 mod overlay_steps;
+/// The browser of a remote server (`script_remote_browser.rs`).
+#[path = "script_remote_browser.rs"]
+mod rbrowser_steps;
+/// Scroll smoothness of a browser tab (`script_scroll.rs`).
+#[path = "script_scroll.rs"]
+mod scroll_steps;
+#[path = "script_targets.rs"]
+mod targets_steps;
+/// Widget steps (`script_widgets.rs`).
+#[path = "script_widgets.rs"]
+mod widget_steps;
+/// Windowed browsers (spike, `script_windowed.rs`).
+#[path = "script_windowed.rs"]
+mod windowed_steps;
 pub(crate) use overlay_steps::hover_pin;
 /// The 브라우저 방식 setting (`script_browser_mode.rs`).
 #[path = "script_browser_mode.rs"]
 mod browser_mode_steps;
-/// 들어가기: folders entered through a command prefix (`script_via.rs`).
-#[path = "script_via.rs"]
-mod via_steps;
 /// `meninx_open_file`, the explorer following the tab in use, `meninx_session`'s `ui`
 /// (`script_open_file.rs`).
 #[path = "script_open_file.rs"]
@@ -98,6 +99,9 @@ mod open_file_steps;
 /// The trial use checklist items a script can check (`script_windowed_trial.rs`).
 #[path = "script_windowed_trial.rs"]
 mod trial_steps;
+/// 들어가기: folders entered through a command prefix (`script_via.rs`).
+#[path = "script_via.rs"]
+mod via_steps;
 
 /// Session index meaning "the phase 2 session" (created through the folder browser).
 const P2: usize = 99;
@@ -454,6 +458,8 @@ enum Step {
     Overlays(overlay_steps::OStep),
     NewRepos(new_repos_steps::NStep),
     Group(group_steps::GStep),
+    /// Mixed work targets (`script_targets.rs`).
+    Targets(targets_steps::TStep),
     BrowserMode(browser_mode_steps::MStep),
     Via(via_steps::VStep),
     OpenFile(open_file_steps::OStep),
@@ -573,11 +579,7 @@ impl Script {
             .unwrap_or_else(|| data.join("test-repo"));
         let repo2 = std::env::var_os("MENINX_APP_TEST_REPO2")
             .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                repo.parent()
-                    .unwrap_or(data)
-                    .join("lib-repo")
-            });
+            .unwrap_or_else(|| repo.parent().unwrap_or(data).join("lib-repo"));
         let claude = std::env::var("MENINX_APP_SCRIPT_CLAUDE").is_ok_and(|v| v == "1");
         install_fake_provider(data);
         // `MENINX_APP_SCRIPT_ONLY=p2`: startup, the phase 2 checks and the server stop only.
@@ -597,6 +599,8 @@ impl Script {
         // `MENINX_APP_SCRIPT_ONLY=group`: startup, the 부모 세션으로 묶기 dialog checks with many
         // sessions and the server stop.
         let only_group = only == "group";
+        // `MENINX_APP_SCRIPT_ONLY=targets`: startup, mixed work targets and the server stop.
+        let only_targets = only == "targets";
         // `MENINX_APP_SCRIPT_ONLY=servers`: startup, the server list checks and the server stop.
         let only_servers = only == "servers";
         // `MENINX_APP_SCRIPT_ONLY=secrets`: startup, the profile secrets section and the server stop.
@@ -700,6 +704,8 @@ impl Script {
                     new_repos_steps::steps_only()
                 } else if only_group {
                     group_steps::steps_only()
+                } else if only_targets {
+                    targets_steps::steps_only()
                 } else if only_canvas {
                     canvas_steps::steps_only()
                 } else if only_browser {
@@ -713,7 +719,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_canvas && !only_browser && !only_new_repos && !only_group && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_canvas && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots && !only_windowed_trial && !only_composite && only != "via" && only != "openfile" {
+                if !only_pop && !only_widget && !only_canvas && !only_browser && !only_new_repos && !only_group && !only_targets && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_canvas && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots && !only_windowed_trial && !only_composite && only != "via" && only != "openfile" {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -1643,26 +1649,22 @@ fn steps_common_only() -> Vec<Step> {
         Wait(800),
         sec(S::Delete("SHARED_TOKEN".into())),
         Wait(1500),
-        // 새 세션 → 원격(SSH): the host chips with the account each reaches (a scratch ssh
-        // config through MENINX_SSH_CONFIG gives `alias · me@10.9.8.7` and `10.9.8.8 · me`).
+        // 새 세션's tree: the SSH hosts with the account each reaches (a scratch ssh config
+        // through MENINX_SSH_CONFIG gives `alias · me@10.9.8.7` and `10.9.8.8 · me`).
         App(Message::OpenNew),
         Wait(800),
-        App(Message::WorkPath(crate::work_path_ui::WpMsg::Mode(
-            crate::work_path_ui::WpTarget::New,
-            meninx_proto::agents::WorkMode::Ssh,
-        ))),
+        App(Message::Target(crate::target_pick::TpMsg::Jump(1))),
         Wait(2500),
-        App(Message::WorkPath(crate::work_path_ui::WpMsg::SshPassword("pw-456".into()))),
-        App(Message::WorkPath(crate::work_path_ui::WpMsg::SshSavePassword(true))),
         Wait(300),
         Shot("common_06_ssh_host_chips"),
-        // 찾아보기… gives the server the password first (저장: under the account `alias` reaches,
-        // `ssh me@10.9.8.7`); the unreachable host then fails the listing.
-        App(Message::WorkPath(crate::work_path_ui::WpMsg::SshHost(crate::work_path_ui::WpTarget::New, "alias".into()))),
-        App(Message::WorkPath(crate::work_path_ui::WpMsg::SshBrowse(crate::work_path_ui::WpTarget::New))),
+        // 새 호스트 추가 → 연결 gives the server the password first (저장: under the account
+        // `alias` reaches, `ssh me@10.9.8.7`); the unreachable host then fails.
+        App(Message::Target(crate::target_pick::TpMsg::NewHost(true))),
+        App(Message::Target(crate::target_pick::TpMsg::HostText("alias".into()))),
+        App(Message::Target(crate::target_pick::TpMsg::PassText("pw-alias".into()))),
+        App(Message::Target(crate::target_pick::TpMsg::SavePass(true))),
+        App(Message::Target(crate::target_pick::TpMsg::Connect)),
         Wait(4000),
-        CloseModal,
-        Wait(500),
         CloseModal,
         Wait(500),
         GoPage(Page::Settings),
@@ -2679,7 +2681,7 @@ fn step_p2(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: Step, el: Dura
                 .settings
                 .cfg_edit
                 .as_ref()
-                .and_then(|e| e.default_repos.clone());
+                .and_then(|e| e.to_info().default_repos);
             sc.check(
                 got.as_ref().is_some_and(|g| g.len() == 2 && ids.iter().all(|i| g.contains(i))),
                 &format!("configuration editor default repos {got:?}"),
@@ -2710,7 +2712,7 @@ fn step_p2(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: Step, el: Dura
         }
         Step::ExpectNewRepos(n) => {
             let got = match &app.modal {
-                Some(Modal::NewSession(f)) => f.repos.clone(),
+                Some(Modal::NewSession(f)) => f.pick.picked.worktrees(),
                 _ => Vec::new(),
             };
             let want: Vec<String> = [Repo::Test, Repo::Second]
@@ -2956,9 +2958,13 @@ fn step_p2(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: Step, el: Dura
         }
         Step::WaitP2Base(want, ms) => {
             let id = registered(sc, app, Repo::Test).unwrap_or_default();
-            let got = app
-                .live(&sid)
-                .and_then(|l| l.info.repos.iter().find(|r| r.repo == id).map(|r| r.base.clone()));
+            let got = app.live(&sid).and_then(|l| {
+                l.info
+                    .repos
+                    .iter()
+                    .find(|r| r.repo == id)
+                    .map(|r| r.base.clone())
+            });
             wait!(
                 got.as_deref() == Some(want),
                 ms,
@@ -2978,7 +2984,13 @@ fn step_p2(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: Step, el: Dura
             let b: Vec<String> = pc
                 .notices
                 .iter()
-                .map(|n| format!("{} {}", n.title.get(), n.body.as_ref().map(|t| t.get()).unwrap_or_default()))
+                .map(|n| {
+                    format!(
+                        "{} {}",
+                        n.title.get(),
+                        n.body.as_ref().map(|t| t.get()).unwrap_or_default()
+                    )
+                })
                 .collect();
             wait!(
                 b.iter().any(|x| x.contains(needle)),
@@ -3835,8 +3847,13 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
                 let text = sc
                     .id(i)
                     .and_then(|sid| {
-                        app.live(&sid)
-                            .map(|l| format!("{} {}", l.composer.content.text(), l.composer.labels().join(" ")))
+                        app.live(&sid).map(|l| {
+                            format!(
+                                "{} {}",
+                                l.composer.content.text(),
+                                l.composer.labels().join(" ")
+                            )
+                        })
                     })
                     .unwrap_or_default();
                 if text.contains(needle) {
@@ -4487,11 +4504,12 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             }
             Step::AcctCreateQuiet(provider, name) => {
                 if let Some(c) = app.client() {
-                    tasks.push(Task::perform(
-                        async move { c.create_account(provider, name).await },
-                        |r| log(&format!("account created (no login): {r:?}")),
-                    )
-                    .discard());
+                    tasks.push(
+                        Task::perform(async move { c.create_account(provider, name).await }, |r| {
+                            log(&format!("account created (no login): {r:?}"))
+                        })
+                        .discard(),
+                    );
                 }
             }
             Step::ListAccountDir(provider, slug) => {
@@ -4932,6 +4950,11 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             }
             Step::Group(x) => {
                 let (n, t) = group_steps::run(pc, sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
+            Step::Targets(x) => {
+                let (n, t) = targets_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }

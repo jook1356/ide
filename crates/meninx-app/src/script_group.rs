@@ -41,6 +41,8 @@ pub(super) enum GStep {
     PickOtherBase,
     /// The search box lists this many sessions.
     Filter(&'static str, usize),
+    /// The new parent made with 없음 is selected: a 없음 session, the checked sessions below it.
+    ExpectNoneParent,
 }
 
 fn g(x: GStep) -> Step {
@@ -94,6 +96,20 @@ pub(super) fn steps_only() -> Vec<Step> {
         Shot("ko_group_many"),
         Pause("ko_group_many"),
         SetLang(LanguagePref::Fixed(Lang::En)),
+        Log("--- group under a 없음 parent"),
+        App(Message::WorkPath(crate::work_path_ui::WpMsg::Mode(meninx_client::WorkMode::SessionFolder))),
+        Wait(300),
+        Shot("group_none"),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        Wait(300),
+        Shot("ko_group_none"),
+        Pause("ko_group_none"),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+        Submit,
+        WaitCreated(60_000),
+        g(GStep::ExpectNoneParent),
+        Wait(1500),
+        Shot("group_none_created"),
         App(Message::CloseModal),
         GoPage(Page::Settings),
         AskStopServer,
@@ -133,7 +149,13 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: GStep, 
             let id = registered(sc, app, Repo::Many(0));
             sc.check(id.is_some(), "the first scratch repo is registered");
             if let Some(id) = id {
-                task = app.update(pc, Message::NewBase(id, BRANCH.into()));
+                task = app.update(
+                    pc,
+                    Message::Target(crate::target_pick::TpMsg::Repo(
+                        id,
+                        Some(crate::target_pick::RepoUse::Worktree(Some(BRANCH.into()))),
+                    )),
+                );
             }
             true
         }
@@ -165,10 +187,9 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: GStep, 
             let ids: Vec<String> = MAIN[..2].iter().filter_map(|t| by_title(app, t)).map(|s| s.id.clone()).collect();
             task = app.update(pc, Message::Family(FamilyMsg::GroupOpen(ids.clone())));
             let (checked, offered) = match &app.modal {
-                Some(Modal::NewSession(f)) => f
-                    .group
-                    .as_ref()
-                    .map_or((Vec::new(), 0), |g| (g.ids.clone(), app.group_choices(g).len())),
+                Some(Modal::NewSession(f)) => f.group.as_ref().map_or((Vec::new(), 0), |g| {
+                    (g.ids.clone(), app.group_choices(g).len())
+                }),
                 _ => (Vec::new(), 0),
             };
             sc.check(
@@ -181,12 +202,34 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: GStep, 
             let id = by_title(app, CLASH).map(|s| s.id.clone()).unwrap_or_default();
             task = app.update(pc, Message::Family(FamilyMsg::GroupPick(id.clone(), true)));
             let checked = match &app.modal {
-                Some(Modal::NewSession(f)) => f.group.as_ref().map(|g| g.ids.clone()).unwrap_or_default(),
+                Some(Modal::NewSession(f)) => {
+                    f.group.as_ref().map(|g| g.ids.clone()).unwrap_or_default()
+                }
                 _ => Vec::new(),
             };
             sc.check(
                 !id.is_empty() && checked.len() == 3 && checked.last() == Some(&id),
                 &format!("the {BRANCH} session is checked too: {checked:?}"),
+            );
+            true
+        }
+        GStep::ExpectNoneParent => {
+            let parent = app.selected.as_deref().and_then(|id| app.live(id)).map(|l| &l.info);
+            let kids: Vec<&str> = parent
+                .map(|p| {
+                    app.sessions
+                        .iter()
+                        .filter(|l| l.info.parent.as_deref() == Some(p.id.as_str()))
+                        .map(|l| l.info.title.as_str())
+                        .collect()
+                })
+                .unwrap_or_default();
+            sc.check(
+                parent.is_some_and(|p| p.folder_only && p.repos.len() == 1)
+                    && kids.len() == 3
+                    && [MAIN[0], MAIN[1], CLASH].iter().all(|t| kids.contains(t))
+                    && parent.is_some_and(|p| app.can_have_child(&p.id)),
+                &format!("없음 parent {:?} with children {kids:?}", parent.map(|p| (&p.title, p.folder_only))),
             );
             true
         }

@@ -358,6 +358,8 @@ pub struct Detail {
     pub items: Vec<(ItemKey, Item)>,
     pub active: ItemKey,
     pub side: SideTab,
+    /// The side panel's 작업 대상 dropdown is open.
+    pub target_menu: bool,
     pub tree: FileTree,
     /// Folders listed into the tree (re-listed on changes).
     pub loaded_dirs: BTreeSet<String>,
@@ -433,6 +435,7 @@ impl Detail {
             items,
             active,
             side,
+            target_menu: false,
             tree: FileTree::new(),
             loaded_dirs: BTreeSet::new(),
             root_loading: false,
@@ -705,6 +708,8 @@ pub enum DetailMsg {
     Tree(TreeMessage),
     /// The Changes / Explore repo picked (Hermes Desk's repo dropdown).
     PickRepo(String),
+    /// The side panel's 작업 대상 dropdown opened or closed.
+    TargetMenu(bool),
     /// `(repo, dir, entries)`.
     Listed(String, String, Result<Vec<FsEntry>, ProtoError>),
     Changes(ChangesMessage),
@@ -1024,12 +1029,10 @@ impl ServerApp {
         // refreshed (no tree, Changes or History: the side panel shows the selected session).
         for sid in windowed {
             let Some(live) = self.live(&sid) else { continue };
-            // A 지정 경로 session's work folders can be whole drives: never watched (unless
-            // its folder is a git root).
-            let watch = !live.info.plain_path();
-            let repos: Vec<String> = live.info.repos.iter().map(|r| r.repo.clone()).collect();
+            // Folders can be whole drives: never watched (unless a folder is a git root).
+            let repos: Vec<String> = live.info.repos.iter().filter(|r| r.git).map(|r| r.repo.clone()).collect();
             let d = self.detail_mut(&sid).expect("session");
-            for r in repos.into_iter().filter(|_| watch) {
+            for r in repos {
                 if d.watched.insert(r.clone()) {
                     let (c, s, rr) = (c.clone(), sid.clone(), r.clone());
                     tasks.push(Task::perform(async move { c.fs_watch(&s, &rr).await }, {
@@ -1054,24 +1057,25 @@ impl ServerApp {
         let Some(live) = self.live(&sid) else {
             return Task::batch(tasks);
         };
-        // A 지정 경로 session: its work folders (no git, never watched: they can be whole
-        // drives; the tree refreshes when a folder is opened again). One whose folder is a git
-        // root is shown like a repository.
-        let git = !live.info.plain_path();
+        // Folders (no git, never watched: they can be whole drives; the tree refreshes when a
+        // folder is opened again). One that is a git root is shown like a repository.
+        let git_repos: Vec<String> = live.info.repos.iter().filter(|r| r.git).map(|r| r.repo.clone()).collect();
         let repos: Vec<String> = live.info.repos.iter().map(|r| r.repo.clone()).collect();
         // Folders entered through a command prefix are shown like repos (their key is the
         // repo of `fs.*`), but have no git and are never watched.
         let entered: Vec<String> = live.info.via_roots.iter().map(|r| r.key.clone()).collect();
+        // The session's own folder (세션 폴더) can be shown too.
+        let root_key = live.info.root_key.clone();
         let d = self.detail_mut(&sid).expect("session");
-        let all: Vec<String> = repos.iter().chain(&entered).cloned().collect();
+        let all: Vec<String> = repos.iter().chain(&entered).chain(Some(&root_key).filter(|k| !k.is_empty())).cloned().collect();
         d.cache.retain(&all);
         // The picked repo was detached (or none picked yet): show the first one.
         if !all.contains(&d.repo) {
             let first = all.first().cloned().unwrap_or_default();
             d.set_repo(first);
         }
-        let git = git && !entered.contains(&d.repo);
-        for r in repos.into_iter().filter(|_| git) {
+        let git = git_repos.contains(&d.repo) && !entered.contains(&d.repo);
+        for r in git_repos {
             if d.watched.insert(r.clone()) {
                 let (c, s, rr) = (c.clone(), sid.clone(), r.clone());
                 tasks.push(Task::perform(async move { c.fs_watch(&s, &rr).await }, {
@@ -1817,8 +1821,15 @@ impl ServerApp {
                     None => task,
                 }
             }
+            DetailMsg::TargetMenu(open) => {
+                if let Some(d) = self.detail_mut(sid) {
+                    d.target_menu = open;
+                }
+                Task::none()
+            }
             DetailMsg::PickRepo(repo) => {
                 let d = self.detail_mut(sid).expect("session");
+                d.target_menu = false;
                 d.set_repo(repo.clone());
                 crate::script::log(&format!("detail {sid}: repo {repo}"));
                 // File names are matched in the shown repo.

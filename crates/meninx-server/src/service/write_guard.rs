@@ -94,7 +94,8 @@ impl UserCtx {
             }
             scope_repos.push(ScopeRepo {
                 path: w.path.clone(),
-                branch: s.is_workspace().then(|| w.branch.clone()),
+                // An original repository is worked on on whatever branch it has.
+                branch: (s.is_workspace() && !w.original).then(|| w.branch.clone()),
                 repo_path: repos.get(&w.repo).map_or_else(|| w.path.clone(), |r| r.path.clone()),
             });
         }

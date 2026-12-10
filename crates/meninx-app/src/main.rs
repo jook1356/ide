@@ -84,6 +84,8 @@ mod ui_state;
 mod url_schemes;
 mod via_ui;
 mod view;
+mod target_bar;
+mod target_pick;
 mod work_path_ui;
 
 use std::path::PathBuf;

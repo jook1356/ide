@@ -41,7 +41,7 @@ pub fn size_text(n: u64) -> String {
     }
 }
 
-fn hline<'a>() -> El<'a> {
+pub(crate) fn hline<'a>() -> El<'a> {
     container(space())
         .height(1)
         .width(Fill)
@@ -694,7 +694,7 @@ impl ServerApp {
         // 스크립트).
         // So is a folder entered through a command prefix (`via_ui.rs`): no git behind it.
         let entered = crate::via_ui::root_of(live, &d.repo);
-        let path = live.info.plain_path() || entered.is_some();
+        let path = !live.info.git_target(&d.repo) || entered.is_some();
         let side = if path { SideTab::Explore } else { d.side };
         // `badge`: the count badge's text and its tooltip.
         let tab = |t: SideTab, label: String, badge: Option<(String, Option<String>)>| -> El<'a> {
@@ -770,26 +770,14 @@ impl ServerApp {
             .align_y(Alignment::Center);
         // The panel's own ground, not HEADER: HEADER is the CLI terminal's background.
         let tabs = container(tabs).style(style::bg(style::SIDEBAR));
-        // Under the header: the roots to switch between, once a folder was entered.
-        // Once folders were entered, a work folder's header is a dropdown of the roots (like the
-        // `repo / branch` one, whose repos list them too); so is an entered root's.
-        let roots = !live.info.via_roots.is_empty();
-        let selector = || match entered {
-            _ if roots && path => self.via_roots_header(pc, live),
-            None if path => self.work_dir_selector(live),
-            _ => self.repo_selector(pc, live),
-        };
+        // Changes and History: the shown repository's `repo / branch` (branches, refresh).
+        let selector = || self.branch_bar(pc, live);
         let content: El<'a> = match side {
-            _ if live.info.repos.is_empty() && entered.is_none() => column![
-                self.repo_selector(pc, live),
-                message_body(tr::no_repos_in_session(), false),
-            ]
-            .boxed(),
+            _ if d.repo.is_empty() => message_body(tr::no_repos_in_session(), false),
             // Checkboxes, stash, discard, reveal: `changes_view.rs`.
             SideTab::Changes => column![selector(), self.changes_tab(live)].boxed(),
             SideTab::History => column![selector(), self.history_list(live)].boxed(),
             SideTab::Explore => column![
-                selector(),
                 // No search behind a command prefix.
                 if entered.is_some() {
                     space().height(0).boxed()
@@ -840,7 +828,9 @@ impl ServerApp {
         } else {
             self.footer_section(live)
         };
+        // Above the tabs: the work target shown (`target_bar.rs`); it decides the tabs.
         container(column![
+            self.target_bar(pc, live),
             tabs,
             hline(),
             container(content).height(Fill),
@@ -853,78 +843,14 @@ impl ServerApp {
             .boxed()
     }
 
-    /// A 지정 경로 session's 탐색기 header: its work folder, or one button per drive (이 PC).
-    fn work_dir_selector<'a>(&'a self, live: &'a Live) -> El<'a> {
-        let sid = live.info.id.clone();
-        let d = &live.detail;
-        let mut r = row![crate::icons::icon(crate::icons::Icon::FolderOpen, 14.0, style::DIM)]
-            .spacing(6)
-            .align_y(Alignment::Center);
-        if let [one] = live.info.repos.as_slice() {
-            r = r.push(
-                text(one.path.clone())
-                    .size(12)
-                    .font(style::mono())
-                    .wrapping(text::Wrapping::None)
-                    .ellipsis(text::Ellipsis::Start)
-                    .width(Fill)
-                    .boxed(),
-            );
-        } else {
-            r = r.width(Fill);
-            for w in &live.info.repos {
-                let on = d.repo == w.repo;
-                r = r.push(
-                    button(text(w.name.clone()).size(12))
-                        .padding([2, 8])
-                        .style(style::choice(on))
-                        .on_press(Message::Detail(sid.clone(), DetailMsg::PickRepo(w.repo.clone())))
-                        .boxed(),
-                );
-            }
-        }
-        // 들어가기…: a folder behind a command prefix beside the work folder.
-        let r = row![r, self.via_enter_button(live)].spacing(6).align_y(Alignment::Center);
-        container(r)
+    /// Changes and History: the shown repository's `repo / branch` button and popover
+    /// (`changes_view.rs`: branches, refresh); the target itself is picked above the tabs.
+    fn branch_bar<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
+        container(self.repo_branch_picker(pc, live))
             .padding([5, 8])
             .width(Fill)
             .style(style::bg(style::SIDEBAR))
             .boxed()
-    }
-
-    /// Hermes Desk's Changes-panel header (`BranchSelect`): `repo / branch` of the shown repo,
-    /// a dropdown of the session's repos, and the session's repo settings (⚙: attach / detach).
-    fn repo_selector<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
-        let sid = live.info.id.clone();
-        // Desk's `repo / branch` button and popover (repos, branches): `changes_view.rs`.
-        let picker: El<'a> = if live.info.repos.is_empty() {
-            row![
-                crate::icons::icon(crate::icons::Icon::GitBranch, 14.0, style::DIM),
-                text(tr::no_repos()).size(12).color(style::DIM).width(Fill),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .boxed()
-        } else {
-            self.repo_branch_picker(pc, live)
-        };
-        let mut bar = row![picker].spacing(6).align_y(Alignment::Center);
-        // A 지정 경로 session (shown here when its folder is a git root) attaches no repos.
-        if live.info.mode != meninx_client::SessionMode::Path {
-            bar = bar.push(svg_button(
-                Icon::Settings,
-                style::DIM,
-                self.connected()
-                    .then(|| Message::SessionRepos(sid.clone())),
-                tr::session_repos_open(),
-            ));
-        }
-        bar = bar.push(self.via_enter_button(live));
-        container(bar)
-        .padding([5, 8])
-        .width(Fill)
-        .style(style::bg(style::SIDEBAR))
-        .boxed()
     }
 
     /// Hermes Desk's Explore 파일 찾기 input: a search icon on the left, the text search's

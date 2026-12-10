@@ -1,6 +1,8 @@
 //! Session families (`docs/session-family.md`): a workspace session's child sessions either
-//! share its folder and worktrees or get their own worktrees branched from its branches; the
-//! parent merges a child back, a child syncs from the parent. At most two levels below a root.
+//! share its folder and work targets or get their own worktrees branched from its branches (and
+//! the parent's other targets as they are: original repositories and folders cannot be
+//! branched); the parent merges a child back, a child syncs from the parent. A session with no
+//! target at all has children too. At most two levels below a root.
 
 use std::path::Path;
 
@@ -53,9 +55,9 @@ pub fn related<'a>(sessions: &'a [Session], s: &Session) -> Vec<&'a Session> {
         .collect()
 }
 
-/// Can `parent` get a child?
+/// Can `parent` get a child (a workspace session)?
 pub fn check_parent(sessions: &[Session], parent: &Session) -> Result<()> {
-    if parent.mode != SessionMode::Workspace || !parent.root.is_absolute() {
+    if !parent.is_workspace() || !parent.root.is_absolute() {
         return Err(Error::FamilyNeedsWorkspace(parent.id.to_string()));
     }
     if depth(sessions, parent) + 1 > MAX_DEPTH {
@@ -73,14 +75,15 @@ pub struct NewChild {
     pub title: String,
     /// Work in the parent's folder and worktrees.
     pub shared: bool,
-    /// Separate children: the parent's repositories to give worktrees (empty = all of them).
+    /// Separate children: the parent's worktree repositories to give worktrees (empty = all of
+    /// them).
     pub repos: Vec<RepoId>,
 }
 
 /// Create a child of `parent` without persisting it. `precheck` sees the planned session first.
-/// Shared: the parent's folder and worktrees as they are. Separate: its own folder, one
-/// worktree per picked repo of the parent, started at the parent's branch (a failing repo is
-/// returned, not fatal).
+/// Shared: the parent's folder and targets as they are. Separate: its own folder, one worktree
+/// per picked worktree repo of the parent, started at the parent's branch (a failing repo is
+/// returned, not fatal), and the parent's original repositories and folders as they are.
 pub fn create_child(
     paths: &Paths,
     repos: &RepoStore,
@@ -91,7 +94,7 @@ pub fn create_child(
 ) -> Result<(Session, Vec<RepoFailure>)> {
     check_parent(sessions, parent)?;
     for r in &req.repos {
-        if parent.worktree(r).is_none() {
+        if parent.worktree(r).is_none_or(|w| w.original) {
             let name = repos.get(r).map_or_else(|| r.to_string(), |x| x.name.clone());
             return Err(Error::RepoNotInParent { name });
         }
@@ -110,13 +113,8 @@ pub fn create_child(
     } else {
         paths.workspace_dir(id.as_str())
     };
-    let mut s = Session::new(
-        id,
-        title,
-        req.target.clone(),
-        SessionMode::Workspace,
-        root.clone(),
-    );
+    let mut s = Session::new(id, title, req.target.clone(), SessionMode::Workspace, root.clone());
+    s.work_paths = parent.work_paths.clone();
     s.parent = Some(parent.id.clone());
     s.shared = req.shared;
     precheck(&s)?;
@@ -129,8 +127,9 @@ pub fn create_child(
         return Err(Error::WorktreeExists(root));
     }
     ensure_dir(&root)?;
+    s.worktrees = parent.worktrees.iter().filter(|w| w.original).cloned().collect();
     let mut failures = Vec::new();
-    for w in &parent.worktrees {
+    for w in parent.own_worktrees() {
         if !req.repos.is_empty() && !req.repos.contains(&w.repo) {
             continue;
         }
@@ -160,7 +159,7 @@ pub fn attach_child_repo(
         return Err(Error::SharedChildRepos);
     }
     let r = repos.require(repo)?;
-    let w = parent.worktree(repo).ok_or_else(|| Error::RepoNotInParent {
+    let w = parent.worktree(repo).filter(|w| !w.original).ok_or_else(|| Error::RepoNotInParent {
         name: r.name.clone(),
     })?;
     add_child_worktree(child, r, &w.branch)
@@ -449,8 +448,8 @@ mod tests {
                 title: "P".into(),
                 provider_name: "Shell".into(),
                 repos: vec![id1.clone()],
-                original: false,
-                work_path: None,
+                originals: Vec::new(),
+                work_paths: Vec::new(),
                 refresh_base: false,
                 background: false,
                 bases: Default::default(),
@@ -584,8 +583,8 @@ mod tests {
                 title: title.into(),
                 provider_name: "Shell".into(),
                 repos: ids.to_vec(),
-                original: false,
-                work_path: None,
+                originals: Vec::new(),
+                work_paths: Vec::new(),
                 refresh_base: false,
                 background: false,
                 bases: Default::default(),
@@ -609,8 +608,8 @@ mod tests {
         let w = session(&paths, &repos, "W", std::slice::from_ref(&id1));
         let mut o = w.clone();
         (o.id, o.title, o.mode) = (SessionId::new(), "O".into(), SessionMode::OriginalRepo);
-        let mut d = Session::new(SessionId::new(), "D", target(), SessionMode::Path, t.0.join("d"));
-        d.work_path = Some(WorkPath::Ssh { host: "box".into(), path: "/srv".into(), via: None });
+        let mut d = Session::new(SessionId::new(), "D", target(), SessionMode::Workspace, t.0.join("d"));
+        d.work_paths = vec![WorkPath::Ssh { host: "box".into(), path: "/srv".into(), via: None }];
         let p = session(&paths, &repos, "P", &[]);
         let mut all = vec![w.clone(), o.clone(), d.clone(), p.clone()];
 
@@ -669,5 +668,71 @@ mod tests {
         assert!(matches!(check_parent(&[], &p), Err(Error::FamilyNeedsWorkspace(_))));
         p.mode = SessionMode::Workspace;
         assert!(check_parent(&[], &p).is_ok());
+    }
+
+    #[test]
+    fn mixed_parents_have_children() {
+        use crate::session::WorkPath;
+        let t = TempDir::new("family-mixed");
+        let paths = Paths::new(t.0.join("data"));
+        let (r1, r2) = (t.0.join("r1"), t.0.join("r2"));
+        repo(&r1);
+        repo(&r2);
+        let mut repos = RepoStore::open(&paths).unwrap();
+        let id1 = repos.register(&r1, false).unwrap().id.clone();
+        let id2 = repos.register(&r2, false).unwrap().id.clone();
+        let work = t.0.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let (p, _, _) = crate::workspace::create_session(
+            &paths,
+            &repos,
+            &crate::workspace::NewSession {
+                target: target(),
+                title: "P".into(),
+                provider_name: "Shell".into(),
+                repos: vec![id1.clone()],
+                originals: vec![id2.clone()],
+                work_paths: vec![WorkPath::Dir(work.clone())],
+                refresh_base: false,
+                background: false,
+                bases: Default::default(),
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        check_parent(&[], &p).unwrap();
+        let req = |title: &str, shared: bool, repos: Vec<RepoId>| NewChild { target: target(), title: title.into(), shared, repos };
+        // Separate: its own worktree of the parent's worktree repo, the original and the folder
+        // as they are.
+        let (c, f) = create_child(&paths, &repos, std::slice::from_ref(&p), &p, &req("C", false, vec![]), |_| Ok(())).unwrap();
+        assert!(f.is_empty() && !c.shared && c.root != p.root);
+        assert_eq!(c.own_worktrees().count(), 1);
+        assert!(c.worktrees.iter().any(|w| w.original && w.repo == id2));
+        assert_eq!(c.work_paths, p.work_paths);
+        // An original repository cannot be branched.
+        assert!(matches!(
+            create_child(&paths, &repos, std::slice::from_ref(&p), &p, &req("X", false, vec![id2]), |_| Ok(())),
+            Err(Error::RepoNotInParent { .. })
+        ));
+        // A session with no target at all has children too: shared in its folder, separate in
+        // a folder of its own.
+        let (e, _, _) = crate::workspace::create_session(
+            &paths,
+            &repos,
+            &crate::workspace::NewSession { title: "E".into(), repos: vec![], originals: vec![], work_paths: vec![], ..crate::workspace::NewSession {
+                target: target(), title: String::new(), provider_name: "Shell".into(), repos: vec![], originals: vec![],
+                work_paths: vec![], refresh_base: false, background: false, bases: Default::default() } },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(e.folder_only());
+        let (sh, _) = create_child(&paths, &repos, std::slice::from_ref(&e), &e, &req("S", true, vec![]), |_| Ok(())).unwrap();
+        assert!(sh.shared && sh.root == e.root && sh.folder_only());
+        let (c2, _) = create_child(&paths, &repos, std::slice::from_ref(&e), &e, &req("C2", false, vec![]), |_| Ok(())).unwrap();
+        assert!(c2.folder_only() && c2.root != e.root && c2.root.is_dir());
+        crate::workspace::remove_session_files(&paths, &sh, &repos, true, true).unwrap();
+        assert!(e.root.is_dir());
+        crate::workspace::remove_session_files(&paths, &c2, &repos, true, true).unwrap();
+        assert!(!c2.root.exists());
     }
 }

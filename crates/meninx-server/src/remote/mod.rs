@@ -5,6 +5,7 @@
 //! (`meninx_remote_exec`) run in an `ssh <host> -- <command>` of their own.
 
 pub mod askpass;
+pub mod hostkey;
 pub mod sftp;
 
 use std::collections::HashMap;

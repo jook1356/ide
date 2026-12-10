@@ -139,6 +139,12 @@ impl ServerApp {
         }) && self.family_depth(id) < MAX_DEPTH
     }
 
+    /// Whether `id` has no worktree: its separate children get none either (only its original
+    /// repositories and folders, as they are).
+    fn folder_only(&self, id: &str) -> bool {
+        self.live(id).is_some_and(|l| !l.info.repos.iter().any(|r| r.kind == meninx_client::TargetKind::Worktree))
+    }
+
     /// Can `id` go under a new parent from the app (a top-level agent session of any 작업 방식:
     /// 워크트리, 원본 레포, 지정 경로, 원격(SSH); not a bot)?
     pub(crate) fn can_group(&self, id: &str) -> bool {
@@ -198,7 +204,12 @@ impl ServerApp {
                 let Some(info) = self.live(&parent).map(|l| &l.info) else {
                     return Task::none();
                 };
-                let repos = info.repos.iter().map(|r| r.repo.clone()).collect();
+                let repos = info
+                    .repos
+                    .iter()
+                    .filter(|r| r.kind == meninx_client::TargetKind::Worktree)
+                    .map(|r| r.repo.clone())
+                    .collect();
                 let (provider, account, configuration) =
                     (info.provider.clone(), info.account.clone(), info.configuration.clone());
                 self.modal = Some(Modal::NewChild(ChildForm {
@@ -304,10 +315,15 @@ impl ServerApp {
                 let Some(c) = self.online() else {
                     return Task::none();
                 };
+                // A parent without worktrees: its separate child has no repository to pick.
+                let folder_only = match &self.modal {
+                    Some(Modal::NewChild(f)) => self.folder_only(&f.parent),
+                    _ => false,
+                };
                 let Some(Modal::NewChild(f)) = &mut self.modal else {
                     return Task::none();
                 };
-                if f.busy || (!f.shared && f.repos.is_empty()) {
+                if f.busy || (!f.shared && f.repos.is_empty() && !folder_only) {
                     return Task::none();
                 }
                 f.busy = true;
@@ -441,17 +457,23 @@ impl ServerApp {
             .on_press(fm(FamilyMsg::Shared(shared)))
             .boxed()
         };
+        // A parent without worktrees: a separate child gets a folder of its own.
+        let folder_only = self.folder_only(&f.parent);
+        let separate = if folder_only {
+            choice(false, tr::child_separate_folder(), tr::child_separate_folder_hint())
+        } else {
+            choice(false, tr::child_separate(), tr::child_separate_hint())
+        };
         c = c.push(
-            row![
-                choice(false, tr::child_separate(), tr::child_separate_hint()),
-                choice(true, tr::child_shared(), tr::child_shared_hint()),
-            ]
-            .spacing(8)
-            .boxed(),
+            row![separate, choice(true, tr::child_shared(), tr::child_shared_hint())]
+                .spacing(8)
+                .boxed(),
         );
-        if !f.shared {
+        if !f.shared && !folder_only {
             c = c.push(text(tr::child_repos_label()).size(12).font(style::bold()).boxed());
-            for r in parent.map(|l| l.info.repos.as_slice()).unwrap_or(&[]) {
+            // Only worktrees are branched; original repositories and folders go as they are.
+            let worktrees = parent.map(|l| l.info.repos.as_slice()).unwrap_or(&[]).iter();
+            for r in worktrees.filter(|r| r.kind == meninx_client::TargetKind::Worktree) {
                 let id = r.repo.clone();
                 c = c.push(
                     checkbox(f.repos.contains(&r.repo))
@@ -473,7 +495,7 @@ impl ServerApp {
         if let Some(e) = &f.error {
             c = c.push(crate::view::error_box(e));
         }
-        let ready = !f.busy && self.connected() && (f.shared || !f.repos.is_empty());
+        let ready = !f.busy && self.connected() && (f.shared || folder_only || !f.repos.is_empty());
         c = c.push(
             row![
                 space().width(Fill),

@@ -6,19 +6,16 @@
 //! `profile_secrets_ui.rs`); the rest waits for 저장.
 
 use crate::pc::Pc;
-use iced::widget::{
-    Column, button, checkbox, column, container, row, space, text, text_editor,
-    text_input,
-};
-use meninx_views::scroll;
+use iced::widget::{Column, button, column, container, row, space, text, text_editor, text_input};
 use iced::{Alignment, Element, Fill, Widget as _};
+use meninx_views::scroll;
 
 use meninx_client::{ConfigurationInfo, Support};
 
-use crate::app::{ServerApp, CONFIG_NAME_ID, ConfigEdit, McpField, Message};
+use crate::app::{CONFIG_NAME_ID, ConfigEdit, McpField, Message, ServerApp};
 use crate::i18n::{self, tr};
-use crate::list_edit::ListKind;
 use crate::icons::{self, Icon};
+use crate::list_edit::ListKind;
 use crate::style;
 use crate::view::{card, error_box, svg_button, tip};
 
@@ -411,54 +408,23 @@ impl ServerApp {
             mcp.boxed(),
         );
 
-        // 기본 작업 방식: the new-session dialog's first 작업 방식, then Desk's "기본 레포"
-        // (pre-checked there) or the 지정 경로 folder.
-        let mut repos: Column<El<'_>> = Column::new().spacing(4);
-        repos = repos.push(self.work_mode_picker(
-            e.default_mode,
-            crate::work_path_ui::WpTarget::Profile,
-            true,
-        ));
-        if e.default_mode == meninx_client::WorkMode::Ssh {
-            repos = repos.push(space().height(6).boxed());
-            repos = repos.push(self.ssh_target_editor(
-                &e.default_ssh_host,
-                &e.default_ssh_path,
-                crate::work_path_ui::WpTarget::Profile,
-                true,
-            ));
-            repos = repos.push(text(tr::configuration_default_ssh_note()).size(11).color(style::FAINT).boxed());
-        } else if e.default_mode == meninx_client::WorkMode::Path {
-            repos = repos.push(space().height(6).boxed());
-            repos = repos.push(text(tr::configuration_default_path()).size(12).color(style::DIM).boxed());
-            repos = repos.push(self.work_path_editor(
-                e.default_path.as_deref(),
-                crate::work_path_ui::WpTarget::Profile,
-                true,
-            ));
-            repos = repos.push(
-                text(tr::configuration_default_path_note()).size(11).color(style::FAINT).boxed(),
-            );
-        } else {
-            let registered: Vec<String> = self.repos.iter().map(|r| r.id.clone()).collect();
-            let defaults = crate::app::default_repos_for(e.default_repos.as_ref(), &registered);
-            repos = repos.push(space().height(6).boxed());
-            repos = repos.push(text(tr::configuration_default_repos()).size(12).color(style::DIM).boxed());
-            for r in &self.repos {
-                let id = r.id.clone();
-                repos = repos.push(
-                    checkbox(defaults.contains(&r.id))
-                        .label(format!("{}  ·  {}", r.name, r.path))
-                        .on_toggle(move |v| Message::CfgDefaultRepo(id.clone(), v))
-                        .size(14)
-                        .text_size(12)
-                        .boxed(),
-                );
-            }
-            if self.repos.is_empty() {
-                repos = repos.push(text(tr::repos_none()).size(11).color(style::FAINT).boxed());
-            }
-        }
+        // 기본 작업 대상: the new-session dialog's first targets, picked like there
+        // (`docs/work-targets.md`).
+        let targets = self.profile_targets().unwrap_or_default();
+        let repos = column![
+            self.targets_list(&targets, true),
+            row![
+                button(
+                    row![icons::icon(Icon::Plus, 13.0, style::ACCENT_TEXT), text(tr::profile_targets_open()).size(13)]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                )
+                .padding([5, 12])
+                .style(style::secondary)
+                .on_press(Message::Target(crate::target_pick::TpMsg::Open(crate::target_pick::TpFor::Profile))),
+            ],
+        ]
+        .spacing(8);
         let repos = section(
             tr::configuration_default_work(),
             Some(tr::configuration_default_work_note()),

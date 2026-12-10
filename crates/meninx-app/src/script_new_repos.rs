@@ -5,9 +5,9 @@
 //! `MENINX_APP_SCRIPT_ONLY=newrepos` runs startup, these steps and the server stop.
 //! A child module of `script.rs`: it uses the script's helpers.
 
-use crate::pc::Pc;
 use super::*;
-use crate::new_session_repos::{self, SEARCH_MIN_REPOS};
+use crate::new_session_repos::SEARCH_MIN_REPOS;
+use crate::pc::Pc;
 
 /// Folder names of the scratch repos (`Repo::Many(i)`, under `<data>/many-repos`).
 pub(super) const NAMES: [&str; 12] = [
@@ -196,29 +196,29 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: NStep, 
                 tasks.push(app.update(pc, Message::NewRepoChecked(id.clone(), want.contains(&id))));
             }
             task = Task::batch(tasks);
-            let checked = match &app.modal {
-                Some(Modal::NewSession(f)) => f.repos.clone(),
+            let mut checked = match &app.modal {
+                Some(Modal::NewSession(f)) => f.pick.picked.worktrees(),
                 _ => Vec::new(),
             };
             let mut sorted = want.clone();
-            let order: Vec<&String> = app.repos.iter().map(|r| &r.id).collect();
-            sorted.sort_by_key(|id| order.iter().position(|o| *o == id));
-            sc.check(
-                checked == sorted,
-                &format!("checked {checked:?} (chips, registry order {sorted:?})"),
-            );
+            sorted.sort();
+            checked.sort();
+            sc.check(checked == sorted, &format!("worktrees {checked:?} (want {sorted:?})"));
             true
         }
         NStep::Filter(q, which) => {
-            task = app.update(pc, Message::NewRepoFilter(q.into()));
-            let filter = match &app.modal {
-                Some(Modal::NewSession(f)) => f.repo_filter.clone(),
-                _ => String::new(),
-            };
+            // The dialog's tree: its input filters its repositories.
+            use crate::target_pick::TpMsg;
+            let tasks = vec![app.update(pc, Message::Target(TpMsg::Query(q.into())))];
+            let filter = app
+                .tp_view()
+                .map(|f| f.query.to_lowercase())
+                .unwrap_or_default();
+            task = Task::batch(tasks);
             let shown: Vec<String> = app
                 .repos_by_recent()
                 .into_iter()
-                .filter(|r| new_session_repos::matches(&filter, r))
+                .filter(|r| crate::new_session_repos::matches(&filter, r))
                 .filter(|r| r.path.contains("many-repos"))
                 .map(|r| r.id.clone())
                 .collect();
