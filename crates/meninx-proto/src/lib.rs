@@ -30,7 +30,7 @@ pub use error::ProtoError;
 pub use files::{
     AheadBehind, BrowseEntry, BrowseListing, ByteRange, ChangeKind, CommitInfo, DefResult,
     DefTarget, DiffAgainst, DiffFile, DiffHunk, DiffLine, EntryKind, FileContent, FileMatch, PathMatch, PathMatches,
-    FsEntry, FsStat, GIT_LOG_PAGE, GIT_UNPUSHED_MAX, GitChange, GitLog, GitRev, GitStatus,
+    FsEntry, FsStat, FsTransfer, GIT_LOG_PAGE, GIT_UNPUSHED_MAX, GitChange, GitLog, GitRev, GitStatus,
     LineKind, SearchMatch, SearchSummary, TextEncoding, TextSearch, path_marks,
 };
 pub use git_actions::{

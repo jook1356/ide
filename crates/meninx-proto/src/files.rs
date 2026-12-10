@@ -62,6 +62,21 @@ pub struct FsEntry {
     pub ignored: bool,
 }
 
+/// `fs.copy_between`'s answer.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FsTransfer {
+    /// The copies made, root-relative in the destination, in the order asked.
+    pub paths: Vec<String>,
+    /// A cut: the sources removed after their copy.
+    #[serde(default)]
+    pub removed: Vec<String>,
+    /// A cut: the sources copied but still there, and why the first could not be removed.
+    #[serde(default)]
+    pub kept: Vec<String>,
+    #[serde(default)]
+    pub kept_error: Option<crate::ProtoError>,
+}
+
 /// `fs.stat` result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FsStat {

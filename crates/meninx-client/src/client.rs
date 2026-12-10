@@ -1937,6 +1937,55 @@ impl Client {
         )
     }
 
+    /// `fs.copy_between` (protocol 40): copy entries of one shown folder into a folder of
+    /// another (or the same), whatever each is; `remove`: a cut.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn fs_copy_between(
+        &self,
+        from_session: &str,
+        from_repo: &str,
+        from: Vec<String>,
+        to_session: &str,
+        to_repo: &str,
+        to_dir: &str,
+        remove: bool,
+    ) -> Result<meninx_proto::FsTransfer, ProtoError> {
+        expect(
+            self.call(Request::FsCopyBetween {
+                from_session: from_session.into(),
+                from_repo: from_repo.into(),
+                from,
+                to_session: to_session.into(),
+                to_repo: to_repo.into(),
+                to_dir: to_dir.into(),
+                remove,
+            })
+            .await,
+            |r| match r {
+                Response::FsTransferred(t) => Some(t),
+                _ => None,
+            },
+        )
+    }
+
+    /// `attach.from` (protocol 40): a file the agent cannot read by path, copied to
+    /// `session`'s attachments; the path of the copy on the server.
+    pub async fn attach_from(&self, session: &str, from_session: &str, from_repo: &str, path: &str) -> Result<String, ProtoError> {
+        expect(
+            self.call(Request::AttachFrom {
+                session: session.into(),
+                from_session: from_session.into(),
+                from_repo: from_repo.into(),
+                path: path.into(),
+            })
+            .await,
+            |r| match r {
+                Response::AttachPath { path, .. } => Some(path),
+                _ => None,
+            },
+        )
+    }
+
     /// `fs.copy`: copy `from` (root-relative, or an absolute server path with `external`) into
     /// `to_dir`; returns the copy's root-relative path.
     pub async fn fs_copy(

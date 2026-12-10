@@ -331,3 +331,144 @@ async fn an_agent_opens_a_folder_in_the_explorer_only_when_allowed() {
     sh(&prefix, &format!("rm -rf {root}"));
     c.delete_session(&s.id, true, true).await.unwrap();
 }
+
+/// `fs.copy_between` and `attach.from` (`docs/via.md` "Copy and paste"): entries copied
+/// between a session's local folder and folders behind a prefix, of one session and of two;
+/// a cut removes the source after its copy, and says so when it cannot; the limits; a file
+/// behind a prefix copied to the session's attachments.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn entries_are_copied_between_folders_of_any_kind() {
+    let Some(prefix) = local_prefix() else { return };
+    let dir = tmp_dir("via-copy");
+    let (repo_a, repo_b) = (dir.join("a"), dir.join("b"));
+    init_repo(&repo_a);
+    init_repo(&repo_b);
+    let data = dir.join("data");
+    let server = Server::new(ServerConfig::for_paths(Paths::new(&data)));
+    let c = Client::connect(memory(&server), opts()).await.unwrap();
+    let ra = c.register_repo(&repo_a.display().to_string()).await.unwrap();
+    let rb = c.register_repo(&repo_b.display().to_string()).await.unwrap();
+    let (a, _) = c.create_session(new_session(None, vec![ra.id.clone()])).await.unwrap();
+    let (b, _) = c.create_session(new_session(None, vec![rb.id.clone()])).await.unwrap();
+    let (la, lb) = (a.repos[0].repo.clone(), b.repos[0].repo.clone());
+
+    let root = format!("/tmp/meninx-via-copy-{}", std::process::id());
+    sh(
+        &prefix,
+        &format!(
+            "rm -rf {root} && mkdir -p {root}/one/sub/deep {root}/two {root}/kept && printf 'one\\n' > {root}/one/a.txt \
+             && printf 'deep\\n' > {root}/one/sub/deep/d.txt && printf '\\000\\001\\377bin' > {root}/one/sub/b.bin \
+             && ln -s a.txt {root}/one/sub/link && printf 'stay\\n' > {root}/kept/k.txt && chmod 755 {root}/kept"
+        ),
+    );
+    let v1 = c.via_root_add(&a.id, ViaRunner::Local, &prefix, &format!("{root}/one"), None, false).await.unwrap().key;
+    let v2 = c.via_root_add(&b.id, ViaRunner::Local, &prefix, &format!("{root}/two"), None, false).await.unwrap().key;
+    let names = |l: Vec<meninx_client::FsEntry>| {
+        let mut n: Vec<String> = l.into_iter().map(|e| e.name).collect();
+        n.sort();
+        n
+    };
+    let list = |s: &str, r: &str, d: &str| {
+        let (c, s, r, d) = (c.clone(), s.to_owned(), r.to_owned(), d.to_owned());
+        async move { c.fs_list_plain(&s, &r, &d, true).await.unwrap() }
+    };
+    let own = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+    // Local -> behind a prefix (the same session): a file and a folder with what is in it.
+    c.fs_create_file(&a.id, &la, "notes/한글 메모.txt", "메모\n").await.unwrap();
+    c.fs_create_file(&a.id, &la, "notes/inner/x.txt", "x\n").await.unwrap();
+    c.fs_create_file(&a.id, &la, "top.txt", "top\n").await.unwrap();
+    let t = c.fs_copy_between(&a.id, &la, own(&["notes", "top.txt"]), &a.id, &v1, "sub", false).await.unwrap();
+    assert_eq!((t.paths, t.removed.len(), t.kept.len()), (own(&["sub/notes", "sub/top.txt"]), 0, 0));
+    assert_eq!(sh(&prefix, &format!("cat '{root}/one/sub/notes/한글 메모.txt' {root}/one/sub/notes/inner/x.txt {root}/one/sub/top.txt")), "메모\nx\ntop\n");
+    assert_eq!(c.fs_read(&a.id, &la, "top.txt", 0).await.unwrap().text, "top\n", "a copy leaves the source");
+
+    // Behind a prefix -> local, into another session: bytes as they are; a link is not copied.
+    let t = c.fs_copy_between(&a.id, &v1, own(&["sub"]), &b.id, &lb, "", false).await.unwrap();
+    assert_eq!(t.paths, own(&["sub"]));
+    assert_eq!(names(list(&b.id, &lb, "sub").await), ["b.bin", "deep", "notes", "top.txt"]);
+    let sub_b = std::path::PathBuf::from(&b.repos[0].path).join("sub");
+    assert_eq!(std::fs::read(sub_b.join("b.bin")).unwrap(), b"\x00\x01\xffbin");
+    assert_eq!(std::fs::read_to_string(sub_b.join("deep/d.txt")).unwrap(), "deep\n");
+
+    // Prefix -> prefix, session to session; a taken name gets ` copy`.
+    for want in ["a.txt", "a copy.txt", "a copy 2.txt"] {
+        let t = c.fs_copy_between(&a.id, &v1, own(&["a.txt"]), &b.id, &v2, "", false).await.unwrap();
+        assert_eq!(t.paths, own(&[want]));
+    }
+    assert_eq!(sh(&prefix, &format!("cat '{root}/two/a copy 2.txt'")), "one\n");
+    let t = c.fs_copy_between(&a.id, &v1, own(&["sub/deep"]), &b.id, &v2, "", false).await.unwrap();
+    assert_eq!(t.paths, own(&["deep"]));
+    assert_eq!(sh(&prefix, &format!("cat {root}/two/deep/d.txt")), "deep\n");
+
+    // Local -> local, session to session, and inside one folder (a copy beside the source).
+    let t = c.fs_copy_between(&a.id, &la, own(&["notes"]), &b.id, &lb, "sub", false).await.unwrap();
+    assert_eq!(t.paths, own(&["sub/notes copy"]));
+    let t = c.fs_copy_between(&a.id, &v1, own(&["a.txt"]), &a.id, &v1, "", false).await.unwrap();
+    assert_eq!(t.paths, own(&["a copy.txt"]));
+
+    // A cut: copied, then the source is gone (either side).
+    let t = c.fs_copy_between(&a.id, &la, own(&["top.txt"]), &b.id, &v2, "deep", true).await.unwrap();
+    assert_eq!((t.paths, t.removed, t.kept.len()), (own(&["deep/top.txt"]), own(&["top.txt"]), 0));
+    assert_eq!(c.fs_stat(&a.id, &la, "top.txt").await.unwrap_err().id, "fs-not-found");
+    let t = c.fs_copy_between(&b.id, &v2, own(&["deep"]), &a.id, &la, "", true).await.unwrap();
+    assert_eq!((t.paths, t.removed), (own(&["deep"]), own(&["deep"])));
+    assert_eq!(sh(&prefix, &format!("ls {root}/two | grep -c deep")).trim(), "0");
+    assert_eq!(names(list(&a.id, &la, "deep").await), ["d.txt", "top.txt"]);
+
+    // A cut from a folder the prefix's user may not change: copied, the source stays, and the
+    // answer says why (Windows: WSL's `nobody` on a folder of root).
+    if cfg!(windows) && prefix == "wsl -e" && sh("wsl -u nobody -e", "echo ok").trim() == "ok" {
+        let v3 = c
+            .via_root_add(&a.id, ViaRunner::Local, "wsl -u nobody -e", &format!("{root}/kept"), None, false)
+            .await
+            .unwrap()
+            .key;
+        let t = c.fs_copy_between(&a.id, &v3, own(&["k.txt"]), &a.id, &la, "", true).await.unwrap();
+        assert_eq!((t.paths, t.removed.len(), t.kept), (own(&["k.txt"]), 0, own(&["k.txt"])));
+        assert_eq!(t.kept_error.as_ref().map(|e| e.id.as_str()), Some("fs-permission"), "{:?}", t.kept_error);
+        assert_eq!(sh(&prefix, &format!("cat {root}/kept/k.txt")), "stay\n");
+        assert_eq!(c.fs_read(&a.id, &la, "k.txt", 0).await.unwrap().text, "stay\n");
+        // Nothing can be written there either: the copy fails, with the reason.
+        let e = c.fs_copy_between(&a.id, &la, own(&["k.txt"]), &a.id, &v3, "", false).await.unwrap_err();
+        assert_eq!(e.id, "fs-permission", "{e:?}");
+    } else {
+        eprintln!("no second user behind the prefix here: the refused cut is skipped");
+    }
+
+    // What is refused before anything is written: a folder into itself, the repository's
+    // internals, a missing source or folder, a file over the limit.
+    let e = c.fs_copy_between(&a.id, &v1, own(&["sub"]), &a.id, &v1, "sub/deep", false).await.unwrap_err();
+    assert_eq!(e.id, "path-invalid");
+    let e = c.fs_copy_between(&a.id, &la, own(&[".git"]), &a.id, &v1, "", false).await.unwrap_err();
+    assert_eq!(e.id, "path-denied");
+    let e = c.fs_copy_between(&a.id, &v1, own(&["a.txt", "nope"]), &b.id, &lb, "", false).await.unwrap_err();
+    assert_eq!((e.id.as_str(), e.get("path")), ("fs-not-found", Some("nope")));
+    assert!(c.fs_stat(&b.id, &lb, "a.txt").await.is_err(), "nothing copied when one source is missing");
+    let e = c.fs_copy_between(&a.id, &v1, own(&["a.txt"]), &b.id, &lb, "missing", false).await.unwrap_err();
+    assert_eq!(e.id, "fs-not-found");
+    sh(&prefix, &format!("mkdir {root}/one/big && head -c 68000000 /dev/zero > {root}/one/big/huge.bin"));
+    let e = c.fs_copy_between(&a.id, &v1, own(&["big"]), &b.id, &lb, "", false).await.unwrap_err();
+    assert_eq!((e.id.as_str(), e.get("path"), e.get("max")), ("fs-copy-too-large", Some("big/huge.bin"), Some("64")));
+    assert!(c.fs_stat(&b.id, &lb, "big").await.is_err(), "refused before the folder is made");
+    sh(&prefix, &format!("rm -rf {root}/one/big"));
+
+    // 입력창에 첨부 of a file behind a prefix: a copy in the session's attachments.
+    let p = c.attach_from(&b.id, &a.id, &v1, "sub/b.bin").await.unwrap();
+    assert!(p.replace('\\', "/").contains(&format!("sessions/{}/attachments/b.bin", b.id)), "{p}");
+    assert_eq!(std::fs::read(&p).unwrap(), b"\x00\x01\xffbin");
+    let p2 = c.attach_from(&b.id, &a.id, &v1, "sub/b.bin").await.unwrap();
+    assert_ne!(p, p2, "a second attachment of the same name is its own file");
+    assert_eq!(c.attach_from(&a.id, &a.id, &v1, "sub").await.unwrap_err().id, "fs-is-a-dir");
+    assert_eq!(c.attach_from(&a.id, &a.id, &v1, "nope.txt").await.unwrap_err().id, "fs-not-found");
+
+    // The audit names every copy, and what went through a prefix.
+    let audit = std::fs::read_to_string(data.join("audit.log")).unwrap_or_default();
+    for what in ["fs.copy_between", "via.fs.copy_in", "via.fs.delete", "fs.delete", "attach.from"] {
+        assert!(audit.contains(what), "{what} missing in the audit log:\n{audit}");
+    }
+
+    sh(&prefix, &format!("rm -rf {root}"));
+    c.delete_session(&a.id, true, true).await.unwrap();
+    c.delete_session(&b.id, true, true).await.unwrap();
+}
