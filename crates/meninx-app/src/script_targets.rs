@@ -2,7 +2,8 @@
 //! `target_bar.rs`): the new-session dialog's target list, the 작업 대상 선택 picker (a
 //! repository opened with its radios, an original repository, a folder typed and chosen, its
 //! sub-folders locked), a session made of all three, the side panel's 작업 대상 dropdown (a
-//! folder shows only 탐색기) and the session settings' add mode. Screenshots `targets_*`
+//! folder shows only 탐색기), the session settings' add mode and a profile's 기본 작업 대상
+//! (picked, saved, then the new-session dialog's first targets). Screenshots `targets_*`
 //! (Korean `ko_targets_*`).
 //! `MENINX_APP_SCRIPT_ONLY=targets` runs startup, these steps and the server stop.
 //! A child module of `script.rs`: it uses the script's helpers.
@@ -54,6 +55,19 @@ pub(super) enum TStep {
     WaitHost(u64),
     /// Open its 컨테이너 row and the first container; choose the container's `/`.
     Containers(u64),
+    /// The first profile in the profile editor, then the picker for its 기본 작업 대상.
+    OpenProfile,
+    /// 선택: the profile page lists the picked targets.
+    ProfileConfirm,
+    /// The saved profile has an original repository and a folder among its default targets.
+    WaitProfile(u64),
+    /// The new-session dialog with that profile starts with them.
+    NewWithProfile,
+}
+
+/// The profile the script edits: the first ordinary one.
+fn profile(app: &ServerApp) -> String {
+    app.configs.iter().find(|c| c.bot.is_none()).map(|c| c.slug.clone()).unwrap_or_default()
 }
 
 /// The real SSH host of the run, if any.
@@ -158,6 +172,29 @@ pub(super) fn steps_only() -> Vec<Step> {
         SetLang(LanguagePref::Fixed(Lang::En)),
         App(Message::CloseModal),
         Wait(200),
+        App(Message::CloseModal),
+        Log("--- profile: 기본 작업 대상"),
+        GoPage(Page::Configurations),
+        t(TStep::OpenProfile),
+        Wait(1500),
+        t(TStep::OpenRepo(1)),
+        t(TStep::Original(1)),
+        t(TStep::GoFolder),
+        Wait(2000),
+        t(TStep::PickFolder),
+        t(TStep::ProfileConfirm),
+        Wait(300),
+        Shot("targets_profile"),
+        SetLang(LanguagePref::Fixed(Lang::Ko)),
+        Wait(300),
+        Shot("ko_targets_profile"),
+        SetLang(LanguagePref::Fixed(Lang::En)),
+        CfgSave,
+        t(TStep::WaitProfile(10_000)),
+        GoPage(Page::Work),
+        t(TStep::NewWithProfile),
+        Wait(500),
+        Shot("targets_profile_new"),
         App(Message::CloseModal),
         GoPage(Page::Settings),
         AskStopServer,
@@ -354,6 +391,42 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: TStep, 
                 }
                 None => false,
             }
+        }
+        TStep::OpenProfile => {
+            let slug = profile(app);
+            let mut ts = vec![app.update(pc, Message::CfgEdit(slug.clone()))];
+            ts.push(app.update(pc, Message::Target(TpMsg::Open(TpFor::Profile))));
+            task = Task::batch(ts);
+            sc.check(matches!(app.modal, Some(Modal::TargetPick(_))), &format!("the picker is open for profile {slug}"));
+            true
+        }
+        TStep::ProfileConfirm => {
+            task = app.update(pc, Message::Target(TpMsg::Confirm));
+            let t = app.profile_targets().unwrap_or_default();
+            let ok = app.modal.is_none() && t.originals().len() == 1 && t.dirs.len() == 1;
+            sc.check(ok, &format!("the profile page lists {t:?}"));
+            true
+        }
+        TStep::WaitProfile(ms) => {
+            let slug = profile(app);
+            let c = app.configs.iter().find(|c| c.slug == slug);
+            let done = c.is_some_and(|c| c.default_originals.len() == 1 && c.default_work_paths.len() == 1);
+            if done || el > Duration::from_millis(ms) {
+                let got = c.map(|c| (&c.default_repos, &c.default_originals, &c.default_work_paths));
+                sc.check(done, &format!("profile {slug} saved with default targets {got:?}"));
+                true
+            } else {
+                false
+            }
+        }
+        TStep::NewWithProfile => {
+            let slug = profile(app);
+            let mut ts = vec![app.update(pc, Message::OpenNew)];
+            ts.push(app.update(pc, Message::NewConfiguration(slug)));
+            task = Task::batch(ts);
+            let ok = matches!(&app.modal, Some(Modal::NewSession(f)) if f.targets.originals().len() == 1 && f.targets.dirs.len() == 1);
+            sc.check(ok, "the new-session dialog starts with the profile's targets");
+            true
         }
         TStep::Containers(ms) => {
             let Some(h) = real_host() else { return (true, task) };

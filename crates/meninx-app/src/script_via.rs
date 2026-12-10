@@ -142,10 +142,7 @@ pub(super) fn steps_only() -> Vec<Step> {
     use Step::*;
     use VStep::*;
     let ssh_mode = || {
-        App(Message::WorkPath(crate::work_path_ui::WpMsg::Mode(
-            crate::work_path_ui::WpTarget::New,
-            meninx_proto::agents::WorkMode::Ssh,
-        )))
+        App(Message::WorkPath(crate::work_path_ui::WpMsg::Mode(meninx_proto::agents::WorkMode::Ssh)))
     };
     vec![
         Log("--- startup (via only)"),
@@ -487,11 +484,6 @@ pub(super) fn steps_only() -> Vec<Step> {
         Wait(800),
         ssh_mode(),
         Wait(1500),
-        App(Message::WorkPath(crate::work_path_ui::WpMsg::SshHost(
-            crate::work_path_ui::WpTarget::New,
-            "tester@box.invalid".into(),
-        ))),
-        Wait(400),
         v(ExpectNewVia(None, "")),
         Shot("via_22_new_session_none"),
         v(PickNewEntry("gateway")),

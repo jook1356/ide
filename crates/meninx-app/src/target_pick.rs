@@ -119,6 +119,53 @@ impl Picked {
         self.ssh.iter().any(|s| s.path.is_empty())
     }
 
+    /// A profile's default targets (`docs/work-targets.md`): its worktree repos (`None`: every
+    /// registered one), its originals and its folders; a profile still on 원본 레포 over every
+    /// repository has them all as originals.
+    pub fn of_profile(c: &meninx_client::ConfigurationInfo, registered: &[String]) -> Self {
+        let mut p = Picked::default();
+        let repos = crate::app::default_repos_for(c.default_repos.as_ref(), registered);
+        if c.default_mode == meninx_client::WorkMode::Original {
+            p.repos = repos.into_iter().map(|r| (r, RepoUse::Original)).collect();
+            return p;
+        }
+        let originals: Vec<&String> = registered.iter().filter(|r| c.default_originals.contains(r)).collect();
+        p.repos = repos.into_iter().filter(|r| !originals.contains(&r)).map(|r| (r, RepoUse::Worktree(None))).collect();
+        p.repos.extend(originals.into_iter().map(|r| (r.clone(), RepoUse::Original)));
+        for w in &c.default_work_paths {
+            match w {
+                WorkPath::Pc => p.pc = true,
+                WorkPath::Dir(d) => p.dirs.push(d.clone()),
+                WorkPath::Ssh { host, path, via } => p.ssh.push(SshPick { host: host.clone(), path: path.clone(), via: via.clone() }),
+            }
+        }
+        p
+    }
+
+    /// Without base branches (a profile keeps none).
+    pub fn without_bases(mut self) -> Self {
+        for (_, u) in &mut self.repos {
+            if let RepoUse::Worktree(b) = u {
+                *b = None;
+            }
+        }
+        self
+    }
+
+    /// Take one target out.
+    pub fn remove(&mut self, c: &Chosen) {
+        match c {
+            Chosen::Repo(id) => self.repos.retain(|(r, _)| r != id),
+            Chosen::Pc => self.pc = false,
+            Chosen::Dir(d) => self.dirs.retain(|x| x != d),
+            Chosen::Ssh(i) => {
+                if *i < self.ssh.len() {
+                    self.ssh.remove(*i);
+                }
+            }
+        }
+    }
+
     /// What a session has, as the picker locks it in add mode.
     pub fn of_session(info: &meninx_client::SessionInfo) -> Self {
         let mut p = Picked::default();
@@ -149,6 +196,8 @@ pub enum TpFor {
     New,
     /// The session settings of a session: add only.
     Add(String),
+    /// The profile page's 기본 작업 대상 (no base branches: the repo's default).
+    Profile,
 }
 
 /// A folder of this PC (`host: None`) or of an SSH host (behind `via`, a command prefix
@@ -293,11 +342,14 @@ pub enum TpMsg {
     Added(Result<(), ProtoError>),
     /// ✕ on a folder of the new-session dialog's list.
     RemoveNew(Chosen),
+    /// ✕ on a target of the profile page's 기본 작업 대상.
+    RemoveProfile(Chosen),
 }
 
-/// A folder chosen in the new-session dialog.
+/// A target taken out of a list (the new-session dialog's, the profile page's).
 #[derive(Debug, Clone)]
 pub enum Chosen {
+    Repo(String),
     Pc,
     Dir(String),
     Ssh(usize),
@@ -403,6 +455,18 @@ impl ServerApp {
         )
     }
 
+    /// The profile page's 기본 작업 대상 as edited (`None`: no profile open).
+    pub(crate) fn profile_targets(&self) -> Option<Picked> {
+        let e = self.settings.cfg_edit.as_ref()?;
+        Some(match &e.targets {
+            Some(t) => t.clone(),
+            None => {
+                let registered: Vec<String> = self.repos.iter().map(|r| r.id.clone()).collect();
+                Picked::of_profile(&e.base, &registered)
+            }
+        })
+    }
+
     /// Ask a host's containers once (its row opened).
     fn tp_detect(&mut self, host: &str) -> Task<Message> {
         let Some(c) = self.online() else { return Task::none() };
@@ -440,6 +504,10 @@ impl ServerApp {
             (TpFor::New, Some(Modal::NewSession(f))) => (f.targets.clone(), Picked::default()),
             (TpFor::Add(sid), _) => match self.live(sid) {
                 Some(l) => (Picked::default(), Picked::of_session(&l.info)),
+                None => return Task::none(),
+            },
+            (TpFor::Profile, _) => match self.profile_targets() {
+                Some(t) => (t, Picked::default()),
                 None => return Task::none(),
             },
             _ => return Task::none(),
@@ -803,16 +871,16 @@ impl ServerApp {
                 )
             }
             TpMsg::Confirm => self.tp_confirm(),
-            TpMsg::RemoveNew(c) => self.with_new(|f| {
-                match c {
-                    Chosen::Pc => f.targets.pc = false,
-                    Chosen::Dir(d) => f.targets.dirs.retain(|x| *x != d),
-                    Chosen::Ssh(i) if i < f.targets.ssh.len() => {
-                        f.targets.ssh.remove(i);
-                    }
-                    Chosen::Ssh(_) => {}
+            TpMsg::RemoveNew(c) => self.with_new(|f| f.targets.remove(&c)),
+            TpMsg::RemoveProfile(c) => {
+                if let Some(mut t) = self.profile_targets()
+                    && let Some(e) = self.settings.cfg_edit.as_mut()
+                {
+                    t.remove(&c);
+                    e.targets = Some(t);
                 }
-            }),
+                Task::none()
+            }
             TpMsg::Added(r) => {
                 let Some(f) = self.tp() else { return Task::none() };
                 f.busy = false;
@@ -848,6 +916,15 @@ impl ServerApp {
                     crate::script::log(&format!("targets picked: {picked:?}"));
                     n.targets = picked;
                     n.error = None;
+                }
+                Task::none()
+            }
+            TpFor::Profile => {
+                let picked = f.picked.clone().without_bases();
+                let back = f.back.take();
+                self.modal = back.map(|b| *b);
+                if let Some(e) = self.settings.cfg_edit.as_mut() {
+                    e.targets = Some(picked);
                 }
                 Task::none()
             }

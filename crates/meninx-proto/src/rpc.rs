@@ -670,6 +670,8 @@ pub struct Attached {
 /// Client -> server request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(missing_docs)]
+// A request is built once and sent: a large variant (a whole profile) costs nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum Request {
     Hello(Hello),
     Ping,
@@ -2408,6 +2410,8 @@ mod tests {
                     }],
                     instructions: "Use pnpm.".into(),
                     default_repos: Some(vec!["0a1b2c3d".into()]),
+                    default_originals: vec!["1a2b3c4d".into()],
+                    default_work_paths: vec![crate::WorkPath::Pc, crate::WorkPath::Dir("D:/data".into())],
                     default_mode: crate::WorkMode::Path,
                     default_path: Some("D:/work".into()),
                     default_ssh_host: Some("box".into()),

@@ -38,7 +38,7 @@ save the remote files directly (no local copy).
 - `SessionInfo::remote` (`RemoteTarget { host, path }`) and one `SessionRepo` whose key is
   `remote_key(host, path)` (`work_dir_key` of `ssh://host/path`), `path` `host:/path`, `git` false,
   so `plain_path()` holds and the app shows only 탐색기 over it.
-- Profiles: `WorkMode::Ssh` (`default_mode`), `default_ssh_host`, `default_ssh_path` (protocol 37).
+- Profiles: an SSH folder among `default_work_paths` (protocol 43; the older `WorkMode::Ssh` with `default_ssh_host`/`default_ssh_path`, protocol 37, is migrated: `docs/work-targets.md`).
 
 ## File requests
 

@@ -143,6 +143,22 @@ sub-folders behind a prefix without a session; hidden ones left out). ＋ 다른
 입력)… takes any prefix (`kubectl exec -i pod --`, `sudo -n -u svc`), listed under the host
 for this picker. A folder chosen there is `WorkPath::Ssh { host, path, via }`.
 
-## Still to do (later steps of this feature)
+## Profile defaults
 
-- Profile settings: default targets (several, of every kind) instead of one default 작업 방식.
+A profile's **기본 작업 대상** (profile page) is what the new-session dialog starts with, picked
+with the same picker (`TpFor::Profile`: no base branches, a worktree uses its repository's
+default base):
+
+- `default_repos: Option<Vec<RepoId>>`: repositories as worktrees (`None` = every registered
+  one, as before; registering a repository pins `None` to the ones registered before).
+- `default_originals: Vec<RepoId>`: repositories in their own checkout (protocol 43).
+- `default_work_paths: Vec<WorkPath>`: this PC, folders, SSH folders (with a container's prefix)
+  (protocol 43; a folder the server does not have is dropped from the dialog when it opens).
+
+Older profiles had one `default_mode` (with `default_path`, `default_ssh_host`,
+`default_ssh_path`). `Configuration::migrate_work_mode` turns them into the fields above when the
+profile is read (saved so with its next change): 지정 경로 → its folder (or this PC), 원격(SSH) →
+the SSH folder, 없음 → nothing, 원본 레포 over saved repositories → those as originals. 원본 레포
+over every repository stays `default_mode: original` (which repositories is known only when the
+dialog opens); the app shows them all as originals, and saving from the page writes the new
+fields and clears the old ones.

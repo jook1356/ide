@@ -1055,7 +1055,6 @@ repo-sessions-label = { $count ->
    *[other] { $count } SESSIONS
 }
 provider-support-modes = { $provider }: workspace { $workspace } · original repo { $original } (skills, MCP, instructions)
-configuration-default-repos = Default repositories
 session-kind-worktrees = Worktrees
 session-kind-original = Original repositories
 pick-picked = Selected
@@ -2068,30 +2067,13 @@ askpass-connect = Connect
 # Folder sessions (no repository: a folder or this whole PC)
 session-kind-path = Folder
 work-path-pc = This PC
-work-path-pc-badge = This PC · every drive
-work-path-home = ~ Home
-work-path-placeholder = A folder on the server
-work-path-browse = Browse…
-work-path-reset = Back to this PC
-work-path-type-tip = Click to type a folder
-pick-work-path-title = Choose the work folder
-configuration-default-work = Default work mode
-configuration-default-work-note = The work mode, repositories or folder the new-session dialog starts with. Each session can change them.
-configuration-default-path = Default work folder
-configuration-default-path-note = "This PC" is every drive of the server the session is created on. A folder the server does not have makes the dialog start with "This PC".
+configuration-default-work = Default work targets
+configuration-default-work-note = What the new-session dialog starts with: repositories (as worktrees or in their own checkout), folders on this PC and on SSH hosts. Each session can change them.
 
 ## 원격(SSH) work mode (docs/ssh-workspace.md)
 session-kind-ssh = Remote (SSH)
 session-kind-none = None
-session-folder-note = No repository and no work folder: the session works in its own session folder only. It can have child sessions, so it suits a parent that coordinates other sessions.
-ssh-host-label = Host
 ssh-work-host-placeholder = A Host of ~/.ssh/config, or user@host
-ssh-hosts-none = No hosts in ~/.ssh/config: type user@host.
-ssh-path-label = Remote folder
-ssh-mode-warning = Login uses ~/.ssh/config, your keys and ssh-agent. A host Meninx has never connected to: open a terminal of the session once to confirm its host key. A password login is answered from the password above or the SSH passwords in Settings → Server.
-configuration-default-ssh-note = The host and folder a Remote (SSH) session starts with in the new-session dialog.
-pick-ssh-title = Choose a folder on { $host }
-pick-ssh-note = Folders on the SSH host, listed over SSH (SFTP).
 err-ssh-failed = SSH connection to { $host } failed: { $detail }
 err-via-invalid = Invalid command prefix “{ $via }”: { $detail }
 err-via-no-shell = There is no shell behind “{ $via }”, so files cannot be opened through it.
@@ -2260,3 +2242,4 @@ tp-new-host-note = The host key's fingerprint is checked on the first connection
 tp-connecting = Connecting…
 tp-connect = Connect
 tp-trust-connect = Trust and connect
+profile-targets-open = Choose default work targets…

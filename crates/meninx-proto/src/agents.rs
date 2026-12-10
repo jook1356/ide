@@ -504,8 +504,15 @@ pub struct ConfigurationInfo {
     pub mcp_servers: Vec<McpServerInfo>,
     /// Instructions text.
     pub instructions: String,
-    /// Repo ids pre-checked for new sessions; `None` = every registered repo.
+    /// Repo ids pre-checked for new sessions (as worktrees); `None` = every registered repo.
     pub default_repos: Option<Vec<String>>,
+    /// Repo ids a new session uses in their own checkout (원본) by default (protocol 43,
+    /// `docs/work-targets.md`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_originals: Vec<String>,
+    /// Folders a new session works in by default: this PC, folders, SSH folders (protocol 43).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub default_work_paths: Vec<WorkPath>,
     /// The work mode the new-session dialog starts with.
     #[serde(default)]
     pub default_mode: WorkMode,

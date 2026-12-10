@@ -1622,7 +1622,7 @@ impl ServerApp {
     /// `SEARCH_MIN_REPOS` repos on it gets a search box and the checked repos as chips.
     fn new_workspace_section<'a>(&'a self, f: &'a NewForm) -> El<'a> {
         let mut c = column![label(tr::targets_label())].spacing(6);
-        c = c.push(self.targets_list(&f.targets, !f.busy));
+        c = c.push(self.targets_list(&f.targets, !f.busy, false));
         c = c.push(
             row![
                 button(
@@ -1658,8 +1658,10 @@ impl ServerApp {
     }
 
     /// The chosen work targets, one row each: its kind, its name, a worktree's base branch, ✕.
-    fn targets_list<'a>(&'a self, t: &'a crate::target_pick::Picked, enabled: bool) -> El<'a> {
-        use crate::target_pick::{RepoUse, TpMsg};
+    /// `profile`: the profile page's 기본 작업 대상 (no base branches; ✕ edits the profile).
+    pub(crate) fn targets_list<'a>(&'a self, t: &crate::target_pick::Picked, enabled: bool, profile: bool) -> El<'a> {
+        use crate::target_pick::{Chosen, RepoUse, TpMsg};
+        let out = move |c: Chosen| Message::Target(if profile { TpMsg::RemoveProfile(c) } else { TpMsg::RemoveNew(c) });
         if t.is_empty() {
             return text(tr::targets_none()).size(12).color(style::DIM).boxed();
         }
@@ -1690,8 +1692,9 @@ impl ServerApp {
             let repo = self.repos.iter().find(|r| &r.id == id);
             let name = repo.map_or_else(|| id.clone(), |r| r.name.clone());
             let path = repo.map(|r| r.path.clone()).unwrap_or_default();
-            let remove = Message::NewRepoChecked(id.clone(), false);
+            let remove = if profile { out(Chosen::Repo(id.clone())) } else { Message::NewRepoChecked(id.clone(), false) };
             list = list.push(match u {
+                RepoUse::Worktree(_) if profile => row_of(tr::session_kind_worktrees(), name, path, None, remove),
                 RepoUse::Worktree(b) => {
                     let fallback = repo.map(|r| r.default_base.clone().unwrap_or_else(|| r.base.clone())).unwrap_or_default();
                     let rid = id.clone();
@@ -1702,14 +1705,14 @@ impl ServerApp {
             });
         }
         if t.pc {
-            list = list.push(row_of(tr::session_kind_path(), tr::tp_pc(), tr::tp_pc_sub(), None, Message::Target(TpMsg::RemoveNew(crate::target_pick::Chosen::Pc))));
+            list = list.push(row_of(tr::session_kind_path(), tr::tp_pc(), tr::tp_pc_sub(), None, out(Chosen::Pc)));
         }
         for d in &t.dirs {
-            list = list.push(row_of(tr::session_kind_path(), d.clone(), String::new(), None, Message::Target(TpMsg::RemoveNew(crate::target_pick::Chosen::Dir(d.clone())))));
+            list = list.push(row_of(tr::session_kind_path(), d.clone(), String::new(), None, out(Chosen::Dir(d.clone()))));
         }
         for (i, s) in t.ssh.iter().enumerate() {
             let sub = s.via.clone().unwrap_or_default();
-            list = list.push(row_of(tr::session_kind_ssh(), format!("{}:{}", s.host, s.path), sub, None, Message::Target(TpMsg::RemoveNew(crate::target_pick::Chosen::Ssh(i)))));
+            list = list.push(row_of(tr::session_kind_ssh(), format!("{}:{}", s.host, s.path), sub, None, out(Chosen::Ssh(i))));
         }
         list.boxed()
     }
@@ -2031,10 +2034,6 @@ impl ServerApp {
                 tr::renderer_pick_folder_title()
             } else if hook {
                 tr::pick_hook_title()
-            } else if let Some(h) = f.purpose.ssh_host() {
-                tr::pick_ssh_title(h)
-            } else if f.purpose.takes_roots() {
-                tr::pick_work_path_title()
             } else {
                 tr::pick_root_title()
             })
@@ -2042,8 +2041,6 @@ impl ServerApp {
             .font(style::bold()),
             text(if hook {
                 tr::pick_hook_note()
-            } else if f.purpose.ssh_host().is_some() {
-                tr::pick_ssh_note()
             } else if f.purpose.files().is_empty() {
                 tr::pick_root_note()
             } else {

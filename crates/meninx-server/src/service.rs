@@ -4925,6 +4925,17 @@ fn remote_target(r: meninx_core::RemoteTarget<'_>) -> meninx_proto::RemoteTarget
     meninx_proto::RemoteTarget { host: r.host.to_owned(), path: r.path.to_owned(), via: r.via.map(str::to_owned) }
 }
 
+/// The protocol form of a work folder.
+fn proto_work_path(w: &meninx_core::WorkPath) -> meninx_proto::WorkPath {
+    match w {
+        meninx_core::WorkPath::Pc => meninx_proto::WorkPath::Pc,
+        meninx_core::WorkPath::Dir(d) => meninx_proto::WorkPath::Dir(d.display().to_string()),
+        meninx_core::WorkPath::Ssh { host, path, via } => {
+            meninx_proto::WorkPath::Ssh { host: host.clone(), path: path.clone(), via: via.clone() }
+        }
+    }
+}
+
 /// A work folder of a request, checked: an SSH folder needs a host and an absolute folder; its
 /// 들어가기 prefix is kept as it reads once parsed (what runs is what is shown).
 pub(crate) fn core_work_path(w: &meninx_proto::WorkPath) -> Result<meninx_core::WorkPath, ProtoError> {
@@ -5096,6 +5107,8 @@ fn configuration_info(
             .default_repos
             .as_ref()
             .map(|v| v.iter().map(|r| r.to_string()).collect()),
+        default_originals: c.default_originals.iter().map(|r| r.to_string()).collect(),
+        default_work_paths: c.default_work_paths.iter().map(proto_work_path).collect(),
         default_mode: match c.default_mode {
             meninx_core::WorkMode::Worktrees => meninx_proto::WorkMode::Worktrees,
             meninx_core::WorkMode::Original => meninx_proto::WorkMode::Original,
@@ -5141,6 +5154,9 @@ fn configuration_from_info(i: ConfigurationInfo) -> meninx_core::Configuration {
                 .filter_map(|r| meninx_core::RepoId::parse(r).ok())
                 .collect()
         }),
+        default_originals: i.default_originals.iter().filter_map(|r| meninx_core::RepoId::parse(r).ok()).collect(),
+        // Folders that cannot be one (an SSH folder without a host) are dropped.
+        default_work_paths: i.default_work_paths.iter().filter_map(|w| core_work_path(w).ok()).collect(),
         default_mode: match i.default_mode {
             meninx_proto::WorkMode::Worktrees => meninx_core::WorkMode::Worktrees,
             meninx_proto::WorkMode::Original => meninx_core::WorkMode::Original,

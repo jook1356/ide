@@ -97,10 +97,7 @@ pub(super) fn steps_only() -> Vec<Step> {
         Pause("ko_group_many"),
         SetLang(LanguagePref::Fixed(Lang::En)),
         Log("--- group under a 없음 parent"),
-        App(Message::WorkPath(crate::work_path_ui::WpMsg::Mode(
-            crate::work_path_ui::WpTarget::New,
-            meninx_client::WorkMode::SessionFolder,
-        ))),
+        App(Message::WorkPath(crate::work_path_ui::WpMsg::Mode(meninx_client::WorkMode::SessionFolder))),
         Wait(300),
         Shot("group_none"),
         SetLang(LanguagePref::Fixed(Lang::Ko)),

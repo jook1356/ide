@@ -2681,7 +2681,7 @@ fn step_p2(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: Step, el: Dura
                 .settings
                 .cfg_edit
                 .as_ref()
-                .and_then(|e| e.default_repos.clone());
+                .and_then(|e| e.to_info().default_repos);
             sc.check(
                 got.as_ref().is_some_and(|g| g.len() == 2 && ids.iter().all(|i| g.contains(i))),
                 &format!("configuration editor default repos {got:?}"),
