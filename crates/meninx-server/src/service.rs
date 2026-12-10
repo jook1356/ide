@@ -1659,11 +1659,11 @@ impl UserCtx {
         }
         // A work folder, by its key ([`meninx_core::work_dir_key`]): reachable by the file
         // requests; git requests find a repository there only when it is a work tree's root.
-        // A session with no target browses its own folder.
+        // Its own folder too (the side panel's 세션 폴더).
         let dir = s
             .work_dirs()
             .into_iter()
-            .chain(s.folder_only().then(|| s.root.clone()))
+            .chain(std::iter::once(s.root.clone()))
             .find(|d| meninx_core::work_dir_key(d) == repo)
             .ok_or_else(not_attached)?;
         let j = RootJail::new(&dir)?;
@@ -1931,6 +1931,7 @@ impl UserCtx {
             remote: s.remote().map(remote_target),
             via_roots,
             folder_only: s.folder_only(),
+            root_key: meninx_core::work_dir_key(&s.root),
         }
     }
 

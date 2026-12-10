@@ -57,10 +57,9 @@ pub enum ViaMsg {
     Submit,
     /// `via.root_add` answered (session).
     Added(String, Result<ViaRootInfo, ProtoError>),
-    /// The explorer's roots dropdown opened / closed.
+    /// The side panel's 작업 대상 dropdown (it lists the entered roots) opened / closed for
+    /// the selected session (`target_bar.rs`).
     RootsMenu(bool),
-    /// A root picked in it (session, repo or root key): shown, the dropdown closed.
-    ShowRoot(String, String),
     /// ✕ on an entered root (session, key), and its answer.
     Remove(String, String),
     Removed(String, String, Result<(), ProtoError>),
@@ -518,15 +517,17 @@ impl ServerApp {
                 }
             },
             ViaMsg::RootsMenu(open) => {
-                self.via_roots_open = open;
+                if let Some(sid) = self.selected_live().map(|l| l.info.id.clone())
+                    && let Some(d) = self.detail_mut(&sid)
+                {
+                    d.target_menu = open;
+                }
                 Task::none()
             }
-            ViaMsg::ShowRoot(sid, key) => {
-                self.via_roots_open = false;
-                Task::done(Message::Detail(sid, DetailMsg::PickRepo(key)))
-            }
             ViaMsg::Remove(sid, key) => {
-                self.via_roots_open = false;
+                if let Some(d) = self.detail_mut(&sid) {
+                    d.target_menu = false;
+                }
                 let Some(c) = self.online() else {
                     return Task::none();
                 };
@@ -674,10 +675,13 @@ impl ServerApp {
                 });
                 self.via_set_entries(list)
             }
+            // The new-session dialog's last SSH folder goes behind the prefix.
             ViaMsg::NewVia(v) => {
                 let typing = v.as_deref() == Some("");
                 let t = self.with_new(|f| {
-                    f.ssh_via = v;
+                    if let Some(s) = f.targets.ssh.last_mut() {
+                        s.via = v.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+                    }
                     f.error = None;
                 });
                 if typing {
@@ -688,10 +692,10 @@ impl ServerApp {
             ViaMsg::NewEntry(i) => {
                 let e = self.via.list().get(i).cloned();
                 self.with_new(|f| {
-                    if let Some(e) = e {
-                        f.ssh_via = Some(e.prefix);
+                    if let (Some(e), Some(s)) = (e, f.targets.ssh.last_mut()) {
+                        s.via = Some(e.prefix);
                         if !e.path.is_empty() {
-                            f.ssh_path = e.path;
+                            s.path = e.path;
                         }
                         f.error = None;
                     }
@@ -854,108 +858,6 @@ impl ServerApp {
                 )
             })
             .collect()
-    }
-
-    /// The explorer's header once folders were entered: a dropdown of its roots styled like the
-    /// `repo / branch` one (`changes_view.rs`), showing the root shown (the session's folder,
-    /// or `name:/path` with the prefix's user), then 들어가기…. Its list: the session's
-    /// folders, then each entered root with ✕.
-    pub(crate) fn via_roots_header<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
-        use crate::changes_view::{capped, picker_row};
-        let d = &live.detail;
-        let sid = live.info.id.clone();
-        let shown = root_of(live, &d.repo);
-        let open = self.via_roots_open;
-        let own_label = |r: &meninx_client::SessionRepo| if r.git { r.name.clone() } else { r.path.clone() };
-        let (glyph, label, user, tip_text) = match shown {
-            Some(r) => (
-                Icon::Package,
-                root_title(r),
-                r.user.clone(),
-                Some(tr::via_root_tip(&runner_label(&r.runner), &r.prefix, &r.path)),
-            ),
-            None => (
-                if live.info.git_target(&d.repo) { Icon::GitBranch } else { Icon::FolderOpen },
-                live.info.repos.iter().find(|r| r.repo == d.repo).map(own_label).unwrap_or_default(),
-                None,
-                None,
-            ),
-        };
-        let mut inner = row![
-            icons::icon(glyph, 14.0, style::DIM),
-            text(label)
-                .size(12)
-                .font(style::mono())
-                .wrapping(text::Wrapping::None)
-                .ellipsis(text::Ellipsis::Start)
-                .width(Fill),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-        if let Some(u) = user {
-            inner = inner.push(badge(u, style::DIM));
-        }
-        inner = inner.push(icons::icon(Icon::ChevronDown, 14.0, style::DIM));
-        let btn = button(inner)
-            .padding(iced::Padding {
-                top: 2.0,
-                right: 8.0,
-                bottom: 2.0,
-                left: 10.0,
-            })
-            .height(30)
-            .width(Fill)
-            .style(move |_, status| button::Style {
-                background: Some(
-                    match status {
-                        button::Status::Hovered | button::Status::Pressed => style::HOVER,
-                        _ => style::PANEL,
-                    }
-                    .into(),
-                ),
-                text_color: style::TEXT,
-                border: Border {
-                    color: if open { style::ACCENT } else { iced::Color::from_rgb8(0x37, 0x3a, 0x40) },
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                ..Default::default()
-            })
-            .on_press(Message::Via(ViaMsg::RootsMenu(!open)));
-        let btn: El<'a> = match tip_text {
-            Some(t) => tip(btn.boxed(), t),
-            None => btn.boxed(),
-        };
-        let popup = open.then(|| {
-            let mut list: Column<El<'a>> = Column::new();
-            for r in &live.info.repos {
-                let on = shown.is_none() && r.repo == d.repo;
-                list = list.push(picker_row(
-                    own_label(r),
-                    on,
-                    false,
-                    None,
-                    Some(Message::Via(ViaMsg::ShowRoot(sid.clone(), r.repo.clone()))),
-                ));
-            }
-            for row in self.via_root_rows(live, |key| Message::Via(ViaMsg::ShowRoot(sid.clone(), key))) {
-                list = list.push(row);
-            }
-            let rows = live.info.repos.len() + live.info.via_roots.len();
-            container(capped(container(list).padding(4), rows as f32 * 28.0 + 8.0, 300.0))
-                .width(self.side_w(pc) - 16.0)
-                .style(style::modal_card)
-                .boxed()
-        });
-        let dropdown = iced::widget::popover(btn, popup)
-            .position(iced::widget::popover::Position::Bottom)
-            .gap(4)
-            .on_close(Message::Via(ViaMsg::RootsMenu(false)));
-        container(row![dropdown, self.via_enter_button(live)].spacing(6).align_y(Alignment::Center))
-            .padding([5, 8])
-            .width(Fill)
-            .style(style::bg(style::SIDEBAR))
-            .boxed()
     }
 
     /// The badge of a file opened through a prefix (the detail header, beside its title).
@@ -1433,58 +1335,6 @@ impl ServerApp {
 
     // ------------------------------------------------------------------ 새 세션
 
-    /// 새 세션 → 원격(SSH)'s "들어가기 (선택)": 없음 (SFTP), the saved entries of the typed host,
-    /// a typed prefix.
-    pub(crate) fn via_new_chips<'a>(&'a self, host: &'a str, via: Option<&'a str>, enabled: bool) -> El<'a> {
-        let chip = |label: El<'a>, on: bool, msg: Message| {
-            button(label).padding([2, 9]).style(style::choice(on)).on_press_maybe(enabled.then_some(msg)).boxed()
-        };
-        let runner = ViaRunner::Ssh { host: host.trim().to_owned() };
-        let saved: Vec<(usize, &ViaEntry)> = entries_for(self.via.list(), &runner);
-        let picked = via.map(str::trim).and_then(|v| saved.iter().find(|(_, e)| e.prefix == v).map(|(i, _)| *i));
-        let mut chips = row![chip(
-            text(tr::via_new_none()).size(11).boxed(),
-            via.is_none(),
-            Message::Via(ViaMsg::NewVia(None))
-        )]
-        .spacing(6);
-        for (i, e) in &saved {
-            let l = row![
-                icons::icon(Icon::Package, 12.0, if picked == Some(*i) { style::ACCENT_TEXT } else { style::DIM }),
-                text(e.name.as_str()).size(11),
-            ]
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .boxed();
-            chips = chips.push(tip(chip(l, picked == Some(*i), Message::Via(ViaMsg::NewEntry(*i))), e.prefix.clone()));
-        }
-        let typing = via.is_some() && picked.is_none();
-        chips = chips.push(chip(
-            text(tr::via_new_type()).size(11).boxed(),
-            typing,
-            Message::Via(ViaMsg::NewVia(Some(if typing { via.unwrap_or_default().to_owned() } else { String::new() }))),
-        ));
-        let mut c: Column<El<'a>> = column![
-            text(tr::via_new_label()).size(12).font(style::bold()).boxed(),
-            chips.wrap().vertical_spacing(4).boxed(),
-        ]
-        .spacing(6);
-        if let Some(v) = via {
-            let mut input = text_input(tr::via_prefix_placeholder(), v)
-                .id(NEW_VIA_ID)
-                .size(12)
-                .font(style::mono())
-                .padding([6, 8])
-                .style(style::input)
-                .width(Fill);
-            if enabled {
-                input = input.on_input(|v| Message::Via(ViaMsg::NewVia(Some(v))));
-            }
-            c = c.push(input.boxed());
-            c = c.push(text(tr::via_new_note()).size(11).color(style::FAINT).wrapping(text::Wrapping::WordOrGlyph).boxed());
-        }
-        c.boxed()
-    }
 }
 
 /// Folders that could not be listed and the containers holding them, by [`qualify`]d folder

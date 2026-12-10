@@ -50,9 +50,6 @@ pub enum WpMsg {
     SshPath(WpTarget, String),
     /// 찾아보기… on the SSH host (the server lists its folders over SFTP).
     SshBrowse(WpTarget),
-    /// The 새 세션 dialog's SSH password typed, and its 저장.
-    SshPassword(String),
-    SshSavePassword(bool),
     /// The server's `~/.ssh/config` hosts.
     SshHosts(Result<Vec<meninx_proto::rpc::SshHost>, ProtoError>),
 }
@@ -83,18 +80,32 @@ pub const PROFILE_PATH_ID: &str = "profile-work-path";
 impl ServerApp {
     pub(crate) fn on_work_path(&mut self, m: WpMsg) -> Task<Message> {
         match m {
-            WpMsg::Mode(WpTarget::New, mode) => {
-                let starts = match mode {
-                    WorkMode::Path => Some(self.load_pc_starts()),
-                    WorkMode::Ssh => Some(Task::batch([self.load_ssh_hosts(), iced::widget::operation::focus(NEW_SSH_HOST_ID)])),
-                    _ => None,
-                };
-                let t = self.with_new(|f| {
-                    f.mode = mode;
-                    f.error = None;
-                });
-                Task::batch([t, starts.unwrap_or_else(Task::none)])
-            }
+            // The dialog has no 작업 방식 now: the chosen repos become worktrees or originals,
+            // 지정 경로 this PC, 없음 nothing (what scripts and old callers ask for).
+            WpMsg::Mode(WpTarget::New, mode) => self.with_new(|f| {
+                use crate::target_pick::RepoUse;
+                let t = &mut f.targets;
+                match mode {
+                    WorkMode::Worktrees | WorkMode::Original => {
+                        let u = if mode == WorkMode::Original { RepoUse::Original } else { RepoUse::Worktree(None) };
+                        for r in &mut t.repos {
+                            r.1 = u.clone();
+                        }
+                        (t.pc, t.dirs, t.ssh) = (false, Vec::new(), Vec::new());
+                    }
+                    WorkMode::Path => {
+                        t.repos.clear();
+                        t.ssh.clear();
+                        t.pc = t.dirs.is_empty();
+                    }
+                    WorkMode::Ssh => {
+                        t.repos.clear();
+                        (t.pc, t.dirs) = (false, Vec::new());
+                    }
+                    WorkMode::SessionFolder => *t = Default::default(),
+                }
+                f.error = None;
+            }),
             WpMsg::Mode(WpTarget::Profile, mode) => {
                 let starts = match mode {
                     WorkMode::Path => Some(self.load_pc_starts()),
@@ -122,26 +133,15 @@ impl ServerApp {
                     return Task::none();
                 }
                 let (purpose, start) = match target {
-                    WpTarget::New => (
-                        PickPurpose::NewWorkPath,
-                        match &self.modal {
-                            Some(Modal::NewSession(f)) => f.work_path.clone(),
-                            _ => None,
-                        },
-                    ),
+                    WpTarget::New => return self.open_target_pick(crate::target_pick::TpFor::New),
                     WpTarget::Profile => (
                         PickPurpose::ProfileWorkPath,
                         self.settings.cfg_edit.as_ref().and_then(|e| e.default_path.clone()),
                     ),
                 };
-                // The new-session dialog waits behind the picker and comes back after it.
-                let back = match purpose {
-                    PickPurpose::NewWorkPath => self.modal.take().map(Box::new),
-                    _ => None,
-                };
                 self.modal = Some(Modal::PickRoot(PickRootForm {
                     purpose,
-                    back,
+                    back: None,
                     ..PickRootForm::default()
                 }));
                 self.pick_go(start.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()))
@@ -153,18 +153,10 @@ impl ServerApp {
                 }
                 Task::none()
             }
-            WpMsg::SshHost(WpTarget::New, h) => self.with_new(|f| {
-                f.ssh_host = h;
-                f.error = None;
-            }),
+            WpMsg::SshHost(WpTarget::New, _) => Task::none(),
             WpMsg::SshHost(WpTarget::Profile, h) => self.with_cfg(|e| e.default_ssh_host = h),
-            WpMsg::SshPath(WpTarget::New, p) => self.with_new(|f| {
-                f.ssh_path = p;
-                f.error = None;
-            }),
+            WpMsg::SshPath(WpTarget::New, _) => Task::none(),
             WpMsg::SshPath(WpTarget::Profile, p) => self.with_cfg(|e| e.default_ssh_path = p),
-            WpMsg::SshPassword(v) => self.with_new(|f| f.ssh_password = v),
-            WpMsg::SshSavePassword(on) => self.with_new(|f| f.ssh_save_password = on),
             WpMsg::SshHosts(r) => {
                 match r {
                     Ok(h) => self.ssh_hosts = Some(h),
@@ -176,15 +168,9 @@ impl ServerApp {
                 if self.online().is_none() {
                     return Task::none();
                 }
-                let password = match (&self.modal, target) {
-                    (Some(Modal::NewSession(f)), WpTarget::New) => ssh_password_of(f),
-                    _ => None,
-                };
+                let password: Option<SshPassword> = None;
                 let (host, start) = match target {
-                    WpTarget::New => match &self.modal {
-                        Some(Modal::NewSession(f)) => (f.ssh_host.trim().to_owned(), f.ssh_path.trim().to_owned()),
-                        _ => return Task::none(),
-                    },
+                    WpTarget::New => return self.open_target_pick(crate::target_pick::TpFor::New),
                     WpTarget::Profile => match &self.settings.cfg_edit {
                         Some(e) => (e.default_ssh_host.trim().to_owned(), e.default_ssh_path.trim().to_owned()),
                         None => return Task::none(),
@@ -213,8 +199,10 @@ impl ServerApp {
                 if !ok {
                     // The profile's folder is not on this server: start from 이 PC.
                     self.with_new(|f| {
-                        if f.work_path.as_deref() == Some(path.as_str()) {
-                            f.work_path = None;
+                        let before = f.targets.dirs.len();
+                        f.targets.dirs.retain(|d| d != &path);
+                        if f.targets.dirs.len() < before && f.targets.dirs.is_empty() {
+                            f.targets.pc = true;
                         }
                     })
                 } else {
@@ -226,12 +214,44 @@ impl ServerApp {
 
     fn set_work_path(&mut self, target: WpTarget, p: Option<String>) -> Task<Message> {
         match target {
+            // One folder (`None`: this PC) instead of the folders chosen.
             WpTarget::New => self.with_new(|f| {
-                f.work_path = p;
+                let t = &mut f.targets;
+                match p.map(|p| p.trim().to_owned()) {
+                    Some(p) if !p.is_empty() => (t.pc, t.dirs) = (false, vec![p]),
+                    Some(_) => {}
+                    None => (t.pc, t.dirs) = (true, Vec::new()),
+                }
                 f.error = None;
             }),
             WpTarget::Profile => self.with_cfg(|e| e.default_path = p),
         }
+    }
+
+    /// The new-session dialog's first targets: the profile's 기본 작업 방식 as targets (its
+    /// repos as worktrees or originals, its folder, its SSH folder), and the folder to check.
+    pub(crate) fn default_targets_for(&self, configuration: &str) -> (crate::target_pick::Picked, Option<String>) {
+        use crate::target_pick::{Picked, RepoUse, SshPick};
+        let repos = self.default_repos_for(configuration);
+        let (mode, work_path) = self.default_work_for(configuration);
+        let mut t = Picked::default();
+        match mode {
+            WorkMode::Worktrees => t.repos = repos.into_iter().map(|r| (r, RepoUse::Worktree(None))).collect(),
+            WorkMode::Original => t.repos = repos.into_iter().map(|r| (r, RepoUse::Original)).collect(),
+            WorkMode::Path => match &work_path {
+                Some(p) => t.dirs.push(p.clone()),
+                None => t.pc = true,
+            },
+            WorkMode::Ssh => {
+                let (host, path) = self.default_ssh_for(configuration);
+                if !host.trim().is_empty() && path.trim().starts_with('/') {
+                    t.ssh.push(SshPick { host: host.trim().to_owned(), path: path.trim().to_owned(), via: None });
+                }
+            }
+            WorkMode::SessionFolder => {}
+        }
+        let check = (mode == WorkMode::Path).then_some(work_path).flatten();
+        (t, check)
     }
 
     /// The profile's 기본 작업 방식 and folder for the new-session dialog.
@@ -303,8 +323,9 @@ impl ServerApp {
         };
         self.modal = back.map(|b| *b);
         match purpose {
-            PickPurpose::NewWorkPath => self.set_work_path(WpTarget::New, Some(path)),
-            PickPurpose::NewSshPath(_) => self.on_work_path(WpMsg::SshPath(WpTarget::New, path)),
+            PickPurpose::NewSshPath(host) => self.with_new(|f| {
+                f.targets.ssh.push(crate::target_pick::SshPick { host, path, via: None });
+            }),
             PickPurpose::ProfileSshPath(_) => self.on_work_path(WpMsg::SshPath(WpTarget::Profile, path)),
             _ => self.set_work_path(WpTarget::Profile, Some(path)),
         }
@@ -520,34 +541,8 @@ impl ServerApp {
         } else if self.ssh_hosts.as_ref().is_some_and(Vec::is_empty) {
             c = c.push(text(tr::ssh_hosts_none()).size(11).color(style::FAINT).boxed());
         }
-        // 새 세션: an optional password before the folder (찾아보기… already needs it) (else a key, or one saved in 설정 → 서버).
-        if let (WpTarget::New, Some(Modal::NewSession(f))) = (target, &self.modal) {
-            let mut pw = text_input(tr::ssh_password_placeholder(), &f.ssh_password)
-                .secure(true)
-                .size(12)
-                .padding([6, 8])
-                .width(Fill)
-                .style(style::input);
-            let mut save = iced::widget::checkbox(f.ssh_save_password)
-                .label(tr::ssh_password_save())
-                .size(14)
-                .text_size(12);
-            if enabled {
-                pw = pw.on_input(|v| Message::WorkPath(WpMsg::SshPassword(v)));
-                save = save.on_toggle(|on| Message::WorkPath(WpMsg::SshSavePassword(on)));
-            }
-            c = c.push(text(tr::server_password_label()).size(12).font(style::bold()).boxed());
-            c = c.push(pw.boxed());
-            c = c.push(text(tr::ssh_password_hint()).size(11).color(style::FAINT).wrapping(text::Wrapping::WordOrGlyph).boxed());
-            c = c.push(save.boxed());
-        }
         c = c.push(text(tr::ssh_path_label()).size(12).font(style::bold()).boxed());
         c = c.push(row![path_in, container(browse).center_y(PATH_FIELD_H)].spacing(6).align_y(Alignment::Center).boxed());
-        // 들어가기 (선택), under the folder it applies to: that folder is then one behind a
-        // command prefix on the host (`via_ui.rs`).
-        if let (WpTarget::New, Some(Modal::NewSession(f))) = (target, &self.modal) {
-            c = c.push(self.via_new_chips(host, f.ssh_via.as_deref(), enabled));
-        }
         c = c.push(
             container(text(tr::ssh_mode_warning()).size(11))
                 .padding(8)
@@ -557,16 +552,6 @@ impl ServerApp {
         );
         c.boxed()
     }
-}
-
-/// The 새 세션 dialog's SSH password for its host: `(who, password, 저장)`; `None` without one.
-pub(crate) fn ssh_password_of(f: &crate::app::NewForm) -> Option<SshPassword> {
-    let host = f.ssh_host.trim();
-    (!host.is_empty() && !f.ssh_password.is_empty()).then(|| SshPassword {
-        who: format!("ssh {host}"),
-        value: f.ssh_password.clone(),
-        save: f.ssh_save_password,
-    })
 }
 
 /// A password for the server's ssh (no `Debug`: never logged).

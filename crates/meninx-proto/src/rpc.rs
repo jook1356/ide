@@ -423,6 +423,10 @@ pub struct SessionInfo {
     /// No work target at all (protocol 43): the session works in its session folder only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub folder_only: bool,
+    /// The key the session's own folder is browsed by (`fs.*`, like a folder's; protocol 43):
+    /// the side panel's 세션 폴더.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub root_key: String,
 }
 
 impl SessionInfo {

@@ -66,6 +66,8 @@ mod new_repos_steps;
 /// 부모 세션으로 묶기 dialog with many sessions (`script_group.rs`).
 #[path = "script_group.rs"]
 mod group_steps;
+#[path = "script_targets.rs"]
+mod targets_steps;
 /// Terminal OSC 52 copy steps (`script_osc52.rs`).
 #[path = "script_osc52.rs"]
 mod osc52_steps;
@@ -454,6 +456,8 @@ enum Step {
     Overlays(overlay_steps::OStep),
     NewRepos(new_repos_steps::NStep),
     Group(group_steps::GStep),
+    /// Mixed work targets (`script_targets.rs`).
+    Targets(targets_steps::TStep),
     BrowserMode(browser_mode_steps::MStep),
     Via(via_steps::VStep),
     OpenFile(open_file_steps::OStep),
@@ -597,6 +601,8 @@ impl Script {
         // `MENINX_APP_SCRIPT_ONLY=group`: startup, the 부모 세션으로 묶기 dialog checks with many
         // sessions and the server stop.
         let only_group = only == "group";
+        // `MENINX_APP_SCRIPT_ONLY=targets`: startup, mixed work targets and the server stop.
+        let only_targets = only == "targets";
         // `MENINX_APP_SCRIPT_ONLY=servers`: startup, the server list checks and the server stop.
         let only_servers = only == "servers";
         // `MENINX_APP_SCRIPT_ONLY=secrets`: startup, the profile secrets section and the server stop.
@@ -695,6 +701,8 @@ impl Script {
                     new_repos_steps::steps_only()
                 } else if only_group {
                     group_steps::steps_only()
+                } else if only_targets {
+                    targets_steps::steps_only()
                 } else if only_canvas {
                     canvas_steps::steps_only()
                 } else if only_browser {
@@ -708,7 +716,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_canvas && !only_browser && !only_new_repos && !only_group && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots && !only_windowed_trial && !only_composite && only != "via" && only != "openfile" {
+                if !only_pop && !only_widget && !only_canvas && !only_browser && !only_new_repos && !only_group && !only_targets && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots && !only_windowed_trial && !only_composite && only != "via" && only != "openfile" {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
@@ -1647,8 +1655,6 @@ fn steps_common_only() -> Vec<Step> {
             meninx_proto::agents::WorkMode::Ssh,
         ))),
         Wait(2500),
-        App(Message::WorkPath(crate::work_path_ui::WpMsg::SshPassword("pw-456".into()))),
-        App(Message::WorkPath(crate::work_path_ui::WpMsg::SshSavePassword(true))),
         Wait(300),
         Shot("common_06_ssh_host_chips"),
         // 찾아보기… gives the server the password first (저장: under the account `alias` reaches,
@@ -2705,7 +2711,7 @@ fn step_p2(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: Step, el: Dura
         }
         Step::ExpectNewRepos(n) => {
             let got = match &app.modal {
-                Some(Modal::NewSession(f)) => f.repos.clone(),
+                Some(Modal::NewSession(f)) => f.targets.worktrees(),
                 _ => Vec::new(),
             };
             let want: Vec<String> = [Repo::Test, Repo::Second]
@@ -4897,6 +4903,11 @@ fn step(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp) -> Task<Message> {
             }
             Step::Group(x) => {
                 let (n, t) = group_steps::run(pc, sc, app, x, el);
+                next = n;
+                tasks.push(t);
+            }
+            Step::Targets(x) => {
+                let (n, t) = targets_steps::run(pc, sc, app, x, el);
                 next = n;
                 tasks.push(t);
             }

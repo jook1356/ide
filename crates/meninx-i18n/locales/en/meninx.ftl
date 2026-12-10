@@ -596,7 +596,6 @@ err-web-view = Web view: { $detail }
 err-session-flags-failed = Could not change the session
 err-lists-failed = Could not load the lists from the server
 err-force-stop-failed = Could not end the server process: { $detail }
-err-choose-repo = Choose at least one repository.
 err-server-missing = The server program was not found: { $detail }
 
 ## Errors from the server and the connection (meninx_proto::ProtoError ids)
@@ -927,9 +926,6 @@ ssh-secrets-title = SSH passwords
 ssh-secrets-note = Passwords and key passphrases this server answers ssh with when Meninx connects: server connections and this server's remote (SSH) sessions. Saved from the server or new-session dialog, or when ssh asks. A ~/.ssh/config alias and user@host reaching the same account are one entry. Sealed on disk, never given to sessions.
 ssh-secrets-none = No SSH passwords saved.
 ssh-secrets-note-remote = Passwords and key passphrases this server answers ssh with for its remote (SSH) sessions. Sealed on this server, never given to sessions.
-ssh-password-save = Save the password on this server (Settings → Server, SSH passwords, sealed)
-ssh-password-hint = Answers this host's password question. Without saving it is kept until the server restarts.
-ssh-password-placeholder = Empty: a key or the saved password
 ssh-secret-password = Password
 secrets-failed = The secrets could not be read: { $error }
 secret-name-placeholder = NAME
@@ -1060,32 +1056,18 @@ repo-sessions-label = { $count ->
 }
 provider-support-modes = { $provider }: workspace { $workspace } · original repo { $original } (skills, MCP, instructions)
 configuration-default-repos = Default repositories
-workspace-label = WORKSPACE
-use-worktrees-note = The session gets its own folder with a worktree of each checked repository (branch meninx/<session-id>), separate from the originals.
 session-kind-worktrees = Worktrees
 session-kind-original = Original repositories
-worktree-repos-label = Repositories to create worktrees for
-new-repos-search = Search repositories (name or path)
-new-repos-search-none = No repositories match.
 pick-picked = Selected
-pick-other-repos = Other repositories
 pick-other-sessions = Other sessions
 new-repos-selected = { $count ->
     [one] 1 selected
    *[other] { $count } selected
 }
 new-repo-chip-remove = Uncheck
-no-repos-empty-workspace = No repositories registered. Register one, or pick Folder to work without a repository.
-empty-workspace-note = Check at least one repository. To work without one, pick a folder instead.
-worktree-repos-note = The first selection is the profile's default repositories; repositories can be added later from the session's ⚙.
-original-repos-note = The session gets its own folder; the checked repositories are worked on in their own folders, on the branch they have checked out. No worktree or session branch is made.
-original-repo-warning = The agent edits and commits directly in the checked repositories' own folders. Other sessions and your own work in those repositories can get mixed up; clean up uncommitted changes first.
-original-repo-label = Original repositories to work in
-no-repos-register-first = No repositories registered. Register one on the Repos page first.
 session-name-label = Session name
 session-repos-label = Repositories · branch ← base
 session-repo-detach = Remove this worktree from the session (its branch is kept)
-session-repos-add-label = Add repositories
 session-repos-note = Added repositories get a worktree in the session folder in the background after you save (the session list shows Creating worktrees); a running agent sees them in its guidance after a restart.
 session-repos-no-workspace = This session works in a repository directly and has no workspace, so repositories cannot be added.
 session-repos-open = Session repositories
@@ -1331,7 +1313,6 @@ base-rule-clear = Remove rule
 base-rule-last-pick = Last session: { $last } · from the next session: { $pick }
 new-refresh-base = Refresh base branch
 new-refresh-base-note = Creates from the remote's latest commit. The local base branch is not changed; if fetching fails, that repository is not created.
-new-base-note = Each repository gets a new branch from its base branch, and the session's status is measured against that base. The default is the repository's base branch.
 base-pick-label = Base branch
 base-no-origin-branches = No origin branches
 base-changed-by-rule = Base branches changed by their rule
@@ -2086,8 +2067,6 @@ askpass-connect = Connect
 
 # Folder sessions (no repository: a folder or this whole PC)
 session-kind-path = Folder
-work-path-note = No repository: the agent works under the chosen folder like Claude Code or Codex started on their own, and reads and writes there freely. The session still gets its own folder (instructions, output).
-work-path-label = Work folder
 work-path-pc = This PC
 work-path-pc-badge = This PC · every drive
 work-path-home = ~ Home
@@ -2095,8 +2074,6 @@ work-path-placeholder = A folder on the server
 work-path-browse = Browse…
 work-path-reset = Back to this PC
 work-path-type-tip = Click to type a folder
-work-path-warning-pc = Files anywhere on this PC are changed without Meninx asking for approval. The Changes and History tabs and scripts are not shown.
-work-path-warning-dir = Files under { $path } are changed without Meninx asking for approval. The Changes and History tabs and scripts are shown only when the folder is the root of a git repository.
 pick-work-path-title = Choose the work folder
 configuration-default-work = Default work mode
 configuration-default-work-note = The work mode, repositories or folder the new-session dialog starts with. Each session can change them.
@@ -2107,7 +2084,6 @@ configuration-default-path-note = "This PC" is every drive of the server the ses
 session-kind-ssh = Remote (SSH)
 session-kind-none = None
 session-folder-note = No repository and no work folder: the session works in its own session folder only. It can have child sessions, so it suits a parent that coordinates other sessions.
-ssh-mode-note = No repository and nothing installed on the host: the agent runs on this server and its work target is a folder on an SSH host. The explorer and editor open and save the remote files directly over SSH; a new terminal connects with ssh.
 ssh-host-label = Host
 ssh-work-host-placeholder = A Host of ~/.ssh/config, or user@host
 ssh-hosts-none = No hosts in ~/.ssh/config: type user@host.
@@ -2116,7 +2092,6 @@ ssh-mode-warning = Login uses ~/.ssh/config, your keys and ssh-agent. A host Men
 configuration-default-ssh-note = The host and folder a Remote (SSH) session starts with in the new-session dialog.
 pick-ssh-title = Choose a folder on { $host }
 pick-ssh-note = Folders on the SSH host, listed over SSH (SFTP).
-err-ssh-choose-target = Enter the SSH host and an absolute remote folder (starting with /).
 err-ssh-failed = SSH connection to { $host } failed: { $detail }
 err-via-invalid = Invalid command prefix “{ $via }”: { $detail }
 err-via-no-shell = There is no shell behind “{ $via }”, so files cannot be opened through it.
@@ -2159,10 +2134,6 @@ via-add = Add
 via-detect = Find containers
 via-detect-where = on { $where }
 via-detected-added = Added
-via-new-label = Enter (optional)
-via-new-none = None (SFTP)
-via-new-type = + Type a prefix
-via-new-note = The remote folder above is then a folder behind this prefix: the explorer and the agent's remote tools work inside it.
 delete-via-body = There is no recycle bin behind a command prefix: this deletes permanently.
 tree-error-details = Details
 fs-error-short-denied = No permission.
@@ -2219,3 +2190,54 @@ download-done-failed = Downloaded { NUMBER($count) } files, { NUMBER($failed) } 
 download-cancelled = Download cancelled after { NUMBER($count) } files
 download-failed-more = … and { NUMBER($count) } more
 download-open-folder = Open folder
+
+## Work targets: the new-session dialog's list and the 작업 대상 선택 picker (`target_pick.rs`)
+targets-label = Work targets
+targets-open = Choose work targets…
+targets-add = Add work targets…
+targets-none = No work target: the session works in its own folder only.
+targets-remove = Remove
+tp-title = Choose work targets
+tp-add-title = Add work targets
+tp-note = Pick repositories, folders on SSH hosts and folders on this PC together. Open a folder with ▸; type a path and press Enter to go there.
+tp-add-note = What the session has already is checked and stays; nothing is removed.
+tp-query = Search by name, or type a path (D:\data, host:/srv/app)
+tp-sec-repos = Repositories
+tp-sec-ssh = Remote (SSH)
+tp-sec-local = Local (this PC)
+tp-only = Chosen only
+tp-repos-count = { $count ->
+    [one] 1 repository
+   *[other] { $count } repositories
+}
+tp-hosts-count = { $count ->
+    [one] 1 host
+   *[other] { $count } hosts
+}
+tp-no-repos = No matching repository.
+tp-no-repos-registered = No repository is registered yet (Repositories page).
+tp-no-hosts = No matching host.
+tp-no-hosts-config = No host in ~/.ssh/config yet: type user@host:/folder above and press Enter.
+tp-original = As it is (original)
+tp-original-sub = Work right in the repository's own folder, on its current branch
+tp-worktree-bases = Worktree from base branch
+tp-default = default
+tp-sum-worktree = worktree ← { $base }
+tp-sum-original = original
+tp-pc = Whole PC
+tp-pc-sub = Every drive
+tp-pc-covers = Covers every folder below
+tp-host-home = Home folder (~)
+tp-folders = Folders
+tp-in-parent = Included in a parent folder
+tp-is-repo = Registered repository
+tp-use-repo = Pick in repositories
+tp-has = Already in the session
+tp-chosen = { $count ->
+    [0] Nothing chosen
+    [one] 1 chosen
+   *[other] { $count } chosen
+}
+tp-select = Select
+tp-adding = Adding…
+side-session-folder = Session folder

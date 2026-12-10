@@ -1621,187 +1621,27 @@ impl ServerApp {
     /// recently used first; the list scrolls past `REPO_LIST_MAX_H`, and from
     /// `SEARCH_MIN_REPOS` repos on it gets a search box and the checked repos as chips.
     fn new_workspace_section<'a>(&'a self, f: &'a NewForm) -> El<'a> {
-        use crate::work_path_ui::WpTarget;
-        let worktrees = f.mode == meninx_client::WorkMode::Worktrees;
-        let mut c = column![
-            label(tr::workspace_label()),
-            self.work_mode_picker(f.mode, WpTarget::New, !f.busy),
-            text(match f.mode {
-                meninx_client::WorkMode::Worktrees => tr::use_worktrees_note(),
-                meninx_client::WorkMode::Original => tr::original_repos_note(),
-                meninx_client::WorkMode::Path => tr::work_path_note(),
-                meninx_client::WorkMode::Ssh => tr::ssh_mode_note(),
-                meninx_client::WorkMode::SessionFolder => tr::session_folder_note(),
-            })
-            .size(11)
-            .color(style::FAINT),
-        ]
-        .spacing(6);
-        // 없음: nothing to pick.
-        if f.mode == meninx_client::WorkMode::SessionFolder {
-            return container(c).padding(10).width(Fill).style(style::card).boxed();
-        }
-        // 원격(SSH): the host and the folder there instead of the repos.
-        if f.mode == meninx_client::WorkMode::Ssh {
-            c = c.push(self.ssh_target_editor(&f.ssh_host, &f.ssh_path, WpTarget::New, !f.busy));
-            return container(c).padding(10).width(Fill).style(style::card).boxed();
-        }
-        // 지정 경로: the folder instead of the repos.
-        if f.mode == meninx_client::WorkMode::Path {
-            c = c.push(text(tr::work_path_label()).size(12).font(style::bold()).boxed());
-            c = c.push(self.work_path_editor(f.work_path.as_deref(), WpTarget::New, !f.busy));
-            c = c.push(
-                container(
-                    text(match f.work_path.as_deref().map(str::trim) {
-                        Some(p) if !p.is_empty() => tr::work_path_warning_dir(p),
-                        _ => tr::work_path_warning_pc(),
-                    })
-                    .size(11),
-                )
-                .padding(8)
-                .width(Fill)
-                .style(style::warn_box)
-                .boxed(),
-            );
-            return container(c).padding(10).width(Fill).style(style::card).boxed();
-        }
-        if !worktrees {
-            c = c.push(
-                container(text(tr::original_repo_warning()).size(11))
-                    .padding(8)
-                    .width(Fill)
-                    .style(style::warn_box)
-                    .boxed(),
-            );
-        }
-        let recent = self.repos_by_recent();
-        // Many repos: a search box, the checked ones as chips (they may be scrolled or
-        // filtered out of the list) and a count beside the label.
-        let many = self.repos.len() >= new_session_repos::SEARCH_MIN_REPOS;
-        let mut head = row![
-            text(if worktrees { tr::worktree_repos_label() } else { tr::original_repo_label() })
-                .size(12)
-                .font(style::bold())
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        if many {
-            head = head.push(space().width(Fill).boxed()).push(
-                text(tr::new_repos_selected(f.repos.len() as i64))
-                    .size(11)
-                    .color(style::DIM)
-                    .boxed(),
-            );
-        }
-        c = c.push(head.boxed());
-        if many && !f.repos.is_empty() {
-            let mut chips = row![].spacing(4);
-            for r in f.repos.iter().filter_map(|id| self.repos.iter().find(|r| &r.id == id)) {
-                let chip = button(
-                    row![
-                        text(r.name.as_str()).size(12),
-                        icons::icon(Icon::X, 12.0, style::DIM),
-                    ]
-                    .spacing(4)
-                    .align_y(Alignment::Center),
-                )
-                .padding([2, 8])
-                .style(style::choice(true))
-                .on_press(Message::NewRepoChecked(r.id.clone(), false));
-                chips = chips.push(tip(
-                    chip.boxed(),
-                    format!("{} · {}", r.path, tr::new_repo_chip_remove()),
-                ));
-            }
-            c = c.push(chips.wrap().vertical_spacing(4).boxed());
-        }
-        if many {
-            c = c.push(
-                text_input(tr::new_repos_search(), &f.repo_filter)
-                    .on_input(Message::NewRepoFilter)
-                    .size(12)
-                    .padding([5, 8])
-                    .style(style::input)
-                    .boxed(),
-            );
-        }
-        let line = |r: &&meninx_client::RepoInfo| -> El<'a> {
-            let id = r.id.clone();
-            let checked = f.repos.contains(&r.id);
-            let mut line = row![
-                checkbox(checked)
-                    .label(format!("{}  ·  {}", r.name, r.path))
-                    .on_toggle(move |v| Message::NewRepoChecked(id.clone(), v))
-                    .size(15)
-                    .text_size(12)
-                    .width(Fill),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-            if checked && worktrees {
-                // Desk's RepoBaseTable: the repo default, any of origin's branches.
-                let id = r.id.clone();
-                line = line.push(self.base_picker(
-                    &r.id,
-                    f.bases.get(&r.id).cloned(),
-                    r.base.clone(),
-                    move |b| Message::NewBase(id.clone(), b),
-                ));
-            }
-            line.boxed()
-        };
-        // The repos checked when the dialog opened (or the search changed) first.
-        let (top, rest) = new_session_repos::split_pinned(
-            recent.iter(),
-            |r| f.pinned.contains(&r.id),
-            |r| new_session_repos::matches(&f.repo_filter, r),
-        );
-        let list = if self.repos.is_empty() {
-            Column::new()
-        } else {
-            pick_rows(
-                top.into_iter().map(&line).collect(),
-                rest.into_iter().map(&line).collect(),
-                tr::pick_other_repos(),
-                tr::new_repos_search_none(),
-                !f.repo_filter.trim().is_empty(),
-            )
-        };
-        // At most `REPO_LIST_MAX_H` tall; longer lists scroll inside the dialog.
+        let mut c = column![label(tr::targets_label())].spacing(6);
+        c = c.push(self.targets_list(&f.targets, !f.busy));
         c = c.push(
-            scroll(list)
-                .width(Fill)
-                .height(Length::Fit.max(REPO_LIST_MAX_H))
-                .spacing(6)
-                .boxed(),
+            row![
+                button(
+                    row![icons::icon(Icon::Plus, 13.0, style::ACCENT_TEXT), text(tr::targets_open()).size(13)]
+                        .spacing(6)
+                        .align_y(Alignment::Center),
+                )
+                .padding([5, 12])
+                .style(style::secondary)
+                .on_press_maybe((!f.busy).then_some(Message::Target(crate::target_pick::TpMsg::Open(crate::target_pick::TpFor::New)))),
+            ]
+            .boxed(),
         );
-        if !worktrees {
-            if self.repos.is_empty() {
-                c = c.push(
-                    text(tr::no_repos_register_first())
-                        .size(12)
-                        .color(style::DIM)
-                        .boxed(),
-                );
-            }
-        } else {
-            c = c.push(
-                text(if self.repos.is_empty() {
-                    tr::no_repos_empty_workspace()
-                } else if f.repos.is_empty() {
-                    tr::empty_workspace_note()
-                } else {
-                    tr::new_base_note()
-                })
-                .size(11)
-                .color(style::DIM)
-                .boxed(),
-            );
+        if !f.targets.worktrees().is_empty() {
             c = c.push(
                 column![
                     checkbox(f.refresh_base)
                         .label(tr::new_refresh_base())
-                        .on_toggle_maybe((!f.busy && !f.repos.is_empty()).then_some(Message::NewRefreshBase))
+                        .on_toggle_maybe((!f.busy).then_some(Message::NewRefreshBase))
                         .size(15)
                         .text_size(12),
                     text(tr::new_refresh_base_note()).size(11).color(style::FAINT),
@@ -1809,13 +1649,69 @@ impl ServerApp {
                 .spacing(3)
                 .boxed(),
             );
-            c = c.push(text(tr::worktree_repos_note()).size(11).color(style::FAINT).boxed());
         }
         container(c)
             .padding(10)
             .width(Fill)
             .style(style::card)
             .boxed()
+    }
+
+    /// The chosen work targets, one row each: its kind, its name, a worktree's base branch, ✕.
+    fn targets_list<'a>(&'a self, t: &'a crate::target_pick::Picked, enabled: bool) -> El<'a> {
+        use crate::target_pick::{RepoUse, TpMsg};
+        if t.is_empty() {
+            return text(tr::targets_none()).size(12).color(style::DIM).boxed();
+        }
+        let row_of = |kind: String, name: String, sub: String, extra: Option<El<'a>>, remove: Message| -> El<'a> {
+            let mut r = row![
+                container(text(kind).size(11).color(style::ACCENT_TEXT))
+                    .padding([1, 7])
+                    .style(style::bg(style::HEADER)),
+                text(name).size(13).wrapping(text::Wrapping::None),
+                text(sub)
+                    .size(11)
+                    .font(style::mono())
+                    .color(style::FAINT)
+                    .wrapping(text::Wrapping::None)
+                    .ellipsis(text::Ellipsis::Start)
+                    .width(Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            if let Some(e) = extra {
+                r = r.push(e);
+            }
+            r = r.push(svg_button(Icon::X, style::DIM, enabled.then_some(remove), tr::targets_remove()));
+            r.boxed()
+        };
+        let mut list: Column<El<'a>> = Column::new().spacing(4);
+        for (id, u) in &t.repos {
+            let repo = self.repos.iter().find(|r| &r.id == id);
+            let name = repo.map_or_else(|| id.clone(), |r| r.name.clone());
+            let path = repo.map(|r| r.path.clone()).unwrap_or_default();
+            let remove = Message::NewRepoChecked(id.clone(), false);
+            list = list.push(match u {
+                RepoUse::Worktree(b) => {
+                    let fallback = repo.map(|r| r.default_base.clone().unwrap_or_else(|| r.base.clone())).unwrap_or_default();
+                    let rid = id.clone();
+                    let picker = self.base_picker(id, b.clone(), fallback, move |b| Message::NewBase(rid.clone(), b));
+                    row_of(tr::session_kind_worktrees(), name, path, Some(picker), remove)
+                }
+                RepoUse::Original => row_of(tr::tp_sum_original(), name, path, None, remove),
+            });
+        }
+        if t.pc {
+            list = list.push(row_of(tr::session_kind_path(), tr::tp_pc(), tr::tp_pc_sub(), None, Message::Target(TpMsg::RemoveNew(crate::target_pick::Chosen::Pc))));
+        }
+        for d in &t.dirs {
+            list = list.push(row_of(tr::session_kind_path(), d.clone(), String::new(), None, Message::Target(TpMsg::RemoveNew(crate::target_pick::Chosen::Dir(d.clone())))));
+        }
+        for (i, s) in t.ssh.iter().enumerate() {
+            let sub = s.via.clone().unwrap_or_default();
+            list = list.push(row_of(tr::session_kind_ssh(), format!("{}:{}", s.host, s.path), sub, None, Message::Target(TpMsg::RemoveNew(crate::target_pick::Chosen::Ssh(i)))));
+        }
+        list.boxed()
     }
 
     /// Desk's "세션 설정" repo table: the session's worktrees (each can be detached: a Meninx
@@ -1945,105 +1841,24 @@ impl ServerApp {
         }
         c = c.push(list.boxed());
         if s.mode == meninx_client::SessionMode::Workspace {
-            // Like the new-session dialog's list: most recently used first, and from
-            // `SEARCH_MIN_REPOS` on a search box, the checked repos as chips and their count.
-            let addable: Vec<&meninx_client::RepoInfo> = self
-                .repos_by_recent()
-                .into_iter()
-                .filter(|r| !s.repos.iter().any(|x| x.repo == r.id) && !s.pending_repos.contains(&r.id))
-                .collect();
-            if !addable.is_empty() {
-                let many = addable.len() >= new_session_repos::SEARCH_MIN_REPOS;
-                let mut head = row![text(tr::session_repos_add_label()).size(12).font(style::bold())]
-                    .spacing(8)
-                    .align_y(Alignment::Center);
-                if many {
-                    head = head.push(space().width(Fill).boxed()).push(
-                        text(tr::new_repos_selected(f.add.len() as i64))
-                            .size(11)
-                            .color(style::DIM)
-                            .boxed(),
-                    );
-                }
-                c = c.push(head.boxed());
-                if many && !f.add.is_empty() {
-                    let mut chips = row![].spacing(4);
-                    for r in f.add.iter().filter_map(|id| self.repos.iter().find(|r| &r.id == id)) {
-                        let chip = button(
-                            row![text(r.name.as_str()).size(12), icons::icon(Icon::X, 12.0, style::DIM)]
-                                .spacing(4)
+            // More targets of any kind through 작업 대상 선택 (add only); a shared child has its
+            // parent's.
+            if !s.shared {
+                let sid = s.id.clone();
+                c = c.push(
+                    row![
+                        button(
+                            row![icons::icon(Icon::Plus, 13.0, style::ACCENT_TEXT), text(tr::targets_add()).size(13)]
+                                .spacing(6)
                                 .align_y(Alignment::Center),
                         )
-                        .padding([2, 8])
-                        .style(style::choice(true))
-                        .on_press(Message::SessionRepoAdd(r.id.clone(), false));
-                        chips = chips.push(tip(
-                            chip.boxed(),
-                            format!("{} · {}", r.path, tr::new_repo_chip_remove()),
-                        ));
-                    }
-                    c = c.push(chips.wrap().vertical_spacing(4).boxed());
-                }
-                if many {
-                    c = c.push(
-                        text_input(tr::new_repos_search(), &f.filter)
-                            .on_input(Message::SessionRepoFilter)
-                            .size(12)
-                            .padding([5, 8])
-                            .style(style::input)
-                            .boxed(),
-                    );
-                }
-                let line = |r: &&meninx_client::RepoInfo| -> El<'a> {
-                    let id = r.id.clone();
-                    let on = f.add.contains(&r.id);
-                    let mut line = row![
-                        checkbox(on)
-                            .label(format!("{}  ·  {}", r.name, r.path))
-                            .on_toggle(move |v| Message::SessionRepoAdd(id.clone(), v))
-                            .size(15)
-                            .text_size(12)
-                            .width(Fill),
+                        .padding([5, 12])
+                        .style(style::secondary)
+                        .on_press_maybe((!f.busy && self.connected()).then(|| {
+                            Message::Target(crate::target_pick::TpMsg::Open(crate::target_pick::TpFor::Add(sid)))
+                        })),
                     ]
-                    .spacing(8)
-                    .align_y(Alignment::Center);
-                    if on {
-                        let id = r.id.clone();
-                        line = line.push(self.base_picker(
-                            &r.id,
-                            f.bases.get(&r.id).cloned(),
-                            r.base.clone(),
-                            move |b| Message::SessionRepoBase(id.clone(), b),
-                        ));
-                    }
-                    line.boxed()
-                };
-                // The filter is the search box's: none is shown, so none applies, with few repos.
-                let (top, rest) = new_session_repos::split_pinned(
-                    addable.iter(),
-                    |r| f.pinned.contains(&r.id),
-                    |r| !many || new_session_repos::matches(&f.filter, r),
-                );
-                let list = pick_rows(
-                    top.into_iter().map(&line).collect(),
-                    rest.into_iter().map(&line).collect(),
-                    tr::pick_other_repos(),
-                    tr::new_repos_search_none(),
-                    many && !f.filter.trim().is_empty(),
-                );
-                c = c.push(
-                    scroll(list)
-                        .width(Fill)
-                        .height(Length::Fit.max(REPO_LIST_MAX_H))
-                        .spacing(6)
-                        .boxed(),
-                );
-            } else if self.repos.is_empty() {
-                c = c.push(
-                    text(tr::no_repos_register_first())
-                        .size(12)
-                        .color(style::DIM)
-                        .boxed(),
+                    .boxed(),
                 );
             }
             c = c.push(text(tr::session_repos_base_note()).size(11).color(style::FAINT).boxed());
@@ -3132,6 +2947,7 @@ impl ServerApp {
             Modal::WidgetRegister(f) => self.widget_register_card(f),
             Modal::Approval(f) => self.approval_card(f),
             Modal::PickRoot(f) => self.pick_root_card(f),
+            Modal::TargetPick(f) => self.target_pick_card(f),
             Modal::RendererInstall(f) => self.renderer_install_card(f),
             Modal::SessionRepos(f) => self.session_repos_card(f),
             Modal::InitRepo(f) => {

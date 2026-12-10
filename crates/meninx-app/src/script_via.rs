@@ -1030,10 +1030,11 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: VStep, 
         }
         VStep::ExpectNewVia(via, path) => {
             match &app.modal {
-                Some(Modal::NewSession(f)) => sc.check(
-                    f.ssh_via.as_deref() == via && f.ssh_path == path,
-                    &format!("새 세션: 들어가기 {:?}, folder {:?} (want {via:?}, {path:?})", f.ssh_via, f.ssh_path),
-                ),
+                Some(Modal::NewSession(f)) => {
+                    let last = f.targets.ssh.last();
+                    let (v, p) = (last.and_then(|s| s.via.as_deref()), last.map_or("", |s| s.path.as_str()));
+                    sc.check(v == via && p == path, &format!("새 세션: 들어가기 {v:?}, folder {p:?} (want {via:?}, {path:?})"))
+                }
                 _ => sc.check(false, "the 새 세션 dialog is open"),
             }
             true

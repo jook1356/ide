@@ -7,7 +7,7 @@
 
 use crate::pc::Pc;
 use super::*;
-use crate::new_session_repos::{self, SEARCH_MIN_REPOS};
+use crate::new_session_repos::SEARCH_MIN_REPOS;
 
 /// Folder names of the scratch repos (`Repo::Many(i)`, under `<data>/many-repos`).
 pub(super) const NAMES: [&str; 12] = [
@@ -196,29 +196,37 @@ pub(super) fn run(pc: &mut Pc, sc: &mut Script, app: &mut ServerApp, st: NStep, 
                 tasks.push(app.update(pc, Message::NewRepoChecked(id.clone(), want.contains(&id))));
             }
             task = Task::batch(tasks);
-            let checked = match &app.modal {
-                Some(Modal::NewSession(f)) => f.repos.clone(),
+            let mut checked = match &app.modal {
+                Some(Modal::NewSession(f)) => f.targets.worktrees(),
                 _ => Vec::new(),
             };
             let mut sorted = want.clone();
-            let order: Vec<&String> = app.repos.iter().map(|r| &r.id).collect();
-            sorted.sort_by_key(|id| order.iter().position(|o| *o == id));
-            sc.check(
-                checked == sorted,
-                &format!("checked {checked:?} (chips, registry order {sorted:?})"),
-            );
+            sorted.sort();
+            checked.sort();
+            sc.check(checked == sorted, &format!("worktrees {checked:?} (want {sorted:?})"));
             true
         }
         NStep::Filter(q, which) => {
-            task = app.update(pc, Message::NewRepoFilter(q.into()));
+            // The 작업 대상 선택 picker's input filters its repositories.
+            use crate::target_pick::{TpFor, TpMsg};
+            let mut tasks = Vec::new();
+            if matches!(app.modal, Some(Modal::NewSession(_))) {
+                tasks.push(app.update(pc, Message::Target(TpMsg::Open(TpFor::New))));
+            }
+            tasks.push(app.update(pc, Message::Target(TpMsg::Query(q.into()))));
             let filter = match &app.modal {
-                Some(Modal::NewSession(f)) => f.repo_filter.clone(),
+                Some(Modal::TargetPick(f)) => f.query.to_lowercase(),
                 _ => String::new(),
             };
+            if q.is_empty() {
+                // Back to the dialog.
+                tasks.push(app.update(pc, Message::CloseModal));
+            }
+            task = Task::batch(tasks);
             let shown: Vec<String> = app
                 .repos_by_recent()
                 .into_iter()
-                .filter(|r| new_session_repos::matches(&filter, r))
+                .filter(|r| crate::new_session_repos::matches(&filter, r))
                 .filter(|r| r.path.contains("many-repos"))
                 .map(|r| r.id.clone())
                 .collect();

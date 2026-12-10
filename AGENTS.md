@@ -41,7 +41,7 @@ Rules for humans and coding agents working in this repo. Read docs/architecture.
   dialog with many repos (search, chips, recent order, a short window) + server
   stop; `MENINX_APP_SCRIPT_ONLY=group` creates eight shell sessions over two scratch repos (one on another base
   branch) and checks the 부모 세션으로 묶기 dialog with many sessions (card, base branches, search, chips, the
-  session that cannot join) + server stop; `MENINX_APP_SCRIPT_ONLY=windowed` with `MENINX_BROWSER_WINDOWED=1` runs the windowed browser
+  session that cannot join) + server stop; `MENINX_APP_SCRIPT_ONLY=targets` registers two scratch repos and checks the 작업 대상 선택 picker (a repository as 원본, a typed folder path opened and chosen, its sub-folders locked), a session of a worktree, an original repository and a folder, the side panel's target dropdown and the session settings' add mode (`docs/work-targets.md`) + server stop; `MENINX_APP_SCRIPT_ONLY=windowed` with `MENINX_BROWSER_WINDOWED=1` runs the windowed browser
   spike checks on composite captures (iced's screenshot + each browser window captured from itself, also with another
   window over the app), `windowed-manual` opens its manual check page and waits for a person, `windowed-detail` and
   `windowed-devtools` (also run by `windowed`) check a windowed page in the detail window and

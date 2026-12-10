@@ -81,12 +81,36 @@ A separate child gets its own folder, one worktree per picked worktree repo of t
 from the parent's branch) and the parent's original repos and folders as they are (they cannot be
 branched); picking an original repo for it is `repo-not-in-parent`.
 
+## App
+
+- **New-session dialog** (`view.rs` `new_workspace_section`): the chosen targets as a list (a
+  kind badge, name and path, a worktree's base branch, ✕), then 작업 대상 선택…. 기준 브랜치
+  최신화 is shown while a worktree is chosen. The profile's default 작업 방식 fills the list when
+  the dialog opens (`work_path_ui.rs` `default_targets_for`).
+- **작업 대상 선택 picker** (`target_pick.rs`, `Modal::TargetPick`, over the dialog it was opened
+  from): a search / path input, jump buttons and 고른 것만, then three foldable sections.
+  - 레포: each registered repository is a tree row; its checkbox means a worktree from the
+    default base; opened, 원본 그대로 and each base branch are radios. A closed row sums up the
+    choice (`워크트리 ← main`, `원본`).
+  - 원격(SSH): the hosts of `~/.ssh/config`, recent and typed ones; a host's checkbox means its
+    home folder; opened, its folders.
+  - 로컬(이 PC): 이 PC 전체, the home folder and each drive, as folder trees.
+  - A folder under a chosen one is checked and locked (상위 폴더에 포함됨); a folder that is a
+    registered repository is chosen as one (레포에서 고르기). A path typed and Enter opens the
+    tree down to it and scrolls there (`user@host:/path` for a host).
+  - The chosen targets are chips at the bottom; 선택 writes them back to the dialog.
+- **Session settings**: 작업 대상 추가… opens the same picker in add mode: what the session has
+  is checked and locked (세션에 있음); 선택 calls `session.add_targets`, then
+  `session.attach_repo` (in the background) for each worktree.
+- **Side panel** (`target_bar.rs`): above the 변경 사항 · 히스토리 · 탐색기 tabs, a dropdown of
+  the session's targets by kind, the folders entered behind a command prefix, 세션 폴더
+  (`SessionInfo.root_key`) and 작업 대상 추가…, beside 들어가기… and ⚙. A target that is not a
+  git work tree shows only 탐색기. Under the tabs, 변경 사항 and 히스토리 keep the
+  `repo / branch` picker.
+
 ## Still to do (later steps of this feature)
 
-- New-session dialog: one 작업 대상 선택 picker (repos with 워크트리/원본 radios and branches, SSH hosts
-  with containers, local folders) instead of the 작업 방식 chips.
-- Session settings: the same picker in add-only mode (over `session.add_targets` and
-  `session.attach_repo`).
-- Profile settings: default targets instead of one default 작업 방식.
-- Side panel: the target dropdown above the 변경 사항 · 히스토리 · 탐색기 tabs.
-- SSH: adding a host (address, password, fingerprint) and listing a host's containers.
+- Profile settings: default targets (several, of every kind) instead of one default 작업 방식.
+- SSH: adding a host in the picker (address and password on their own rows, saving the password
+  to the profile's secrets, the fingerprint asked on the first connection) and listing a host's
+  containers.
