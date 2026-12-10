@@ -1845,7 +1845,6 @@ delete-remote-body = SSH 호스트에는 휴지통이 없어서 완전히 삭제
 # 들어가기: folders opened through a command prefix (docs/via.md)
 via-enter-tip = 실행 접두어로 폴더에 들어가기 (컨테이너, 다른 사용자, WSL)
 via-open-inside = 컨테이너 안에서 열기
-via-root-session = 세션 폴더
 via-root-tip = { $runner } · { $prefix } · { $path }
 via-root-close = 들어간 폴더 닫기
 via-unsupported = 실행 접두어로 들어간 폴더에서는 쓸 수 없어요.

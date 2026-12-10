@@ -2126,7 +2126,6 @@ delete-remote-body = On an SSH host there is no recycle bin: this deletes for go
 # 들어가기: folders opened through a command prefix (docs/via.md)
 via-enter-tip = Enter a folder through a command prefix (a container, another user, WSL)
 via-open-inside = Open inside a container
-via-root-session = Session folder
 via-root-tip = { $runner } · { $prefix } · { $path }
 via-root-close = Close this entered folder
 via-unsupported = Not available in a folder entered through a command prefix.
