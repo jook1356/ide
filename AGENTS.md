@@ -46,6 +46,7 @@ Rules for humans and coding agents working in this repo. Read docs/architecture.
   window over the app), `windowed-manual` opens its manual check page and waits for a person, `windowed-detail` and
   `windowed-devtools` (also run by `windowed`) check a windowed page in the detail window and
   its windowed DevTools (docked, their own window, the detail window, quitting),
+  `windowed-canvas` checks canvases the agent shows quietly (`no_raise`) in the detail window: each new one (and the same id again) shows there at once, painted, without a click on its tab, also with the detail window maximised on another monitor and on one of another DPI,
   `overlays` (also run by `windowed`) checks every menu, pop-over, tooltip, toast and the drag ghost over a windowed page against the holes of its browser window (plan ②, the default: opaque UI that takes clicks is in an input hole, every hole is opaque UI, tooltips and the ghost have none; plan ①: everything is cut out),
   `windowed-create` (also run by `windowed`) records every browser window's state from the OS while tabs, DevTools and detail-window pages are created and checks none was ever on screen before its placement,
   `scroll` measures scrolling a long page (windowed or off-screen by `MENINX_BROWSER_WINDOWED`; results only in `script.log`),

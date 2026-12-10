@@ -617,6 +617,9 @@ impl Script {
         // `windowed-detail`: startup, a windowed tab in the detail window and quitting with it
         // (`script_windowed.rs`).
         let only_windowed_detail = only == "windowed-detail";
+        // `windowed-canvas`: startup, canvases the agent shows in the detail window quietly
+        // (`script_windowed.rs`).
+        let only_windowed_canvas = only == "windowed-canvas";
         // `windowed-create`: startup, the creation flash checks (new tabs, DevTools, the detail
         // window; `script_windowed.rs` `flash_steps`), server stop.
         let only_windowed_create = only == "windowed-create";
@@ -677,6 +680,8 @@ impl Script {
                     windowed_steps::steps_create_only()
                 } else if only_windowed_detail {
                     windowed_steps::steps_detail_only()
+                } else if only_windowed_canvas {
+                    windowed_steps::steps_canvas_only()
                 } else if only_windowed {
                     windowed_steps::steps_only()
                 } else if only_osc52 {
@@ -708,7 +713,7 @@ impl Script {
                 } else {
                     steps(claude)
                 };
-                if !only_pop && !only_widget && !only_canvas && !only_browser && !only_new_repos && !only_group && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots && !only_windowed_trial && !only_composite && only != "via" && only != "openfile" {
+                if !only_pop && !only_widget && !only_canvas && !only_browser && !only_new_repos && !only_group && !only_servers && !only_osc52 && !only_rbrowser && !only_windowed && !only_windowed_detail && !only_windowed_canvas && !only_windowed_create && !only_scroll && !only_windowed_manual && !only_overlays && !only_windowed_input && !only_windowed_devtools && !only_browser_mode && !only_bots && !only_windowed_trial && !only_composite && only != "via" && only != "openfile" {
                     changes::splice(&mut s);
                     footer_steps::splice(&mut s);
                     detail_window_steps::splice(&mut s);
