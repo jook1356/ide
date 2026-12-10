@@ -31,8 +31,8 @@ fn new_session(work_path: Option<WorkPath>, repos: Vec<String>) -> NewSession {
         account: None,
         configuration: "default".into(),
         repos,
-        original: false,
-        work_path,
+        originals: Vec::new(),
+        work_paths: work_path.into_iter().collect(),
         refresh_base: false,
         background: false,
         bases: Default::default(),
@@ -306,7 +306,7 @@ async fn a_remote_sessions_paths_are_remote_paths() {
     .await
     .unwrap();
     let v = json(&ctx.agent_call(&s.id, "meninx_session", "{}").await.text);
-    assert_eq!(v["mode"].as_str(), Some("ssh"));
+    assert_eq!(v["remote_folders"][0]["host"].as_str(), Some("meninx-no-such-host.invalid"), "{v}");
     let tab = &v["ui"]["active_tab"];
     assert_eq!(tab["path"].as_str(), Some("/srv/app/src/a.rs"), "{v}");
     assert_eq!(tab["host"].as_str(), Some("meninx-no-such-host.invalid"), "{v}");

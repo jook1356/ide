@@ -184,9 +184,9 @@ async fn claude_and_codex_specs_from_a_configuration() {
                 provider: provider.into(),
                 account: Some(acct.slug.clone()),
                 configuration: cfg.slug.clone(),
-                repos: vec![repo_id.clone()],
-                original: true,
-                work_path: None,
+                repos: Vec::new(),
+                originals: vec![repo_id.clone()],
+                work_paths: Vec::new(),
                 refresh_base: false,
                 background: false,
                 bases: Default::default(),
@@ -209,7 +209,8 @@ async fn claude_and_codex_specs_from_a_configuration() {
                 .find(|(x, _)| x == k)
                 .map(|(_, v)| PathBuf::from(v))
         };
-        assert_eq!(s.mode, SessionMode::OriginalRepo);
+        assert_eq!(s.mode, SessionMode::Workspace);
+        assert_eq!(s.repos[0].kind, meninx_proto::TargetKind::Original);
         // Its cwd is its own session folder, set up like a workspace's (skills and guidance
         // there); the repository is worked on in place and passed with --add-dir.
         let root = PathBuf::from(&s.root);
@@ -267,8 +268,8 @@ async fn claude_and_codex_specs_from_a_configuration() {
                 configuration: cfg.slug.clone(),
                 // Ignored: a 지정 경로 session has no repository.
                 repos: vec![repo_id.clone()],
-                original: false,
-                work_path: Some(meninx_client::WorkPath::Dir(work.display().to_string())),
+                originals: Vec::new(),
+                work_paths: vec![meninx_client::WorkPath::Dir(work.display().to_string())],
                 refresh_base: true,
                 background: false,
                 bases: Default::default(),
@@ -279,7 +280,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
             })
             .await
             .unwrap();
-        assert_eq!(s.mode, SessionMode::Path);
+        assert_eq!(s.mode, SessionMode::Workspace);
         let key = meninx_core::work_dir_key(&work);
         assert_eq!(s.repos.len(), 1);
         assert_eq!((s.repos[0].repo.as_str(), s.repos[0].branch.as_str()), (key.as_str(), ""));
@@ -292,7 +293,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
         assert!(root.join(guide).is_file() && root.join(skills_dir).join("skills").join("review").is_dir());
         let g = std::fs::read_to_string(root.join(guide)).unwrap();
         let work_shown = work.display().to_string().replace('\\', "/");
-        assert!(g.contains(&format!("under `{work_shown}`")), "{g}");
+        assert!(g.contains("## Folders on this PC") && g.contains(&format!("- `{work_shown}")), "{g}");
         let add: Vec<&String> = spec
             .args
             .windows(2)
@@ -313,7 +314,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
         assert_eq!(names, ["a.txt", "notes"]);
         assert!(c.fs_list_plain(&s.id, &repo_id, "", true).await.is_err());
         assert!(c.fs_watch(&s.id, &key).await.is_err());
-        assert!(!s.repos[0].git && s.plain_path());
+        assert!(!s.repos[0].git && !s.git_target(&s.repos[0].repo));
         assert_eq!(files(&repo), ["README.md"]);
         // The work folder becomes a git root: Changes and History work on it like on a
         // repository (status, log, watching).
@@ -321,7 +322,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
         std::fs::write(work.join("new.txt"), "n").unwrap();
         let listed = c.sessions().await.unwrap();
         let again = listed.iter().find(|x| x.id == s.id).unwrap();
-        assert!(again.repos[0].git && !again.plain_path());
+        assert!(again.repos[0].git && again.git_target(&again.repos[0].repo));
         let st = c.git_status(&s.id, &key, None).await.unwrap();
         assert_eq!(st.branch.as_deref(), Some("main"));
         assert!(st.untracked.contains(&"new.txt".to_owned()), "{:?}", st.untracked);
@@ -343,12 +344,12 @@ async fn claude_and_codex_specs_from_a_configuration() {
                 account: Some(acct.slug.clone()),
                 configuration: cfg.slug.clone(),
                 repos: Vec::new(),
-                original: false,
-                work_path: Some(meninx_client::WorkPath::Ssh {
+                originals: Vec::new(),
+                work_paths: vec![meninx_client::WorkPath::Ssh {
                     host: "-oProxyCommand=x".into(),
                     path: "/srv".into(),
                     via: None,
-                }),
+                }],
                 refresh_base: false,
                 background: false,
                 bases: Default::default(),
@@ -366,12 +367,12 @@ async fn claude_and_codex_specs_from_a_configuration() {
                 account: Some(acct.slug.clone()),
                 configuration: cfg.slug.clone(),
                 repos: vec![repo_id.clone()],
-                original: false,
-                work_path: Some(meninx_client::WorkPath::Ssh {
+                originals: Vec::new(),
+                work_paths: vec![meninx_client::WorkPath::Ssh {
                     host: " box ".into(),
                     path: "/srv/app".into(),
                     via: None,
-                }),
+                }],
                 refresh_base: true,
                 background: false,
                 bases: Default::default(),
@@ -382,7 +383,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
             })
             .await
             .unwrap();
-        assert_eq!(s.mode, SessionMode::Path);
+        assert_eq!(s.mode, SessionMode::Workspace);
         let remote = s.remote.clone().expect("remote target");
         assert_eq!((remote.host.as_str(), remote.path.as_str()), ("box", "/srv/app"));
         // The host is offered as a chip next time (not in any ~/.ssh/config).
@@ -390,7 +391,7 @@ async fn claude_and_codex_specs_from_a_configuration() {
         assert_eq!(s.repos.len(), 1);
         assert_eq!(s.repos[0].repo, meninx_core::remote_key("box", "/srv/app"));
         assert_eq!(s.repos[0].path, "box:/srv/app");
-        assert!(!s.repos[0].git && s.plain_path());
+        assert!(!s.repos[0].git && !s.git_target(&s.repos[0].repo));
         let session = ctx.resolve_session(&s.id).unwrap();
         let spec = ctx.launch_spec(&session).unwrap();
         let root = PathBuf::from(&s.root);
@@ -439,9 +440,9 @@ async fn claude_and_codex_specs_from_a_configuration() {
                 provider: provider.into(),
                 account: Some(acct.slug.clone()),
                 configuration: String::new(),
-                repos: vec![repo_id.clone()],
-                original: true,
-                work_path: None,
+                repos: Vec::new(),
+                originals: vec![repo_id.clone()],
+                work_paths: Vec::new(),
                 refresh_base: false,
                 background: false,
                 bases: Default::default(),
@@ -465,9 +466,9 @@ async fn claude_and_codex_specs_from_a_configuration() {
             provider: provider.into(),
             account: Some(acct.slug.clone()),
             configuration: "no-such-profile".into(),
-            repos: vec![repo_id.clone()],
-            original: true,
-            work_path: None,
+            repos: Vec::new(),
+            originals: vec![repo_id.clone()],
+            work_paths: Vec::new(),
             refresh_base: false,
             background: false,
             bases: Default::default(),
@@ -486,8 +487,8 @@ async fn claude_and_codex_specs_from_a_configuration() {
                 account: Some(acct.slug.clone()),
                 configuration: cfg.slug.clone(),
                 repos: vec![repo_id.clone()],
-                original: false,
-                work_path: None,
+                originals: Vec::new(),
+                work_paths: Vec::new(),
                 refresh_base: false,
                 background: false,
                 bases: Default::default(),
@@ -650,8 +651,8 @@ async fn common_profile_under_every_session() {
         account: None,
         configuration: configuration.into(),
         repos: Vec::new(),
-        original: false,
-        work_path: Some(meninx_client::WorkPath::Dir(work.display().to_string())),
+        originals: Vec::new(),
+        work_paths: vec![meninx_client::WorkPath::Dir(work.display().to_string())],
         refresh_base: false,
         background: false,
         bases: Default::default(),

@@ -618,14 +618,12 @@ pub enum WorkMode {
     SessionFolder,
 }
 
-/// The folder of a 지정 경로 session.
+/// A folder a session works in besides its repositories (protocol 43: a session has any number,
+/// `docs/work-targets.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WorkPath {
     /// This PC: every drive (`C:\`, `D:\` ...) on Windows, `/` elsewhere.
     Pc,
-    /// 없음: no work folder, the session folder only; it can have child sessions (protocol 43,
-    /// `docs/session-family.md`).
-    SessionFolder,
     /// One folder (absolute, on the server).
     Dir(String),
     /// A folder on an SSH host (protocol 37, `docs/ssh-workspace.md`): `host` a
@@ -640,7 +638,7 @@ pub enum WorkPath {
     },
 }
 
-/// A 원격(SSH) session's target (protocol 37).
+/// A session's folder on an SSH host (protocol 37).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RemoteTarget {
     /// The SSH host.
@@ -665,13 +663,35 @@ pub struct SessionRepo {
     pub path: String,
     /// Branch at creation.
     pub branch: String,
-    /// Base branch (empty for original-repo sessions).
+    /// Base branch (empty for original repositories and folders).
     pub base: String,
-    /// A 지정 경로 session's work folder that is the root of a git work tree: the app shows
-    /// Changes and History for it like a repository's (`false` for its other folders; not
-    /// meaningful for attached repositories).
+    /// A git work tree: Changes and History are shown for it (always for repositories; for a
+    /// folder when it is the root of a git work tree).
     #[serde(default)]
     pub git: bool,
+    /// What kind of work target this is (protocol 43).
+    #[serde(default)]
+    pub kind: TargetKind,
+    /// A folder on an SSH host: where (`kind` = [`TargetKind::Remote`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteTarget>,
+}
+
+/// The kind of a session's work target ([`SessionRepo::kind`], protocol 43).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum TargetKind {
+    /// A worktree of a registered repository, on the session's branch.
+    #[default]
+    Worktree,
+    /// A registered repository's own checkout (원본).
+    Original,
+    /// A folder on the server's machine (or one of its drives for 이 PC).
+    Dir,
+    /// A folder on an SSH host, or behind a command prefix there.
+    Remote,
+    /// The session's own folder, listed for a session with no other target so its files can
+    /// be browsed.
+    SessionFolder,
 }
 
 /// What a session runs.

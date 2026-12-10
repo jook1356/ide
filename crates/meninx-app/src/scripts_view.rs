@@ -198,7 +198,7 @@ impl ServerApp {
         };
         // A 지정 경로 session has no repository: its folders are never searched for scripts
         // (they can be whole drives), unless its folder is a git root.
-        if self.live(sid).is_some_and(|l| l.info.plain_path())
+        if self.live(sid).is_some_and(|l| !l.info.git_target(&l.detail.repo))
         {
             return Task::none();
         }

@@ -1,9 +1,9 @@
 //! Session workspaces, mirroring Hermes Desk's `Workspace` (`src/main/workspace.ts`):
 //! a session folder `<data>/workspaces/<id>/` holding one worktree per attached repository
 //! (`<folder>/<repo name>` on branch `meninx/<id>`), the session guidance (Desk's `HERMES.md`
-//! text), attach / detach, and deletion cleanup. Original-repo sessions (Desk's "워크트리 사용"
-//! off) get a session folder too and work on the repositories in place; 지정 경로 sessions get a
-//! session folder and work under a chosen folder or the whole PC, with no repository.
+//! text), attach / detach, and deletion cleanup. A session mixes work targets
+//! (`docs/work-targets.md`): worktrees in its folder, original repositories worked on in place
+//! (Desk's "워크트리 사용" off), folders on this PC (or the whole PC) and folders on SSH hosts.
 
 use std::path::Path;
 
@@ -23,15 +23,14 @@ pub struct NewSession {
     pub title: String,
     /// Provider display name for the default title.
     pub provider_name: String,
-    /// Repositories to give worktrees (workspace mode; may be empty: an empty workspace), or
-    /// with `original` the repositories worked on in their own checkouts.
+    /// Repositories to give worktrees (may be empty).
     pub repos: Vec<RepoId>,
-    /// Original-repo mode: the session folder is still the cwd, but `repos` are recorded with
-    /// their own path and current branch instead of getting a worktree.
-    pub original: bool,
-    /// 지정 경로 mode (`repos` empty, `original` off): the session folder is the cwd and the
-    /// agent works under this folder, or every drive ([`crate::session::pc_roots`]).
-    pub work_path: Option<WorkPath>,
+    /// Repositories worked on in their own checkouts (원본): recorded with their own path and
+    /// current branch, nothing is created in them. Not also in `repos`.
+    pub originals: Vec<RepoId>,
+    /// Folders worked in besides the repositories: on this PC (or every drive,
+    /// [`crate::session::pc_roots`]) or on SSH hosts. All empty: the session folder only.
+    pub work_paths: Vec<WorkPath>,
     /// 기준 브랜치 최신화: fetch each base from its remote first (Desk default: on).
     pub refresh_base: bool,
     /// Base branch picked per repository (origin's branch name); others use the repo default.
@@ -96,22 +95,25 @@ pub fn create_session(
     precheck: impl FnOnce(&Session) -> Result<()>,
 ) -> Result<Created> {
     let id = SessionId::new();
-    let picked: Vec<RegisteredRepo> = repos
-        .list()
-        .iter()
-        .filter(|r| req.repos.contains(&r.id))
-        .cloned()
-        .collect();
-    if let Some(missing) = req.repos.iter().find(|r| repos.get(r).is_none()) {
+    let pick = |ids: &[RepoId]| -> Vec<RegisteredRepo> {
+        repos.list().iter().filter(|r| ids.contains(&r.id)).cloned().collect()
+    };
+    let picked = pick(&req.repos);
+    let originals = pick(&req.originals);
+    if let Some(missing) = req.repos.iter().chain(&req.originals).find(|r| repos.get(r).is_none()) {
         return Err(Error::RepoNotFound(missing.to_string()));
     }
+    if let Some(both) = originals.iter().find(|r| req.repos.contains(&r.id)) {
+        return Err(Error::RepoAlreadyAttached { name: both.name.clone() });
+    }
     let title = match req.title.trim() {
-        "" if picked.is_empty() => req.provider_name.clone(),
+        "" if picked.is_empty() && originals.is_empty() => req.provider_name.clone(),
         "" => format!(
             "{} · {}",
             req.provider_name,
             picked
                 .iter()
+                .chain(&originals)
                 .map(|r| r.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -119,66 +121,21 @@ pub fn create_session(
         t => t.to_owned(),
     };
     let root = paths.workspace_dir(id.as_str());
-    let mode = if req.work_path.is_some() {
-        SessionMode::Path
-    } else if req.original {
-        SessionMode::OriginalRepo
-    } else {
-        SessionMode::Workspace
-    };
-    let mut s = Session::new(id, title, req.target.clone(), mode, root.clone());
+    let mut s = Session::new(id, title, req.target.clone(), SessionMode::Workspace, root.clone());
     if req.title.trim().is_empty() {
         s.auto_title = AutoTitle::Pending;
     }
-    if let Some(w) = &req.work_path {
-        if let WorkPath::Dir(d) = w {
-            // The folder must exist: the agent gets it as an outside dir.
-            if !d.is_absolute() || !d.is_dir() {
-                return Err(Error::io(
-                    IoAction::Reading,
-                    d,
-                    std::io::Error::new(std::io::ErrorKind::NotFound, "not a folder"),
-                ));
-            }
-        }
-        if let WorkPath::Ssh { host, path, .. } = w
-            && !crate::session::valid_ssh_target(host, path)
-        {
-            return Err(Error::io(
-                IoAction::Reading,
-                Path::new(&format!("{host}:{path}")),
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "not an SSH host and absolute folder"),
-            ));
-        }
-        s.work_path = Some(w.clone());
-        precheck(&s)?;
-        if root.exists() {
-            return Err(Error::WorktreeExists(root));
-        }
-        ensure_dir(&root)?;
-        return Ok((s, Vec::new(), Vec::new()));
+    for w in &req.work_paths {
+        add_work_path(&mut s, w.clone())?;
     }
-    if req.original {
-        for r in &picked {
-            let repo = Repo::open(&r.path)?;
-            let name = free_name(&s, &r.name);
-            s.worktrees.push(SessionWorktree {
-                repo: r.id.clone(),
-                name,
-                path: r.path.clone(),
-                branch: repo.current_branch()?.unwrap_or_default(),
-                base: String::new(),
-            });
-        }
+    for r in &originals {
+        attach_original(&mut s, r)?;
     }
     precheck(&s)?;
     if root.exists() {
         return Err(Error::WorktreeExists(root));
     }
     ensure_dir(&root)?;
-    if req.original {
-        return Ok((s, Vec::new(), Vec::new()));
-    }
     let mut failures = Vec::new();
     let mut plans = Vec::new();
     if req.background {
@@ -309,6 +266,7 @@ pub fn add_worktree(
         path,
         branch,
         base: base.name.clone(),
+        original: false,
     });
     s.bases.insert(r.id.clone(), base.name.clone());
     Ok(base)
@@ -354,8 +312,64 @@ pub fn add_worktree_at(s: &mut Session, r: &RegisteredRepo, start: &str, base: &
         path,
         branch,
         base: base.to_owned(),
+        original: false,
     });
     s.bases.insert(r.id.clone(), base.to_owned());
+    Ok(())
+}
+
+/// Add a folder to a session's [`Session::work_paths`] (already there: no-op). A folder on this
+/// PC must exist; an SSH one must be a host and an absolute folder.
+pub fn add_work_path(s: &mut Session, w: WorkPath) -> Result<()> {
+    if !s.is_workspace() {
+        return Err(Error::NotAWorkspaceSession(s.id.to_string()));
+    }
+    match &w {
+        WorkPath::Dir(d) if !d.is_absolute() || !d.is_dir() => {
+            return Err(Error::io(
+                IoAction::Reading,
+                d,
+                std::io::Error::new(std::io::ErrorKind::NotFound, "not a folder"),
+            ));
+        }
+        WorkPath::Ssh { host, path, .. } if !crate::session::valid_ssh_target(host, path) => {
+            return Err(Error::io(
+                IoAction::Reading,
+                Path::new(&format!("{host}:{path}")),
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "not an SSH host and absolute folder"),
+            ));
+        }
+        _ => {}
+    }
+    let same = |a: &WorkPath| match (a, &w) {
+        (WorkPath::Dir(x), WorkPath::Dir(y)) => crate::repo::same_path(x, y),
+        (x, y) => x == y,
+    };
+    if !s.work_paths.iter().any(same) {
+        s.work_paths.push(w);
+    }
+    Ok(())
+}
+
+/// Attach a registered repository as an original repository (원본): its own checkout, worked on
+/// in place; recorded with its current branch. Already attached (either way): refused.
+pub fn attach_original(s: &mut Session, r: &RegisteredRepo) -> Result<()> {
+    if !s.is_workspace() {
+        return Err(Error::NotAWorkspaceSession(s.id.to_string()));
+    }
+    if s.worktree(&r.id).is_some() || s.pending.iter().any(|p| p.repo == r.id) {
+        return Err(Error::RepoAlreadyAttached { name: r.name.clone() });
+    }
+    let repo = Repo::open(&r.path)?;
+    let name = free_name(s, &r.name);
+    s.worktrees.push(SessionWorktree {
+        repo: r.id.clone(),
+        name,
+        path: r.path.clone(),
+        branch: repo.current_branch()?.unwrap_or_default(),
+        base: String::new(),
+        original: true,
+    });
     Ok(())
 }
 
@@ -366,6 +380,10 @@ pub fn attach_repo(s: &mut Session, r: &RegisteredRepo, base: Option<&str>) -> R
     if !s.is_workspace() {
         return Err(Error::NotAWorkspaceSession(s.id.to_string()));
     }
+    // Worked on in its own checkout already: one repo is a target one way only.
+    if s.worktree(&r.id).is_some_and(|w| w.original) {
+        return Err(Error::RepoAlreadyAttached { name: r.name.clone() });
+    }
     add_worktree(s, r, false, base)
 }
 
@@ -375,6 +393,9 @@ pub fn attach_repo(s: &mut Session, r: &RegisteredRepo, base: Option<&str>) -> R
 pub fn attach_repo_pending(s: &mut Session, r: &RegisteredRepo, base: Option<&str>) -> Result<bool> {
     if !s.is_workspace() {
         return Err(Error::NotAWorkspaceSession(s.id.to_string()));
+    }
+    if s.worktree(&r.id).is_some_and(|w| w.original) {
+        return Err(Error::RepoAlreadyAttached { name: r.name.clone() });
     }
     if s.worktree(&r.id).is_some() || s.pending.iter().any(|p| p.repo == r.id) {
         return Ok(false);
@@ -429,8 +450,7 @@ pub fn pin_session_bases(sessions: &mut crate::session::SessionStore, repos: &Re
             continue;
         }
         let missing: Vec<SessionWorktree> = s
-            .worktrees
-            .iter()
+            .own_worktrees()
             .filter(|w| !s.bases.contains_key(&w.repo))
             .cloned()
             .collect();
@@ -461,7 +481,10 @@ pub fn detach_repo(paths: &Paths, s: &mut Session, repo: &RepoId, r: Option<&Reg
             name: r.map_or_else(|| repo.to_string(), |r| r.name.clone()),
         })?;
     let wt = s.worktrees[idx].clone();
-    remove_worktree(paths, &wt, r, None)?;
+    // An original repository is the user's own checkout: it only leaves the list.
+    if !wt.original {
+        remove_worktree(paths, &wt, r, None)?;
+    }
     s.worktrees.remove(idx);
     s.bases.remove(repo);
     Ok(())
@@ -533,13 +556,14 @@ pub fn remove_session_files(
     delete_branches: bool,
 ) -> Result<()> {
     // A bot's root is the parent of every workspace: it is never removed (`docs/bots.md`).
-    let own_folder = s.is_workspace() || s.is_original_in_folder() || s.is_path();
-    // A 지정 경로 session has no worktrees or branches to keep: its folder (guidance, outputs)
-    // always goes; its work folder is outside it and never touched. The app shows no choice.
-    let remove_worktrees = remove_worktrees || s.is_path();
+    let own_folder = s.is_workspace() || s.is_original_in_folder();
+    // A session without worktrees has none or no branches to keep: its folder (guidance,
+    // outputs) always goes; original repositories and folders are outside it and never touched.
+    // The app shows no choice.
+    let remove_worktrees = remove_worktrees || s.own_worktrees().next().is_none();
     if remove_worktrees && own_folder && !s.is_bot() && !s.shared {
         if s.is_workspace() {
-            for wt in &s.worktrees {
+            for wt in s.own_worktrees() {
                 let r = repos.get(&wt.repo);
                 let base = delete_branches.then(|| s.base_of(r, wt));
                 remove_worktree(paths, wt, r, base.as_deref())?;
@@ -561,290 +585,262 @@ fn is_inside(path: &Path, dir: &Path) -> bool {
 }
 
 /// The session guidance (Desk's `sessionInstructions()` / `HERMES.md`): what this folder is,
-/// its worktrees (folder, repo, branch, base) and the working rules. Providers put it where
-/// their CLI reads project context from the cwd. `None` for sessions without a workspace.
+/// the session's work targets — worktrees (folder, repo, branch, base), original repositories,
+/// folders on this PC, folders on SSH hosts — and the working rules for each kind present.
+/// Providers put it where their CLI reads project context from the cwd. `None` for sessions
+/// without a workspace.
 pub fn session_guidance(s: &Session, repos: &RepoStore) -> Option<String> {
-    if s.is_original_in_folder() {
-        return Some(original_guidance(s, repos));
-    }
-    if let Some((host, path)) = s.remote() {
-        return Some(ssh_guidance(s, host, path));
-    }
-    if s.is_path() {
-        return Some(path_guidance(s));
-    }
-    if !s.is_workspace() {
+    if !s.is_workspace() && !s.is_original_in_folder() {
         return None;
     }
-    let root = s.root.display().to_string().replace('\\', "/");
-    let rows: Vec<String> = s
-        .worktrees
-        .iter()
+    let slash = |p: &Path| p.display().to_string().replace('\\', "/");
+    let root = slash(&s.root);
+    let repo_name = |id: &RepoId| repos.get(id).map_or_else(|| "repository".to_owned(), |r| r.name.clone());
+    let mut kinds: Vec<&str> = Vec::new();
+    let mut sections: Vec<String> = Vec::new();
+
+    // Worktrees (and those still being created).
+    let mut rows: Vec<String> = s
+        .own_worktrees()
         .map(|w| {
-            let repo = repos
-                .get(&w.repo)
-                .map_or_else(|| "repository".to_owned(), |r| r.name.clone());
             // A repository outside the session folder: name it by absolute path.
             let folder = if w.path.parent().is_some_and(|p| crate::repo::same_path(p, &s.root)) {
                 format!("{}/", w.name)
             } else {
-                format!("{}/", w.path.display().to_string().replace('\\', "/"))
+                format!("{}/", slash(&w.path))
             };
             let b = s.base_of(repos.get(&w.repo), w);
-            let base = if b.is_empty() {
-                String::new()
-            } else {
-                format!(" (base `{b}`)")
-            };
-            format!("- `{folder}` — {repo}, branch `{}`{base}", w.branch)
+            let base = if b.is_empty() { String::new() } else { format!(" (base `{b}`)") };
+            format!("- `{folder}` — {}, branch `{}`{base}", repo_name(&w.repo), w.branch)
         })
         .collect();
-    let mut rows = rows;
     rows.extend(s.pending.iter().map(|p| {
-        let repo = repos
-            .get(&p.repo)
-            .map_or_else(|| "repository".to_owned(), |r| r.name.clone());
         format!(
-            "- `{}/` — {repo}, branch `{}` (**being created** — see \"Worktrees being created\" below)",
+            "- `{}/` — {}, branch `{}` (**being created** — see \"Worktrees being created\" below)",
             p.name,
+            repo_name(&p.repo),
             s.id.branch()
         )
     }));
-    let list = if rows.is_empty() {
-        "- (no repositories are currently connected to this workspace)".to_owned()
-    } else {
-        rows.join("\n")
-    };
-    let pending = if s.pending.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "\n## Worktrees being created\n\n\
-             Meninx is still creating the worktrees marked *being created* in the background \
-             (it started this session first so you could begin right away). While the file \
-             `{root}/{marker}` exists, that is still going on and those folders may be missing or \
-             incomplete.\n\n\
-             - A request that does not need those repositories (questions, planning, other \
-             folders): answer it right away.\n\
-             - A request that needs one of them (reading, searching, changing or running anything \
-             in it): first tell the user in one short line that you are waiting for the worktree \
-             to be created, then wait until `{marker}` is gone — check every few seconds with a \
-             shell loop, e.g. bash `while [ -e '{root}/{marker}' ]; do sleep 3; done` or \
-             PowerShell `while (Test-Path '{root}/{marker}') {{ Start-Sleep 3 }}` (give up after \
-             about 10 minutes and tell the user) — and then do the request.\n\
-             - After the file is gone, a listed folder that still does not exist could not be \
-             created: tell the user (they can attach the repository again from the app).\n",
-            marker = PENDING_MARKER,
-        )
-    };
-    let branches: Vec<&str> = {
-        let mut b: Vec<&str> = s.worktrees.iter().map(|w| w.branch.as_str()).collect();
-        b.dedup();
-        b
-    };
-    let commit = if branches.len() > 1 {
-        "listed above".to_owned()
-    } else {
-        format!("`{}`", branches.first().copied().map_or_else(|| s.id.branch(), str::to_owned))
-    };
-    Some(format!(
-        "# Session workspace {id}\n\n\
-         This folder is this session's private workspace. Each subfolder is a git worktree of one \
-         repository:\n\n\
-         {list}\n\n\
-         Rules:\n\
-         - Work only inside this folder: create and change files here only.\n\
-         - Session output that is not part of a repository's change (analysis notes, reports, \
-         plans, scratch files, e.g. `analysis/`) goes in this folder's root, beside the worktrees, \
-         written by absolute path: `{root}/analysis/…`.\n\
-         - The original repositories are never changed; use the worktrees here. To change several \
-         repositories, edit their worktrees here; they can all be modified freely.\n\
-         - Commit to each worktree's branch ({commit}). Do not check out branches that are already \
-         checked out elsewhere (git will refuse).\n\
-         - Never create other checkouts of a repository (`git worktree add`, `git clone`, a \
-         copy), in this folder or anywhere else: Meninx does not track them (branch badge, \
-         changes, merge, cleanup). For separate work (another \
-         branch or base, a second pull request, a clean checkout to verify on, parallel work) \
-         start a child session with the Meninx tool `meninx_create_child_session`: it gets its \
-         own worktree and branch that Meninx tracks.\n\
-         - To show the user a file (one you changed, the place something is), open it in \
-         Meninx's editor with the Meninx tool `meninx_open_file` (`path`, optional `line`).\n\
-         - Before working in a repository, read its own AGENTS.md / CLAUDE.md / README if present.\n\
-         - If the task needs another registered repository, ask the user to attach it in the app \
-         (repository picker of the session's detail area); it then appears in this list.\n\
-         {pending}",
-        id = s.id,
-    ))
-}
+    if !rows.is_empty() {
+        kinds.push("git worktrees in this folder");
+        let branches: Vec<&str> = {
+            let mut b: Vec<&str> = s.own_worktrees().map(|w| w.branch.as_str()).collect();
+            b.dedup();
+            b
+        };
+        let commit = if branches.len() > 1 {
+            "listed above".to_owned()
+        } else {
+            format!("`{}`", branches.first().copied().map_or_else(|| s.id.branch(), str::to_owned))
+        };
+        let pending = if s.pending.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n### Worktrees being created\n\n\
+                 Meninx is still creating the worktrees marked *being created* in the background \
+                 (it started this session first so you could begin right away). While the file \
+                 `{root}/{marker}` exists, that is still going on and those folders may be missing or \
+                 incomplete.\n\n\
+                 - A request that does not need those repositories (questions, planning, other \
+                 folders): answer it right away.\n\
+                 - A request that needs one of them (reading, searching, changing or running anything \
+                 in it): first tell the user in one short line that you are waiting for the worktree \
+                 to be created, then wait until `{marker}` is gone — check every few seconds with a \
+                 shell loop, e.g. bash `while [ -e '{root}/{marker}' ]; do sleep 3; done` or \
+                 PowerShell `while (Test-Path '{root}/{marker}') {{ Start-Sleep 3 }}` (give up after \
+                 about 10 minutes and tell the user) — and then do the request.\n\
+                 - After the file is gone, a listed folder that still does not exist could not be \
+                 created: tell the user (they can attach the repository again from the app).\n",
+                marker = PENDING_MARKER,
+            )
+        };
+        sections.push(format!(
+            "## Worktrees\n\n\
+             Each of these subfolders is a git worktree of one repository:\n\n\
+             {list}\n\n\
+             - The original repositories of these worktrees are never changed; use the worktrees \
+             here. To change several repositories, edit their worktrees here; they can all be \
+             modified freely.\n\
+             - Commit to each worktree's branch ({commit}). Do not check out branches that are \
+             already checked out elsewhere (git will refuse).\n\
+             - Never create other checkouts of a repository (`git worktree add`, `git clone`, a \
+             copy), in this folder or anywhere else: Meninx does not track them (branch badge, \
+             changes, merge, cleanup). For separate work (another branch or base, a second pull \
+             request, a clean checkout to verify on, parallel work) start a child session with the \
+             Meninx tool `meninx_create_child_session`: it gets its own worktree and branch that \
+             Meninx tracks.\n\
+             {pending}",
+            list = rows.join("\n"),
+        ));
+    }
 
-/// The guidance of an original-repo session ([`Session::is_original_in_folder`]): the session
-/// folder is the cwd, the repositories are the user's own checkouts outside it.
-fn original_guidance(s: &Session, repos: &RepoStore) -> String {
-    let root = s.root.display().to_string().replace('\\', "/");
-    let rows: Vec<String> = s
+    // Original repositories.
+    let originals: Vec<String> = s
         .worktrees
         .iter()
+        .filter(|w| w.original)
         .map(|w| {
-            let repo = repos
-                .get(&w.repo)
-                .map_or_else(|| "repository".to_owned(), |r| r.name.clone());
-            let folder = w.path.display().to_string().replace('\\', "/");
             let branch = if w.branch.is_empty() {
                 "detached HEAD at session start".to_owned()
             } else {
                 format!("branch `{}` at session start", w.branch)
             };
-            format!("- `{folder}/` — {repo} ({branch})")
+            format!("- `{}/` — {} ({branch})", slash(&w.path), repo_name(&w.repo))
         })
         .collect();
-    let list = if rows.is_empty() {
-        "- (no repositories are connected to this session)".to_owned()
+    if !originals.is_empty() {
+        kinds.push("original repositories");
+        sections.push(format!(
+            "## Original repositories\n\n\
+             The session works directly in the original checkouts of these repositories, outside \
+             this folder (no worktree, no session branch):\n\n\
+             {list}\n\n\
+             - Make repository changes in the folders listed above, by absolute path; `cd` there \
+             to run git, build and test commands.\n\
+             - These are the user's own checkouts: the user and other sessions may be working in \
+             them too. Work on the branch that is checked out and commit there. Do not switch \
+             branches, reset, stash, or discard changes you did not make, unless the user asks.\n\
+             - Never create other checkouts of these repositories (`git worktree add`, `git \
+             clone`, a copy): Meninx does not track them (changes, history, cleanup).\n",
+            list = originals.join("\n"),
+        ));
+    }
+
+    // Folders on this PC.
+    let dirs: Vec<String> = s
+        .work_paths
+        .iter()
+        .filter_map(|w| match w {
+            WorkPath::Dir(d) => Some(format!("- `{}/`", slash(d))),
+            WorkPath::Pc => {
+                let drives: Vec<String> =
+                    crate::session::pc_roots().iter().map(|d| format!("`{}`", slash(d))).collect();
+                Some(format!("- anywhere on this PC ({})", drives.join(", ")))
+            }
+            WorkPath::Ssh { .. } => None,
+        })
+        .collect();
+    if !dirs.is_empty() {
+        kinds.push("folders on this PC");
+        sections.push(format!(
+            "## Folders on this PC\n\n\
+             The session also works in these folders, outside this folder, like the agent CLI \
+             started on its own. Files there can be read and changed without asking Meninx:\n\n\
+             {list}\n\n\
+             - Work on files there by absolute path; `cd` to a folder to run commands there.\n\
+             - Git repositories there are the user's own checkouts: do not switch branches, \
+             reset, stash, or discard changes you did not make, unless the user asks.\n",
+            list = dirs.join("\n"),
+        ));
+    }
+
+    // Folders on SSH hosts.
+    let remotes = s.remotes();
+    if !remotes.is_empty() {
+        kinds.push("folders on SSH hosts");
+        let list: Vec<String> = remotes
+            .iter()
+            .map(|r| match r.via {
+                Some(via) => format!(
+                    "- `{}` behind the command prefix `{via}` on the SSH host `{}` (e.g. inside a container there)",
+                    r.path, r.host
+                ),
+                None => format!("- `{}:{}` on the SSH host `{}`", r.host, r.path, r.host),
+            })
+            .collect();
+        let first = remotes[0];
+        let default = match first.via {
+            Some(via) => format!(
+                "Without arguments they act on the first folder listed: `{path}` behind `{via}` on \
+                 `{host}` (`meninx_remote_exec`: the prefix's `sh`, in `{path}` unless `cwd` says \
+                 otherwise). To act on the host `{host}` itself (outside the prefix), pass `via: \
+                 \"-\"`; paths are then the host's own (absolute), over SFTP and its login shell.",
+                path = first.path,
+                host = first.host,
+            ),
+            None => format!(
+                "Without arguments they act on the first folder listed, `{host}:{path}` \
+                 (`meninx_remote_exec`: a shell command run on `{host}`, in `{path}` unless it \
+                 changes folder).",
+                path = first.path,
+                host = first.host,
+            ),
+        };
+        let others = if remotes.len() > 1 {
+            " For another folder listed, pass its `host` (and its `via`, if it has one): paths are \
+             then relative to that folder."
+        } else {
+            ""
+        };
+        sections.push(format!(
+            "## Folders on SSH hosts\n\n\
+             The session also works in these remote folders. Nothing of Meninx is installed \
+             there; this PC reaches them over SSH:\n\n\
+             {list}\n\n\
+             - Do remote work with the Meninx tools `meninx_remote_list`, `meninx_remote_read`, \
+             `meninx_remote_write`, `meninx_remote_edit` and `meninx_remote_exec`. {default}{others} \
+             Remote paths are relative to the folder or absolute.\n\
+             - Your own file tools and shell act on this PC, not on the remote hosts: do not look \
+             for the remote files here.\n\
+             - Edit a remote file by reading it first (`meninx_remote_read` gives its `rev`) and \
+             then `meninx_remote_edit` (one exact replacement) or `meninx_remote_write` with that \
+             `rev`: a file changed meanwhile is refused instead of overwritten.\n\
+             - A folder the login account may not read (e.g. a container's data folder owned by \
+             another uid): give these tools `via`, a command prefix on the host to go through \
+             (`docker exec -i -u <uid>:<gid> <container>`, `kubectl exec -i … --`, `sudo -n -u \
+             <user>`), with paths as seen behind it. `meninx_remote_containers` maps a host path \
+             to a container path and suggests the `via`. Writes and commands through a prefix \
+             that is not one of the folders listed are asked once in Meninx; never change \
+             permissions (chmod, chown, setfacl) to get around a refusal.\n\
+             - When the user asks you to diagnose a folder the explorer could not open: find where \
+             it is reachable (`meninx_remote_containers` for its host path), check that the `via` \
+             lists it (`meninx_remote_list` with that `via`), then open it in the explorer with \
+             `meninx_explorer_open_via` (`via`, the path behind it); the user is asked in Meninx. \
+             If no prefix works (no `sh` behind it, no permission to use docker, nothing mounts \
+             the folder), do not force it: answer the user with the reason.\n\
+             - To show the user a remote file, open it in Meninx's editor with the Meninx tool \
+             `meninx_open_file` (`path` as for the remote tools, optional `line`; with `via` a path \
+             inside a folder opened in the explorer through that prefix).\n\
+             - Git repositories there are the user's own checkouts: do not switch branches, reset, \
+             stash, or discard changes you did not make, unless the user asks.\n",
+            list = list.join("\n"),
+        ));
+    }
+
+    let intro = if kinds.is_empty() {
+        "The session has no repository or other work folder: it works in this folder only."
+            .to_owned()
     } else {
-        rows.join("\n")
+        format!("The session works on {} (below).", join_words(&kinds))
     };
-    format!(
+    let body = if sections.is_empty() { String::new() } else { format!("{}\n", sections.join("\n")) };
+    Some(format!(
         "# Session workspace {id}\n\n\
-         This folder is this session's private workspace. The session works directly in the \
-         original checkouts of these repositories, outside this folder (no worktree, no session \
-         branch):\n\n\
-         {list}\n\n\
+         This folder is this session's private workspace. {intro}\n\n\
          Rules:\n\
-         - Make repository changes in the folders listed above, by absolute path; `cd` there to \
-         run git, build and test commands.\n\
-         - These are the user's own checkouts: the user and other sessions may be working in them \
-         too. Work on the branch that is checked out and commit there. Do not switch branches, \
-         reset, stash, or discard changes you did not make, unless the user asks.\n\
-         - Session output that is not part of a repository's change (analysis notes, reports, \
-         plans, scratch files, e.g. `analysis/`) goes in this folder, written by absolute path: \
+         - Session output that is not part of the work itself (analysis notes, reports, plans, \
+         scratch files, e.g. `analysis/`) goes in this folder's root, written by absolute path: \
          `{root}/analysis/…`.\n\
-         - Never create other checkouts of a repository (`git worktree add`, `git clone`, a \
-         copy): Meninx does not track them (changes, history, cleanup).\n\
          - To show the user a file (one you changed, the place something is), open it in \
          Meninx's editor with the Meninx tool `meninx_open_file` (`path`, optional `line`).\n\
-         - Before working in a repository, read its own AGENTS.md / CLAUDE.md / README if \
-         present: they are not loaded automatically, because this folder is the working folder.\n\
-         - If the task needs another registered repository, ask the user.\n",
-        id = s.id,
-    )
-}
-
-/// The guidance of a 지정 경로 session ([`SessionMode::Path`]): the session folder is the cwd,
-/// the work folder (or every drive) is outside it, with no repository.
-fn path_guidance(s: &Session) -> String {
-    let slash = |p: &Path| p.display().to_string().replace('\\', "/");
-    let root = slash(&s.root);
-    let scope = match &s.work_path {
-        Some(WorkPath::Dir(d)) => format!("under `{}`", slash(d)),
-        Some(WorkPath::SessionFolder) => "in this folder (no other work folder)".to_owned(),
-        _ => {
-            let drives: Vec<String> = s.work_dirs().iter().map(|d| format!("`{}`", slash(d))).collect();
-            format!("anywhere on this PC ({})", drives.join(", "))
-        }
-    };
-    format!(
-        "# Session workspace {id}\n\n\
-         This folder is this session's private workspace. The session has no repository: it \
-         works {scope}, like the agent CLI started on its own. Files there can be read and \
-         changed without asking Meninx.\n\n\
-         Rules:\n\
-         - Work on files by absolute path; `cd` to a folder to run commands there.\n\
-         - To show the user a file (one you changed, the place something is), open it in \
-         Meninx's editor with the Meninx tool `meninx_open_file` (`path`, optional `line`).\n\
-         - Session output that has no other place (analysis notes, reports, plans, scratch \
-         files, e.g. `analysis/`) goes in this folder, written by absolute path: \
-         `{root}/analysis/…`.\n\
          - Before working in a repository or project folder, read its own AGENTS.md / CLAUDE.md \
-         / README if present: they are not loaded automatically, because this folder is the \
-         working folder.\n\
-         - Git repositories there are the user's own checkouts: do not switch branches, reset, \
-         stash, or discard changes you did not make, unless the user asks.\n",
+         / README if present: only this folder's are loaded automatically.\n\
+         - If the task needs another repository or folder, ask the user to add it to the session \
+         in the app (the session's work targets); it then appears below.\n\n\
+         {body}",
         id = s.id,
-    )
+    ))
 }
 
-/// The guidance of a 원격(SSH) session (`docs/ssh-workspace.md`): the session folder is the
-/// local cwd; the work is on `host:path`, reached only through Meninx's remote tools. With
-/// 들어가기 ([`Session::remote_via`], `docs/via.md`) the folder is behind that command prefix
-/// and the tools go through it by default.
-fn ssh_guidance(s: &Session, host: &str, path: &str) -> String {
-    let root = s.root.display().to_string().replace('\\', "/");
-    let (target, tools, via) = match s.remote_via() {
-        Some(via) => (
-            format!(
-                "**The work target of this session is the folder `{path}` behind the command \
-                 prefix `{via}` on the SSH host `{host}`** (e.g. inside a container there): the \
-                 user entered it when creating the session. Nothing of Meninx is installed \
-                 there; this PC reaches it over SSH, through that prefix."
-            ),
-            format!(
-                "- Do remote work with the Meninx tools `meninx_remote_list`, `meninx_remote_read`, \
-                 `meninx_remote_write`, `meninx_remote_edit` and `meninx_remote_exec`. **Their \
-                 `via` defaults to `{via}`**: without a `via` argument they act behind that \
-                 prefix, with its user's permissions (`meninx_remote_exec`: the prefix's `sh`, in \
-                 `{path}` unless `cwd` says otherwise). Remote paths are relative to `{path}` or \
-                 absolute behind the prefix.\n\
-                 - To act on the host `{host}` itself (outside the prefix), pass `via: \"-\"`; \
-                 paths are then the host's own (absolute), over SFTP and its login shell.\n"
-            ),
-            "- Another folder the prefix's user may not reach: give the tools another `via` \
-                 (`docker exec -i -u <uid>:<gid> <container>`, `kubectl exec -i … --`, `sudo -n -u \
-                 <user>`). `meninx_remote_containers` maps a host path to a container path and \
-                 suggests the `via`. Writes and commands through a prefix other than this \
-                 session's are asked once in Meninx; never change permissions (chmod, chown, \
-                 setfacl) to get around a refusal.\n".to_owned(),
-        ),
-        None => (
-            format!(
-                "**The work target of this session is the remote folder `{host}:{path}`** on the \
-                 SSH host `{host}`. Nothing of Meninx is installed there; this PC reaches it over \
-                 SSH."
-            ),
-            format!(
-                "- Do remote work with the Meninx tools `meninx_remote_list`, `meninx_remote_read`, \
-                 `meninx_remote_write`, `meninx_remote_edit` and `meninx_remote_exec` (a shell command \
-                 run on `{host}`, in `{path}` unless it changes folder). Remote paths are relative to \
-                 `{path}` or absolute on the host.\n"
-            ),
-            format!(
-                "- A folder the login account may not read (e.g. a container's data folder owned by \
-                 another uid): give these tools `via`, a command prefix on `{host}` to go through \
-                 (`docker exec -i -u <uid>:<gid> <container>`, `kubectl exec -i … --`, `sudo -n -u \
-                 <user>`), with paths as seen behind it. `meninx_remote_containers` maps a host path \
-                 to a container path and suggests the `via`. Writes and commands through a prefix \
-                 are asked once in Meninx; never change permissions (chmod, chown, setfacl) to get \
-                 around a refusal.\n"
-            ),
-        ),
-    };
-    format!(
-        "# Session workspace {id}\n\n\
-         This folder is this session's private workspace on this PC. {target}\n\n\
-         Rules:\n\
-         {tools}\
-         - Your own file tools and shell act on this PC, not on the remote host: do not look \
-         for the remote files here.\n\
-         - Edit a remote file by reading it first (`meninx_remote_read` gives its `rev`) and \
-         then `meninx_remote_edit` (one exact replacement) or `meninx_remote_write` with that \
-         `rev`: a file changed meanwhile is refused instead of overwritten.\n\
-         {via}\
-         - When the user asks you to diagnose a folder the explorer could not open: find where \
-         it is reachable (`meninx_remote_containers` for its host path), check that the `via` \
-         lists it (`meninx_remote_list` with that `via`), then open it in the explorer with \
-         `meninx_explorer_open_via` (`via`, the path behind it); the user is asked in Meninx. If \
-         no prefix works (no `sh` behind it, no permission to use docker, nothing mounts the \
-         folder), do not force it: answer the user with the reason.\n\
-         - To show the user a remote file, open it in Meninx's editor with the Meninx tool \
-         `meninx_open_file` (`path` as for the remote tools, optional `line`; with `via` a path \
-         inside a folder opened in the explorer through that prefix).\n\
-         - Session output that is not part of the remote work (analysis notes, reports, plans, \
-         scratch files, e.g. `analysis/`) goes in this folder, written by absolute path: \
-         `{root}/analysis/…`.\n\
-         - Before working in a remote project, read its own AGENTS.md / CLAUDE.md / README if \
-         present.\n\
-         - Git repositories there are the user's own checkouts: do not switch branches, reset, \
-         stash, or discard changes you did not make, unless the user asks.\n",
-        id = s.id,
-    )
+/// `a`, `a and b`, `a, b and c`.
+fn join_words(words: &[&str]) -> String {
+    match words {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 #[cfg(test)]
@@ -869,8 +865,8 @@ mod tests {
             title: String::new(),
             provider_name: "Shell".into(),
             repos,
-            original: false,
-            work_path: None,
+            originals: Vec::new(),
+            work_paths: Vec::new(),
             refresh_base: false,
             background: false,
             bases: Default::default(),
@@ -1036,7 +1032,7 @@ mod tests {
         // Zero repos: an empty workspace (Desk allows it).
         let (s, f, _) = create_session(&paths, &repos, &req(vec![]), |_| Ok(())).unwrap();
         assert!(f.is_empty() && s.worktrees.is_empty() && s.root.is_dir());
-        assert!(session_guidance(&s, &repos).unwrap().contains("no repositories"));
+        assert!(session_guidance(&s, &repos).unwrap().contains("works in this folder only"));
 
         // Precheck failure leaves nothing.
         let err = create_session(&paths, &repos, &req(vec![ra.id.clone()]), |_| {
@@ -1074,16 +1070,16 @@ mod tests {
             &paths,
             &repos,
             &NewSession {
-                original: true,
-                work_path: None,
-                ..req(vec![ra.id.clone(), rb.id.clone()])
+                originals: vec![ra.id.clone(), rb.id.clone()],
+                ..req(vec![])
             },
             |_| Ok(()),
         )
         .unwrap();
         assert!(f.is_empty() && plans.is_empty());
-        assert_eq!(o.mode, SessionMode::OriginalRepo);
-        assert!(o.is_original_in_folder() && !o.is_workspace());
+        assert_eq!(o.mode, SessionMode::Workspace);
+        assert!(o.is_workspace() && o.worktrees.iter().all(|w| w.original));
+        assert!(o.own_worktrees().next().is_none());
         assert!(same_path(&o.root, &paths.workspace_dir(o.id.as_str())));
         assert!(o.root.is_dir());
         assert_eq!(o.worktrees.len(), 2);
@@ -1097,10 +1093,10 @@ mod tests {
         assert!(g.contains(&a.display().to_string().replace('\\', "/")), "{g}");
         assert!(g.contains("branch `main` at session start"), "{g}");
         let mut o2 = o.clone();
-        assert!(matches!(
-            attach_repo(&mut o2, &ra, None),
-            Err(Error::NotAWorkspaceSession(_))
-        ));
+        assert!(matches!(attach_original(&mut o2, &ra), Err(Error::RepoAlreadyAttached { .. })));
+        // Detaching an original repository only takes it off the list.
+        detach_repo(&paths, &mut o2, &ra.id, Some(&ra)).unwrap();
+        assert!(a.join("README.md").is_file() && o2.worktrees.len() == 1);
         remove_session_files(&paths, &o, &repos, true, true).unwrap();
         assert!(!o.root.exists());
         for d in [&a, &b] {
@@ -1117,31 +1113,32 @@ mod tests {
         let a = t.0.join("a");
         test_repo::init(&a);
         let mut repos = RepoStore::open(&paths).unwrap();
-        let ra = repos.register(&a, false).unwrap();
+        repos.register(&a, false).unwrap();
         let work = t.0.join("work");
         std::fs::create_dir_all(&work).unwrap();
         let slash = |p: &Path| p.display().to_string().replace('\\', "/");
 
-        // A folder: its own session folder as cwd, no repository (checked repos are ignored).
+        // A folder: its own session folder as cwd, no repository.
         let (s, f, plans) = create_session(
             &paths,
             &repos,
             &NewSession {
-                work_path: Some(WorkPath::Dir(work.clone())),
-                ..req(vec![ra.id.clone()])
+                work_paths: vec![WorkPath::Dir(work.clone())],
+                ..req(vec![])
             },
             |_| Ok(()),
         )
         .unwrap();
         assert!(f.is_empty() && plans.is_empty());
-        assert_eq!(s.mode, SessionMode::Path);
-        assert!(s.is_path() && !s.is_workspace() && !s.is_original_in_folder());
+        assert_eq!(s.mode, SessionMode::Workspace);
+        assert!(s.is_workspace() && !s.is_original_in_folder());
         assert!(s.worktrees.is_empty() && s.root.is_dir());
         assert!(same_path(&s.root, &paths.workspace_dir(s.id.as_str())));
         assert_eq!(s.work_dirs(), vec![work.clone()]);
         assert!(s.area().iter().any(|d| same_path(d, &work)));
         let g = session_guidance(&s, &repos).unwrap();
-        assert!(g.contains(&format!("under `{}`", slash(&work))), "{g}");
+        assert!(g.contains(&format!("- `{}/`", slash(&work))) && g.contains("## Folders on this PC"), "{g}");
+        assert!(!g.contains("## Worktrees") && !g.contains("## Original"), "{g}");
         assert_eq!(Repo::open(&a).unwrap().list_worktrees().unwrap().len(), 1);
         // Deleting removes only the session folder, also without "remove worktrees" (the app
         // shows no such choice for these sessions).
@@ -1154,7 +1151,7 @@ mod tests {
             &paths,
             &repos,
             &NewSession {
-                work_path: Some(WorkPath::Pc),
+                work_paths: vec![WorkPath::Pc],
                 ..req(vec![])
             },
             |_| Ok(()),
@@ -1173,13 +1170,72 @@ mod tests {
             &paths,
             &repos,
             &NewSession {
-                work_path: Some(WorkPath::Dir(t.0.join("missing"))),
+                work_paths: vec![WorkPath::Dir(t.0.join("missing"))],
                 ..req(vec![])
             },
             |_| Ok(()),
         )
         .is_err());
         assert_eq!(std::fs::read_dir(paths.workspaces_dir()).unwrap().count(), before);
+    }
+
+    #[test]
+    fn mixed_targets() {
+        let t = TempDir::new("ws-mixed");
+        let paths = Paths::new(t.0.join("data"));
+        let a = t.0.join("a");
+        let b = t.0.join("b");
+        test_repo::init(&a);
+        test_repo::init(&b);
+        let mut repos = RepoStore::open(&paths).unwrap();
+        let ra = repos.register(&a, false).unwrap();
+        let rb = repos.register(&b, false).unwrap();
+        let work = t.0.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let ssh = WorkPath::Ssh { host: "box".into(), path: "/srv/app".into(), via: None };
+        let ct = WorkPath::Ssh { host: "box".into(), path: "/app".into(), via: Some("docker exec -i app".into()) };
+        // A repo cannot be both a worktree and an original.
+        assert!(matches!(
+            create_session(&paths, &repos, &NewSession { originals: vec![ra.id.clone()], ..req(vec![ra.id.clone()]) }, |_| Ok(())),
+            Err(Error::RepoAlreadyAttached { .. })
+        ));
+        let (mut s, f, _) = create_session(
+            &paths,
+            &repos,
+            &NewSession {
+                originals: vec![rb.id.clone()],
+                work_paths: vec![WorkPath::Dir(work.clone()), ssh.clone(), ct.clone()],
+                ..req(vec![ra.id.clone()])
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(f.is_empty() && s.is_workspace());
+        assert_eq!(s.own_worktrees().count(), 1);
+        assert!(s.worktrees.iter().any(|w| w.original && same_path(&w.path, &b)));
+        assert_eq!(s.work_dirs(), vec![work.clone()]);
+        let rs = s.remotes();
+        assert_eq!(rs.len(), 2);
+        assert_ne!(rs[0].key(), rs[1].key());
+        assert_eq!(s.remote_by_key(&rs[1].key()).unwrap().via, Some("docker exec -i app"));
+        let g = session_guidance(&s, &repos).unwrap();
+        for part in ["## Worktrees", "## Original repositories", "## Folders on this PC", "## Folders on SSH hosts", "pass its `host`"] {
+            assert!(g.contains(part), "{part}: {g}");
+        }
+        // Adding: the same folder twice is one target; a missing folder is refused.
+        add_work_path(&mut s, WorkPath::Dir(work.clone())).unwrap();
+        assert_eq!(s.work_paths.len(), 3);
+        assert!(add_work_path(&mut s, WorkPath::Dir(t.0.join("missing"))).is_err());
+        // Deleting removes the worktree and the folder, never the original or the folder.
+        let wt = s.own_worktrees().next().unwrap().path.clone();
+        remove_session_files(&paths, &s, &repos, true, false).unwrap();
+        assert!(!wt.exists() && !s.root.exists());
+        assert!(b.join("README.md").is_file() && work.is_dir());
+
+        // No target at all: the session folder only.
+        let (e, _, _) = create_session(&paths, &repos, &req(vec![]), |_| Ok(())).unwrap();
+        assert!(e.folder_only() && e.is_workspace());
+        assert!(session_guidance(&e, &repos).unwrap().contains("works in this folder only"));
     }
 
     #[test]

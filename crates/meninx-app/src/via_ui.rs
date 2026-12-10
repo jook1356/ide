@@ -236,9 +236,10 @@ fn badge<'a>(label: String, color: iced::Color) -> El<'a> {
 }
 
 impl ServerApp {
-    /// Where a session's prefixes run: its SSH host, else the server's own machine.
+    /// Where a session's prefixes run: the shown target's SSH host (else the session's first
+    /// one), else the server's own machine.
     fn via_runner(&self, sid: &str) -> ViaRunner {
-        match self.live(sid).and_then(|l| l.info.remote.as_ref()) {
+        match self.live(sid).and_then(|l| l.info.remote_of(&l.detail.repo).or(l.info.remote.as_ref())) {
             Some(r) => ViaRunner::Ssh { host: r.host.clone() },
             None => ViaRunner::Local,
         }
@@ -262,12 +263,9 @@ impl ServerApp {
             return Task::none();
         };
         // Only the session's own folder over SFTP: behind a prefix there is no host path.
-        let Some(remote) = live.info.remote.as_ref().filter(|r| r.via.is_none()) else {
+        let Some(remote) = live.info.remote_of(repo).filter(|r| r.via.is_none()) else {
             return Task::none();
         };
-        if !live.info.repos.iter().any(|r| r.repo == repo) {
-            return Task::none();
-        }
         let runner = ViaRunner::Ssh { host: remote.host.clone() };
         let abs = join_abs(&remote.path, dir);
         let (sid, repo, dir) = (sid.to_owned(), repo.to_owned(), dir.to_owned());
@@ -342,7 +340,7 @@ impl ServerApp {
                 let known = d.via_blocked.get(&q).cloned();
                 // The folder as the host names it: the session's own SFTP folder, else behind
                 // the prefix of the entered root.
-                let sftp = live.info.remote.as_ref().filter(|r| r.via.is_none() && live.info.repos.iter().any(|x| x.repo == repo));
+                let sftp = live.info.remote_of(&repo).filter(|r| r.via.is_none());
                 let abs = match (sftp, root_of(live, &repo)) {
                     (Some(r), _) => Some(join_abs(&r.path, &dir)),
                     (None, Some(root)) => Some(join_abs(&root.path, &dir)),
@@ -363,7 +361,7 @@ impl ServerApp {
                 let runner = self.via_runner(&sid);
                 let inside = match sftp {
                     Some(_) => None,
-                    None => root_of(live, &repo).map(|r| r.prefix.clone()).or_else(|| live.info.remote.as_ref().and_then(|r| r.via.clone())),
+                    None => root_of(live, &repo).map(|r| r.prefix.clone()).or_else(|| live.info.remote_of(&repo).and_then(|r| r.via.clone())),
                 };
                 self.modal = Some(Modal::ViaEnter(ViaEnterForm {
                     session: sid,
@@ -868,8 +866,7 @@ impl ServerApp {
         let sid = live.info.id.clone();
         let shown = root_of(live, &d.repo);
         let open = self.via_roots_open;
-        let path_mode = live.info.plain_path();
-        let own_label = |r: &meninx_client::SessionRepo| if path_mode { r.path.clone() } else { r.name.clone() };
+        let own_label = |r: &meninx_client::SessionRepo| if r.git { r.name.clone() } else { r.path.clone() };
         let (glyph, label, user, tip_text) = match shown {
             Some(r) => (
                 Icon::Package,
@@ -878,7 +875,7 @@ impl ServerApp {
                 Some(tr::via_root_tip(&runner_label(&r.runner), &r.prefix, &r.path)),
             ),
             None => (
-                if path_mode { Icon::FolderOpen } else { Icon::GitBranch },
+                if live.info.git_target(&d.repo) { Icon::GitBranch } else { Icon::FolderOpen },
                 live.info.repos.iter().find(|r| r.repo == d.repo).map(own_label).unwrap_or_default(),
                 None,
                 None,

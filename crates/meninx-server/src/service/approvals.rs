@@ -13,6 +13,8 @@ use super::UserCtx;
 pub(crate) const CAP_STEER: &str = "session.steer";
 pub(crate) const CAP_INTERRUPT: &str = "session.interrupt";
 pub(crate) const CAP_GROUP: &str = "session.group";
+/// An agent adds original repositories or folders to its own session (`docs/work-targets.md`).
+pub(crate) const CAP_TARGETS: &str = "session.targets";
 /// A renderer's pages call the tools it lists (`docs/canvas-renderers.md`).
 pub(crate) const CAP_RENDERER: &str = "renderer.tools";
 

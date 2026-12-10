@@ -948,6 +948,16 @@ impl Client {
         )
     }
 
+    /// `session.add_targets`: original repositories and folders (`docs/work-targets.md`).
+    pub async fn add_targets(
+        &self,
+        id: &str,
+        originals: Vec<String>,
+        work_paths: Vec<crate::WorkPath>,
+    ) -> Result<SessionInfo, ProtoError> {
+        expect_session(self.call(Request::SessionAddTargets { id: id.into(), originals, work_paths }).await)
+    }
+
     /// `session.attach_repo { background }`: answer at once, the worktree is created in the
     /// background (`SessionInfo::preparing` meanwhile, `Notify::SessionPrepared` at the end).
     pub async fn attach_repo_background(

@@ -363,7 +363,7 @@ impl UserCtx {
             cur = p;
         }
         if cur.is_workspace()
-            && let Some(rw) = cur.worktrees.iter().find(|w| w.repo == wt.repo)
+            && let Some(rw) = cur.worktrees.iter().find(|w| w.repo == wt.repo && !w.original)
         {
             let base = self.session_base(cur, rw);
             if !base.is_empty() {
@@ -382,7 +382,7 @@ impl UserCtx {
         while let Some(p) = cur.parent.as_ref().and_then(|pid| list.iter().find(|x| &x.id == pid)) {
             cur = p;
         }
-        let rw = cur.worktrees.iter().find(|w| w.repo == wt.repo).filter(|_| cur.is_workspace())?;
+        let rw = cur.worktrees.iter().find(|w| w.repo == wt.repo && !w.original).filter(|_| cur.is_workspace())?;
         let base = self.session_base(cur, rw);
         let default = self.repos.lock().unwrap().get(&rw.repo).and_then(meninx_core::base::repo_default_base)?;
         (!base.is_empty() && default != base).then(|| format!("refs/remotes/origin/{default}"))

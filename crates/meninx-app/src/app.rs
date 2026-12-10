@@ -4955,8 +4955,8 @@ impl ServerApp {
         }
         let password = crate::work_path_ui::ssh_password_of(f).filter(|_| ssh);
         // 지정 경로: no repository; an empty folder is this PC. 원격(SSH): a folder on a host.
-        let work_path = path_mode.then(|| match f.work_path.as_deref().map(str::trim) {
-            _ if folder_only => meninx_client::WorkPath::SessionFolder,
+        // 없음: nothing but the session folder.
+        let work_path = (path_mode && !folder_only).then(|| match f.work_path.as_deref().map(str::trim) {
             _ if ssh => meninx_client::WorkPath::Ssh {
                 host: host.to_owned(),
                 path: folder.to_owned(),
@@ -4994,9 +4994,9 @@ impl ServerApp {
             // The dialog closes once the session folder exists; the worktrees follow in the
             // background (the session list shows 워크트리 생성 중 meanwhile).
             background: !original && !repos.is_empty(),
-            repos,
-            original,
-            work_path,
+            originals: if original { repos.clone() } else { Vec::new() },
+            repos: if original { Vec::new() } else { repos },
+            work_paths: work_path.into_iter().collect(),
             title: f.title.clone(),
             start: true,
             cols,

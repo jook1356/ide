@@ -29,7 +29,7 @@ pub use meninx_proto::{
     AccountInfo, AccountState, BaseRuleInfo, BotHookChange, BotHookChangeKind, BotHookInfo, BotHookState, BotInfo, BotSignalsInfo, BotWritePolicy, ChildAgent, HandoffMethod, HandoffPhase, HandoffResult, HandoffStatus, BaseRulePreview, ConfigurationChange, ConfigurationInfo, IntegrationAction,
     IntegrationInfo, IntegrationState, McpServerInfo, ModeCaps, ProviderCaps, RendererCandidate, RendererInfo, RendererInstallResult, RendererSource, SkillInfo,
     ProviderDetection, ProviderInfo, AutoAnswerInfo, RepoFailureInfo, RepoInfo, SessionKind, SessionMode,
-    SessionRepo, Support, TokenUsageInfo, UsageInfo, UsageProblemInfo, UsageWindowInfo, WorkMode, WorkPath, RemoteTarget,
+    SessionRepo, Support, TokenUsageInfo, UsageInfo, UsageProblemInfo, UsageWindowInfo, WorkMode, WorkPath, RemoteTarget, TargetKind,
     ViaDetection, ViaEntry, ViaRootInfo, ViaRunner, ViaRuntime, ViaTarget,
     AGENT_TOOL_OPEN_FILE, UiEntry, UiState, UiTab, UiTabKind,
 };

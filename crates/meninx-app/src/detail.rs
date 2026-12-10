@@ -1024,12 +1024,10 @@ impl ServerApp {
         // refreshed (no tree, Changes or History: the side panel shows the selected session).
         for sid in windowed {
             let Some(live) = self.live(&sid) else { continue };
-            // A 지정 경로 session's work folders can be whole drives: never watched (unless
-            // its folder is a git root).
-            let watch = !live.info.plain_path();
-            let repos: Vec<String> = live.info.repos.iter().map(|r| r.repo.clone()).collect();
+            // Folders can be whole drives: never watched (unless a folder is a git root).
+            let repos: Vec<String> = live.info.repos.iter().filter(|r| r.git).map(|r| r.repo.clone()).collect();
             let d = self.detail_mut(&sid).expect("session");
-            for r in repos.into_iter().filter(|_| watch) {
+            for r in repos {
                 if d.watched.insert(r.clone()) {
                     let (c, s, rr) = (c.clone(), sid.clone(), r.clone());
                     tasks.push(Task::perform(async move { c.fs_watch(&s, &rr).await }, {
@@ -1054,10 +1052,9 @@ impl ServerApp {
         let Some(live) = self.live(&sid) else {
             return Task::batch(tasks);
         };
-        // A 지정 경로 session: its work folders (no git, never watched: they can be whole
-        // drives; the tree refreshes when a folder is opened again). One whose folder is a git
-        // root is shown like a repository.
-        let git = !live.info.plain_path();
+        // Folders (no git, never watched: they can be whole drives; the tree refreshes when a
+        // folder is opened again). One that is a git root is shown like a repository.
+        let git_repos: Vec<String> = live.info.repos.iter().filter(|r| r.git).map(|r| r.repo.clone()).collect();
         let repos: Vec<String> = live.info.repos.iter().map(|r| r.repo.clone()).collect();
         // Folders entered through a command prefix are shown like repos (their key is the
         // repo of `fs.*`), but have no git and are never watched.
@@ -1070,8 +1067,8 @@ impl ServerApp {
             let first = all.first().cloned().unwrap_or_default();
             d.set_repo(first);
         }
-        let git = git && !entered.contains(&d.repo);
-        for r in repos.into_iter().filter(|_| git) {
+        let git = git_repos.contains(&d.repo) && !entered.contains(&d.repo);
+        for r in git_repos {
             if d.watched.insert(r.clone()) {
                 let (c, s, rr) = (c.clone(), sid.clone(), r.clone());
                 tasks.push(Task::perform(async move { c.fs_watch(&s, &rr).await }, {

@@ -1049,7 +1049,8 @@ impl ServerApp {
         // A shared child works in its parent's worktrees: its badge would repeat the parent's.
         if let Some(b) = self.branch_badge(
             s.branch.as_ref(),
-            !s.repos.is_empty() && !s.shared && s.mode != meninx_client::SessionMode::Path,
+            // Only worktrees have a branch of the session's.
+            !s.shared && s.repos.iter().any(|r| r.kind == meninx_client::TargetKind::Worktree),
         ) {
             sub = sub.push(b);
         }
@@ -1850,16 +1851,34 @@ impl ServerApp {
             .boxed(),
         ]
         .spacing(10);
-        let workspace = s.mode == meninx_client::SessionMode::Workspace;
+        use meninx_client::TargetKind as K;
         let mut list: Column<El<'_>> = Column::new().spacing(3);
-        for r in &s.repos {
+        // The session's own folder (no target) is not one to list.
+        for r in s.repos.iter().filter(|r| r.kind != K::SessionFolder) {
+            // A worktree has the session's base and can be detached; the other targets are
+            // shown as they are (an original repo on its branch, a folder by its path).
+            let workspace = s.mode == meninx_client::SessionMode::Workspace && r.kind == K::Worktree;
+            let (glyph, label) = match r.kind {
+                K::Dir | K::Remote => (Icon::FolderOpen, r.path.as_str()),
+                _ => (Icon::GitBranch, r.name.as_str()),
+            };
             let mut row_el = row![
-                icons::icon(Icon::GitBranch, 14.0, style::DIM),
-                text(r.name.as_str()).size(13).width(Fill),
+                icons::icon(glyph, 14.0, style::DIM),
+                text(label).size(13).width(Fill),
             ]
             .spacing(8)
             .align_y(Alignment::Center);
-            if workspace {
+            if r.kind == K::Original {
+                row_el = row_el.push(
+                    text(format!("{} · {}", tr::session_kind_original(), r.branch))
+                        .size(11)
+                        .font(style::mono())
+                        .color(style::DIM)
+                        .boxed(),
+                );
+            } else if matches!(r.kind, K::Dir | K::Remote) {
+                // The path says it all: no branch.
+            } else if workspace {
                 // Desk's "레포 · 기준 브랜치": the session's own base per repo.
                 let id = r.repo.clone();
                 row_el = row_el.push(
@@ -1921,11 +1940,11 @@ impl ServerApp {
                 .boxed(),
             );
         }
-        if s.repos.is_empty() && s.pending_repos.is_empty() {
+        if s.folder_only && s.pending_repos.is_empty() {
             list = list.push(text(tr::no_repos()).size(12).color(style::DIM).boxed());
         }
         c = c.push(list.boxed());
-        if workspace {
+        if s.mode == meninx_client::SessionMode::Workspace {
             // Like the new-session dialog's list: most recently used first, and from
             // `SEARCH_MIN_REPOS` on a search box, the checked repos as chips and their count.
             let addable: Vec<&meninx_client::RepoInfo> = self
@@ -3198,7 +3217,7 @@ impl ServerApp {
                     text(if self.live(&f.session).is_some_and(|l| crate::via_ui::root_of(l, &f.repo).is_some()) {
                         // Nor behind a command prefix.
                         tr::delete_via_body()
-                    } else if self.live(&f.session).is_some_and(|l| l.info.remote.is_some()) {
+                    } else if self.live(&f.session).is_some_and(|l| l.info.remote_of(&f.repo).is_some()) {
                         // No recycle bin over SFTP.
                         tr::delete_remote_body()
                     } else if many {

@@ -57,8 +57,8 @@ fn new_session(work_path: Option<WorkPath>, repos: Vec<String>) -> NewSession {
         account: None,
         configuration: "default".into(),
         repos,
-        original: false,
-        work_path,
+        originals: Vec::new(),
+        work_paths: work_path.into_iter().collect(),
         refresh_base: false,
         background: false,
         bases: Default::default(),
@@ -232,7 +232,7 @@ async fn an_entered_folder_is_a_root_of_the_explorer() {
     let ctx = server.authorize(server.user()).unwrap();
     let session = ctx.resolve_session(&r.id).unwrap();
     let g = meninx_core::session_guidance(&session, &meninx_core::RepoStore::open(&Paths::new(&data)).unwrap()).unwrap();
-    assert!(g.contains("`via` defaults to `docker exec -i -u 10000:10000 gw`"), "{g}");
+    assert!(g.contains("the first folder listed: `/opt/data` behind `docker exec -i -u 10000:10000 gw` on `box`"), "{g}");
     assert!(g.contains("`/opt/data` behind the command prefix") && g.contains("via: \"-\""), "{g}");
     // A blank prefix is plain SFTP.
     let (p, _) = c.create_session(new_session(Some(ssh_path("  ")), Vec::new())).await.unwrap();

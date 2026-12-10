@@ -50,8 +50,10 @@ fn err(text: impl Into<String>) -> AgentToolResult {
 }
 
 const PATH_DOC: &str = "Relative to the session's remote folder, or absolute on the host.";
-/// The `via` argument of every remote tool.
-const VIA_PROP: &str = r#""via":{"type":"string","description":"Optional command prefix on the host to go through, e.g. `docker exec -i -u 10000:10000 my-container`, `podman exec -i …`, `kubectl exec -i -n ns pod --`, `sudo -n -u someone`: the file is handled by a POSIX `sh` behind it, with that user's permissions (use it when the login account may not read a folder; meninx_remote_containers suggests one for a host path). Paths are then the ones behind the prefix (inside a container: absolute container paths). Writes and commands through a prefix are asked once per session in Meninx. Omit for plain SFTP; in a session made with 들어가기 (its guidance names the prefix) omitting it means that prefix, and `-` the host itself."}"#;
+/// The `host` argument of every remote tool: which of the session's remote folders.
+const HOST_PROP: &str = r#""host":{"type":"string","description":"Which of the session's remote folders to act on, by its SSH host (the guidance lists them; give `via` too when two folders of one host differ by it). Omit for the first folder listed."}"#;
+/// The `via` argument of every remote tool (with [`HOST_PROP`]).
+const VIA_PROP: &str = r#""host":{"type":"string","description":"Which of the session's remote folders to act on, by its SSH host (the guidance lists them; give `via` too when two folders of one host differ by it). Omit for the first folder listed."},"via":{"type":"string","description":"Optional command prefix on the host to go through, e.g. `docker exec -i -u 10000:10000 my-container`, `podman exec -i …`, `kubectl exec -i -n ns pod --`, `sudo -n -u someone`: the file is handled by a POSIX `sh` behind it, with that user's permissions (use it when the login account may not read a folder; meninx_remote_containers suggests one for a host path). Paths are then the ones behind the prefix (inside a container: absolute container paths). Writes and commands through a prefix are asked once per session in Meninx. Omit for plain SFTP; in a session made with 들어가기 (its guidance names the prefix) omitting it means that prefix, and `-` the host itself."}"#;
 
 pub fn tools() -> Vec<AgentTool> {
     let t = |name: &str, description: String, schema: &str| AgentTool {
@@ -120,7 +122,7 @@ pub fn tools() -> Vec<AgentTool> {
              runtime can be used there."
                 .into(),
             &format!(
-                r#"{{"type":"object","properties":{{"path":{{"type":"string","description":"A host path to map. {PATH_DOC}"}}}},"additionalProperties":false}}"#
+                r#"{{"type":"object","properties":{{"path":{{"type":"string","description":"A host path to map. {PATH_DOC}"}},{HOST_PROP}}},"additionalProperties":false}}"#
             ),
         ),
     ]
@@ -158,6 +160,60 @@ fn numbered(text: &str, offset: usize, limit: usize) -> (String, usize, usize) {
     (out, start + 1, end)
 }
 
+/// What a remote tool call acts on: one of the session's remote folders (`host`, and `via`
+/// when one host has several folders), and a prefix of the call's own.
+struct Call {
+    /// The folder's host.
+    host: String,
+    /// The folder (behind `own` when there is one).
+    root: String,
+    /// The folder's own prefix (a container's): used without asking.
+    own: Option<String>,
+    /// A prefix the call gave that is none of the session's folders': asked once before writes.
+    asked: Option<String>,
+    /// `via: "-"`: the host itself, outside the folder's prefix.
+    host_itself: bool,
+}
+
+impl Call {
+    fn of(s: &meninx_core::Session, args: &serde_json::Value) -> Result<Call, String> {
+        let remotes = s.remotes();
+        if remotes.is_empty() {
+            return Err("this session has no remote folder (no SSH host among its work targets)".into());
+        }
+        let candidates: Vec<_> = match str_arg(args, "host").map(str::trim).filter(|h| !h.is_empty()) {
+            Some(h) => {
+                let c: Vec<_> = remotes.iter().filter(|r| r.host == h).copied().collect();
+                if c.is_empty() {
+                    let hosts: Vec<&str> = remotes.iter().map(|r| r.host).collect();
+                    return Err(format!("`{h}` is not one of this session's SSH hosts ({})", hosts.join(", ")));
+                }
+                c
+            }
+            None => remotes.clone(),
+        };
+        let via = str_arg(args, "via").map(str::trim).filter(|v| !v.is_empty());
+        let host_itself = via == Some(HOST_ITSELF);
+        let parsed = via
+            .filter(|_| !host_itself)
+            .map(|v| crate::via::Prefix::parse(v).map(|p| p.text()).map_err(|e| via_error_text(&e)))
+            .transpose()?;
+        // A prefix that is one of the folders': that folder, without asking.
+        let listed = parsed.as_deref().and_then(|p| candidates.iter().find(|r| r.via == Some(p)));
+        let (t, asked) = match listed {
+            Some(t) => (*t, None),
+            None => (candidates.iter().find(|r| r.via.is_none()).copied().unwrap_or(candidates[0]), parsed),
+        };
+        Ok(Call {
+            host: t.host.to_owned(),
+            root: t.path.to_owned(),
+            own: t.via.map(str::to_owned),
+            asked,
+            host_itself,
+        })
+    }
+}
+
 impl UserCtx {
     /// The remote tools; `None` = not one of them.
     pub(crate) async fn remote_tool(self: &Arc<Self>, session: &str, tool: &str, args: &str) -> Option<AgentToolResult> {
@@ -171,19 +227,21 @@ impl UserCtx {
         // Writes and commands through a prefix: the user's approval first (`docs/via.md`).
         // Not for the session's own prefix (들어가기): the user entered it when creating the
         // session, like the remote folder itself.
-        let own = self.resolve_session(session).ok().and_then(|s| s.remote_via().map(str::to_owned));
-        if let Some(via) = str_arg(&args, "via").filter(|v| !v.trim().is_empty() && v.trim() != HOST_ITSELF)
+        let call = match self.resolve_session(session) {
+            Ok(s) => match Call::of(&s, &args) {
+                Ok(c) => c,
+                Err(e) => return Some(err(e)),
+            },
+            Err(e) => return Some(err(format!("session not available: {e}"))),
+        };
+        if let Some(via) = &call.asked
             && [TOOL_WRITE, TOOL_EDIT, TOOL_EXEC].contains(&tool)
-            && !crate::via::Prefix::parse(via).is_ok_and(|p| Some(p.text()) == own)
         {
             let prefix = match crate::via::Prefix::parse(via) {
                 Ok(p) => p,
                 Err(e) => return Some(err(via_error_text(&e))),
             };
-            let host = match self.resolve_session(session).ok().and_then(|s| s.remote().map(|(h, _)| h.to_owned())) {
-                Some(h) => h,
-                None => return Some(err("this session is not a 원격(SSH) session: it has no remote folder")),
-            };
+            let host = call.host.clone();
             let what = match tool {
                 TOOL_EXEC => format!("run: {}", str_arg(&args, "command").unwrap_or("")),
                 _ => format!("write: {}", str_arg(&args, "path").unwrap_or("")),
@@ -208,18 +266,18 @@ impl UserCtx {
             Ok(s) => s,
             Err(e) => return err(format!("session not available: {e}")),
         };
-        let Some((host, root)) = s.remote().map(|(h, p)| (h.to_owned(), p.to_owned())) else {
-            return err("this session is not a 원격(SSH) session: it has no remote folder");
+        let Call { host, root, own, asked, host_itself } = match Call::of(&s, args) {
+            Ok(c) => c,
+            Err(e) => return err(e),
         };
         let r = self.remote();
         if tool == TOOL_CONTAINERS {
             return self.containers_tool(r, &host, &root, args);
         }
-        // `via`: the argument, else the session's own prefix (들어가기); `-`: the host itself.
-        let asked = str_arg(args, "via").map(str::trim).filter(|v| !v.is_empty());
-        let own = s.remote_via().map(str::to_owned);
-        match (asked, &own) {
-            (Some(HOST_ITSELF), _) | (None, None) => {}
+        // `via`: the argument, else the folder's own prefix (a container); `-`: the host itself.
+        match (&asked, &own) {
+            _ if host_itself => {}
+            (None, None) => {}
             (Some(via), _) => return self.via_tool(r, session, &host, &root, tool, via, false, args),
             (None, Some(via)) => return self.via_tool(r, session, &host, &root, tool, via, true, args),
         }

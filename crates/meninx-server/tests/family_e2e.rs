@@ -123,8 +123,8 @@ fn shell_session(repos: Vec<String>, start: bool) -> NewSession {
         account: None,
         configuration: "default".into(),
         repos,
-        original: false,
-        work_path: None,
+        originals: Vec::new(),
+        work_paths: Vec::new(),
         refresh_base: false,
         background: false,
         bases: Default::default(),
@@ -333,12 +333,12 @@ async fn grouping() {
     };
     // Sessions of every 작업 방식: an original-repo and a 지정 경로 one besides A and B.
     let mut on = new("O", vec![id2.clone()]);
-    on.original = true;
+    on.originals = std::mem::take(&mut on.repos);
     let o = c.create_session(on).await.unwrap().0;
     let work = dir.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let mut dn = new("W", Vec::new());
-    dn.work_path = Some(meninx_proto::WorkPath::Dir(work.display().to_string()));
+    dn.work_paths = vec![meninx_proto::WorkPath::Dir(work.display().to_string())];
     let w = c.create_session(dn).await.unwrap().0;
 
     assert_eq!(c.group_sessions(Vec::new(), new("", Vec::new())).await.unwrap_err().id, "group-no-sessions");
@@ -363,9 +363,10 @@ async fn grouping() {
     // An empty title: the sessions' titles joined; the parent may be an original-repo session.
     let solo = top("C", vec![id1.clone()]).await;
     let mut on = new("", vec![id2.clone()]);
-    on.original = true;
+    on.originals = std::mem::take(&mut on.repos);
     let (h, _, _) = c.group_sessions(vec![solo.id.clone()], on).await.unwrap();
-    assert_eq!((h.title.as_str(), h.mode), ("C", meninx_proto::SessionMode::OriginalRepo));
+    assert_eq!(h.title.as_str(), "C");
+    assert_eq!(h.repos[0].kind, meninx_proto::TargetKind::Original);
     assert_eq!(find(&solo.id).await.parent.as_deref(), Some(h.id.as_str()));
     // Mixed parents are refused (before anything is made); a shared child cannot move.
     let before = c.sessions().await.unwrap().len();
@@ -422,53 +423,122 @@ async fn grouping() {
     assert_eq!(find(&solo.id).await.parent.as_deref(), Some(h.as_str()));
     assert_eq!(find(&d.id).await.parent.as_deref(), Some(h.as_str()));
 
+    // `meninx_add_work_targets`: a worktree at once; an original repository is the user's
+    // own checkout, so it is asked.
+    let t = top("T", Vec::new()).await;
+    let before = asked.lock().unwrap().len();
+    let (mux, mut rx) = agent(&server, &t.id).await;
+    let (bad, v) = tool(&mux, &mut rx, 20, "meninx_add_work_targets", serde_json::json!({"targets": [{"kind": "branch"}]})).await;
+    assert!(bad && v.as_str().unwrap().contains("unknown target kind"), "{v}");
+    let (bad, v) = tool(&mux, &mut rx, 21, "meninx_add_work_targets", serde_json::json!({"targets": [{"kind": "worktree", "repo": id2.clone()}]})).await;
+    assert!(!bad, "{v}");
+    assert_eq!(asked.lock().unwrap().len(), before, "a worktree is not asked");
+    answers.lock().unwrap().push_back(Err("refused".into()));
+    let original = serde_json::json!({"targets": [{"kind": "original", "repo": id1.clone()}]});
+    let (bad, v) = tool(&mux, &mut rx, 22, "meninx_add_work_targets", original.clone()).await;
+    assert!(bad && v.as_str().unwrap().contains("did not allow"), "{v}");
+    assert_eq!(asked.lock().unwrap()[before]["capability"].as_str(), Some("session.targets"));
+    answers.lock().unwrap().push_back(Ok("once".into()));
+    let (bad, v) = tool(&mux, &mut rx, 23, "meninx_add_work_targets", original).await;
+    assert!(!bad, "{v}");
+    assert!(v["targets"].as_array().unwrap().iter().any(|x| x["kind"] == "original"), "{v}");
+    let mut kinds = Vec::new();
+    for _ in 0..100 {
+        let now = find(&t.id).await;
+        kinds = now.repos.iter().map(|r| r.kind).collect::<Vec<_>>();
+        if !now.preparing && kinds.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    use meninx_proto::TargetKind as K;
+    assert_eq!(kinds, [K::Worktree, K::Original]);
+
     drop(c);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 없음 (`WorkPath::SessionFolder`): a session with its session folder only, no worktree
-/// session, yet a parent: shared and separate children, and a group's new parent.
+/// Mixed work targets (`docs/work-targets.md`): a session with no target at all and one with
+/// a worktree, an original repository and a folder are both parents: shared and separate
+/// children, and a group's new parent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn folder_only_parent() {
-    let dir = tmp_dir("family-folder");
-    let r1 = dir.join("r1");
+async fn mixed_and_empty_parents() {
+    let dir = tmp_dir("family-mixed");
+    let (r1, r2) = (dir.join("r1"), dir.join("r2"));
     init_repo(&r1);
+    init_repo(&r2);
     let server = bridged(&dir.join("data"));
     let c = Client::connect(memory(&server), opts()).await.unwrap();
     let id1 = c.register_repo(&r1.display().to_string()).await.unwrap().id;
+    let id2 = c.register_repo(&r2.display().to_string()).await.unwrap().id;
     let none = |title: &str| {
         let mut n = shell_session(Vec::new(), false);
         n.title = title.into();
-        n.work_path = Some(meninx_proto::WorkPath::SessionFolder);
         n
     };
+    // No target: its session folder is its one browsable folder.
     let (p, _) = c.create_session(none("P")).await.unwrap();
-    assert_eq!(p.mode, meninx_proto::SessionMode::Path);
+    assert_eq!(p.mode, meninx_proto::SessionMode::Workspace);
     assert!(p.folder_only && p.remote.is_none());
-    // Its one browsable folder is its session folder.
     assert_eq!(p.repos.len(), 1);
+    assert_eq!(p.repos[0].kind, meninx_proto::TargetKind::SessionFolder);
     assert!(meninx_core::repo::same_path(std::path::Path::new(&p.repos[0].path), std::path::Path::new(&p.root)));
-    assert!(std::path::Path::new(&p.root).is_dir());
     let (sh, _) = c.create_child_session(&p.id, true, Vec::new(), "S", None, false, 80, 24).await.unwrap();
     assert!(sh.shared && sh.folder_only && sh.root == p.root);
     let (sep, _) = c.create_child_session(&p.id, false, Vec::new(), "C", None, false, 80, 24).await.unwrap();
-    assert!(!sep.shared && sep.folder_only && sep.root != p.root && sep.repos.len() == 1);
+    assert!(!sep.shared && sep.folder_only && sep.root != p.root);
     assert_eq!(sep.parent.as_deref(), Some(p.id.as_str()));
     let err = c.create_child_session(&p.id, false, vec![id1.clone()], "X", None, false, 80, 24).await.unwrap_err();
     assert_eq!(err.id, "repo-not-in-parent");
-    // A 지정 경로 session with a folder is no parent.
-    let mut d = shell_session(Vec::new(), false);
-    d.work_path = Some(meninx_proto::WorkPath::Dir(dir.display().to_string()));
-    let (d, _) = c.create_session(d).await.unwrap();
-    assert!(!d.folder_only);
-    let err = c.create_child_session(&d.id, false, Vec::new(), "Y", None, false, 80, 24).await.unwrap_err();
-    assert_eq!(err.id, "family-needs-workspace");
-    // A group's new parent can be one.
+
+    // A worktree, an original repository and a folder: every kind listed with its kind.
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut m = shell_session(vec![id1.clone()], false);
+    m.originals = vec![id2.clone()];
+    m.work_paths = vec![meninx_proto::WorkPath::Dir(work.display().to_string())];
+    let (m, failures) = c.create_session(m).await.unwrap();
+    assert!(failures.is_empty() && !m.folder_only);
+    let kinds: Vec<_> = m.repos.iter().map(|r| r.kind).collect();
+    use meninx_proto::TargetKind as K;
+    assert_eq!(kinds, [K::Worktree, K::Original, K::Dir]);
+    // A repo cannot be both.
+    let mut both = shell_session(vec![id1.clone()], false);
+    both.originals = vec![id1.clone()];
+    assert_eq!(c.create_session(both).await.unwrap_err().id, "repo-already-attached");
+    // Its separate child branches the worktree and keeps the original and the folder.
+    let (mc, f) = c.create_child_session(&m.id, false, Vec::new(), "MC", None, false, 80, 24).await.unwrap();
+    assert!(f.is_empty());
+    assert_eq!(mc.repos.iter().map(|r| r.kind).collect::<Vec<_>>(), kinds);
+    assert_ne!(mc.repos[0].path, m.repos[0].path);
+    assert_eq!(mc.repos[1].path, m.repos[1].path);
+    let err = c.create_child_session(&m.id, false, vec![id2.clone()], "X", None, false, 80, 24).await.unwrap_err();
+    assert_eq!(err.id, "repo-not-in-parent", "an original repository is not branched");
+
+    // Targets added later (session settings, `meninx_add_work_targets`): the session with none
+    // gets an original repository and a folder; its shared child follows; nothing doubles.
+    let dir_path = meninx_proto::WorkPath::Dir(work.display().to_string());
+    let p2 = c.add_targets(&p.id, vec![id2.clone()], vec![dir_path.clone()]).await.unwrap();
+    assert!(!p2.folder_only);
+    assert_eq!(p2.repos.iter().map(|r| r.kind).collect::<Vec<_>>(), [K::Original, K::Dir]);
+    let again = c.add_targets(&p.id, vec![id2.clone()], vec![dir_path]).await.unwrap();
+    assert_eq!(again.repos.len(), 2);
+    let all = c.sessions().await.unwrap();
+    let shared = all.iter().find(|x| x.id == sh.id).unwrap();
+    assert_eq!(shared.repos.iter().map(|r| r.kind).collect::<Vec<_>>(), [K::Original, K::Dir]);
+    let err = c.add_targets(&m.id, vec![id1.clone()], Vec::new()).await.unwrap_err();
+    assert_eq!(err.id, "repo-already-attached", "a worktree repo is not also an original");
+    let err = c.attach_repo(&p.id, &id2).await.unwrap_err();
+    assert_eq!(err.id, "repo-already-attached", "an original repo is not also a worktree");
+    let err = c.add_targets(&sh.id, vec![id2.clone()], Vec::new()).await.unwrap_err();
+    assert_eq!(err.id, "shared-child-repos");
+
+    // A group's new parent can have no target.
     let (w, _) = c.create_session(shell_session(vec![id1], false)).await.unwrap();
-    let (g, _, _) = c.group_sessions(vec![w.id.clone(), d.id.clone()], none("G")).await.unwrap();
+    let (g, _, _) = c.group_sessions(vec![w.id.clone(), m.id.clone()], none("G")).await.unwrap();
     assert!(g.folder_only);
     let all = c.sessions().await.unwrap();
-    for id in [&w.id, &d.id] {
+    for id in [&w.id, &m.id] {
         assert_eq!(all.iter().find(|x| &x.id == id).unwrap().parent.as_deref(), Some(g.id.as_str()));
     }
     drop(c);

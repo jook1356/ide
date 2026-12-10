@@ -694,7 +694,7 @@ impl ServerApp {
         // 스크립트).
         // So is a folder entered through a command prefix (`via_ui.rs`): no git behind it.
         let entered = crate::via_ui::root_of(live, &d.repo);
-        let path = live.info.plain_path() || entered.is_some();
+        let path = !live.info.git_target(&d.repo) || entered.is_some();
         let side = if path { SideTab::Explore } else { d.side };
         // `badge`: the count badge's text and its tooltip.
         let tab = |t: SideTab, label: String, badge: Option<(String, Option<String>)>| -> El<'a> {
@@ -909,8 +909,8 @@ impl ServerApp {
             self.repo_branch_picker(pc, live)
         };
         let mut bar = row![picker].spacing(6).align_y(Alignment::Center);
-        // A 지정 경로 session (shown here when its folder is a git root) attaches no repos.
-        if live.info.mode != meninx_client::SessionMode::Path {
+        // A bot or a stored original-repo session attaches nothing.
+        if live.info.mode == meninx_client::SessionMode::Workspace {
             bar = bar.push(svg_button(
                 Icon::Settings,
                 style::DIM,

@@ -273,6 +273,12 @@ pub enum Error {
         /// Repository name (or id).
         name: String,
     },
+    /// The repository is already a work target of the session (as a worktree or original).
+    #[error("repository {name} is already attached to the session")]
+    RepoAlreadyAttached {
+        /// Repository name.
+        name: String,
+    },
 
     /// A session with child sessions cannot be deleted.
     #[error("the session has {count} child session(s)")]
@@ -486,6 +492,9 @@ pub enum ErrorMessage<'a> {
     RepoNotInParent {
         name: &'a str,
     },
+    RepoAlreadyAttached {
+        name: &'a str,
+    },
     SessionHasChildren {
         count: usize,
     },
@@ -578,6 +587,7 @@ impl ErrorMessage<'_> {
             ErrorMessage::FamilyNeedsWorkspace { .. } => "family-needs-workspace",
             ErrorMessage::FamilyTooDeep => "family-too-deep",
             ErrorMessage::RepoNotInParent { .. } => "repo-not-in-parent",
+            ErrorMessage::RepoAlreadyAttached { .. } => "repo-already-attached",
             ErrorMessage::SessionHasChildren { .. } => "session-has-children",
             ErrorMessage::RepoUsedByChildren { .. } => "repo-used-by-children",
             ErrorMessage::SharedChildRepos => "shared-child-repos",
@@ -685,6 +695,7 @@ impl Error {
             Error::FamilyNeedsWorkspace(id) => ErrorMessage::FamilyNeedsWorkspace { id },
             Error::FamilyTooDeep => ErrorMessage::FamilyTooDeep,
             Error::RepoNotInParent { name } => ErrorMessage::RepoNotInParent { name },
+            Error::RepoAlreadyAttached { name } => ErrorMessage::RepoAlreadyAttached { name },
             Error::SessionHasChildren { count } => {
                 ErrorMessage::SessionHasChildren { count: *count }
             }

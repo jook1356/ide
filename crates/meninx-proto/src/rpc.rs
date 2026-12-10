@@ -411,26 +411,31 @@ pub struct SessionInfo {
     /// A handoff to a new conversation is running (`docs/session-handoff.md`).
     #[serde(default)]
     pub handoff: Option<HandoffStatus>,
-    /// A 원격(SSH) session's target (protocol 37; `docs/ssh-workspace.md`): its one entry in
-    /// `repos` is the remote folder (`path` = `host:folder`), served over SFTP.
+    /// The session's first folder on an SSH host (protocol 37; `docs/ssh-workspace.md`): the
+    /// remote tools' default target. Every remote folder is an entry of `repos`
+    /// ([`crate::TargetKind::Remote`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<crate::agents::RemoteTarget>,
     /// Folders entered through a command prefix (protocol 39, `docs/via.md`): shown in the
     /// explorer beside `repos`; the `fs.*` requests take a root's `key` as `repo`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub via_roots: Vec<crate::via::ViaRootInfo>,
-    /// 없음 (protocol 43): a [`SessionMode::Path`] session with no work folder, its session
-    /// folder only (`WorkPath::SessionFolder`). It can have child sessions.
+    /// No work target at all (protocol 43): the session works in its session folder only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub folder_only: bool,
 }
 
 impl SessionInfo {
-    /// A 지정 경로 session without git: its work folder is no git work tree's root, or it is
-    /// 이 PC. Only its files are shown (no Changes, History or commit footer) and nothing is
-    /// watched. With a git root ([`SessionRepo::git`]) those work like a repository's.
-    pub fn plain_path(&self) -> bool {
-        self.mode == SessionMode::Path && !matches!(self.repos.as_slice(), [one] if one.git)
+    /// Whether the work target `key` is a git work tree (worktrees, original repositories,
+    /// folders that are a git root): Changes, History, the commit footer and scripts are
+    /// shown and it is watched. Other folders (they can be whole drives) show only their files.
+    pub fn git_target(&self, key: &str) -> bool {
+        self.repos.iter().any(|r| r.repo == key && r.git)
+    }
+
+    /// The SSH folder the work target `key` is (`None`: a target on the server's machine).
+    pub fn remote_of(&self, key: &str) -> Option<&crate::RemoteTarget> {
+        self.repos.iter().find(|r| r.repo == key).and_then(|r| r.remote.as_ref())
     }
 }
 
@@ -591,17 +596,16 @@ pub struct NewSession {
     pub account: Option<String>,
     /// Configuration slug.
     pub configuration: String,
-    /// Registered repos: each gets a worktree (workspace mode; empty = an empty workspace), or
-    /// with `original` the session works in their own checkouts.
+    /// Registered repos that each get a worktree (may be empty).
     pub repos: Vec<String>,
-    /// Original-repo mode: the session folder is the cwd and `repos` are worked on in place
-    /// (no worktree, no session branch).
-    #[serde(default)]
-    pub original: bool,
-    /// 지정 경로 mode (with no `repos`, `original` off): the session folder is the cwd and the
-    /// agent works under this folder, or every drive.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub work_path: Option<crate::WorkPath>,
+    /// Registered repos worked on in their own checkouts (원본; protocol 43). Not also in
+    /// `repos`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub originals: Vec<String>,
+    /// Folders worked in besides the repositories: on the server's machine or on SSH hosts
+    /// (protocol 43). No repo and no folder: the session folder only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub work_paths: Vec<crate::WorkPath>,
     /// 기준 브랜치 최신화: fetch each base from its remote before creating the worktree (a
     /// failed fetch fails that repo).
     #[serde(default)]
@@ -913,6 +917,17 @@ pub enum Request {
         /// while the session is preparing. Children attach synchronously.
         #[serde(default)]
         background: bool,
+    },
+    /// Add work targets other than worktrees to a workspace session (protocol 43,
+    /// `docs/work-targets.md`): registered repos worked on in their own checkouts and folders
+    /// (on the server's machine or SSH hosts). Targets it has already are skipped; worktrees are
+    /// `session.attach_repo`. Not for shared children (their parent's targets are theirs).
+    SessionAddTargets {
+        id: String,
+        #[serde(default)]
+        originals: Vec<String>,
+        #[serde(default)]
+        work_paths: Vec<crate::WorkPath>,
     },
     /// Remove a repo's worktree from a workspace session (uncommitted changes are discarded;
     /// the branch is kept).
@@ -1822,6 +1837,7 @@ impl Request {
             Request::BotHookImport { .. } => "bot.hook_import",
             Request::SessionAttachRepo { .. } => "session.attach_repo",
             Request::SessionDetachRepo { .. } => "session.detach_repo",
+            Request::SessionAddTargets { .. } => "session.add_targets",
             Request::SessionStart { .. } => "session.start",
             Request::SessionStop { .. } => "session.stop",
             Request::SessionRestart { .. } => "session.restart",

@@ -17,7 +17,7 @@ use meninx_proto::{
     AccountInfo, AccountState, ChildAgent, ConfigurationInfo, McpServerInfo, ModeCaps, NewSession, Notify,
     BaseRuleInfo, BaseRulePreview, ProtoError, ProviderCaps, ProviderDetection, ProviderInfo,
     RepoFailureInfo, RepoInfo, Request, SkillInfo,
-    Response, SessionInfo, SessionRepo, SessionState, Support, TextSearch, UserInfo, UserTerm,
+    Response, SessionInfo, SessionRepo, SessionState, Support, TargetKind, TextSearch, UserInfo, UserTerm,
 };
 use tokio::sync::broadcast;
 
@@ -674,6 +674,52 @@ impl UserCtx {
                     Err(e) => err(format!("could not create the child session: {e}")),
                 }
             }
+            crate::bridge::TOOL_ADD_TARGETS => {
+                // Original repositories and folders were approved by the user before.
+                let repos = self.repos.lock().unwrap().clone();
+                let t = match parse_targets(args, &repos) {
+                    Ok(t) => t,
+                    Err(e) => return Some(err(e)),
+                };
+                let mut info = None;
+                let mut problems: Vec<String> = Vec::new();
+                for (repo, base) in &t.worktrees {
+                    if s.worktree(repo).is_some() || s.pending.iter().any(|p| &p.repo == repo) {
+                        continue;
+                    }
+                    let req = Request::SessionAttachRepo {
+                        id: s.id.to_string(),
+                        repo: repo.to_string(),
+                        base: base.clone(),
+                        background: s.parent.is_none(),
+                    };
+                    match self.handle_repos(req) {
+                        Ok(Response::Session(i)) => info = Some(i),
+                        Ok(_) => {}
+                        Err(e) => problems.push(format!("worktree {}: {e}", repos.get(repo).map_or_else(|| repo.to_string(), |r| r.name.clone()))),
+                    }
+                }
+                let originals: Vec<String> = t.originals.iter().map(|r| r.to_string()).collect();
+                if !originals.is_empty() || !t.work_paths.is_empty() {
+                    let cur = self.resolve_session(s.id.as_str()).unwrap_or(s.clone());
+                    match self.session_add_targets(&cur, &originals, &t.work_paths) {
+                        Ok(i) => info = Some(i),
+                        Err(e) => problems.push(e.to_string()),
+                    }
+                }
+                let info = info.unwrap_or_else(|| self.info(&self.resolve_session(s.id.as_str()).unwrap_or(s.clone())));
+                let targets: Vec<serde_json::Value> = info
+                    .repos
+                    .iter()
+                    .map(|r| serde_json::json!({ "kind": format!("{:?}", r.kind).to_lowercase(), "name": r.name, "path": r.path }))
+                    .collect();
+                let body = serde_json::json!({
+                    "targets": targets,
+                    "being_created": info.pending_repos,
+                    "problems": problems,
+                });
+                if problems.is_empty() { ok(body) } else { meninx_proto::AgentToolResult { is_error: true, ..ok(body) } }
+            }
             crate::bridge::TOOL_GROUP => {
                 // Sessions other than the caller were approved by the user before (`agent_call`).
                 let ids = match group_members(&all, args) {
@@ -701,8 +747,8 @@ impl UserCtx {
                     account: agent.account,
                     configuration: agent.configuration,
                     repos,
-                    original: false,
-                    work_path: None,
+                    originals: Vec::new(),
+                    work_paths: Vec::new(),
                     refresh_base: false,
                     bases: Default::default(),
                     background: false,
@@ -1005,6 +1051,24 @@ impl UserCtx {
     /// `meninx_send_to_session` `steer` / `interrupt`: the user's approval (`docs/approvals.md`),
     /// asked before the family tool runs. `Ok` for other tools and modes.
     async fn approve_family(self: &Arc<Self>, session: &str, tool: &str, args: &serde_json::Value) -> Result<(), String> {
+        if tool == crate::bridge::TOOL_ADD_TARGETS {
+            // Worktrees are the session's own; original repositories and folders are the
+            // user's files: asked, with what exactly.
+            let repos = self.repos.lock().unwrap().clone();
+            let t = parse_targets(args, &repos)?;
+            let mut what: Vec<String> = Vec::new();
+            what.extend(t.originals.iter().map(|r| format!("original repository {}", repos.get(r).map_or_else(|| r.to_string(), |x| x.name.clone()))));
+            what.extend(t.work_paths.iter().map(|w| match w {
+                meninx_proto::WorkPath::Pc => "every drive of this PC".to_owned(),
+                meninx_proto::WorkPath::Dir(d) => format!("folder {d}"),
+                meninx_proto::WorkPath::Ssh { host, path, via: None } => format!("SSH folder {host}:{path}"),
+                meninx_proto::WorkPath::Ssh { host, path, via: Some(v) } => format!("{path} behind `{v}` on {host}"),
+            }));
+            if what.is_empty() {
+                return Ok(());
+            }
+            return self.approve(session, approvals::CAP_TARGETS, session, &what.join("\n")).await;
+        }
         if tool == crate::bridge::TOOL_GROUP {
             // Grouping changes other sessions' families: the user allows each one.
             let all = self.sessions.lock().unwrap().list().to_vec();
@@ -1589,26 +1653,28 @@ impl UserCtx {
             ProtoError::new("repo-not-attached").arg("name", repo)
         };
         let rid = RepoId::parse(repo).map_err(|_| not_attached())?;
-        if s.is_path() {
-            // A 지정 경로 session's work folder, by its key ([`meninx_core::work_dir_key`]):
-            // reachable by the file requests; git requests find no repository there.
-            let dir = s
-                .work_dirs()
-                .into_iter()
-                .find(|d| meninx_core::work_dir_key(d) == repo)
-                .ok_or_else(not_attached)?;
-            let j = RootJail::new(&dir)?;
-            let wt = SessionWorktree {
-                repo: rid,
-                name: work_dir_name(&dir),
-                path: dir,
-                branch: String::new(),
-                base: String::new(),
-            };
+        if let Some(wt) = s.worktree(&rid).cloned() {
+            let j = RootJail::new(&wt.path)?;
             return Ok((s, wt, j));
         }
-        let wt = s.worktree(&rid).cloned().ok_or_else(not_attached)?;
-        let j = RootJail::new(&wt.path)?;
+        // A work folder, by its key ([`meninx_core::work_dir_key`]): reachable by the file
+        // requests; git requests find a repository there only when it is a work tree's root.
+        // A session with no target browses its own folder.
+        let dir = s
+            .work_dirs()
+            .into_iter()
+            .chain(s.folder_only().then(|| s.root.clone()))
+            .find(|d| meninx_core::work_dir_key(d) == repo)
+            .ok_or_else(not_attached)?;
+        let j = RootJail::new(&dir)?;
+        let wt = SessionWorktree {
+            repo: rid,
+            name: work_dir_name(&dir),
+            path: dir,
+            branch: String::new(),
+            base: String::new(),
+            original: true,
+        };
         Ok((s, wt, j))
     }
 
@@ -1680,7 +1746,7 @@ impl UserCtx {
         repo: &str,
     ) -> Result<broadcast::Receiver<Notify>, ProtoError> {
         let (s, wt, j) = self.worktree_root(id, repo)?;
-        if s.is_path() && s.git_work_dir().is_none() {
+        if s.worktree(&wt.repo).is_none() && !s.git_work_dirs().iter().any(|g| g.as_path() == wt.path.as_path()) {
             // A work folder can be a whole drive: never watched (the app refreshes on demand).
             // One that is a git work tree's root is watched like a repository.
             return Err(ProtoError::new("not-supported").arg("what", "fs.watch"));
@@ -1765,7 +1831,7 @@ impl UserCtx {
         let host = self.existing_host(s.id.as_str());
         let via_roots = self.via_root_infos(s);
         let repos = self.repos.lock().unwrap();
-        let git_dir = s.git_work_dir();
+        let git_dirs = s.git_work_dirs();
         SessionInfo {
             id: s.id.to_string(),
             title: s.title.clone(),
@@ -1783,30 +1849,14 @@ impl UserCtx {
                 SessionMode::Path => meninx_proto::SessionMode::Path,
             },
             root: s.root.display().to_string(),
-            // A 지정 경로 session's work folders are browsed like repositories (by their key);
-            // a 원격(SSH) session's remote folder too.
+            // Every work target is browsed like a repository (by its key): worktrees, original
+            // repositories, then folders on this machine, then remote folders.
             repos: s
-                .remote()
-                .map(|(host, path)| SessionRepo {
-                    repo: meninx_core::remote_key(host, path),
-                    name: remote_name(host, path),
-                    folder: String::new(),
-                    path: format!("{host}:{path}"),
-                    branch: String::new(),
-                    base: String::new(),
-                    git: false,
-                })
-                .into_iter()
-                .chain(s.work_dirs().into_iter().map(|d| SessionRepo {
-                    repo: meninx_core::work_dir_key(&d),
-                    name: work_dir_name(&d),
-                    folder: String::new(),
-                    path: d.display().to_string(),
-                    branch: String::new(),
-                    base: String::new(),
-                    git: git_dir.as_deref() == Some(d.as_path()),
-                }))
-                .chain(s.worktrees.iter().map(|w| SessionRepo {
+                .worktrees
+                .iter()
+                .filter(|w| !w.original)
+                .chain(s.worktrees.iter().filter(|w| w.original))
+                .map(|w| SessionRepo {
                     repo: w.repo.to_string(),
                     name: repos
                         .get(&w.repo)
@@ -1816,6 +1866,42 @@ impl UserCtx {
                     branch: w.branch.clone(),
                     base: s.base_of(repos.get(&w.repo), w),
                     git: true,
+                    kind: if w.original { TargetKind::Original } else { TargetKind::Worktree },
+                    remote: None,
+                })
+                .chain(s.work_dirs().into_iter().map(|d| SessionRepo {
+                    repo: meninx_core::work_dir_key(&d),
+                    name: work_dir_name(&d),
+                    folder: String::new(),
+                    path: d.display().to_string(),
+                    branch: String::new(),
+                    base: String::new(),
+                    git: git_dirs.iter().any(|g| g.as_path() == d.as_path()),
+                    kind: TargetKind::Dir,
+                    remote: None,
+                }))
+                .chain(s.remotes().into_iter().map(|r| SessionRepo {
+                    repo: r.key(),
+                    name: remote_name(r.host, r.path),
+                    folder: String::new(),
+                    path: format!("{}:{}", r.host, r.path),
+                    branch: String::new(),
+                    base: String::new(),
+                    git: false,
+                    kind: TargetKind::Remote,
+                    remote: Some(remote_target(r)),
+                }))
+                // A workspace session without targets browses its own folder (not a bot).
+                .chain((s.folder_only() && s.is_workspace()).then(|| SessionRepo {
+                    repo: meninx_core::work_dir_key(&s.root),
+                    name: work_dir_name(&s.root),
+                    folder: String::new(),
+                    path: s.root.display().to_string(),
+                    branch: String::new(),
+                    base: String::new(),
+                    git: false,
+                    kind: TargetKind::SessionFolder,
+                    remote: None,
                 }))
                 .collect(),
             created_at: s.created_at,
@@ -1842,13 +1928,9 @@ impl UserCtx {
                 && !host.as_ref().is_some_and(|h| h.is_running()),
             branch: self.branch_badges.get(s.id.as_str()),
             handoff: self.handoff_status(s.id.as_str()),
-            remote: s.remote().map(|(host, path)| meninx_proto::RemoteTarget {
-                host: host.to_owned(),
-                path: path.to_owned(),
-                via: s.remote_via().map(str::to_owned),
-            }),
+            remote: s.remote().map(remote_target),
             via_roots,
-            folder_only: s.is_folder_only(),
+            folder_only: s.folder_only(),
         }
     }
 
@@ -2235,6 +2317,10 @@ impl UserCtx {
                 self.notify(Notify::ReposChanged);
                 Ok(Response::Session(self.info(&updated)))
             }
+            Request::SessionAddTargets { id, originals, work_paths } => {
+                let s = self.resolve_session(&id)?;
+                self.session_add_targets(&s, &originals, &work_paths).map(Response::Session)
+            }
             Request::SessionDetachRepo { id, repo } => {
                 let s = self.resolve_session(&id)?;
                 Self::not_preparing(&s)?;
@@ -2280,7 +2366,80 @@ impl UserCtx {
         }
     }
 
-    /// Shared children work in their parent's worktrees: keep their lists the parent's.
+    /// `session.add_targets`: original repositories and folders, added to a workspace session
+    /// (one already there is skipped). Its guidance is rewritten for the next start.
+    pub(crate) fn session_add_targets(
+        &self,
+        s: &Session,
+        originals: &[String],
+        work_paths: &[meninx_proto::WorkPath],
+    ) -> Result<SessionInfo, ProtoError> {
+        let core = |e: meninx_core::Error| core_error(&e);
+        if s.shared {
+            return Err(core(meninx_core::Error::SharedChildRepos));
+        }
+        let paths = work_paths.iter().map(core_work_path).collect::<Result<Vec<_>, _>>()?;
+        let ids = originals.iter().map(|r| self.parse_repo(r)).collect::<Result<Vec<_>, _>>()?;
+        let mut updated = s.clone();
+        {
+            let repos = self.repos.lock().unwrap();
+            for id in &ids {
+                if updated.worktree(id).is_some_and(|w| w.original) {
+                    continue;
+                }
+                let r = repos.require(id).map_err(core)?;
+                meninx_core::attach_original(&mut updated, r).map_err(core)?;
+            }
+        }
+        for w in paths {
+            meninx_core::add_work_path(&mut updated, w).map_err(core)?;
+        }
+        if updated == *s {
+            return Ok(self.info(s));
+        }
+        // Only what was added goes in: the stored session may have changed meanwhile.
+        let (added_wt, added_paths): (Vec<_>, Vec<_>) = (
+            updated.worktrees.iter().filter(|w| s.worktree(&w.repo).is_none()).cloned().collect(),
+            updated.work_paths.iter().filter(|w| !s.work_paths.contains(w)).cloned().collect(),
+        );
+        let stored = {
+            let mut sessions = self.sessions.lock().unwrap();
+            sessions
+                .update(&s.id, |cur| {
+                    for w in &added_wt {
+                        if cur.worktree(&w.repo).is_none() {
+                            cur.worktrees.push(w.clone());
+                        }
+                    }
+                    for p in &added_paths {
+                        if !cur.work_paths.contains(p) {
+                            cur.work_paths.push(p.clone());
+                        }
+                    }
+                })
+                .map_err(core)?;
+            sessions.get(&s.id).cloned().unwrap_or(updated)
+        };
+        for r in stored.remotes() {
+            let _ = meninx_core::ssh_recent::record(&self.paths, r.host);
+        }
+        self.refresh_root(&stored);
+        self.sync_shared_children(&stored);
+        self.audit(
+            "session.add_targets",
+            &format!(
+                "{} originals={} paths={}",
+                s.id,
+                added_wt.iter().map(|w| w.repo.as_str()).collect::<Vec<_>>().join(","),
+                added_paths.len()
+            ),
+        );
+        self.notify(Notify::SessionsChanged);
+        Ok(self.info(&stored))
+    }
+
+    /// Shared children work in their parent's folder and targets: keep their lists the
+    /// parent's.
     fn sync_shared_children(&self, parent: &Session) {
         let mut sessions = self.sessions.lock().unwrap();
         let ids: Vec<SessionId> = meninx_core::family::children(sessions.list(), &parent.id)
@@ -2291,6 +2450,7 @@ impl UserCtx {
         for id in ids {
             let _ = sessions.update(&id, |c| {
                 c.worktrees = parent.worktrees.clone();
+                c.work_paths = parent.work_paths.clone();
                 c.bases = parent.bases.clone();
             });
         }
@@ -3533,9 +3693,7 @@ impl UserCtx {
                 // the recent list, then this server's sessions, for those made before it).
                 let mut extra = meninx_core::ssh_recent::list(&self.paths);
                 for s in self.sessions.lock().unwrap().list() {
-                    if let Some((host, _)) = s.remote() {
-                        extra.push(host.to_owned());
-                    }
+                    extra.extend(s.remotes().iter().map(|r| r.host.to_owned()));
                 }
                 Ok(Response::SshHosts(crate::remote::ssh_host_accounts(extra)))
             }
@@ -3964,42 +4122,23 @@ impl UserCtx {
             configuration: req.configuration.clone(),
         };
         let p = self.check_target(&target)?;
-        let mut ssh_via = None;
-        if let Some(meninx_proto::WorkPath::Ssh { host, path, via }) = &req.work_path {
-            if !meninx_core::valid_ssh_target(host.trim(), path.trim()) {
-                return Err(ProtoError::new("ssh-target-invalid")
-                    .arg("host", host.trim())
-                    .arg("path", path.trim()));
-            }
-            // 들어가기: kept as the prefix reads once parsed (what runs is what is shown).
-            if let Some(v) = via.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-                ssh_via = Some(crate::via::Prefix::parse(v)?.text());
-            }
-        }
-        // Only registered repositories (the registry is the scope of what sessions reach).
-        let repo_ids = req
-            .repos
+        let work_paths = req
+            .work_paths
             .iter()
-            .map(|r| self.parse_repo(r))
+            .map(core_work_path)
             .collect::<Result<Vec<_>, _>>()?;
+        // Only registered repositories (the registry is the scope of what sessions reach).
+        let parse = |ids: &[String]| ids.iter().map(|r| self.parse_repo(r)).collect::<Result<Vec<_>, _>>();
+        let repo_ids = parse(&req.repos)?;
+        let originals = parse(&req.originals)?;
         let core_req = meninx_core::NewSession {
             target,
             title: req.title.clone(),
             provider_name: p.display_name().to_owned(),
-            // A 지정 경로 session has no repository.
-            repos: if req.work_path.is_some() { Vec::new() } else { repo_ids },
-            original: req.original && req.work_path.is_none(),
-            work_path: req.work_path.as_ref().map(|w| match w {
-                meninx_proto::WorkPath::Pc => meninx_core::WorkPath::Pc,
-                meninx_proto::WorkPath::SessionFolder => meninx_core::WorkPath::SessionFolder,
-                meninx_proto::WorkPath::Dir(d) => meninx_core::WorkPath::Dir(PathBuf::from(d.trim())),
-                meninx_proto::WorkPath::Ssh { host, path, .. } => meninx_core::WorkPath::Ssh {
-                    host: host.trim().to_owned(),
-                    path: path.trim().to_owned(),
-                    via: ssh_via.clone(),
-                },
-            }),
-            refresh_base: req.refresh_base && !req.original && req.work_path.is_none(),
+            repos: repo_ids,
+            originals,
+            work_paths,
+            refresh_base: req.refresh_base,
             bases: req
                 .bases
                 .iter()
@@ -4022,10 +4161,10 @@ impl UserCtx {
             .upsert(session.clone())
             .map_err(core)?;
         // A host typed once is a chip next time (`ssh.hosts`).
-        if let Some((host, _)) = session.remote()
-            && let Err(e) = meninx_core::ssh_recent::record(&self.paths, host)
-        {
-            tracing::warn!("recent SSH host not kept: {e}");
+        for r in session.remotes() {
+            if let Err(e) = meninx_core::ssh_recent::record(&self.paths, r.host) {
+                tracing::warn!("recent SSH host not kept: {e}");
+            }
         }
         self.host_sized(
             session.id.as_str(),
@@ -4149,8 +4288,8 @@ impl UserCtx {
             account: target.account,
             configuration: target.configuration,
             repos: ids,
-            original: false,
-            work_path: None,
+            originals: Vec::new(),
+            work_paths: Vec::new(),
             refresh_base: false,
             bases: Default::default(),
             background,
@@ -4605,8 +4744,8 @@ impl UserCtx {
             dir: j.root().to_path_buf(),
             session_base: s.base_of(reg, &wt),
             branch: wt.branch.clone(),
-            pr_file: s
-                .is_workspace()
+            // Not for an original repository: it has no branch of the session's.
+            pr_file: (s.is_workspace() && !wt.original)
                 .then(|| meninx_core::pr_file_path(&s.root, &repo_name)),
             repo_name,
         })
@@ -4654,6 +4793,57 @@ fn send_mode(args: &serde_json::Value) -> Result<&'static str, String> {
 
 /// `meninx_group_sessions`'s `sessions`: each an id, else the exact title (case ignored) of one
 /// session; the ids in order, without duplicates.
+/// The targets of `meninx_add_work_targets`, checked against the registry.
+struct ToolTargets {
+    worktrees: Vec<(RepoId, Option<String>)>,
+    originals: Vec<RepoId>,
+    work_paths: Vec<meninx_proto::WorkPath>,
+}
+
+fn parse_targets(args: &serde_json::Value, repos: &meninx_core::RepoStore) -> Result<ToolTargets, String> {
+    let list = args.get("targets").and_then(|v| v.as_array()).filter(|a| !a.is_empty());
+    let Some(list) = list else {
+        return Err("`targets` is required: a list of work targets".into());
+    };
+    let names = || repos.list().iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ");
+    let repo = |t: &serde_json::Value| -> Result<RepoId, String> {
+        let want = t.get("repo").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+        repos
+            .list()
+            .iter()
+            .find(|r| r.name.eq_ignore_ascii_case(want) || r.id.as_str() == want)
+            .map(|r| r.id.clone())
+            .ok_or_else(|| format!("no registered repository `{want}` (registered: {})", names()))
+    };
+    let mut out = ToolTargets { worktrees: Vec::new(), originals: Vec::new(), work_paths: Vec::new() };
+    for t in list {
+        let s = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty());
+        match s("kind").unwrap_or("") {
+            "worktree" => out.worktrees.push((repo(t)?, s("base").map(str::to_owned))),
+            "original" => out.originals.push(repo(t)?),
+            "folder" => match s("path") {
+                Some(p) if p.eq_ignore_ascii_case("pc") => out.work_paths.push(meninx_proto::WorkPath::Pc),
+                Some(p) => out.work_paths.push(meninx_proto::WorkPath::Dir(p.to_owned())),
+                None => return Err("a `folder` target needs `path`".into()),
+            },
+            "ssh" => match (s("host"), s("path")) {
+                (Some(h), Some(p)) => out.work_paths.push(meninx_proto::WorkPath::Ssh {
+                    host: h.to_owned(),
+                    path: p.to_owned(),
+                    via: s("via").map(str::to_owned),
+                }),
+                _ => return Err("an `ssh` target needs `host` and `path`".into()),
+            },
+            k => return Err(format!("unknown target kind `{k}` (worktree, original, folder, ssh)")),
+        }
+    }
+    if let Some((r, _)) = out.worktrees.iter().find(|(r, _)| out.originals.contains(r)) {
+        let name = repos.get(r).map_or_else(|| r.to_string(), |x| x.name.clone());
+        return Err(format!("`{name}` is asked as a worktree and as an original: pick one"));
+    }
+    Ok(out)
+}
+
 fn group_members(all: &[Session], args: &serde_json::Value) -> Result<Vec<String>, String> {
     let mut ids: Vec<String> = Vec::new();
     for want in args
@@ -4711,6 +4901,32 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
+}
+
+/// The protocol form of a session's remote folder.
+fn remote_target(r: meninx_core::RemoteTarget<'_>) -> meninx_proto::RemoteTarget {
+    meninx_proto::RemoteTarget { host: r.host.to_owned(), path: r.path.to_owned(), via: r.via.map(str::to_owned) }
+}
+
+/// A work folder of a request, checked: an SSH folder needs a host and an absolute folder; its
+/// 들어가기 prefix is kept as it reads once parsed (what runs is what is shown).
+pub(crate) fn core_work_path(w: &meninx_proto::WorkPath) -> Result<meninx_core::WorkPath, ProtoError> {
+    Ok(match w {
+        meninx_proto::WorkPath::Pc => meninx_core::WorkPath::Pc,
+        meninx_proto::WorkPath::Dir(d) => meninx_core::WorkPath::Dir(PathBuf::from(d.trim())),
+        meninx_proto::WorkPath::Ssh { host, path, via } => {
+            if !meninx_core::valid_ssh_target(host.trim(), path.trim()) {
+                return Err(ProtoError::new("ssh-target-invalid")
+                    .arg("host", host.trim())
+                    .arg("path", path.trim()));
+            }
+            let via = match via.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                Some(v) => Some(crate::via::Prefix::parse(v)?.text()),
+                None => None,
+            };
+            meninx_core::WorkPath::Ssh { host: host.trim().to_owned(), path: path.trim().to_owned(), via }
+        }
+    })
 }
 
 /// Map an `meninx-core` error to a wire error (same ids, named args).
@@ -4779,7 +4995,7 @@ pub fn core_error(e: &meninx_core::Error) -> ProtoError {
         | ErrorMessage::GroupParentsDiffer => p,
         ErrorMessage::GroupSharedChild { title } => p.arg("title", title),
         ErrorMessage::GroupNotAgent { title } => p.arg("title", title),
-        ErrorMessage::RepoNotInParent { name } => p.arg("name", name),
+        ErrorMessage::RepoNotInParent { name } | ErrorMessage::RepoAlreadyAttached { name } => p.arg("name", name),
         ErrorMessage::SessionHasChildren { count } => p.arg("count", count.to_string()),
         ErrorMessage::RepoUsedByChildren { name, count } => {
             p.arg("name", name).arg("count", count.to_string())
@@ -5237,21 +5453,24 @@ impl UserCtx {
         } else {
             Some(self.resolve_session(session)?)
         };
-        // A 원격(SSH) session's terminal: `ssh -t <host>` in its remote folder
-        // (`docs/ssh-workspace.md`); the local process runs in the session folder.
+        // A terminal in a remote folder: `ssh -t <host>` there (`docs/ssh-workspace.md`); the
+        // local process runs in the session folder. Without a folder named: the session's
+        // first remote folder when it has nothing on this machine (an SSH-only session).
         let remote = match (&s, &dir) {
-            (Some(s), None) => s
-                .remote()
-                .filter(|(h, p)| repo.as_deref().is_none_or(|r| r == meninx_core::remote_key(h, p)))
-                .map(|(h, p)| (h.to_owned(), p.to_owned())),
+            (Some(s), None) => match repo.as_deref() {
+                Some(r) => s.remote_by_key(r),
+                None if s.worktrees.is_empty() && s.work_dirs().is_empty() => s.remote(),
+                None => None,
+            }
+            .map(|r| (r.host.to_owned(), r.path.to_owned(), r.via.is_some())),
             _ => None,
         };
-        if let (Some((host, path)), Some(s)) = (&remote, &s) {
+        if let (Some((host, path, behind)), Some(s)) = (&remote, &s) {
             let folder = match folder.as_deref().filter(|f| !f.is_empty()) {
                 Some(f) => crate::remote::join(path, &normalize_rel(f)?),
                 None => path.clone(),
             };
-            return self.uterm_open_ssh(s, host, &folder, command, title);
+            return self.uterm_open_ssh(s, host, &folder, *behind, command, title);
         }
         let cwd = match (&dir, &repo) {
             (Some(d), _) => {
@@ -5361,6 +5580,7 @@ impl UserCtx {
         s: &Session,
         host: &str,
         folder: &str,
+        behind_prefix: bool,
         command: Option<String>,
         title: Option<String>,
     ) -> Result<UserTerm, ProtoError> {
@@ -5368,10 +5588,7 @@ impl UserCtx {
         let command = command.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
         // 들어가기 (`docs/via.md`): the session's folder is behind a prefix, not on the host;
         // its terminal is the host's own shell, in the login folder.
-        let cd = match s.remote_via() {
-            Some(_) => String::new(),
-            None => format!("cd {} && ", crate::remote::sh_quote(folder)),
-        };
+        let cd = if behind_prefix { String::new() } else { format!("cd {} && ", crate::remote::sh_quote(folder)) };
         let line = match &command {
             Some(c) => format!("{cd}{c}"),
             None => format!("{cd}exec \"${{SHELL:-/bin/sh}}\" -l"),

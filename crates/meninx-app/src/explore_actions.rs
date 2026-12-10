@@ -327,7 +327,7 @@ impl ServerApp {
         self.target.local
             && self
                 .live(sid)
-                .is_some_and(|l| l.info.remote.is_none() && crate::via_ui::root_of(l, repo).is_none())
+                .is_some_and(|l| l.info.remote_of(repo).is_none() && crate::via_ui::root_of(l, repo).is_none())
     }
 
     /// Attach files of a folder behind a prefix: the agent reads no path there, so the server

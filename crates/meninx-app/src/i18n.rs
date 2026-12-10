@@ -110,6 +110,7 @@ pub fn proto_error(e: &ProtoError) -> String {
         "family-needs-workspace" => tr::err_family_needs_workspace(&a("id")),
         "family-too-deep" => tr::err_family_too_deep(),
         "repo-not-in-parent" => tr::err_repo_not_in_parent(&a("name")),
+        "repo-already-attached" => tr::err_repo_already_attached(&a("name")),
         "handoff-not-agent" => tr::err_handoff_not_agent(),
         "handoff-busy" => tr::err_handoff_busy(),
         "handoff-none" => tr::err_handoff_none(),
