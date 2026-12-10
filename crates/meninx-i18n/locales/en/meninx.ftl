@@ -1099,6 +1099,8 @@ child-dialog-title = Child session of “{ $parent }”
 child-title-placeholder = Title (empty: derived)
 child-separate = Own worktrees
 child-separate-hint = Branched from the parent’s branches; merge it back later.
+child-separate-folder = Own folder
+child-separate-folder-hint = Works in a session folder of its own.
 child-shared = Shared folder
 session-own-worktrees = Works in its own worktrees (branches)
 session-unguarded = Writes outside this session are not guarded: its account has no current Meninx integration. Install it from the account's settings (Accounts), then approve the hooks once in the CLI.
@@ -1110,7 +1112,7 @@ child-merge = Merge into the parent
 child-sync = Get the parent’s changes
 group-menu = Group under a new parent
 group-dialog-title = Group under a new parent session
-group-dialog-body = The selected sessions become child sessions of a new parent session. They keep their folders, branches and conversations. The new parent is made like a new session: pick its agent and workspace (worktrees, original repositories, a folder or SSH).
+group-dialog-body = The selected sessions become child sessions of a new parent session. They keep their folders, branches and conversations. The new parent is made like a new session: pick its agent and workspace (worktrees, original repositories, a folder, SSH or none).
 group-sessions-label = Sessions (top-level only)
 group-sessions-search = Search sessions (name or repository)
 group-sessions-search-none = No sessions match.
@@ -1268,7 +1270,7 @@ err-repo-in-use = { $count ->
 } repository “{ $name }”; delete them first.
 err-repo-not-attached = Repository “{ $name }” is not attached to this session.
 err-not-a-workspace-session = Session { $id } works in a repository directly (no workspace).
-err-family-needs-workspace = Session { $id } works in a repository directly: it cannot have child sessions.
+err-family-needs-workspace = Session { $id } is neither a worktree nor a “None” session: it cannot have child sessions.
 err-family-too-deep = Child sessions go at most two levels deep.
 err-repo-not-in-parent = The parent session has no repository “{ $name }”.
 err-handoff-not-agent = Only agent sessions can be handed off.
@@ -2100,6 +2102,8 @@ configuration-default-path-note = "This PC" is every drive of the server the ses
 
 ## 원격(SSH) work mode (docs/ssh-workspace.md)
 session-kind-ssh = Remote (SSH)
+session-kind-none = None
+session-folder-note = No repository and no work folder: the session works in its own session folder only. It can have child sessions, so it suits a parent that coordinates other sessions.
 ssh-mode-note = No repository and nothing installed on the host: the agent runs on this server and its work target is a folder on an SSH host. The explorer and editor open and save the remote files directly over SSH; a new terminal connects with ssh.
 ssh-host-label = Host
 ssh-work-host-placeholder = A Host of ~/.ssh/config, or user@host

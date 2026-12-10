@@ -126,7 +126,8 @@ pub enum SessionMode {
     /// [`crate::bot::bot_home`].
     Bot,
     /// 지정 경로: a session folder (`workspaces/<id>`) as cwd and no repository; the agent works
-    /// under [`Session::work_path`] (a folder, or every drive), written without asking.
+    /// under [`Session::work_path`] (a folder, or every drive), written without asking. With
+    /// [`WorkPath::SessionFolder`] (없음) it works in its session folder only.
     Path,
 }
 
@@ -136,6 +137,10 @@ pub enum SessionMode {
 pub enum WorkPath {
     /// This PC: every drive ([`pc_roots`]).
     Pc,
+    /// 없음: no work folder; the session works in its own session folder only. Not a worktree
+    /// session, yet it can have child sessions ([`Session::is_folder_only`],
+    /// `docs/session-family.md`).
+    SessionFolder,
     /// One folder.
     Dir(PathBuf),
     /// A folder on an SSH host (원격(SSH), `docs/ssh-workspace.md`): nothing is installed
@@ -455,8 +460,9 @@ impl Session {
         self.kind == SessionKind::Agent && self.mode == SessionMode::Path
     }
 
-    /// A 지정 경로 session's work folders: its folder, or every drive ([`pc_roots`]); empty for
-    /// other sessions.
+    /// A 지정 경로 session's work folders: its folder, or every drive ([`pc_roots`]); a 없음
+    /// session's is its own session folder (browsed in the explorer like a work folder); empty
+    /// for other sessions.
     pub fn work_dirs(&self) -> Vec<PathBuf> {
         if !self.is_path() {
             return Vec::new();
@@ -464,9 +470,15 @@ impl Session {
         match &self.work_path {
             Some(WorkPath::Dir(d)) => vec![d.clone()],
             Some(WorkPath::Pc) | None => pc_roots(),
+            Some(WorkPath::SessionFolder) => vec![self.root.clone()],
             // Not on this PC: reached through the daemon's SFTP connection.
             Some(WorkPath::Ssh { .. }) => Vec::new(),
         }
+    }
+
+    /// A 없음 session ([`WorkPath::SessionFolder`]): it works in its session folder only.
+    pub fn is_folder_only(&self) -> bool {
+        self.is_path() && self.work_path == Some(WorkPath::SessionFolder)
     }
 
     /// A 원격(SSH) session's target: (host, remote folder).

@@ -14,7 +14,7 @@ use crate::files::{
 };
 
 /// Major protocol version. Peers with a different major version refuse each other.
-pub const PROTO_VERSION: u32 = 42;
+pub const PROTO_VERSION: u32 = 43;
 /// A `Host` of the server's `~/.ssh/config` (`ssh.hosts`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SshHost {
@@ -419,6 +419,10 @@ pub struct SessionInfo {
     /// explorer beside `repos`; the `fs.*` requests take a root's `key` as `repo`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub via_roots: Vec<crate::via::ViaRootInfo>,
+    /// 없음 (protocol 43): a [`SessionMode::Path`] session with no work folder, its session
+    /// folder only (`WorkPath::SessionFolder`). It can have child sessions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folder_only: bool,
 }
 
 impl SessionInfo {

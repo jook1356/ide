@@ -33,6 +33,7 @@ pub fn kind_label(session: &SessionInfo) -> String {
         SessionMode::Workspace | SessionMode::Bot => tr::session_kind_worktrees(),
         SessionMode::OriginalRepo => tr::session_kind_original(),
         SessionMode::Path if session.remote.is_some() => tr::session_kind_ssh(),
+        SessionMode::Path if session.folder_only => tr::session_kind_none(),
         SessionMode::Path => tr::session_kind_path(),
     }
 }

@@ -4941,7 +4941,9 @@ impl ServerApp {
         }
         let original = f.mode == WorkMode::Original;
         let ssh = f.mode == WorkMode::Ssh;
-        let path_mode = f.mode == WorkMode::Path || ssh;
+        // 없음: a 지정 경로 session with its session folder only.
+        let folder_only = f.mode == WorkMode::SessionFolder;
+        let path_mode = f.mode == WorkMode::Path || ssh || folder_only;
         if !path_mode && f.repos.is_empty() {
             f.error = Some(tr::err_choose_repo());
             return Task::none();
@@ -4954,6 +4956,7 @@ impl ServerApp {
         let password = crate::work_path_ui::ssh_password_of(f).filter(|_| ssh);
         // 지정 경로: no repository; an empty folder is this PC. 원격(SSH): a folder on a host.
         let work_path = path_mode.then(|| match f.work_path.as_deref().map(str::trim) {
+            _ if folder_only => meninx_client::WorkPath::SessionFolder,
             _ if ssh => meninx_client::WorkPath::Ssh {
                 host: host.to_owned(),
                 path: folder.to_owned(),

@@ -1440,7 +1440,7 @@ pub fn session_value(s: &SessionInfo) -> serde_json::Value {
             "id": s.id,
             "title": s.title,
             "agent": s.provider,
-            "mode": "path",
+            "mode": if s.folder_only { "none" } else { "path" },
             "folder": s.root,
             "work_folders": dirs,
             "repositories": [],

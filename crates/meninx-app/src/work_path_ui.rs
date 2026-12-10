@@ -310,8 +310,8 @@ impl ServerApp {
         }
     }
 
-    /// The 작업 방식 buttons (워크트리 / 원본 레포 / 지정 경로), like the profile dialog's
-    /// 일반 / 봇.
+    /// The 작업 방식 buttons (워크트리 / 원본 레포 / 지정 경로 / 원격(SSH) / 없음), like the profile
+    /// dialog's 일반 / 봇; they wrap when the row is too narrow.
     pub(crate) fn work_mode_picker<'a>(&self, mode: WorkMode, target: WpTarget, enabled: bool) -> El<'a> {
         let pick = |m: WorkMode, icon: Icon, t: String| {
             let on = mode == m;
@@ -330,9 +330,12 @@ impl ServerApp {
             pick(WorkMode::Original, Icon::Folder, tr::session_kind_original()),
             pick(WorkMode::Path, Icon::FolderOpen, tr::session_kind_path()),
             pick(WorkMode::Ssh, Icon::Server, tr::session_kind_ssh()),
+            pick(WorkMode::SessionFolder, Icon::Minus, tr::session_kind_none()),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
+        .wrap()
+        .vertical_spacing(6)
         .boxed()
     }
 

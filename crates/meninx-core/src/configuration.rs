@@ -36,6 +36,9 @@ pub enum WorkMode {
     Path,
     /// 원격(SSH): no repository; a folder on an SSH host (`docs/ssh-workspace.md`).
     Ssh,
+    /// 없음: no repository and no work folder; the session folder only (it can have child
+    /// sessions, `docs/session-family.md`).
+    SessionFolder,
 }
 
 impl WorkMode {

@@ -426,6 +426,55 @@ async fn grouping() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 없음 (`WorkPath::SessionFolder`): a session with its session folder only, no worktree
+/// session, yet a parent: shared and separate children, and a group's new parent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn folder_only_parent() {
+    let dir = tmp_dir("family-folder");
+    let r1 = dir.join("r1");
+    init_repo(&r1);
+    let server = bridged(&dir.join("data"));
+    let c = Client::connect(memory(&server), opts()).await.unwrap();
+    let id1 = c.register_repo(&r1.display().to_string()).await.unwrap().id;
+    let none = |title: &str| {
+        let mut n = shell_session(Vec::new(), false);
+        n.title = title.into();
+        n.work_path = Some(meninx_proto::WorkPath::SessionFolder);
+        n
+    };
+    let (p, _) = c.create_session(none("P")).await.unwrap();
+    assert_eq!(p.mode, meninx_proto::SessionMode::Path);
+    assert!(p.folder_only && p.remote.is_none());
+    // Its one browsable folder is its session folder.
+    assert_eq!(p.repos.len(), 1);
+    assert!(meninx_core::repo::same_path(std::path::Path::new(&p.repos[0].path), std::path::Path::new(&p.root)));
+    assert!(std::path::Path::new(&p.root).is_dir());
+    let (sh, _) = c.create_child_session(&p.id, true, Vec::new(), "S", None, false, 80, 24).await.unwrap();
+    assert!(sh.shared && sh.folder_only && sh.root == p.root);
+    let (sep, _) = c.create_child_session(&p.id, false, Vec::new(), "C", None, false, 80, 24).await.unwrap();
+    assert!(!sep.shared && sep.folder_only && sep.root != p.root && sep.repos.len() == 1);
+    assert_eq!(sep.parent.as_deref(), Some(p.id.as_str()));
+    let err = c.create_child_session(&p.id, false, vec![id1.clone()], "X", None, false, 80, 24).await.unwrap_err();
+    assert_eq!(err.id, "repo-not-in-parent");
+    // A 지정 경로 session with a folder is no parent.
+    let mut d = shell_session(Vec::new(), false);
+    d.work_path = Some(meninx_proto::WorkPath::Dir(dir.display().to_string()));
+    let (d, _) = c.create_session(d).await.unwrap();
+    assert!(!d.folder_only);
+    let err = c.create_child_session(&d.id, false, Vec::new(), "Y", None, false, 80, 24).await.unwrap_err();
+    assert_eq!(err.id, "family-needs-workspace");
+    // A group's new parent can be one.
+    let (w, _) = c.create_session(shell_session(vec![id1], false)).await.unwrap();
+    let (g, _, _) = c.group_sessions(vec![w.id.clone(), d.id.clone()], none("G")).await.unwrap();
+    assert!(g.folder_only);
+    let all = c.sessions().await.unwrap();
+    for id in [&w.id, &d.id] {
+        assert_eq!(all.iter().find(|x| &x.id == id).unwrap().parent.as_deref(), Some(g.id.as_str()));
+    }
+    drop(c);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `meninx_send_to_session` modes, `meninx_sent_messages`, `meninx_read_session` and the approvals
 /// (`docs/approvals.md`) of `steer` / `interrupt`, answered by an app.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -735,6 +735,7 @@ fn path_guidance(s: &Session) -> String {
     let root = slash(&s.root);
     let scope = match &s.work_path {
         Some(WorkPath::Dir(d)) => format!("under `{}`", slash(d)),
+        Some(WorkPath::SessionFolder) => "in this folder (no other work folder)".to_owned(),
         _ => {
             let drives: Vec<String> = s.work_dirs().iter().map(|d| format!("`{}`", slash(d))).collect();
             format!("anywhere on this PC ({})", drives.join(", "))

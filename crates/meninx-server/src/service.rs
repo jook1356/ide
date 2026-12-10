@@ -1848,6 +1848,7 @@ impl UserCtx {
                 via: s.remote_via().map(str::to_owned),
             }),
             via_roots,
+            folder_only: s.is_folder_only(),
         }
     }
 
@@ -3990,6 +3991,7 @@ impl UserCtx {
             original: req.original && req.work_path.is_none(),
             work_path: req.work_path.as_ref().map(|w| match w {
                 meninx_proto::WorkPath::Pc => meninx_core::WorkPath::Pc,
+                meninx_proto::WorkPath::SessionFolder => meninx_core::WorkPath::SessionFolder,
                 meninx_proto::WorkPath::Dir(d) => meninx_core::WorkPath::Dir(PathBuf::from(d.trim())),
                 meninx_proto::WorkPath::Ssh { host, path, .. } => meninx_core::WorkPath::Ssh {
                     host: host.trim().to_owned(),
@@ -4866,6 +4868,7 @@ fn configuration_info(
             meninx_core::WorkMode::Original => meninx_proto::WorkMode::Original,
             meninx_core::WorkMode::Path => meninx_proto::WorkMode::Path,
             meninx_core::WorkMode::Ssh => meninx_proto::WorkMode::Ssh,
+            meninx_core::WorkMode::SessionFolder => meninx_proto::WorkMode::SessionFolder,
         },
         default_path: c.default_path.clone(),
         default_ssh_host: c.default_ssh_host.clone(),
@@ -4910,6 +4913,7 @@ fn configuration_from_info(i: ConfigurationInfo) -> meninx_core::Configuration {
             meninx_proto::WorkMode::Original => meninx_core::WorkMode::Original,
             meninx_proto::WorkMode::Path => meninx_core::WorkMode::Path,
             meninx_proto::WorkMode::Ssh => meninx_core::WorkMode::Ssh,
+            meninx_proto::WorkMode::SessionFolder => meninx_core::WorkMode::SessionFolder,
         },
         default_path: i.default_path.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()),
         default_ssh_host: i.default_ssh_host.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()),

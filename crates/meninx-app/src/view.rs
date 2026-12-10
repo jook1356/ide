@@ -1630,11 +1630,16 @@ impl ServerApp {
                 meninx_client::WorkMode::Original => tr::original_repos_note(),
                 meninx_client::WorkMode::Path => tr::work_path_note(),
                 meninx_client::WorkMode::Ssh => tr::ssh_mode_note(),
+                meninx_client::WorkMode::SessionFolder => tr::session_folder_note(),
             })
             .size(11)
             .color(style::FAINT),
         ]
         .spacing(6);
+        // 없음: nothing to pick.
+        if f.mode == meninx_client::WorkMode::SessionFolder {
+            return container(c).padding(10).width(Fill).style(style::card).boxed();
+        }
         // 원격(SSH): the host and the folder there instead of the repos.
         if f.mode == meninx_client::WorkMode::Ssh {
             c = c.push(self.ssh_target_editor(&f.ssh_host, &f.ssh_path, WpTarget::New, !f.busy));

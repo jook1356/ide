@@ -439,6 +439,9 @@ impl ServerApp {
             repos = repos.push(
                 text(tr::configuration_default_path_note()).size(11).color(style::FAINT).boxed(),
             );
+        } else if e.default_mode == meninx_client::WorkMode::SessionFolder {
+            // 없음: nothing to pick.
+            repos = repos.push(text(tr::session_folder_note()).size(11).color(style::FAINT).boxed());
         } else {
             let registered: Vec<String> = self.repos.iter().map(|r| r.id.clone()).collect();
             let defaults = crate::app::default_repos_for(e.default_repos.as_ref(), &registered);

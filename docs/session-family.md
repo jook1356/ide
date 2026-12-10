@@ -20,6 +20,10 @@ its own worktrees branched from the parent's, and the parent merges them back.
   branch tip and its base is the parent's branch (`meninx/<parent>`, a local branch: status,
   diffs and badges resolve it in the worktree, which shares the repository's refs). Repos
   attached later must also be the parent's; base again the parent's branch.
+- **없음 sessions** (`WorkPath::SessionFolder`, protocol 43: a 지정 경로 session with its
+  session folder only, `Session::is_folder_only`, `SessionInfo::folder_only`) are no workspace
+  sessions but have children too: a shared child works in its folder, a separate child gets a
+  없음 folder of its own (no repository to branch). The explorer browses the session folder.
 - **Shared child** (`shared = true`): the parent's folder and worktrees, as they are (no disk
   changes). It cannot attach or detach repos (`shared-child-repos`: change the parent). Its
   provider files are not written into the shared folder (`SessionContext::shared_root`): the

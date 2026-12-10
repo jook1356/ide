@@ -131,12 +131,17 @@ impl ServerApp {
             .count()
     }
 
-    /// Can `id` get a child (a workspace session above the depth limit)?
+    /// Can `id` get a child (a workspace or 없음 session above the depth limit)?
     pub(crate) fn can_have_child(&self, id: &str) -> bool {
         self.live(id).is_some_and(|l| {
-            l.info.mode == meninx_client::SessionMode::Workspace
+            (l.info.mode == meninx_client::SessionMode::Workspace || l.info.folder_only)
                 && l.info.kind == meninx_client::SessionKind::Agent
         }) && self.family_depth(id) < MAX_DEPTH
+    }
+
+    /// Whether `id` is a 없음 session: its children get no repository.
+    fn folder_only(&self, id: &str) -> bool {
+        self.live(id).is_some_and(|l| l.info.folder_only)
     }
 
     /// Can `id` go under a new parent from the app (a top-level agent session of any 작업 방식:
@@ -304,10 +309,15 @@ impl ServerApp {
                 let Some(c) = self.online() else {
                     return Task::none();
                 };
+                // A 없음 parent's separate child has no repository to pick.
+                let folder_only = match &self.modal {
+                    Some(Modal::NewChild(f)) => self.folder_only(&f.parent),
+                    _ => false,
+                };
                 let Some(Modal::NewChild(f)) = &mut self.modal else {
                     return Task::none();
                 };
-                if f.busy || (!f.shared && f.repos.is_empty()) {
+                if f.busy || (!f.shared && f.repos.is_empty() && !folder_only) {
                     return Task::none();
                 }
                 f.busy = true;
@@ -441,15 +451,19 @@ impl ServerApp {
             .on_press(fm(FamilyMsg::Shared(shared)))
             .boxed()
         };
+        // A 없음 parent has no repository: a separate child gets a folder of its own.
+        let folder_only = self.folder_only(&f.parent);
+        let separate = if folder_only {
+            choice(false, tr::child_separate_folder(), tr::child_separate_folder_hint())
+        } else {
+            choice(false, tr::child_separate(), tr::child_separate_hint())
+        };
         c = c.push(
-            row![
-                choice(false, tr::child_separate(), tr::child_separate_hint()),
-                choice(true, tr::child_shared(), tr::child_shared_hint()),
-            ]
-            .spacing(8)
-            .boxed(),
+            row![separate, choice(true, tr::child_shared(), tr::child_shared_hint())]
+                .spacing(8)
+                .boxed(),
         );
-        if !f.shared {
+        if !f.shared && !folder_only {
             c = c.push(text(tr::child_repos_label()).size(12).font(style::bold()).boxed());
             for r in parent.map(|l| l.info.repos.as_slice()).unwrap_or(&[]) {
                 let id = r.repo.clone();
@@ -473,7 +487,7 @@ impl ServerApp {
         if let Some(e) = &f.error {
             c = c.push(crate::view::error_box(e));
         }
-        let ready = !f.busy && self.connected() && (f.shared || !f.repos.is_empty());
+        let ready = !f.busy && self.connected() && (f.shared || folder_only || !f.repos.is_empty());
         c = c.push(
             row![
                 space().width(Fill),

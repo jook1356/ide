@@ -679,6 +679,8 @@ impl<'a> SessionInput<'a> {
                 extra_dirs: session
                     .work_dirs()
                     .into_iter()
+                    // A 없음 session's work folder is its own folder, the cwd.
+                    .filter(|d| !meninx_core::repo::same_path(d, &session.root))
                     .chain([meninx_core::handoff::dir(&paths.session_dir(session.id.as_str()))])
                     .collect(),
                 guidance,

@@ -614,6 +614,8 @@ pub enum WorkMode {
     /// 원격(SSH): no repository; a folder on an SSH host (protocol 37,
     /// `docs/ssh-workspace.md`).
     Ssh,
+    /// 없음: no repository and no work folder; the session folder only (protocol 43).
+    SessionFolder,
 }
 
 /// The folder of a 지정 경로 session.
@@ -621,6 +623,9 @@ pub enum WorkMode {
 pub enum WorkPath {
     /// This PC: every drive (`C:\`, `D:\` ...) on Windows, `/` elsewhere.
     Pc,
+    /// 없음: no work folder, the session folder only; it can have child sessions (protocol 43,
+    /// `docs/session-family.md`).
+    SessionFolder,
     /// One folder (absolute, on the server).
     Dir(String),
     /// A folder on an SSH host (protocol 37, `docs/ssh-workspace.md`): `host` a
