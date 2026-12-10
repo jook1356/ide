@@ -793,11 +793,13 @@ pub fn log(root: &Path, skip: u32, limit: u32) -> Result<GitLog, ProtoError> {
     Ok(GitLog { commits, has_more })
 }
 
-/// `git.unpushed`: Hermes Desk's `historyLocalCommits` (GitHub Desktop's count): a branch with
-/// an upstream marks `upstream..HEAD`; one whose upstream is gone marks nothing (it is to be
-/// published again); a branch tracking nothing (or a detached HEAD) marks the commits no
-/// remote-tracking branch has. At most [`GIT_UNPUSHED_MAX`]. Empty without a remote, and on
-/// any git failure (as in Desk).
+/// `git.unpushed`: Hermes Desk's `historyLocalCommits` (GitHub Desktop's count), narrowed: a
+/// branch with an upstream marks the commits of `upstream..HEAD` that no remote-tracking
+/// branch has (a commit of the base the branch was moved onto is on the remote already, as in
+/// `git.sync_status`; `docs/git-differences.md`); one whose upstream is gone marks nothing (it
+/// is to be published again); a branch tracking nothing (or a detached HEAD) marks the commits
+/// no remote-tracking branch has. At most [`GIT_UNPUSHED_MAX`]. Empty without a remote, and
+/// on any git failure (as in Desk).
 pub fn unpushed(root: &Path) -> Vec<String> {
     if try_text(root, &["remote"]).is_none_or(|r| r.is_empty()) || !has_head(root) {
         return Vec::new();
@@ -821,13 +823,13 @@ pub fn unpushed(root: &Path) -> Vec<String> {
         return Vec::new();
     }
     let max = format!("--max-count={GIT_UNPUSHED_MAX}");
-    let range = format!("{upstream}..HEAD");
-    let mut args = vec!["rev-list", max.as_str()];
-    if upstream.is_empty() {
-        args.extend(["HEAD", "--not", "--remotes"]);
-    } else {
-        args.push(&range);
+    let not_upstream = format!("^{upstream}");
+    let mut args = vec!["rev-list", max.as_str(), "HEAD"];
+    // `^upstream` before `--not`: that flag flips every ref after it.
+    if !upstream.is_empty() {
+        args.push(&not_upstream);
     }
+    args.extend(["--not", "--remotes"]);
     try_text(root, &args)
         .map(|o| o.split_whitespace().map(str::to_owned).collect())
         .unwrap_or_default()
@@ -1484,8 +1486,19 @@ u UU N... 100644 100644 100644 100644 a b c conflict.rs\0\
         git(&repo, &["commit", "-qm", "f"]);
         let f = head(&repo);
         assert_eq!(unpushed(&repo), [f.clone(), c2.clone(), c1.clone()]);
-        // Published, then the remote branch deleted (merged PR): upstream gone -> none.
+        // Published, then moved onto commits another remote branch has: none of them is to
+        // push; a commit on top is.
         git(&repo, &["push", "-q", "-u", "origin", "feature"]);
+        assert!(unpushed(&repo).is_empty());
+        git(&repo, &["push", "-q", "origin", "HEAD:refs/heads/other"]);
+        git(&repo, &["push", "-q", "-f", "origin", "HEAD~1:refs/heads/feature"]);
+        assert!(unpushed(&repo).is_empty());
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "g"]);
+        assert_eq!(unpushed(&repo), [head(&repo)]);
+        git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+        git(&repo, &["push", "-q", "origin", "--delete", "other"]);
+        git(&repo, &["push", "-q", "origin", "feature"]);
+        // Published, then the remote branch deleted (merged PR): upstream gone -> none.
         assert!(unpushed(&repo).is_empty());
         git(&repo, &["push", "-q", "origin", "--delete", "feature"]);
         git(&repo, &["fetch", "-q", "--prune", "origin"]);

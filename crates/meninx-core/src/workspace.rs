@@ -691,6 +691,8 @@ pub fn session_guidance(s: &Session, repos: &RepoStore) -> Option<String> {
          branch or base, a second pull request, a clean checkout to verify on, parallel work) \
          start a child session with the Meninx tool `meninx_create_child_session`: it gets its \
          own worktree and branch that Meninx tracks.\n\
+         - To show the user a file (one you changed, the place something is), open it in \
+         Meninx's editor with the Meninx tool `meninx_open_file` (`path`, optional `line`).\n\
          - Before working in a repository, read its own AGENTS.md / CLAUDE.md / README if present.\n\
          - If the task needs another registered repository, ask the user to attach it in the app \
          (repository picker of the session's detail area); it then appears in this list.\n\
@@ -741,6 +743,8 @@ fn original_guidance(s: &Session, repos: &RepoStore) -> String {
          `{root}/analysis/…`.\n\
          - Never create other checkouts of a repository (`git worktree add`, `git clone`, a \
          copy): Meninx does not track them (changes, history, cleanup).\n\
+         - To show the user a file (one you changed, the place something is), open it in \
+         Meninx's editor with the Meninx tool `meninx_open_file` (`path`, optional `line`).\n\
          - Before working in a repository, read its own AGENTS.md / CLAUDE.md / README if \
          present: they are not loaded automatically, because this folder is the working folder.\n\
          - If the task needs another registered repository, ask the user.\n",
@@ -767,6 +771,8 @@ fn path_guidance(s: &Session) -> String {
          changed without asking Meninx.\n\n\
          Rules:\n\
          - Work on files by absolute path; `cd` to a folder to run commands there.\n\
+         - To show the user a file (one you changed, the place something is), open it in \
+         Meninx's editor with the Meninx tool `meninx_open_file` (`path`, optional `line`).\n\
          - Session output that has no other place (analysis notes, reports, plans, scratch \
          files, e.g. `analysis/`) goes in this folder, written by absolute path: \
          `{root}/analysis/…`.\n\
@@ -850,6 +856,9 @@ fn ssh_guidance(s: &Session, host: &str, path: &str) -> String {
          `meninx_explorer_open_via` (`via`, the path behind it); the user is asked in Meninx. If \
          no prefix works (no `sh` behind it, no permission to use docker, nothing mounts the \
          folder), do not force it: answer the user with the reason.\n\
+         - To show the user a remote file, open it in Meninx's editor with the Meninx tool \
+         `meninx_open_file` (`path` as for the remote tools, optional `line`; with `via` a path \
+         inside a folder opened in the explorer through that prefix).\n\
          - Session output that is not part of the remote work (analysis notes, reports, plans, \
          scratch files, e.g. `analysis/`) goes in this folder, written by absolute path: \
          `{root}/analysis/…`.\n\

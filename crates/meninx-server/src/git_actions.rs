@@ -668,8 +668,11 @@ fn track_count(track: &str, word: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// Desk's `undeliveredCommits` count: with an upstream `upstream..HEAD`, else
-/// `HEAD --not --remotes`; commits reachable from `merged_head` (a merged PR's head) left out.
+/// The commits to push (Desk's `undeliveredCommits`, narrowed): those of HEAD that the
+/// upstream (when there is one), every remote-tracking branch and `merged_head` (a merged
+/// PR's head) do not have. A commit some remote branch has is on the remote already: a branch
+/// moved onto the base after its PR was squashed there has nothing to push, though its own
+/// remote branch (deleted on the remote, not pruned here yet) lacks the base's commits.
 fn undelivered(root: &Path, merged_head: Option<&str>) -> u32 {
     let upstream = try_git(
         root,
@@ -697,21 +700,17 @@ fn undelivered(root: &Path, merged_head: Option<&str>) -> u32 {
         })
         .unwrap_or_default();
     let max = format!("--max-count={UNDELIVERED_MAX}");
-    let range = format!("{upstream}..HEAD");
+    let not_upstream = format!("^{upstream}");
     let not_merged = format!("^{merged}");
-    let mut args = vec!["rev-list", max.as_str()];
-    if upstream.is_empty() {
-        args.push("HEAD");
-    } else {
-        args.push(&range);
+    let mut args = vec!["rev-list", max.as_str(), "HEAD"];
+    // `^ref` before `--not`: that flag flips every ref after it.
+    if !upstream.is_empty() {
+        args.push(&not_upstream);
     }
-    // `^merged` before `--not`: that flag flips every ref after it.
     if !merged.is_empty() {
         args.push(&not_merged);
     }
-    if upstream.is_empty() {
-        args.extend(["--not", "--remotes"]);
-    }
+    args.extend(["--not", "--remotes"]);
     try_git(root, &args).map_or(0, |o| o.split_whitespace().count() as u32)
 }
 
@@ -745,13 +744,13 @@ pub fn sync_status(
             ..Default::default()
         });
     }
-    // A merged PR's head counts as delivered here too: its commits reached the base by squash
-    // or rebase, and an upstream that is the base (`origin/main`, set outside Meninx) would
-    // otherwise count them as commits to push forever.
-    let ahead_of = |tracked: u32| match merged_head {
-        Some(_) if tracked > 0 => undelivered(root, merged_head),
-        _ => tracked,
-    };
+    // Not every commit the upstream lacks is one to push ([`undelivered`]). A merged PR's head
+    // counts as delivered here too: its commits reached the base by squash or rebase, and an
+    // upstream that is the base (`origin/main`, set outside Meninx) would otherwise count them
+    // as commits to push forever. So do commits another remote branch has: after a squash
+    // merge the branch is often moved onto the base while its own remote branch, deleted on
+    // the remote, is still here (no fetch pruned it).
+    let ahead_of = |tracked: u32| if tracked > 0 { undelivered(root, merged_head) } else { 0 };
     if !fetch {
         return Ok(SyncStatus {
             ahead: ahead_of(track_count(&track, "ahead")),
@@ -788,6 +787,42 @@ pub fn sync_status(
         upstream: Some(up_short),
         ..Default::default()
     })
+}
+
+/// Forget the checked-out branch's remote-tracking branch when the remote deleted it (a PR
+/// merged with its branch deleted): what `git fetch --prune` does, for this one ref only, so
+/// the base's ref is not touched (`docs/branch-badge.md` "Remote base"). The branch then reads
+/// as `gone` instead of as behind and ahead of a branch that is no more. One `ls-remote`.
+/// `Ok(true)`: the ref was removed; `Ok(false)`: nothing to do (no upstream on a remote, gone
+/// already, or still on the remote); `Err`: the remote did not answer.
+pub(crate) fn prune_deleted_upstream(root: &Path) -> Result<bool, ProtoError> {
+    let branch = current_branch(root);
+    if branch.is_empty() {
+        return Ok(false);
+    }
+    let (up_ref, _, track) = upstream_of(root, &branch);
+    if !up_ref.starts_with("refs/remotes/") || track.contains("gone") {
+        return Ok(false);
+    }
+    let config = |key: &str| try_git(root, &["config", "--get", &format!("branch.{branch}.{key}")]);
+    let (Some(remote), Some(merge)) = (config("remote"), config("merge")) else {
+        return Ok(false);
+    };
+    if !merge.starts_with("refs/heads/") {
+        return Ok(false);
+    }
+    // Exit 2: the remote answered and has no such branch.
+    let o = raw_env(
+        root,
+        &["ls-remote", "--exit-code", "--heads", &remote, &merge],
+        &[],
+        Some(REMOTES_FETCH_TIMEOUT),
+    )?;
+    match o.code {
+        Some(0) => Ok(false),
+        Some(2) => Ok(succeeds(root, &["update-ref", "-d", &up_ref])),
+        _ => Err(o.error(&["ls-remote"])),
+    }
 }
 
 /// `git.push`: Desk's `pushBranch`. Returns the branch.
@@ -2260,6 +2295,67 @@ mod tests {
         // An unknown merged head changes nothing.
         let s = sync_status(&work, false, Some("0123456789abcdef0123456789abcdef01234567")).unwrap();
         assert_eq!((s.ahead, s.behind), (2, 1));
+    }
+
+    /// A PR squash-merged with its branch deleted on the remote, then the local branch moved
+    /// onto the base: the squash commit is on the remote, so nothing is to push, though the
+    /// stale remote-tracking branch lacks it. Pruning that branch reads as `gone`.
+    #[test]
+    fn sync_on_the_base_after_squash_merge() {
+        let t = tmp("ga-sync-onbase");
+        let (origin, work) = with_origin(&t, &[("a.txt", "a\n")]);
+        let other = t.join("other");
+        clone(&origin, &other);
+        git(&work, &["switch", "-q", "-c", "feature"]);
+        let f = commit_file(&work, "f.txt", "f\n", "f");
+        git(&work, &["push", "-q", "-u", "origin", "feature"]);
+        // Still on the remote: nothing to prune.
+        assert!(!prune_deleted_upstream(&work).unwrap());
+        // Squash-merged on the remote, the branch deleted there.
+        commit_file(&other, "f.txt", "f\n", "squash f (#1)");
+        git(&other, &["push", "-q", "origin", "main"]);
+        git(&other, &["push", "-q", "origin", "--delete", "feature"]);
+        // The base fetched (no prune), the branch moved onto it.
+        git(&work, &["fetch", "-q", "origin", "main"]);
+        git(&work, &["reset", "-q", "--hard", "origin/main"]);
+
+        for merged in [None, Some(f.as_str())] {
+            let s = sync_status(&work, false, merged).unwrap();
+            assert_eq!(
+                (s.ahead, s.behind, s.upstream.as_deref(), s.unpublished),
+                (0, 1, Some("origin/feature"), false),
+                "merged {merged:?}"
+            );
+        }
+        // The base merged into a pushed branch: only the merge commit is to push.
+        git(&work, &["reset", "-q", "--hard", &f]);
+        git(&work, &["merge", "-q", "--no-edit", "origin/main"]);
+        let s = sync_status(&work, false, None).unwrap();
+        assert_eq!((s.ahead, s.behind), (1, 0));
+        // Work on top of the base is to push.
+        git(&work, &["reset", "-q", "--hard", "origin/main"]);
+        commit_file(&work, "g.txt", "g\n", "g");
+        let s = sync_status(&work, false, Some(&f)).unwrap();
+        assert_eq!((s.ahead, s.behind), (1, 1));
+
+        // The remote has no such branch any more: its remote-tracking branch goes, once.
+        assert!(prune_deleted_upstream(&work).unwrap());
+        assert!(try_git(&work, &["rev-parse", "--verify", "--quiet", "refs/remotes/origin/feature"]).is_none());
+        assert!(try_git(&work, &["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"]).is_some());
+        assert!(!prune_deleted_upstream(&work).unwrap());
+        let s = sync_status(&work, false, Some(&f)).unwrap();
+        assert_eq!((s.ahead, s.unpublished, s.gone, s.upstream), (1, true, true, None));
+        git(&work, &["reset", "-q", "--hard", "origin/main"]);
+        let s = sync_status(&work, false, Some(&f)).unwrap();
+        assert_eq!((s.ahead, s.unpublished, s.gone), (0, true, true));
+        // A remote that does not answer is an error, and nothing is removed.
+        git(&work, &["switch", "-q", "main"]);
+        git(&work, &["remote", "set-url", "origin", &t.join("missing.git").to_string_lossy()]);
+        assert!(prune_deleted_upstream(&work).is_err());
+        assert!(try_git(&work, &["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"]).is_some());
+        // No branch, no upstream: nothing to do.
+        git(&work, &["switch", "-q", "--detach"]);
+        assert!(!prune_deleted_upstream(&work).unwrap());
     }
 
     #[test]

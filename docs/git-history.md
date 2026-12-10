@@ -32,6 +32,11 @@ Client (`meninx-client`): `git_log`, `git_unpushed`, `git_commit_files`, `git_co
   tab's ↑ marks and badge come from `github:historyLocal`; `github:unpushed`
   (`HEAD --not --remotes`) is used elsewhere in Desk. The RPC keeps the contract's name
   `git.unpushed`.
+- **Commits a remote branch has are not marked.** Desk (and GitHub Desktop) mark all of
+  `upstream..HEAD`; here the commits of that range that some remote-tracking branch has are
+  left out (`HEAD ^upstream --not --remotes`), as in `git.sync_status`: a branch moved onto
+  the base is ahead of its own remote branch by commits that are on the remote already
+  (`docs/git-differences.md`).
 - **Empty without a remote** (contract): Desk's `historyLocalCommits` would mark every commit of a
   repo that has no remote (`HEAD --not --remotes`); Desk's sync status treats such a repo as
   "no remote" instead of counting unpushed commits, which `git.unpushed` follows.

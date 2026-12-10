@@ -48,6 +48,8 @@ png = "0.18"
 # Terminal font picker: glyph advances, to list only monospaced families (same version as iced's
 # cosmic-text, so nothing new is compiled).
 skrifa = { version = "0.44", default-features = false, features = ["std"] }
+# Folder dialog of this PC for the explorer's 다운로드… (`download.rs`).
+rfd = "0.18.0"
 
 [build-dependencies]
 # Embeds `assets/meninx.ico` as the executable's icon on Windows (`build.rs`).

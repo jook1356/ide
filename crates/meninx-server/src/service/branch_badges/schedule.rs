@@ -88,6 +88,10 @@ struct Entry {
     tips: Option<Tips>,
     pr_at: Option<Instant>,
     etag: Option<String>,
+    /// The merged PR's head the branch's remote branch was last checked for
+    /// ([`prune_deleted_upstream`](crate::git_actions::prune_deleted_upstream)): once per
+    /// merged PR, again after a remote that did not answer.
+    pruned_for: Option<String>,
     follow_ups: Vec<Instant>,
     /// Our watch of the worktree; the flag is set when its channel closed.
     watch: Option<Arc<AtomicBool>>,
@@ -339,6 +343,8 @@ struct LocalJob {
     status: bool,
     /// The targets and the PR to measure the commits with.
     local: Option<LocalInput>,
+    /// The PR was merged: first forget the branch's remote branch if the remote deleted it.
+    prune: bool,
 }
 
 /// A PR to read: a known open one by number (conditionally), else looked up.
@@ -407,6 +413,7 @@ impl UserCtx {
                     tips: None,
                     pr_at: None,
                     etag: None,
+                    pruned_for: None,
                     follow_ups: Vec::new(),
                     watch: None,
                     watch_failed_at: None,
@@ -564,16 +571,20 @@ impl UserCtx {
                 }
             }
             let mut local = None;
+            let mut prune = false;
             if e.want & want::LOCAL != 0 && e.want & want::REFS == 0 {
                 e.want &= !want::LOCAL;
                 let s = list.iter().find(|s| s.id.as_str() == e.session);
                 let wt = s.and_then(|s| s.worktrees.iter().find(|w| w.repo.as_str() == e.repo));
                 if let (Some(s), Some(wt)) = (s, wt) {
-                    local = Some((
-                        self.targets(&list, s, wt),
-                        self.default_base(&list, s, wt),
-                        e.parts.pr.clone().flatten(),
-                    ));
+                    let pr = e.parts.pr.clone().flatten();
+                    // A PR seen merged: its branch is usually deleted on the remote with it.
+                    let merged = merged_head(pr.as_ref());
+                    if merged.is_some() && merged != e.pruned_for {
+                        e.pruned_for = merged;
+                        prune = true;
+                    }
+                    local = Some((self.targets(&list, s, wt), self.default_base(&list, s, wt), pr));
                 }
             }
             if status || local.is_some() {
@@ -584,6 +595,7 @@ impl UserCtx {
                     root: e.root.clone(),
                     status,
                     local,
+                    prune,
                 });
             }
         }
@@ -593,6 +605,10 @@ impl UserCtx {
     fn run_local(&self, jobs: Vec<LocalJob>) {
         run_all(jobs, |j| {
             let dirty = j.status.then(|| crate::git::dirty(&j.root));
+            let prune_failed = j.prune
+                && crate::git_actions::prune_deleted_upstream(&j.root)
+                    .inspect_err(|err| tracing::debug!("branch badges: remote branch of {} not checked: {err:?}", j.key))
+                    .is_err();
             let local = j
                 .local
                 .as_ref()
@@ -602,6 +618,10 @@ impl UserCtx {
             {
                 let mut work = self.branch_badges.work.lock().unwrap();
                 let Some(e) = work.entries.get_mut(&j.key) else { return };
+                if prune_failed {
+                    // Asked again with the next commits check.
+                    e.pruned_for = None;
+                }
                 if let Some(d) = dirty {
                     e.parts.dirty = Some(d);
                 }

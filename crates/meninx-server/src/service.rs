@@ -41,10 +41,12 @@ mod canvases;
 mod renderer_install;
 mod handoff;
 mod integrations;
+pub(crate) mod open_file;
 mod profile;
 pub(crate) mod remote_tools;
 mod signal_hook;
 mod signals;
+pub(crate) mod transfer;
 pub(crate) mod via_roots;
 mod wait;
 
@@ -349,6 +351,8 @@ pub struct UserCtx {
     handoffs: Mutex<HashMap<String, handoff::Handoff>>,
     /// Events canvas pages sent to their session's agent (`docs/canvas-renderers.md`).
     canvas_events: canvases::CanvasEvents,
+    /// What the connected apps show (`ui.report`, `open_file.rs`).
+    ui_reports: open_file::UiReports,
     /// This context itself (set once by [`Server::authorize`]), for tasks that outlive a call.
     this: std::sync::OnceLock<std::sync::Weak<UserCtx>>,
     /// Sessions whose pending worktrees a background job is creating
@@ -359,6 +363,9 @@ pub struct UserCtx {
     /// Detected base branches of repos without a configured one, by repo folder, with when
     /// they were detected ([`BASE_CACHE_TTL`]): `repo.list` follows every `ReposChanged`.
     detected_bases: Mutex<HashMap<PathBuf, (std::time::Instant, String)>>,
+    /// The file being downloaded from an SSH host or from behind a prefix (`transfer.rs`): read
+    /// whole once, kept while its pieces are asked for.
+    download: Mutex<Option<(String, Arc<Vec<u8>>)>>,
     /// What the bots' signals are made from (`signals.rs`).
     signals: Mutex<signals::Watch>,
 }
@@ -437,10 +444,12 @@ impl UserCtx {
             at_input: Mutex::new(HashMap::new()),
             handoffs: Mutex::new(HashMap::new()),
             canvas_events: Default::default(),
+            ui_reports: Default::default(),
             this:std::sync::OnceLock::new(),
             preparing: Mutex::new(HashSet::new()),
             branch_badges,
             detected_bases: Mutex::new(HashMap::new()),
+            download: Mutex::new(None),
             signals: Mutex::new(signals::Watch::default()),
         })
     }
@@ -1094,6 +1103,20 @@ impl UserCtx {
         if let Some(r) = self.explorer_tool(session, tool, args).await {
             return r;
         }
+        if let Some(r) = self.open_file_tool(session, tool, args).await {
+            return r;
+        }
+        if tool == crate::bridge::TOOL_SESSION {
+            // With what the app shows of it (`open_file.rs`); blocking: the session store.
+            let (me, sid) = (self.clone(), session.to_owned());
+            return tokio::task::spawn_blocking(move || me.session_tool(&sid)).await.unwrap_or_else(|_| {
+                meninx_proto::AgentToolResult {
+                    text: "the tool failed".into(),
+                    is_error: true,
+                    image: None,
+                }
+            });
+        }
         if meninx_proto::browser::TOOLS.contains(&tool) {
             return self.browser_tool(session, tool, args).await;
         }
@@ -1462,6 +1485,7 @@ impl UserCtx {
     /// An app connection closed.
     pub fn app_left(&self, conn: u64) {
         self.bridge.app_left(conn);
+        self.ui_forget(conn);
     }
 
     /// The user typed in app connection `conn` (the window in use gets calls that act).
@@ -3467,6 +3491,31 @@ impl UserCtx {
     /// Phase 2 requests: files, folder picker, file search, git, go-to-definition. Every
     /// session request is confined to the worktree of `repo` in `session`.
     fn handle_files(&self, req: Request) -> Result<Response, ProtoError> {
+        match &req {
+            Request::FsCopyBetween {
+                from_session,
+                from_repo,
+                from,
+                to_session,
+                to_repo,
+                to_dir,
+                remove,
+            } => return self.fs_copy_between(from_session, from_repo, from, to_session, to_repo, to_dir, *remove),
+            Request::AttachFrom {
+                session,
+                from_session,
+                from_repo,
+                path,
+            } => return self.attach_from(session, from_session, from_repo, path),
+            Request::FsDownloadList { session, repo, paths } => return self.fs_download_list(session, repo, paths),
+            Request::FsDownloadRead {
+                session,
+                repo,
+                path,
+                offset,
+            } => return self.fs_download_read(session, repo, path, *offset),
+            _ => {}
+        }
         if let Some(r) = self.handle_remote_files(&req) {
             return r;
         }
@@ -5559,7 +5608,7 @@ impl UserCtx {
 
 /// A safe file name for an attachment: the last component of `name`, characters Windows
 /// forbids replaced with `_`, "attachment" when nothing is left.
-fn attachment_name(name: &str) -> String {
+pub(crate) fn attachment_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or("");
     let clean: String = last
         .chars()
@@ -5574,7 +5623,7 @@ fn attachment_name(name: &str) -> String {
 }
 
 /// `name` in `dir`, or `stem-2.ext`, `stem-3.ext`, ... when it is taken.
-fn unique_name(dir: &std::path::Path, name: &str) -> String {
+pub(crate) fn unique_name(dir: &std::path::Path, name: &str) -> String {
     if !dir.join(name).exists() {
         return name.to_owned();
     }

@@ -3,11 +3,19 @@
 //! 복사, delete to the recycle bin, and dragging entries (into a folder of the tree: a move;
 //! anywhere else: the input box / the agent's input, `composer.rs`).
 //!
-//! - Cut / copy remember the entries (session, repo, root-relative paths) and, with the server
-//!   on this machine, also put the files on the OS clipboard (Windows Explorer can paste them).
+//! - Cut / copy remember the entries (session, repo, root-relative paths) and, when they are
+//!   files of this machine (a local server, a local folder), also put them on the OS clipboard
+//!   (Windows Explorer can paste them). Entries of a 원격(SSH) folder or of a folder behind a
+//!   command prefix are no files of this machine: only remembered here (their paths go to the
+//!   OS clipboard as text, so files copied in the file manager before do not win the paste).
 //! - Paste reads the OS clipboard first: files copied in the file manager (not ours) are copied
-//!   in from their paths (a local server only); else the remembered entries are moved (cut,
-//!   then forgotten) or copied (`fs.copy`, a taken name gets ` copy`).
+//!   in from their paths (a local server only); else the remembered entries are pasted,
+//!   whichever session, repo or root they are from: a cut inside one folder is a move
+//!   (rename), everything else `fs.copy_between` (the server reads the source and writes the
+//!   destination; a cut removes the source after, and says so when it could not).
+//! - 입력창에 첨부 / a drop on the input: the entry's path; for a folder entered through a
+//!   prefix (no path the agent reads) the server copies the file to the session's attachments
+//!   (`attach.from`) and that copy is attached.
 
 use crate::pc::Pc;
 use std::path::PathBuf;
@@ -68,23 +76,18 @@ impl ServerApp {
                 .collect()
         };
         let is_cut = matches!(ev, TreeEvent::Cut(_));
-        // Behind a command prefix: moves and paths only (no OS clipboard, file manager, git
-        // remote or attachment: the files are not on a disk this machine or the agent reads).
-        if self.live(sid).is_some_and(|l| crate::via_ui::root_of(l, repo).is_some())
-            && !matches!(
-                ev,
-                TreeEvent::DragEnd | TreeEvent::Move { .. } | TreeEvent::CopyPath(_) | TreeEvent::CopyRelPath(_)
-            )
-        {
-            if !matches!(ev, TreeEvent::DragStart(_)) {
-                self.explore_toast(sid, crate::notices::Tone::Warning, tr::via_unsupported());
-            }
+        let via = self.live(sid).is_some_and(|l| crate::via_ui::root_of(l, repo).is_some());
+        // Behind a command prefix there is no git remote.
+        if via && matches!(ev, TreeEvent::CopyRemoteUrl(_)) {
+            self.explore_toast(sid, crate::notices::Tone::Warning, tr::via_unsupported());
             return Task::none();
         }
         match ev {
             TreeEvent::DragStart(paths) => {
                 let list = abs(self, &paths);
                 crate::script::log(&format!("drag from the tree: {list:?}"));
+                // Dropped on the input, entries behind a prefix are attached as copies.
+                self.file_drag_via = (via && !list.is_empty()).then(|| (repo.to_owned(), paths));
                 self.file_drag = (!list.is_empty()).then(|| (sid.to_owned(), list));
                 Task::none()
             }
@@ -92,9 +95,14 @@ impl ServerApp {
             TreeEvent::Move { paths, to_dir } => {
                 // A move inside the tree is not a drop into the input box.
                 self.file_drag = None;
+                self.file_drag_via = None;
                 self.drop_target = None;
                 self.drag_pointer = None;
                 self.explore_move(sid, repo, paths, &to_dir)
+            }
+            TreeEvent::Attach(paths) if via => {
+                let dest = self.attach_dest(sid);
+                self.attach_via(sid, repo, paths, dest)
             }
             TreeEvent::Attach(paths) => {
                 let dest = self.attach_dest(sid);
@@ -125,12 +133,15 @@ impl ServerApp {
                         tr::explore_copied_done(n)
                     },
                 );
-                // The server's files are this machine's: other apps can paste them too.
-                if self.target.local {
+                if self.explore_on_this_pc(sid, repo) {
+                    // The server's files are this machine's: other apps can paste them too.
                     let files: Vec<PathBuf> = list.into_iter().map(PathBuf::from).collect();
                     iced::clipboard::write(iced::clipboard::Content::Files(files)).discard()
                 } else {
-                    Task::none()
+                    // No files of this machine (another server, an SSH host, behind a prefix):
+                    // remembered here only. Their paths as text replace files the OS
+                    // clipboard may still hold, which would win the next paste.
+                    iced::clipboard::write(list.join("\n")).discard()
                 }
             }
             TreeEvent::Cut(_) | TreeEvent::Copy(_) => Task::none(),
@@ -143,9 +154,14 @@ impl ServerApp {
                     )
                 })
             }
+            TreeEvent::Download(paths) => Task::done(Message::Download(crate::download::DownloadMsg::Ask(
+                sid.to_owned(),
+                repo.to_owned(),
+                paths,
+            ))),
             TreeEvent::Reveal(path) => {
-                if !self.target.local {
-                    self.explore_toast(sid, crate::notices::Tone::Warning, tr::explore_reveal_remote());
+                // Not on this PC's disk: the menu has 다운로드… in its place (`can_download`).
+                if self.can_download(sid, repo) {
                     return Task::none();
                 }
                 let Some(p) = self.explore_abs(sid, repo, path.as_deref().unwrap_or("")) else {
@@ -226,7 +242,8 @@ impl ServerApp {
             .is_some_and(|k| !os.is_empty() && k.abs == os);
         // Files copied in the file manager (not ours): copied in from their paths.
         if !os.is_empty() && !ours {
-            if !self.target.local {
+            // Only into a local folder of a local server (`fs.copy` from a path of this PC).
+            if !self.explore_on_this_pc(sid, repo) {
                 self.explore_toast(sid, crate::notices::Tone::Warning, tr::explore_paste_remote());
                 return Task::none();
             }
@@ -235,13 +252,12 @@ impl ServerApp {
         let Some(clip) = self.explore_clip.clone() else {
             return Task::none();
         };
-        if clip.session != sid || clip.repo != repo {
-            self.explore_toast(sid, crate::notices::Tone::Warning, tr::explore_paste_other_repo());
-            return Task::none();
-        }
+        let here = clip.session == sid && clip.repo == repo;
         if clip.cut {
             // A cut moves once.
             self.explore_clip = None;
+        }
+        if clip.cut && here {
             let movable: Vec<String> = clip
                 .paths
                 .into_iter()
@@ -249,7 +265,84 @@ impl ServerApp {
                 .collect();
             return self.explore_move(sid, repo, movable, dir);
         }
-        self.explore_copy(sid, repo, clip.paths, false, dir)
+        // From another session, repo or root (or a copy): the server reads there and writes
+        // here, whatever each folder is.
+        let Some(c) = self.online() else {
+            return Task::none();
+        };
+        crate::script::log(&format!(
+            "paste {:?} of {} {} -> {sid} {repo} {dir:?} (cut {})",
+            clip.paths, clip.session, clip.repo, clip.cut
+        ));
+        let from = (clip.session.clone(), clip.repo.clone());
+        let (s, r, d, s2, r2) = (sid.to_owned(), repo.to_owned(), dir.to_owned(), sid.to_owned(), repo.to_owned());
+        Task::perform(
+            async move { c.fs_copy_between(&clip.session, &clip.repo, clip.paths, &s, &r, &d, clip.cut).await },
+            move |res| msg(&s2, DetailMsg::Pasted(r2.clone(), from.clone(), res)),
+        )
+    }
+
+    /// `fs.copy_between` answered: the tree follows the copies (and, after a cut, the source's
+    /// tree the removed entries); a cut whose source could not be removed says so.
+    pub(crate) fn explore_pasted(
+        &mut self,
+        pc: &mut Pc,
+        sid: &str,
+        repo: &str,
+        from: (String, String),
+        res: Result<meninx_client::FsTransfer, ProtoError>,
+    ) -> Task<Message> {
+        let t = match res {
+            Ok(t) => t,
+            Err(e) => {
+                crate::script::log(&format!("paste failed: {e:?}"));
+                self.explore_toast(sid, crate::notices::Tone::Error, i18n::proto_error(&e));
+                return Task::none();
+            }
+        };
+        crate::script::log(&format!("pasted {:?}, removed {:?}, kept {:?}", t.paths, t.removed, t.kept));
+        let mut tasks = Vec::new();
+        let n = t.paths.len() as i64;
+        for p in t.paths {
+            // The tree lists the copy's folder (`is_dir`: nothing is opened).
+            tasks.push(self.update(pc, msg(sid, DetailMsg::FsDone(repo.to_owned(), FsOp::Created { path: p, is_dir: true }, Ok(())))));
+        }
+        let (from_sid, from_repo) = from;
+        if self.detail(&from_sid).is_some() {
+            for p in t.removed {
+                tasks.push(self.update(pc, msg(&from_sid, DetailMsg::FsDone(from_repo.clone(), FsOp::Deleted { path: p }, Ok(())))));
+            }
+        }
+        if t.kept.is_empty() {
+            self.explore_toast(sid, crate::notices::Tone::Success, tr::explore_pasted_done(n));
+        } else {
+            let why = t.kept_error.as_ref().map(i18n::proto_error).unwrap_or_default();
+            self.explore_toast(sid, crate::notices::Tone::Warning, tr::explore_cut_kept(t.kept.len() as i64, &why));
+        }
+        Task::batch(tasks)
+    }
+
+    /// Are the entries of `(sid, repo)` files of this machine (a local server's local folder)?
+    pub(crate) fn explore_on_this_pc(&self, sid: &str, repo: &str) -> bool {
+        self.target.local
+            && self
+                .live(sid)
+                .is_some_and(|l| l.info.remote.is_none() && crate::via_ui::root_of(l, repo).is_none())
+    }
+
+    /// Attach files of a folder behind a prefix: the agent reads no path there, so the server
+    /// copies each to the session's attachments and that copy is attached (`attach.from`).
+    pub(crate) fn attach_via(&mut self, sid: &str, repo: &str, paths: Vec<String>, dest: crate::composer::Dest) -> Task<Message> {
+        let Some(c) = self.online() else {
+            return Task::none();
+        };
+        crate::script::log(&format!("attach from behind a prefix: {paths:?}"));
+        Task::batch(paths.into_iter().map(|p| {
+            let (c, s, r, s2) = (c.clone(), sid.to_owned(), repo.to_owned(), sid.to_owned());
+            Task::perform(async move { c.attach_from(&s, &s, &r, &p).await }, move |res| {
+                Message::Composer(crate::composer::ComposerMsg::Uploaded(s2.clone(), dest, res))
+            })
+        }))
     }
 
     /// Copy entries (root-relative, or absolute with `external`) into `dir`.

@@ -119,7 +119,10 @@ session or bot and queues the message until it is ready. When the user asks to s
 mock-up, a screen or layout draft, design options, a chart, a diagram, a report), show it in a \
 Meninx canvas tab with `meninx_canvas`: an HTML page or Markdown you write, a file of this \
 session, an image or a site (action `guide` explains it). Do not draw it as ASCII art or text in \
-the terminal, nor as previews inside a question dialog. Build a widget (`meninx_widget`, action \
+the terminal, nor as previews inside a question dialog. To show the user a file (the one you \
+changed, where something is), open it in Meninx's editor with `meninx_open_file` (`path`, \
+optional `line`); when the user says \"this file\" or \"what I selected\", `meninx_session`'s \
+`ui` has the tab they look at and the explorer's selection. Build a widget (`meninx_widget`, action \
 `guide` first) only for something interactive that stays and keeps data (a board, a form, a \
 small tool).";
 
@@ -1072,6 +1075,8 @@ pub fn tools() -> Vec<AgentTool> {
     all.extend(crate::service::remote_tools::tools());
     // A folder behind a prefix opened in the explorer, with the user's approval (`docs/via.md`).
     all.extend(crate::service::via_roots::tools());
+    // A file shown in the app's editor (`docs/open-file.md`).
+    all.extend(crate::service::open_file::tools());
     all
 }
 
@@ -1090,7 +1095,12 @@ fn core_tools() -> Vec<AgentTool> {
             name: TOOL_SESSION.into(),
             description: "Describe this Meninx session: id, title, agent, mode (workspace or \
                           original repository), its folder, and every repository with its \
-                          worktree folder, branch and base branch."
+                          worktree folder, branch and base branch. Also `ui`: what the user \
+                          looks at in Meninx right now (`active_tab`: the detail tab in use, a \
+                          file with its path and cursor line; `explorer_selection`: the files \
+                          and folders selected in the explorer; `reported_secs_ago`), `null` \
+                          when no Meninx window shows this session. Call it when the user says \
+                          \"this file\" or \"the selected files\" without naming them."
                 .into(),
             input_schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#
                 .into(),
@@ -1397,8 +1407,13 @@ fn err(text: impl Into<String>) -> AgentToolResult {
     }
 }
 
-/// `meninx_session`'s answer.
+/// `meninx_session`'s answer (without `ui`, what the app shows: `service/open_file.rs`).
 pub fn session_json(s: &SessionInfo) -> String {
+    serde_json::to_string_pretty(&session_value(s)).expect("json")
+}
+
+/// [`session_json`] as a value.
+pub fn session_value(s: &SessionInfo) -> serde_json::Value {
     // A 원격(SSH) session: its work target is a folder on an SSH host.
     if let Some(r) = &s.remote {
         let v = serde_json::json!({
@@ -1416,7 +1431,7 @@ pub fn session_json(s: &SessionInfo) -> String {
             },
             "repositories": [],
         });
-        return serde_json::to_string_pretty(&v).expect("json");
+        return v;
     }
     // A 지정 경로 session: its `repos` are its work folders.
     if s.mode == meninx_proto::SessionMode::Path {
@@ -1430,7 +1445,7 @@ pub fn session_json(s: &SessionInfo) -> String {
             "work_folders": dirs,
             "repositories": [],
         });
-        return serde_json::to_string_pretty(&v).expect("json");
+        return v;
     }
     let repos: Vec<serde_json::Value> = s
         .repos
@@ -1444,7 +1459,7 @@ pub fn session_json(s: &SessionInfo) -> String {
             })
         })
         .collect();
-    let v = serde_json::json!({
+    serde_json::json!({
         "id": s.id,
         "title": s.title,
         "agent": s.provider,
@@ -1456,8 +1471,7 @@ pub fn session_json(s: &SessionInfo) -> String {
         },
         "folder": s.root,
         "repositories": repos,
-    });
-    serde_json::to_string_pretty(&v).expect("json")
+    })
 }
 
 /// Carry out a tool call of `session`'s agent. `info` resolves the session (blocking); `apps`

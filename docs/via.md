@@ -1,8 +1,8 @@
 # Files through a command prefix (via)
 
 Status: phase 1 (the agent tools of 원격(SSH) sessions: `meninx_remote_*` with `via`,
-`meninx_remote_containers`) and phase 2 (the explorer: 들어가기, **protocol 39**) implemented
-(2026-12-09). Code: `meninx-server/src/via/` (`mod.rs` prefix, runners, script, replies;
+`meninx_remote_containers`) and phase 2 (the explorer: 들어가기, **protocol 39**; copies between
+folders of any kind and attachments, **protocol 41**) implemented (2026-12-10). Code: `meninx-server/src/via/` (`mod.rs` prefix, runners, script, replies;
 `process.rs` running one process; `detect.rs` containers and WSL; `fs.rs` a root's files),
 `service/remote_tools.rs` (tools, approval, audit), `service/via_roots.rs` (roots, saved entries,
 detection, `fs.*` of a root), `remote/mod.rs` (`Remote::run_line`, the SSH runner's transport),
@@ -139,9 +139,12 @@ App (`meninx-app/src/via_ui.rs`):
 
 - Explorer header: a 들어가기 button (the package icon) opens the dialog: what was detected
   (containers; WSL distributions locally), the saved entries of that runner, the prefix, the
-  folder inside, "이 서버의 들어가기에 저장". Entered roots are a dropdown under the header: its button
-  shows the root shown (세션 폴더, or `name:/path` with the prefix's user as a badge) and ⌄; its
-  list has 세션 폴더, then each entered root with ✕ to close it; picking one shows its tree
+  folder inside, "이 서버의 들어가기에 저장". Entered roots are picked from the header's dropdown, styled
+  like the `repo / branch` one: a 지정 경로 / 원격(SSH) session's folder header (or an entered
+  root's) becomes a dropdown showing the root shown (its folder, or `name:/path` with the
+  prefix's user as a badge) whose list has the session's folders, then each entered root with ✕
+  to close it; a repo session's `repo / branch` dropdown lists them under its repos. Picking one
+  shows its tree
   (탐색기 only: no 변경 사항 / 히스토리 / footer / scripts / search). Files open in the editor with
   a badge of the root beside the title; the subtitle is `name:/absolute/folder`.
 - A folder that could not be listed is **one line** in the tree: a padlock (a refusal) or a
@@ -171,8 +174,69 @@ App (`meninx-app/src/via_ui.rs`):
   (`approval`, `explorer.via.open`, `via.root.add`). The 원격(SSH) guidance tells the agent the
   flow (`meninx_remote_containers` → list with the `via` → the tool) and to answer the user
   with the reason when no prefix works. No protocol change (tool, capability and prompt only).
-- Not there for entered roots: OS clipboard copy / paste, 파일 관리자에서 보기, attaching to the
-  agent, git remote URL (a toast says so); moving inside the tree and copying paths work.
+- The agent shows a file of an entered root with `meninx_open_file {path, via}` (`docs/open-file.md`):
+  only inside a root that is already open; it never enters one.
+- Not there for entered roots: 파일 관리자에서 보기 and the git remote URL (a toast says so).
+
+### Copy and paste, attachments (protocol 41)
+
+- 복사 / 잘라내기 / 붙여넣기 work in every folder the explorer shows and **between** them: another
+  session, repo or root, whether each is a local folder, a 원격(SSH) folder (SFTP) or a folder
+  behind a prefix. The app remembers the entries (`ExploreClip`: session, repo, paths). Files of
+  this machine (a local server's local folder) also go on the OS clipboard as before; entries
+  of an SSH host or behind a prefix do not (not files of this PC): their paths are written as
+  text, so that files copied in the file manager earlier do not win the next paste.
+- `fs.copy_between { from_session, from_repo, from[], to_session, to_repo, to_dir, remove }`
+  (`service/transfer.rs`): the daemon reads the source and writes the destination with what
+  each folder is reached by (`fsops` / SFTP / the prefix's helper). Folders are copied with
+  what is in them, parents first; links are not copied; a taken name gets ` copy`, ` copy 2`
+  (as `fs.copy`); a folder is not copied into itself; `.git` is neither read nor written in a
+  local folder. Everything is listed and counted **before** anything is written: at most 5000
+  entries (`fs-copy-too-many`), 64 MiB a file (`fs-copy-too-large`), 512 MiB in all
+  (`fs-copy-too-much`). A failure midway leaves what was copied so far. Answers `FsTransfer {
+  paths, removed, kept, kept_error }`.
+- 잘라내기 pasted in the same folder is a move (`fs.rename`, as before). Pasted anywhere else it
+  is `remove: true`: each source is removed after its copy; one that cannot be removed (no
+  write permission there) stays, and the app says "복사는 됐지만 원본 N개를 지우지 못했어요: …".
+- `fs.copy` itself is unchanged (a local folder; files dropped from this PC) and is still
+  `not-supported` for remote folders: pasting files of this PC's file manager into an SSH
+  folder or behind a prefix says it cannot be done yet.
+- 입력창에 첨부, a drop on the input, an open file's 첨부: a file of an entered root has no path
+  the agent reads, so `attach.from { session, from_session, from_repo, path }` copies it to the
+  session's attachments (`<data>/sessions/<id>/attachments/`, at most `ATTACH_MAX` = 50 MiB,
+  `attach-too-large`; a folder: `fs-is-a-dir`) and that copy is attached. A 원격(SSH) session's
+  own folder (also one made with 들어가기) keeps attaching the remote path: its agent reads and
+  edits that path with the `meninx_remote_*` tools, and a copy would be edited in its place.
+- Audit: `fs.copy_between <from> -> <to> (<n> entries, <bytes>)` for every copy; through a
+  prefix also `via.fs.copy_in <session> <where> · <prefix> <path>` and, for a cut,
+  `via.fs.delete …`; elsewhere `fs.delete`; `attach.from`.
+
+### Download (protocol 41)
+
+- The explorer's menu has **다운로드…** on entries that are not on this PC's disk: the app is
+  connected to another Meninx server (`!target.local`), the folder is a 원격(SSH) session's, or
+  it is a root behind a prefix. There it takes the place of "show in the file manager"; a local
+  server's local folder keeps the file manager and the OS clipboard and has no 다운로드…
+  (`FileTree::set_download`, `ServerApp::can_download`). The 열린 항목 menu follows the same
+  test: for such a file it has no "show in the file manager" (and VS Code is off). Files, folders and several selected
+  entries; an entry inside another selected one is not downloaded twice.
+- A folder dialog of this PC (`rfd`, starting in the user's Downloads folder) asks where to. A
+  name already there is never overwritten: `name (1).ext`, `name (2).ext`, ... (`download.rs`
+  `free_name`).
+- `fs.download_list { session, repo, paths }` answers every folder and file below the entries
+  (folders first, links left out, at most 50 000) and, in `failed`, what could not be listed.
+  `fs.download_read { session, repo, path, offset }` answers a piece of a file (at most
+  `ATTACH_CHUNK`), its size and whether it ends there. A local file is read where asked (any
+  size); a file over SFTP or behind a prefix is read whole once and kept by the daemon while
+  its pieces are asked for, so it is limited to 64 MiB (`fs-copy-too-large`). No `tar`: the
+  prefix's helper reads files one by one, which works wherever the helper does and lets one
+  unreadable file fail without the rest.
+- The app writes the folders and files (`create_new`, never over a file). One notice follows a
+  download: files and bytes while it runs with 취소, then "파일 N개를 내려받았어요" with 폴더
+  열기; what failed (no permission, gone, too large) is listed there with its reason and the
+  rest is still downloaded. 취소 stops before the next piece and removes the unfinished file.
+- Audit: `via.fs.download <session> <where> · <prefix> <path>` for each file read through a
+  prefix, `fs.download` for the others; the path only, never the content.
 
 ## Approval and audit
 
@@ -209,9 +273,21 @@ App (`meninx-app/src/via_ui.rs`):
   save, a conflicting save, new file / folder, rename, permanent delete (each checked behind the
   prefix), a folder that may not be listed (its one line, 자세히's popup without and with
   containers holding it: the detection is injected, the choice in the same popup), a second
-  root as `root` with 저장, ✕, 새 세션's chips. the 세션에 맡기기 button
-  (shown / hidden by provider; nothing is sent) and the `explorer.via` question. 61 checks passed
-  2026-12-09. `via_e2e.rs` `an_agent_opens_a_folder_in_the_explorer_only_when_allowed`: the tool
+  root as `root` with 저장, ✕, 새 세션's chips, the 세션에 맡기기 button
+  (shown / hidden by provider; nothing is sent), the `explorer.via` question, and copy / cut /
+  paste (inside a root, root → session folder, a cut moved behind the prefix, a cut whose
+  original stays, into another session; the entries are remembered without the OS clipboard)
+  and 입력창에 첨부 of a file behind the prefix, and 다운로드… (the menu with and without it, a
+  folder with a 40 MB file and a file into a folder of this PC, ` (1)` names, one entry that
+  fails, 취소; the folder is given, no dialog; the 열린 항목 menu without the file manager). 119 checks
+  passed 2026-12-10.
+  `via_e2e.rs` `entries_are_copied_between_folders_of_any_kind`: local ↔ prefix, prefix ↔ prefix,
+  session ↔ session, cuts (also refused), the limits, `attach.from`, the audit. The SFTP side of
+  `fs.copy_between` has no automatic test (no fake host at this level).
+  `via_e2e.rs` `a_root_behind_a_prefix_is_downloaded_byte_for_byte`: a file and a folder (sub-folders,
+  a binary file of three pieces, an empty file, an empty folder, a link left out), a missing
+  entry and a refused folder beside the rest, a local folder, the audit. `download.rs` unit
+  test: names and places on this PC. `via_e2e.rs` `an_agent_opens_a_folder_in_the_explorer_only_when_allowed`: the tool
   refused and allowed, with the local runner.
 - `tests/agents_e2e.rs`: an invalid `via` is refused, a `via` exec asks first (no app: refused
   before ssh).

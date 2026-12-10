@@ -771,16 +771,13 @@ impl ServerApp {
         // The panel's own ground, not HEADER: HEADER is the CLI terminal's background.
         let tabs = container(tabs).style(style::bg(style::SIDEBAR));
         // Under the header: the roots to switch between, once a folder was entered.
-        let selector = || {
-            let head = match entered {
-                Some(root) => self.via_selector(live, root),
-                None if path => self.work_dir_selector(live),
-                None => self.repo_selector(pc, live),
-            };
-            match self.via_roots_bar(live) {
-                Some(bar) => column![head, bar].boxed(),
-                None => head,
-            }
+        // Once folders were entered, a work folder's header is a dropdown of the roots (like the
+        // `repo / branch` one, whose repos list them too); so is an entered root's.
+        let roots = !live.info.via_roots.is_empty();
+        let selector = || match entered {
+            _ if roots && path => self.via_roots_header(pc, live),
+            None if path => self.work_dir_selector(live),
+            _ => self.repo_selector(pc, live),
         };
         let content: El<'a> = match side {
             _ if live.info.repos.is_empty() && entered.is_none() => column![
