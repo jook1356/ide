@@ -124,8 +124,8 @@ branched); picking an original repo for it is `repo-not-in-parent`.
   shows only 탐색기. Under the dropdown, always (the tabs never move when the target changes),
   the **place row** (`target_bar.rs::place_bar`): a git target's branch dropdown (branches only;
   the repository is picked above), a folder's path with 경로 복사, an SSH folder's host · user
-  (and its prefix), or an entered root's container · runner · prefix; on its right 들어가기 (the
-  package icon), or 나가기 for an entered root.
+  (and its prefix), or an entered root's container · runner (runner, prefix, user and folder in the tooltip of an ⓘ icon); on its
+  right 들어가기 (the package icon), or 나가기 (an icon) for an entered root.
 
 ## Adding a host
 

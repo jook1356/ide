@@ -1922,7 +1922,12 @@ tp-select = 선택
 tp-adding = 추가하는 중…
 side-session-folder = 세션 폴더
 side-place-copy-path = 경로 복사
-side-place-leave = 나가기
+side-place-leave = 나가기 (들어간 폴더 닫기)
+side-place-via-details =
+    실행 위치: { $runner }
+    접두어: { $prefix }
+    사용자: { $user }
+    폴더: { $path }
 tp-containers = 컨테이너 { $count }개
 tp-containers-name = 컨테이너
 tp-other-container = ＋ 다른 컨테이너 (명령 입력)…

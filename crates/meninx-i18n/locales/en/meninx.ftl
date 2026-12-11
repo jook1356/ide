@@ -2220,7 +2220,12 @@ tp-select = Select
 tp-adding = Adding…
 side-session-folder = Session folder
 side-place-copy-path = Copy path
-side-place-leave = Leave
+side-place-leave = Leave (close the entered folder)
+side-place-via-details =
+    Runs on: { $runner }
+    Prefix: { $prefix }
+    User: { $user }
+    Folder: { $path }
 tp-containers = { $count ->
     [one] 1 container
    *[other] { $count } containers

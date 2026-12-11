@@ -203,25 +203,30 @@ impl ServerApp {
         };
         let enter = self.via_enter_button(live);
         let (left, right): (El<'a>, El<'a>) = if let Some(r) = entered {
-            // Inside a container: its name, where it runs and the prefix; 나가기 closes it.
-            let leave = tip(
-                button(
-                    row![icons::icon(Icon::Logout, 13.0, style::DIM), text(tr::side_place_leave()).size(11).color(style::TEXT)]
-                        .spacing(4)
-                        .align_y(Alignment::Center),
-                )
-                .padding([3, 7])
-                .style(style::secondary)
-                .on_press_maybe(self.connected().then(|| Message::Via(crate::via_ui::ViaMsg::Remove(sid.clone(), r.key.clone()))))
-                .boxed(),
-                tr::via_root_close(),
+            // Inside a container: its name and where it runs. The ⓘ icon's tooltip has the
+            // rest (runner, prefix, user, folder); 나가기 (an icon) closes it.
+            let runner = crate::via_ui::runner_label(&r.runner);
+            let details = tr::side_place_via_details(
+                &runner,
+                &r.prefix,
+                r.user.as_deref().unwrap_or("-"),
+                &r.path,
             );
-            let mut w = row![icons::icon(Icon::Package, 14.0, style::ACCENT_TEXT), line(r.name.clone(), style::TEXT, true), dot()];
-            w = w.push(container(line(format!("{} · {}", crate::via_ui::runner_label(&r.runner), r.prefix), style::DIM, false)).width(Fill).boxed());
-            if let Some(u) = &r.user {
-                w = w.push(icons::icon(Icon::User, 13.0, style::DIM)).push(line(u.clone(), style::DIM, false));
-            }
-            (tip(info(w), tr::via_root_tip(&crate::via_ui::runner_label(&r.runner), &r.prefix, &r.path)), leave)
+            let more = tip(icons::icon(Icon::InfoCircle, 14.0, style::DIM), details);
+            let leave = svg_button(
+                Icon::Logout,
+                style::DIM,
+                self.connected().then(|| Message::Via(crate::via_ui::ViaMsg::Remove(sid.clone(), r.key.clone()))),
+                tr::side_place_leave(),
+            );
+            let w = row![
+                icons::icon(Icon::Package, 14.0, style::ACCENT_TEXT),
+                line(r.name.clone(), style::TEXT, true),
+                dot(),
+                container(line(runner, style::DIM, false)).width(Fill),
+                more,
+            ];
+            (info(w), leave)
         } else if !d.repo.is_empty() && live.info.git_target(&d.repo) {
             (self.repo_branch_picker(pc, live), enter)
         } else if let Some(rt) = target.and_then(|t| t.remote.as_ref()) {
