@@ -770,13 +770,11 @@ impl ServerApp {
             .align_y(Alignment::Center);
         // The panel's own ground, not HEADER: HEADER is the CLI terminal's background.
         let tabs = container(tabs).style(style::bg(style::SIDEBAR));
-        // Changes and History: the shown repository's `repo / branch` (branches, refresh).
-        let selector = || self.branch_bar(pc, live);
         let content: El<'a> = match side {
             _ if d.repo.is_empty() => message_body(tr::no_repos_in_session(), false),
             // Checkboxes, stash, discard, reveal: `changes_view.rs`.
-            SideTab::Changes => column![selector(), self.changes_tab(live)].boxed(),
-            SideTab::History => column![selector(), self.history_list(live)].boxed(),
+            SideTab::Changes => self.changes_tab(live),
+            SideTab::History => self.history_list(live),
             SideTab::Explore => column![
                 // No search behind a command prefix.
                 if entered.is_some() {
@@ -828,9 +826,11 @@ impl ServerApp {
         } else {
             self.footer_section(live)
         };
-        // Above the tabs: the work target shown (`target_bar.rs`); it decides the tabs.
+        // Above the tabs: the work target shown (`target_bar.rs`); it decides the tabs. Under
+        // it, always, its place row (branch, path, host, container), so the tabs never move.
         container(column![
             self.target_bar(pc, live),
+            self.place_bar(pc, live),
             tabs,
             hline(),
             container(content).height(Fill),
@@ -839,16 +839,6 @@ impl ServerApp {
         ])
             .width(self.side_w(pc))
             .height(Fill)
-            .style(style::bg(style::SIDEBAR))
-            .boxed()
-    }
-
-    /// Changes and History: the shown repository's `repo / branch` button and popover
-    /// (`changes_view.rs`: branches, refresh); the target itself is picked above the tabs.
-    fn branch_bar<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
-        container(self.repo_branch_picker(pc, live))
-            .padding([5, 8])
-            .width(Fill)
             .style(style::bg(style::SIDEBAR))
             .boxed()
     }

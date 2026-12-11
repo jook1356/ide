@@ -107,9 +107,14 @@ pub enum Icon {
     Package,
     // A folder the account may not list (via_ui.rs: its popup).
     Lock,
+    // The side panel's place row (target_bar.rs): copy a folder's path, an SSH account,
+    // leave a folder entered behind a prefix.
+    Copy,
+    User,
+    Logout,
 }
 
-const SOURCES: [&str; 69] = [
+const SOURCES: [&str; 72] = [
     include_str!("../assets/icons/messages.svg"),
     include_str!("../assets/icons/key.svg"),
     include_str!("../assets/icons/stack-2.svg"),
@@ -179,6 +184,9 @@ const SOURCES: [&str; 69] = [
     include_str!("../assets/icons/help-circle.svg"),
     include_str!("../assets/icons/package.svg"),
     include_str!("../assets/icons/lock.svg"),
+    include_str!("../assets/icons/copy.svg"),
+    include_str!("../assets/icons/user.svg"),
+    include_str!("../assets/icons/logout.svg"),
 ];
 
 /// Stroke width the icons are drawn with (in the 24-unit view box).
@@ -316,7 +324,7 @@ mod tests {
             assert!(s.contains("stroke=\"currentColor\""));
             assert!(s.contains("stroke-width=\"2\""));
         }
-        assert_eq!(HANDLES.len(), Icon::Lock as usize + 1);
+        assert_eq!(HANDLES.len(), Icon::Logout as usize + 1);
         for (name, s, _) in AVATARS {
             assert!(s.contains("viewBox=\"0 0 24 24\"") && s.contains("stroke-width=\"2\""), "{name}");
         }

@@ -460,10 +460,10 @@ pub(super) fn steps_only() -> Vec<Step> {
         v(WaitRoots(1, false, 60_000)),
         Wait(800),
         Shot("via_21_root_closed"),
-        // The repo's `repo / branch` dropdown lists the root left (✕ closes it there too).
+        // The repo's branch dropdown (under the target dropdown): branches only.
         v(BranchMenu(true)),
         Wait(500),
-        Shot("via_21_branch_dropdown_roots"),
+        Shot("via_21_branch_dropdown"),
         v(BranchMenu(false)),
         Wait(200),
         // The agent's meninx_explorer_open_via asks the user (the question as the daemon hands

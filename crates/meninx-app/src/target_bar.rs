@@ -3,8 +3,12 @@
 //! repositories, folders, SSH folders), the folders entered behind a command prefix, the
 //! session's own folder (세션 폴더) and 작업 대상 추가…. The target shown decides the tabs: a
 //! folder that is not a git work tree has only 탐색기.
+//!
+//! Under it, always (so the tabs stay where they are), the place row: a git target's branch
+//! dropdown, a folder's path, an SSH folder's host and account, or the container a folder was
+//! entered through; on its right 들어가기 (or 나가기 inside a container).
 
-use iced::widget::{Column, button, container, row, text};
+use iced::widget::{Column, Space, button, container, row, text};
 use iced::{Alignment, Border, Element, Fill, Widget as _};
 use meninx_client::{SessionRepo, TargetKind};
 
@@ -162,8 +166,8 @@ impl ServerApp {
             .position(iced::widget::popover::Position::Bottom)
             .gap(4)
             .on_close(Message::Detail(sid.clone(), DetailMsg::TargetMenu(false)));
+        // 들어가기 is on the place row below.
         let mut bar = row![dropdown].spacing(6).align_y(Alignment::Center);
-        bar = bar.push(self.via_enter_button(live));
         if live.info.mode == meninx_client::SessionMode::Workspace {
             bar = bar.push(svg_button(
                 Icon::Settings,
@@ -173,5 +177,95 @@ impl ServerApp {
             ));
         }
         container(bar).padding([5, 8]).width(Fill).style(style::bg(style::SIDEBAR)).boxed()
+    }
+
+    /// The place row under the target dropdown (always there, 30 px): what the shown target is
+    /// looked at as. A git target: its branch (`changes_view.rs`, branches only: the repository
+    /// is picked above). A folder: its path (copy). An SSH folder: host and account. A folder
+    /// entered behind a prefix: the container, its host and prefix, and 나가기.
+    pub(crate) fn place_bar<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
+        let d = &live.detail;
+        let sid = live.info.id.clone();
+        let entered = crate::via_ui::root_of(live, &d.repo);
+        let target = live.info.repos.iter().find(|r| r.repo == d.repo);
+        let line = |t: String, c: iced::Color, bold: bool| -> El<'a> {
+            let t = text(t).size(12).color(c).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End);
+            if bold { t.font(style::bold()).boxed() } else { t.boxed() }
+        };
+        let dot = || -> El<'a> { text("·").size(12).color(style::DIM).boxed() };
+        let info = |r: iced::widget::Row<El<'a>>| -> El<'a> {
+            container(r.spacing(6).align_y(Alignment::Center))
+                .padding(iced::Padding { top: 0.0, right: 4.0, bottom: 0.0, left: 9.0 })
+                .height(30)
+                .width(Fill)
+                .align_y(Alignment::Center)
+                .boxed()
+        };
+        let enter = self.via_enter_button(live);
+        let (left, right): (El<'a>, El<'a>) = if let Some(r) = entered {
+            // Inside a container: its name, where it runs and the prefix; 나가기 closes it.
+            let leave = tip(
+                button(
+                    row![icons::icon(Icon::Logout, 13.0, style::DIM), text(tr::side_place_leave()).size(11).color(style::TEXT)]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                )
+                .padding([3, 7])
+                .style(style::secondary)
+                .on_press_maybe(self.connected().then(|| Message::Via(crate::via_ui::ViaMsg::Remove(sid.clone(), r.key.clone()))))
+                .boxed(),
+                tr::via_root_close(),
+            );
+            let mut w = row![icons::icon(Icon::Package, 14.0, style::ACCENT_TEXT), line(r.name.clone(), style::TEXT, true), dot()];
+            w = w.push(container(line(format!("{} · {}", crate::via_ui::runner_label(&r.runner), r.prefix), style::DIM, false)).width(Fill).boxed());
+            if let Some(u) = &r.user {
+                w = w.push(icons::icon(Icon::User, 13.0, style::DIM)).push(line(u.clone(), style::DIM, false));
+            }
+            (tip(info(w), tr::via_root_tip(&crate::via_ui::runner_label(&r.runner), &r.prefix, &r.path)), leave)
+        } else if !d.repo.is_empty() && live.info.git_target(&d.repo) {
+            (self.repo_branch_picker(pc, live), enter)
+        } else if let Some(rt) = target.and_then(|t| t.remote.as_ref()) {
+            // An SSH folder: `user@host` reads as host · user.
+            let (user, host) = match rt.host.split_once('@') {
+                Some((u, h)) => (Some(u.to_owned()), h.to_owned()),
+                None => (None, rt.host.clone()),
+            };
+            let mut w = row![icons::icon(Icon::Server, 14.0, style::DIM), line(host, style::TEXT, false)];
+            if let Some(u) = user {
+                w = w.push(dot()).push(icons::icon(Icon::User, 13.0, style::DIM)).push(line(u, style::TEXT, false));
+            }
+            if let Some(v) = &rt.via {
+                w = w.push(dot()).push(line(v.clone(), style::DIM, false));
+            }
+            w = w.push(Space::new().width(Fill).boxed());
+            (tip(info(w), format!("{}:{}", rt.host, rt.path)), enter)
+        } else {
+            // A folder on the server's machine, the session folder, or nothing to show.
+            let path = match target {
+                Some(t) => t.path.clone(),
+                None if !d.repo.is_empty() && d.repo == live.info.root_key => live.info.root.clone(),
+                None => String::new(),
+            };
+            let glyph = if self.target.local { Icon::DeviceLaptop } else { Icon::Server };
+            let mut w = row![
+                icons::icon(glyph, 14.0, style::DIM),
+                text(path.clone())
+                    .size(12)
+                    .color(style::TEXT)
+                    .wrapping(text::Wrapping::None)
+                    .ellipsis(text::Ellipsis::Start)
+                    .width(Fill),
+            ];
+            if !path.is_empty() {
+                w = w.push(svg_button(Icon::Copy, style::DIM, Some(Message::CopyText(path.clone())), tr::side_place_copy_path()));
+            }
+            let left = if path.is_empty() { info(w) } else { tip(info(w), path) };
+            (left, enter)
+        };
+        container(row![left, right].spacing(6).align_y(Alignment::Center))
+            .padding(iced::Padding { top: 0.0, right: 8.0, bottom: 5.0, left: 8.0 })
+            .width(Fill)
+            .style(style::bg(style::SIDEBAR))
+            .boxed()
     }
 }

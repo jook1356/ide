@@ -120,9 +120,12 @@ branched); picking an original repo for it is `repo-not-in-parent`.
   `session.attach_repo` (in the background) for each worktree.
 - **Side panel** (`target_bar.rs`): above the 변경 사항 · 히스토리 · 탐색기 tabs, a dropdown of
   the session's targets by kind, the folders entered behind a command prefix, 세션 폴더
-  (`SessionInfo.root_key`) and 작업 대상 추가…, beside 들어가기… and ⚙. A target that is not a
-  git work tree shows only 탐색기. Under the tabs, 변경 사항 and 히스토리 keep the
-  `repo / branch` picker.
+  (`SessionInfo.root_key`) and 작업 대상 추가…, beside ⚙. A target that is not a git work tree
+  shows only 탐색기. Under the dropdown, always (the tabs never move when the target changes),
+  the **place row** (`target_bar.rs::place_bar`): a git target's branch dropdown (branches only;
+  the repository is picked above), a folder's path with 경로 복사, an SSH folder's host · user
+  (and its prefix), or an entered root's container · runner · prefix; on its right 들어가기 (the
+  package icon), or 나가기 for an entered root.
 
 ## Adding a host
 
