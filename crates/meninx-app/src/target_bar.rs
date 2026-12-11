@@ -5,7 +5,7 @@
 //! folder that is not a git work tree has only 탐색기.
 //!
 //! Under it, always (so the tabs stay where they are), the place row: a git target's branch
-//! dropdown, a folder's path, an SSH folder's host and account, or the container a folder was
+//! dropdown, a folder's machine and account, an SSH folder's host and account, or the container a folder was
 //! entered through; on its right 들어가기 (or 나가기 inside a container).
 
 use iced::widget::{Column, Space, button, container, row, text};
@@ -181,7 +181,7 @@ impl ServerApp {
 
     /// The place row under the target dropdown (always there, 30 px): what the shown target is
     /// looked at as. A git target: its branch (`changes_view.rs`, branches only: the repository
-    /// is picked above). A folder: its path (copy). An SSH folder: host and account. A folder
+    /// is picked above). A folder: its machine and the server's account (copy the path). An SSH folder: host and account. A folder
     /// entered behind a prefix: the container, its host and prefix, and 나가기.
     pub(crate) fn place_bar<'a>(&'a self, pc: &'a Pc, live: &'a Live) -> El<'a> {
         let d = &live.detail;
@@ -245,22 +245,35 @@ impl ServerApp {
             w = w.push(Space::new().width(Fill).boxed());
             (tip(info(w), format!("{}:{}", rt.host, rt.path)), enter)
         } else {
-            // A folder on the server's machine, the session folder, or nothing to show.
+            // A folder on the server's machine or the session folder: the path is the target
+            // dropdown's already, so this row says where it is: 이 PC (or the server's name) and
+            // the OS account the server runs as; 경로 복사 copies the path.
             let path = match target {
                 Some(t) => t.path.clone(),
                 None if !d.repo.is_empty() && d.repo == live.info.root_key => live.info.root.clone(),
                 None => String::new(),
             };
-            let glyph = if self.target.local { Icon::DeviceLaptop } else { Icon::Server };
-            let mut w = row![
-                icons::icon(glyph, 14.0, style::DIM),
-                text(path.clone())
-                    .size(12)
-                    .color(style::TEXT)
-                    .wrapping(text::Wrapping::None)
-                    .ellipsis(text::Ellipsis::Start)
-                    .width(Fill),
-            ];
+            let (glyph, machine) = if self.target.local {
+                (Icon::DeviceLaptop, tr::work_path_pc())
+            } else {
+                let name = pc
+                    .servers
+                    .iter()
+                    .find(|b| b.id == pc.shown)
+                    .map(|b| b.name.clone())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| self.server_label());
+                (Icon::Server, name)
+            };
+            let account = match &self.conn {
+                crate::app::Conn::Connected(w) if !w.user.name.is_empty() => Some(w.user.name.clone()),
+                _ => None,
+            };
+            let mut w = row![icons::icon(glyph, 14.0, style::DIM), line(machine, style::TEXT, false)];
+            if let Some(u) = account {
+                w = w.push(dot()).push(icons::icon(Icon::User, 13.0, style::DIM)).push(line(u, style::DIM, false));
+            }
+            w = w.push(Space::new().width(Fill).boxed());
             if !path.is_empty() {
                 w = w.push(svg_button(Icon::Copy, style::DIM, Some(Message::CopyText(path.clone())), tr::side_place_copy_path()));
             }

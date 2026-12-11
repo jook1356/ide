@@ -123,7 +123,7 @@ branched); picking an original repo for it is `repo-not-in-parent`.
   (`SessionInfo.root_key`) and 작업 대상 추가…, beside ⚙. A target that is not a git work tree
   shows only 탐색기. Under the dropdown, always (the tabs never move when the target changes),
   the **place row** (`target_bar.rs::place_bar`): a git target's branch dropdown (branches only;
-  the repository is picked above), a folder's path with 경로 복사, an SSH folder's host · user
+  the repository is picked above), a folder's machine (이 PC, or the server's name) · the server's OS account with 경로 복사 (the path itself is the dropdown's), an SSH folder's host · user
   (and its prefix), or an entered root's container · runner (runner, prefix, user and folder in the tooltip of an ⓘ icon); on its
   right 들어가기 (the package icon), or 나가기 (an icon) for an entered root.
 
