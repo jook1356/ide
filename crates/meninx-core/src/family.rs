@@ -263,7 +263,7 @@ pub fn children_using(sessions: &[Session], parent: &SessionId, repo: &RepoId) -
 /// What merging a branch into a worktree did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MergeOutcome {
-    /// Merged (a merge or squash commit was made).
+    /// Merged (a merge commit was made).
     Merged,
     /// Nothing to merge.
     UpToDate,
@@ -294,9 +294,12 @@ fn conflicted(dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Merge `branch` into the worktree at `dir`: `--no-ff` with `message`, or `--squash` and a
-/// commit with `message`. Uncommitted work is never merged (only commits on `branch`).
-pub fn merge_branch(dir: &Path, branch: &str, squash: bool, message: &str) -> MergeOutcome {
+/// Merge `branch` into the worktree at `dir`: `--no-ff` with `message`. Always a merge commit,
+/// never a squash: git records only a merge as one, so the branch badge sees the work as landed
+/// (`docs/branch-badge.md`) and a later merge of the same branch starts from this one instead of
+/// conflicting with its own earlier changes. Uncommitted work is never merged (only commits on
+/// `branch`).
+pub fn merge_branch(dir: &Path, branch: &str, message: &str) -> MergeOutcome {
     let ahead = run(dir, &["rev-list", "--count", &format!("HEAD..{branch}")]);
     if ahead.code != Some(0) {
         return MergeOutcome::Failed(String::from_utf8_lossy(&ahead.stderr).trim().to_owned());
@@ -304,11 +307,7 @@ pub fn merge_branch(dir: &Path, branch: &str, squash: bool, message: &str) -> Me
     if String::from_utf8_lossy(&ahead.stdout).trim() == "0" {
         return MergeOutcome::UpToDate;
     }
-    let out = if squash {
-        run(dir, &["merge", "--squash", branch])
-    } else {
-        run(dir, &["merge", "--no-ff", "-m", message, branch])
-    };
+    let out = run(dir, &["merge", "--no-ff", "-m", message, branch]);
     if out.code != Some(0) {
         let files = conflicted(dir);
         if !files.is_empty() {
@@ -319,16 +318,6 @@ pub fn merge_branch(dir: &Path, branch: &str, squash: bool, message: &str) -> Me
             why = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         }
         return MergeOutcome::Failed(why);
-    }
-    if squash {
-        let staged = run(dir, &["diff", "--cached", "--quiet"]);
-        if staged.code == Some(0) {
-            return MergeOutcome::UpToDate;
-        }
-        let c = run(dir, &["commit", "-m", message]);
-        if c.code != Some(0) {
-            return MergeOutcome::Failed(String::from_utf8_lossy(&c.stderr).trim().to_owned());
-        }
     }
     MergeOutcome::Merged
 }
@@ -387,7 +376,10 @@ pub fn family_guidance(s: &Session, parent: Option<&Session>, kids: &[&Session])
              (`meninx_send_to_session`) comes in that wait's `messages`, once: report to the \
              user from it; `meninx_read_session` shows more of what a child did. Merge a finished child with `meninx_merge_child`; on \
              conflicts, read both sides (`git diff`, the child's commits) and ask the child \
-             before resolving.\n",
+             before resolving. Do not bring a child's work in another way (`git merge --squash`, \
+             a cherry-pick, copied files): git does not record those as a merge, so the child \
+             keeps showing unmerged commits and its next merge conflicts with its own earlier \
+             changes.\n",
         );
         if kids.iter().any(|c| c.shared) {
             t.push_str(
@@ -526,9 +518,9 @@ mod tests {
         std::fs::write(cw.path.join("c.txt"), "c\n").unwrap();
         git(&cw.path, &["add", "."]);
         git(&cw.path, &["commit", "-q", "-m", "child work"]);
-        assert_eq!(merge_branch(&pw.path, &cw.branch, false, "Merge child"), MergeOutcome::Merged);
+        assert_eq!(merge_branch(&pw.path, &cw.branch, "Merge child"), MergeOutcome::Merged);
         assert!(pw.path.join("c.txt").is_file());
-        assert_eq!(merge_branch(&pw.path, &cw.branch, false, "Merge child"), MergeOutcome::UpToDate);
+        assert_eq!(merge_branch(&pw.path, &cw.branch, "Merge child"), MergeOutcome::UpToDate);
 
         // Both edit the same line: conflicts are reported and left to resolve.
         std::fs::write(cw.path.join("a.txt"), "child\n").unwrap();
@@ -536,20 +528,20 @@ mod tests {
         std::fs::write(pw.path.join("a.txt"), "parent\n").unwrap();
         git(&pw.path, &["commit", "-qam", "parent edit"]);
         assert_eq!(
-            merge_branch(&pw.path, &cw.branch, true, "Squash child"),
+            merge_branch(&pw.path, &cw.branch, "Merge child"),
             MergeOutcome::Conflicts(vec!["a.txt".into()])
         );
-        git(&pw.path, &["reset", "-q", "--hard", "HEAD"]);
+        git(&pw.path, &["merge", "--abort"]);
         // The child syncs from the parent the same way (conflict again here).
         assert!(matches!(
-            merge_branch(&cw.path, &pw.branch, false, "Sync"),
+            merge_branch(&cw.path, &pw.branch, "Sync"),
             MergeOutcome::Conflicts(_)
         ));
         git(&cw.path, &["merge", "--abort"]);
         // Local changes in the way: refused, nothing changed.
         std::fs::write(pw.path.join("a.txt"), "dirty\n").unwrap();
         assert!(matches!(
-            merge_branch(&pw.path, &cw.branch, false, "x"),
+            merge_branch(&pw.path, &cw.branch, "x"),
             MergeOutcome::Failed(_)
         ));
 

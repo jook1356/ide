@@ -189,17 +189,17 @@ async fn families() {
 
     // Merge a child, sync from the parent.
     commit(&aw, "a.txt", "child\n");
-    let m = c.merge_child(&a.id, false).await.unwrap();
+    let m = c.merge_child(&a.id).await.unwrap();
     let m1 = m.iter().find(|x| x.repo == id1).unwrap();
     assert_eq!(m1.result, MergeResult::Merged);
     assert!(pw.join("a.txt").is_file());
-    assert_eq!(c.merge_child(&a.id, false).await.unwrap()[0].result, MergeResult::UpToDate);
+    assert_eq!(c.merge_child(&a.id).await.unwrap()[0].result, MergeResult::UpToDate);
     commit(&pw, "p2.txt", "more\n");
     let m = c.sync_parent(&a.id).await.unwrap();
     assert_eq!(m.iter().find(|x| x.repo == id1).unwrap().result, MergeResult::Merged);
     assert!(aw.join("p2.txt").is_file());
-    assert!(c.merge_child(&s.id, false).await.unwrap().is_empty(), "a shared child has nothing to merge");
-    assert_eq!(c.merge_child(&p.id, false).await.unwrap_err().id, "bad-request");
+    assert!(c.merge_child(&s.id).await.unwrap().is_empty(), "a shared child has nothing to merge");
+    assert_eq!(c.merge_child(&p.id).await.unwrap_err().id, "bad-request");
 
     // The agent bridge's family tools (the parent's agent).
     let (mux, mut rx) = agent(&server, &p.id).await;
@@ -215,9 +215,12 @@ async fn families() {
     assert!(bad && v.as_str().unwrap().contains("not a related session"), "{v}");
     let (bad, v) = tool(&mux, &mut rx, 13, "meninx_merge_child", serde_json::json!({"child": g.id})).await;
     assert!(bad && v.as_str().unwrap().contains("not a child"), "{v}");
-    let (bad, v) = tool(&mux, &mut rx, 14, "meninx_merge_child", serde_json::json!({"child": a.id, "squash": true})).await;
+    let (bad, v) = tool(&mux, &mut rx, 14, "meninx_merge_child", serde_json::json!({"child": a.id})).await;
     assert!(!bad, "{v}");
-    assert_eq!(v["merges"][0]["result"], "up to date");
+    // The child has its sync's merge commit since the last merge: merged again (a merge commit).
+    assert_eq!(v["merges"][0]["result"], "merged");
+    let (bad, v) = tool(&mux, &mut rx, 14, "meninx_merge_child", serde_json::json!({"child": a.id})).await;
+    assert!(!bad && v["merges"][0]["result"] == "up to date", "{v}");
     let (bad, v) = tool(&mux, &mut rx, 15, "meninx_sync_from_parent", serde_json::json!({})).await;
     assert!(bad && v.as_str().unwrap().contains("no parent"), "{v}");
     let (bad, v) = tool(
@@ -357,7 +360,7 @@ async fn grouping() {
         assert_eq!(now.repos, before.repos, "{}: nothing else changes", before.title);
     }
     // It merges a child's branch like any other.
-    let m = c.merge_child(&a.id, false).await.unwrap();
+    let m = c.merge_child(&a.id).await.unwrap();
     assert_eq!(m[0].result, MergeResult::Merged);
     assert!(PathBuf::from(&g1.path).join("a.txt").is_file());
     // An empty title: the sessions' titles joined; the parent may be an original-repo session.

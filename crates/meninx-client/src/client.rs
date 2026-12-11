@@ -1584,11 +1584,11 @@ impl Client {
     }
 
     /// `session.merge_child`: the child's branches into its parent's worktrees.
-    pub async fn merge_child(&self, id: &str, squash: bool) -> Result<Vec<RepoMerge>, ProtoError> {
+    pub async fn merge_child(&self, id: &str) -> Result<Vec<RepoMerge>, ProtoError> {
         match self
             .call(Request::SessionMergeChild {
                 id: id.into(),
-                squash,
+                squash: false,
             })
             .await?
         {
