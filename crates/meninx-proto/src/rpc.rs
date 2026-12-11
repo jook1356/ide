@@ -1062,9 +1062,13 @@ pub enum Request {
         sessions: Vec<String>,
         session: NewSession,
     },
-    /// Merge child `id`'s branches into its parent's worktrees (`Merges`).
+    /// Merge child `id`'s branches into its parent's worktrees (`Merges`): always a merge
+    /// commit.
     SessionMergeChild {
         id: String,
+        /// Not used any more (a squash is not a merge for git: `docs/session-family.md`).
+        /// Still sent, as `false`: servers from before 2026-12-11 need the field.
+        #[serde(default)]
         squash: bool,
     },
     /// Merge the parent's branches into child `id`'s worktrees (`Merges`).

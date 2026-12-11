@@ -374,7 +374,7 @@ impl ServerApp {
                     .live(&child)
                     .and_then(|l| l.info.parent.clone())
                     .unwrap_or_else(|| child.clone());
-                Task::perform(async move { c.merge_child(&child, false).await }, move |r| {
+                Task::perform(async move { c.merge_child(&child).await }, move |r| {
                     fm(FamilyMsg::Merged(shown.clone(), r))
                 })
             }

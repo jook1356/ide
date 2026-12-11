@@ -981,11 +981,10 @@ impl UserCtx {
             }
             TOOL_MERGE_CHILD => {
                 let child = text("child");
-                let squash = args.get("squash").and_then(|v| v.as_bool()).unwrap_or(false);
                 if !all.iter().any(|x| x.id.as_str() == child && x.parent.as_ref() == Some(&s.id)) {
                     return Some(err(format!("`{child}` is not a child of this session")));
                 }
-                match self.merge_child(&child, squash) {
+                match self.merge_child(&child) {
                     Ok(r) => ok(serde_json::json!({ "merges": merges_json(&r) })),
                     Err(e) => err(format!("merge failed: {e}")),
                 }
@@ -2669,7 +2668,6 @@ impl UserCtx {
     fn merges(
         &self,
         pairs: Vec<(RepoId, PathBuf, String)>,
-        squash: bool,
         message: &str,
         notify_session: &str,
     ) -> Vec<meninx_proto::RepoMerge> {
@@ -2679,7 +2677,7 @@ impl UserCtx {
         pairs
             .into_iter()
             .map(|(rid, dir, branch)| {
-                let result = match meninx_core::family::merge_branch(&dir, &branch, squash, message) {
+                let result = match meninx_core::family::merge_branch(&dir, &branch, message) {
                     MergeOutcome::Merged => MergeResult::Merged,
                     MergeOutcome::UpToDate => MergeResult::UpToDate,
                     MergeOutcome::Conflicts(files) => {
@@ -2709,7 +2707,7 @@ impl UserCtx {
 
     /// `session.merge_child`: each of the child's branches into the parent's worktree of that
     /// repo (a shared child has nothing to merge).
-    pub fn merge_child(&self, id: &str, squash: bool) -> Result<Vec<meninx_proto::RepoMerge>, ProtoError> {
+    pub fn merge_child(&self, id: &str) -> Result<Vec<meninx_proto::RepoMerge>, ProtoError> {
         let (c, p) = self.child_and_parent(id)?;
         if c.shared {
             return Ok(Vec::new());
@@ -2723,8 +2721,8 @@ impl UserCtx {
             })
             .collect();
         let message = format!("Merge child session \"{}\"", c.title);
-        let r = self.merges(pairs, squash, &message, p.id.as_str());
-        self.audit("session.merge_child", &format!("{} into {} squash={squash}", c.id, p.id));
+        let r = self.merges(pairs, &message, p.id.as_str());
+        self.audit("session.merge_child", &format!("{} into {}", c.id, p.id));
         Ok(r)
     }
 
@@ -2743,7 +2741,7 @@ impl UserCtx {
             })
             .collect();
         let message = format!("Sync from parent session \"{}\"", p.title);
-        let r = self.merges(pairs, false, &message, c.id.as_str());
+        let r = self.merges(pairs, &message, c.id.as_str());
         self.audit("session.sync_parent", &format!("{} from {}", c.id, p.id));
         Ok(r)
     }
@@ -3487,8 +3485,8 @@ impl UserCtx {
             Request::SessionGroup { sessions, session } => {
                 self.group_sessions(&sessions, session, None).map(|(r, _)| r)
             }
-            Request::SessionMergeChild { id, squash } => {
-                Ok(Response::Merges(self.merge_child(&id, squash)?))
+            Request::SessionMergeChild { id, .. } => {
+                Ok(Response::Merges(self.merge_child(&id)?))
             }
             Request::SessionSyncParent { id } => Ok(Response::Merges(self.sync_parent(&id)?)),
             Request::SessionHandoff { id, method, agent } => {

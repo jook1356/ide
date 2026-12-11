@@ -46,16 +46,25 @@ its own worktrees branched from the parent's, and the parent merges them back.
 ## Integration
 
 - **Merge a child** (parent): per repo of the child, in the parent's worktree,
-  `git merge --no-ff meninx/<child>` (or `--squash` + commit). Result per repo: merged, already
-  up to date, conflicts (files; the merge is left in progress for the parent to resolve in its
+  `git merge --no-ff meninx/<child>`: always a merge commit ("No squash" below). Result per
+  repo: merged, already up to date, conflicts (files; the merge is left in progress for the parent to resolve in its
   Changes panel), failed (e.g. local changes in the way).
 - **Sync from the parent** (child): per repo, in the child's worktree, `git merge
   meninx/<parent>`; same results.
 - Uncommitted work is never part of either: only commits on the branches.
 - Branch badge: a separate child's work is measured against its parents' branches and then the
   root's base, by git's ancestry only: 부모에 머지됨 once its parent's branch contains it, 머지됨
-  once the base does, however it was merged (`docs/branch-badge.md`). A squash is not a merge
-  for git, so it leaves 커밋 보유. A shared child shows its parent's state (same branch).
+  once the base does, however it was merged (`docs/branch-badge.md`). A shared child shows its
+  parent's state (same branch).
+- **No squash.** Meninx never squashes a child into its parent (the `squash` option of
+  `meninx_merge_child` / `session.merge_child` was removed 2026-12-11). git records only a
+  merge commit as a merge: after a squash the child's commits are in no target, so its badge
+  stays 커밋 보유, and the next merge or sync of the same child conflicts with its own earlier
+  changes (git does not know where the last one was). Little is lost: the parent's branch
+  usually reaches the base through a squash-merged PR, one commit there either way. The
+  family guidance and the tool's description tell agents not to squash, cherry-pick or copy a
+  child's work by hand; one that does still shows 커밋 보유 (git has no record, and Meninx
+  does not guess from content).
 
 ## Grouping under a new parent
 
@@ -100,7 +109,7 @@ A bot's related sessions are every other agent session, and a bot's worker also 
 | `meninx_sent_messages` | any | `{action: list / cancel, id?}`: this session's messages still waiting (id, target, text), or drop one |
 | `meninx_read_session` | related | `{session, limit?}`: the last N entries (default 30, at most 200) of its stored conversation: user prompts, answers, tool calls and results (shortened). Claude Code: `<config home>/projects/*/<conversation>.jsonl` (subagent and meta records left out); Codex: `<CODEX_HOME>/sessions/**/rollout-*-<thread>.jsonl` (`response_item` records; Codex's own context and reasoning left out; a start placeholder is resolved as a resume does); other CLIs: not supported yet |
 | `meninx_wait_session` | related | `{sessions, mode?, timeout?}`: wait until the sessions are done with their turn (below) -> `{done, timed_out, waited_seconds, sessions: [{id, title, state, done, queued_messages}], messages: [{id, from, from_title, at, text}], note?}` |
-| `meninx_merge_child` | parent | `{child, squash?}` -> per repo result |
+| `meninx_merge_child` | parent | `{child}` -> per repo result |
 | `meninx_sync_from_parent` | separate child | per repo result |
 
 Related = parent, children and siblings. Messages go through the target's terminal (its
@@ -187,7 +196,7 @@ family tools); checks every 0.5 s.
 |---|---|
 | `session.create_child` | `{parent, shared, repos, title, start, cols, rows}` -> `SessionCreated` |
 | `session.group` | `{sessions, session: NewSession}` -> `SessionCreated` (the new parent; protocol 42) |
-| `session.merge_child` | `{id (child), squash}` -> `Merges([{repo, name, result}])` |
+| `session.merge_child` | `{id (child)}` -> `Merges([{repo, name, result}])` (`squash` is still sent as `false` for older servers and ignored) |
 | `session.sync_parent` | `{id (child)}` -> `Merges` |
 
 `SessionInfo.parent` / `.shared`; `MergeResult` = `Merged` / `UpToDate` / `Conflicts{files}` /

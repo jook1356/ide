@@ -1282,10 +1282,12 @@ fn core_tools() -> Vec<AgentTool> {
             name: TOOL_MERGE_CHILD.into(),
             description: "Merge a child session's committed work into this session's worktrees \
                           (per repository: merged, up to date, conflicts left in progress for \
-                          you to resolve and commit, or failed with nothing changed). `squash` \
-                          makes one commit per repository. Uncommitted work is not merged."
+                          you to resolve and commit, or failed with nothing changed). Always a \
+                          merge commit, so git knows the child's work is merged and its later \
+                          merges do not conflict with it: do not squash, cherry-pick or copy a \
+                          child's work in yourself. Uncommitted work is not merged."
                 .into(),
-            input_schema: r#"{"type":"object","properties":{"child":{"type":"string","description":"The child session's id."},"squash":{"type":"boolean"}},"required":["child"],"additionalProperties":false}"#
+            input_schema: r#"{"type":"object","properties":{"child":{"type":"string","description":"The child session's id."}},"required":["child"],"additionalProperties":false}"#
                 .into(),
         },
         AgentTool {
