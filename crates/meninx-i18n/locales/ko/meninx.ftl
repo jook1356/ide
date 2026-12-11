@@ -1264,7 +1264,6 @@ chg-commit-warning = 미커밋·미추적 파일 또는 진행 중인 merge/reba
 chg-commit-run = 확인 후 실행
 chg-commit-done = Git 작업을 완료했습니다
 chg-refresh = 저장소 상태 새로고침
-chg-picker-repos = 레포
 chg-picker-branches = 브랜치
 chg-new-branch = 새 브랜치
 chg-branch-search = 브랜치 검색
@@ -1922,6 +1921,13 @@ tp-chosen = { $count ->
 tp-select = 선택
 tp-adding = 추가하는 중…
 side-session-folder = 세션 폴더
+side-place-copy-path = 경로 복사
+side-place-leave = 나가기 (들어간 폴더 닫기)
+side-place-via-details =
+    실행 위치: { $runner }
+    접두어: { $prefix }
+    사용자: { $user }
+    폴더: { $path }
 tp-containers = 컨테이너 { $count }개
 tp-containers-name = 컨테이너
 tp-other-container = ＋ 다른 컨테이너 (명령 입력)…

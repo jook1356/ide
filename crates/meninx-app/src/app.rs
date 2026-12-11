@@ -781,6 +781,8 @@ pub enum Message {
     TermView(ViewEvent),
     Web(WebViewEvent),
 
+    /// Put this text on the clipboard (the side panel's 경로 복사).
+    CopyText(String),
     Select(String),
     Start(String),
     Stop(String),
@@ -3355,6 +3357,13 @@ impl ServerApp {
                         Task::none()
                     }
                 }
+            }
+            Message::CopyText(t) => {
+                if crate::script::enabled() {
+                    crate::script::log(&format!("copy text (recorded): {t:?}"));
+                    return Task::none();
+                }
+                iced::clipboard::write(t).discard()
             }
             Message::SessionRepos(sid) => {
                 if !self.connected() || self.live(&sid).is_none() {

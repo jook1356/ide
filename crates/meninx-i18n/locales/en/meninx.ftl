@@ -1451,7 +1451,6 @@ chg-commit-warning = Nothing runs while there are uncommitted or untracked files
 chg-commit-run = Confirm and run
 chg-commit-done = Git operation completed
 chg-refresh = Refresh repository state
-chg-picker-repos = Repos
 chg-picker-branches = Branches
 chg-new-branch = New branch
 chg-branch-search = Search branches
@@ -2220,6 +2219,13 @@ tp-chosen = { $count ->
 tp-select = Select
 tp-adding = Adding…
 side-session-folder = Session folder
+side-place-copy-path = Copy path
+side-place-leave = Leave (close the entered folder)
+side-place-via-details =
+    Runs on: { $runner }
+    Prefix: { $prefix }
+    User: { $user }
+    Folder: { $path }
 tp-containers = { $count ->
     [one] 1 container
    *[other] { $count } containers

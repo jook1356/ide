@@ -686,14 +686,8 @@ impl ServerApp {
         let btn = tip(
             button(
                 row![
+                    // The repository is named by the target dropdown right above.
                     icon(Icon::GitBranch, 14.0, style::DIM),
-                    text(repo_name)
-                        .size(12)
-                        .font(style::bold())
-                        .wrapping(text::Wrapping::None)
-                        .ellipsis(text::Ellipsis::End)
-                        .width(Length::Shrink),
-                    text("/").size(12).color(style::DIM),
                     text(branch_text)
                         .size(12)
                         .color(Color::from_rgb8(0xce, 0xd4, 0xda))
@@ -751,16 +745,6 @@ impl ServerApp {
         let d = &live.detail;
         let a = &d.acts;
         let sid = live.info.id.as_str();
-        let section = |label: String| -> El<'a> {
-            container(text(label).size(11).font(style::bold()).color(style::DIM))
-                .padding(Padding {
-                    top: 8.0,
-                    right: 12.0,
-                    bottom: 4.0,
-                    left: 12.0,
-                })
-                .boxed()
-        };
         let group = |label: String, extra: Option<&'static str>| -> El<'a> {
             let mut r = row![text(label).size(11).color(style::FAINT)].spacing(6);
             if let Some(x) = extra {
@@ -780,21 +764,6 @@ impl ServerApp {
                 .padding([4, 10])
                 .boxed()
         };
-        // Repos.
-        let mut repos = Column::<El<'a>>::new();
-        for r in &live.info.repos {
-            repos = repos.add(picker_row(
-                r.name.clone(),
-                r.repo == d.repo,
-                false,
-                None,
-                Some(act(sid, ActMsg::PickRepo(r.repo.clone()))),
-            ));
-        }
-        // Folders entered behind a command prefix (`via_ui.rs`): shown like a repo, ✕ closes.
-        for row in self.via_root_rows(live, |key| act(sid, ActMsg::PickRepo(key))) {
-            repos = repos.add(row);
-        }
         // Branches.
         let q = a.branch.query.trim().to_lowercase();
         let current = a.branch_name();
@@ -931,16 +900,7 @@ impl ServerApp {
             left: 8.0,
         });
         container(column![
-            section(tr::chg_picker_repos()),
-            capped(
-                container(repos).padding([0, 4]),
-                (live.info.repos.len() + live.info.via_roots.len()) as f32 * 28.0,
-                160.0
-            ),
-            container(space())
-                .height(1)
-                .width(Fill)
-                .style(style::bg(style::BORDER)),
+            // Branches only: the repository is the target picked in the dropdown above.
             branches_head,
             search,
             capped(

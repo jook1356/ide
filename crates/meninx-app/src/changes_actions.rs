@@ -363,8 +363,6 @@ pub enum ActMsg {
     BranchQuery(String),
     Branches(String, Result<GitBranches, ProtoError>),
     Fetched(String, Result<RemoteFetchStatus, ProtoError>),
-    /// Show another repo of the session.
-    PickRepo(String),
     /// A local branch (`remote: None`) or a remote one picked: asks how to switch.
     PickBranch(String, Option<String>),
     NewBranch,
@@ -867,13 +865,6 @@ impl ServerApp {
                     Err(e) => a.branch.fetch_failed = Some(i18n::proto_error(&e)),
                 }
                 Task::none()
-            }
-            ActMsg::PickRepo(repo) => {
-                a.branch.open = false;
-                if d.repo == repo {
-                    return Task::none();
-                }
-                self.on_detail(pc, sid.to_owned(), DetailMsg::PickRepo(repo))
             }
             ActMsg::PickBranch(name, remote) => {
                 a.branch.open = false;

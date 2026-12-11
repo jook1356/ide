@@ -145,7 +145,8 @@ App (`meninx-app/src/via_ui.rs`):
   like the `repo / branch` one: a 지정 경로 / 원격(SSH) session's folder header (or an entered
   root's) becomes a dropdown showing the root shown (its folder, or `name:/path` with the
   prefix's user as a badge) whose list has the session's folders, then each entered root with ✕
-  to close it; a repo session's `repo / branch` dropdown lists them under its repos. Picking one
+  to close it (the side panel's target dropdown, `target_bar.rs`). The place row under it shows
+  an entered root's container and runner (runner, prefix, user and folder in an ⓘ icon's tooltip) with a 나가기 icon. Picking one
   shows its tree
   (탐색기 only: no 변경 사항 / 히스토리 / footer / scripts / search). Files open in the editor with
   a badge of the root beside the title; the subtitle is `name:/absolute/folder`.
