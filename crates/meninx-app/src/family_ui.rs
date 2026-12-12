@@ -683,7 +683,14 @@ impl ServerApp {
                     .boxed(),
             );
         }
-        let configs = self.session_config_choices();
+        // A bot is its bot profile (`docs/bots.md`): the only one listed for it.
+        let configs = match self.configs.iter().find(|c| c.slug == configuration) {
+            Some(c) if c.bot.is_some() => vec![Choice {
+                key: c.slug.clone(),
+                label: c.name.clone(),
+            }],
+            _ => self.session_config_choices(),
+        };
         let sel = configs.iter().find(|c| c.key == configuration).cloned();
         c.push(label(tr::configuration_label())).push(
             pick_list(sel, configs, |c: &Choice| c.label.clone())

@@ -115,6 +115,7 @@ pub fn proto_error(e: &ProtoError) -> String {
         "handoff-not-agent" => tr::err_handoff_not_agent(),
         "handoff-busy" => tr::err_handoff_busy(),
         "handoff-none" => tr::err_handoff_none(),
+        "handoff-bot-profile" => tr::err_handoff_bot_profile(),
         "handoff-no-transcript" => tr::err_handoff_no_transcript(&a("provider")),
         "handoff-no-conversation" => tr::err_handoff_no_conversation(),
         "handoff-timeout" => tr::err_handoff_timeout(),
