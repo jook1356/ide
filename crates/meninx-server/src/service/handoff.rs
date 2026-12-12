@@ -84,6 +84,15 @@ impl UserCtx {
         });
         if let Some(t) = &agent {
             self.check_target(t)?;
+            // A bot is its bot profile, and no other session runs one (`docs/bots.md`).
+            let allowed = if s.is_bot() {
+                t.configuration == s.configuration
+            } else {
+                !self.is_bot_profile(&t.configuration)
+            };
+            if !allowed {
+                return Err(ProtoError::new("handoff-bot-profile"));
+            }
         }
         let p = self.provider(&s.provider)?;
         let running = self.existing_host(s.id.as_str()).is_some_and(|h| h.is_running());
@@ -381,6 +390,10 @@ impl UserCtx {
         };
         swap(&mut self.sessions.lock().unwrap(), true).map_err(|e| super::core_error(&e))?;
         let new = self.resolve_session(s.id.as_str())?;
+        // A bot runs its profile's agent (`bot.start` goes back to it): the profile follows.
+        if s.is_bot() {
+            self.set_bot_agent(&new.configuration, &new.provider, &new.account);
+        }
         let prompt = core_handoff::first_prompt(method, &doc, &transcript);
         // Held messages stay behind the first prompt.
         let held = self.bridge.pending(s.id.as_str()) > 0;
@@ -400,6 +413,9 @@ impl UserCtx {
             }
             Err(e) => {
                 let _ = swap(&mut self.sessions.lock().unwrap(), false);
+                if s.is_bot() {
+                    self.set_bot_agent(&s.configuration, &s.provider, &s.account);
+                }
                 if let Ok(old) = self.resolve_session(s.id.as_str()) {
                     let _ = self.start(&old);
                 }
@@ -422,6 +438,35 @@ impl UserCtx {
             },
         });
         Ok(())
+    }
+
+    /// Is `slug` a bot profile (`docs/bots.md`)?
+    fn is_bot_profile(&self, slug: &str) -> bool {
+        self.configs.lock().unwrap().get(slug).is_some_and(|c| c.bot.is_some())
+    }
+
+    /// The bot profile `slug` runs this agent and account from now on (its bot was handed off
+    /// to them).
+    fn set_bot_agent(&self, slug: &str, provider: &str, account: &Option<String>) {
+        let saved = {
+            let mut store = self.configs.lock().unwrap();
+            let Some(mut c) = store.get(slug).cloned() else {
+                return;
+            };
+            let Some(b) = c.bot.as_mut() else {
+                return;
+            };
+            if b.provider == provider && b.account == *account {
+                return;
+            }
+            b.provider = provider.to_owned();
+            b.account = account.clone();
+            store.update(c).map(drop)
+        };
+        match saved {
+            Ok(()) => self.notify(Notify::ConfigurationsChanged),
+            Err(e) => tracing::warn!("bot profile {slug}: its agent was not saved: {e}"),
+        }
     }
 
     /// Give up: the old conversation stays (running, if it was).

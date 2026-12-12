@@ -1144,6 +1144,22 @@ async fn bots_reach_every_session() {
     assert_eq!(hook(in_w.clone()).await, None);
     assert_eq!(asked.lock().unwrap().len(), 1);
 
+    // A handoff (`docs/session-handoff.md`) keeps the bot on its profile, and gives no other
+    // session a bot profile.
+    let to = |configuration: &str| meninx_client::ChildAgent {
+        provider: "shell".into(),
+        account: None,
+        configuration: configuration.into(),
+    };
+    let previous = meninx_client::HandoffMethod::Previous;
+    for (session, configuration) in [(&bot.id, plain.slug.as_str()), (&w.id, profile.slug.as_str())] {
+        assert_eq!(
+            app.session_handoff(session, previous, Some(to(configuration))).await.unwrap_err().id,
+            "handoff-bot-profile",
+            "{session} -> {configuration}"
+        );
+    }
+
     // Deleting the profile removes its bot, keeps every workspace and the workers.
     app.delete_configuration(&profile.slug).await.unwrap();
     assert!(workspaces.is_dir() && Path::new(&w.root).is_dir());

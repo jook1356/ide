@@ -77,6 +77,11 @@ The dialog picks agent, account and configuration (the session's at first), as t
 handoff document and transcript are plain Markdown, so any provider can read them.
 `Previous` still asks the **old** agent to write the document.
 
+A bot (`docs/bots.md`) keeps its bot profile: the dialog lists only that one, and the server
+refuses another configuration for a bot and a bot profile for any other session
+(`handoff-bot-profile`). A bot's new agent / account is saved in its profile's bot settings
+when the new conversation starts (put back when the start fails), so `bot.start` keeps it.
+
 ## Files
 
 `<data>/sessions/<id>/handoff/` (removed with the session): `<n>-handoff.md`,

@@ -1107,6 +1107,7 @@ err-repo-already-attached = 이 세션은 이미 “{ $name }” 레포에서 �
 err-handoff-not-agent = 에이전트 세션만 인수인계할 수 있어요.
 err-handoff-busy = 이 세션은 이미 인수인계 중이에요.
 err-handoff-none = 이 세션은 인수인계 중이 아니에요.
+err-handoff-bot-profile = 봇은 자기 프로필을 그대로 쓰고, 다른 세션은 봇 프로필을 쓸 수 없어요.
 err-handoff-no-transcript = “{ $provider }” 에이전트의 대화 기록은 읽을 수 없어요. 기존 대화가 요약하는 방식을 골라 주세요.
 err-handoff-no-conversation = 이 세션에는 넘길 대화 기록이 없어요.
 err-handoff-timeout = 기존 대화가 제시간에 인수인계 문서를 쓰지 않았어요.

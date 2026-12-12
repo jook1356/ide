@@ -1258,6 +1258,7 @@ err-repo-already-attached = The session already works on the repository “{ $na
 err-handoff-not-agent = Only agent sessions can be handed off.
 err-handoff-busy = This session is already being handed off.
 err-handoff-none = This session is not being handed off.
+err-handoff-bot-profile = A bot keeps its own profile, and other sessions cannot use a bot profile.
 err-handoff-no-transcript = Meninx cannot read the conversations of the agent “{ $provider }”. Let the current conversation summarize instead.
 err-handoff-no-conversation = This session has no recorded conversation to hand off.
 err-handoff-timeout = The current conversation did not write the handoff document in time.
